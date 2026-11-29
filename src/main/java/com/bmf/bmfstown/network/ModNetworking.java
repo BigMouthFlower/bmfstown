@@ -5,6 +5,9 @@ import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.town.TownManager;
 import com.bmf.bmfstown.town.TownWandItem;
 import com.bmf.bmfstown.town.TownWandMode;
+import com.bmf.bmfstown.town.BuildingShape;
+import com.bmf.bmfstown.town.BuildingSessions;
+import com.bmf.bmfstown.town.ZoneSelectSessions;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -24,6 +27,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+
+import javax.annotation.Nullable;
 
 /**
  * 网络包注册与处理器。
@@ -160,6 +165,64 @@ public final class ModNetworking {
         }
     }
 
+    /**
+     * C → S：手册「改范围」——开启一个选区会话，选完的两个角<b>写回</b>
+     * {@code targetId} 指向的那个功能区 / 追加区块。
+     *
+     * <p>与 {@link HandbookAppendZonePayload} 共用同一套选点链路
+     * （{@code ZoneSelectSessions}），区别是这条会带 {@code targetId}，
+     * 服务端确认时走"替换范围"分支而不是"新建区块"。
+     */
+    public record HandbookResizeZonePayload(String townId, String targetId)
+            implements CustomPacketPayload {
+
+        public static final Type<HandbookResizeZonePayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "handbook_resize_zone"));
+
+        public static final StreamCodec<ByteBuf, HandbookResizeZonePayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.STRING_UTF8, HandbookResizeZonePayload::townId,
+                        ByteBufCodecs.STRING_UTF8, HandbookResizeZonePayload::targetId,
+                        HandbookResizeZonePayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：选区会话里选一个点。
+     *
+     * <h2>为什么手册/魔杖两条手都得走这个包（2026-11-29 修）</h2>
+     * 原版右键事件（{@code PlayerInteractEvent.RightClickBlock}）在 1.20.5+ 会被
+     * 服务端以"够不到"为由<b>静默拒绝</b>：选房间上方的角块、隔墙选点，
+     * 第 2 点悄悄丢了，玩家只看到"框到一半没反应"。
+     * 这正是当年魔杖改走客户端包的同一个原因。
+     *
+     * <p>以前"改范围"只让手册选点、走原版事件，所以那个坑没暴露；
+     * 现在魔杖也成为选区工具（玩家画完功能区手里就是魔杖），
+     * 于是这条链路必须补一个客户端包版本的入口。
+     *
+     * <p>两端都保留：原版事件那条是兜底（客户端包丢了、或玩家用别的路径右键），
+     * 两条最终都落到 {@code ZoneSelectEvents.handlePoint} 同一个函数。
+     */
+    public record ZoneSelectPointPayload(long pos) implements CustomPacketPayload {
+
+        public static final Type<ZoneSelectPointPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "zone_select_point"));
+
+        public static final StreamCodec<ByteBuf, ZoneSelectPointPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_LONG, ZoneSelectPointPayload::pos,
+                        ZoneSelectPointPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public record HandbookDeletePayload(String targetId) implements CustomPacketPayload {
 
         public static final Type<HandbookDeletePayload> TYPE = new Type<>(
@@ -193,8 +256,28 @@ public final class ModNetworking {
         }
     }
 
-    /** S → C：空手选区会话状态（客户端据此拦截手册右键的"打开屏幕"）。 */
-    public record ZoneSelectSyncPayload(boolean active) implements CustomPacketPayload {
+    /**
+     * S → C：空手选区会话状态（客户端据此拦截手册右键的"打开屏幕"）。
+     *
+     * <p>v0.17.5 起额外带 <b>目标城镇 + 第一个点</b>——客户端要能像手持魔杖
+     * 一样画出"已选第 1 点 + 准心跟随的棋盘格盒子"。以前只发 active，
+     * 客户端只知道"在选区",不知道在选哪个城镇、选了哪个点,于是整段
+     * 只能摸着黑点（用户点名的痛点）。
+     *
+     * @param townId   目标城镇 id（active=false 时为空串）
+     * @param hasFirst 是否已经选了第 1 点
+     * @param firstPos 第 1 点的 packed pos（hasFirst=false 时无意义）
+     */
+    public record ZoneSelectSyncPayload(boolean active, String townId,
+                                        boolean hasFirst, long firstPos,
+                                        String editTarget)
+            implements CustomPacketPayload {
+
+        /** 老签名兼容：不指定重设目标（= 新建追加区块）。 */
+        public ZoneSelectSyncPayload(boolean active, String townId,
+                                     boolean hasFirst, long firstPos) {
+            this(active, townId, hasFirst, firstPos, "");
+        }
 
         public static final Type<ZoneSelectSyncPayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "zone_select_sync"));
@@ -202,7 +285,547 @@ public final class ModNetworking {
         public static final StreamCodec<ByteBuf, ZoneSelectSyncPayload> STREAM_CODEC =
                 StreamCodec.composite(
                         ByteBufCodecs.BOOL, ZoneSelectSyncPayload::active,
+                        ByteBufCodecs.STRING_UTF8, ZoneSelectSyncPayload::townId,
+                        ByteBufCodecs.BOOL, ZoneSelectSyncPayload::hasFirst,
+                        ByteBufCodecs.VAR_LONG, ZoneSelectSyncPayload::firstPos,
+                        ByteBufCodecs.STRING_UTF8, ZoneSelectSyncPayload::editTarget,
                         ZoneSelectSyncPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    // ==========================================================
+    //  C ↔ S：建筑登记（v0.17.5）
+    // ==========================================================
+
+    /**
+     * S → C：建筑登记会话状态。
+     *
+     * @param active 会话是否在跑
+     * @param townId 目标城镇 id（active=false 时为空串）
+     */
+    public record BuildingSessionSyncPayload(boolean active, String townId, byte mode)
+            implements CustomPacketPayload {
+
+        /** 自动识别（右键 = 重扫整栋，替换工作集）。 */
+        public static final byte MODE_AUTO = 0;
+        /** 手动-加框（右键两点 = 盒内并入）。 */
+        public static final byte MODE_ADD = 1;
+        /** 手动-擦除（右键两点 = 盒内移出）。 */
+        public static final byte MODE_SUB = 2;
+
+        public static final Type<BuildingSessionSyncPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_session_sync"));
+
+        /**
+         * <h2>为什么要带 mode（2026-11-29 手动编辑）</h2>
+         * 模式是<b>服务端权威</b>的：客户端只发"我要切到加框"，
+         * 由服务端改完再同步回来。这样丢包/连点时不会出现
+         * "客户端显示擦除、服务端还在加框"——那会让玩家擦了三次没反应。
+         * 右键该干什么也由这个字段决定，客户端不自己猜。
+         */
+        public static final StreamCodec<ByteBuf, BuildingSessionSyncPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.BOOL, BuildingSessionSyncPayload::active,
+                        ByteBufCodecs.STRING_UTF8, BuildingSessionSyncPayload::townId,
+                        ByteBufCodecs.BYTE, BuildingSessionSyncPayload::mode,
+                        BuildingSessionSyncPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * S → C：把扫描结果发给客户端画出来。
+     *
+     * <h2>为什么发"外壳格"而不是整个位图</h2>
+     * 一栋 20×8×20 的房子内部三千多格，全画玩家只看到糊成一片的半透明。
+     * 服务端先算出外壳（几百格）再发——省带宽，也更符合"看轮廓"这个目的。
+     * 用 long 数组一次发完（每格 = 8 字节 的 packed pos）。
+     */
+    public record BuildingPreviewPayload(long[] shellCells, int count, String sizeText)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingPreviewPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_preview"));
+
+        public static final StreamCodec<ByteBuf, BuildingPreviewPayload> STREAM_CODEC =
+                StreamCodec.ofMember(
+                        (payload, buf) -> {
+                            ByteBufCodecs.VAR_INT.encode(buf, payload.shellCells().length);
+                            for (long v : payload.shellCells()) {
+                                buf.writeLong(v);
+                            }
+                            ByteBufCodecs.VAR_INT.encode(buf, payload.count());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.sizeText());
+                        },
+                        buf -> {
+                            int n = ByteBufCodecs.VAR_INT.decode(buf);
+                            long[] cells = new long[n];
+                            for (int i = 0; i < n; i++) {
+                                cells[i] = buf.readLong();
+                            }
+                            int count = ByteBufCodecs.VAR_INT.decode(buf);
+                            String sizeText = ByteBufCodecs.STRING_UTF8.decode(buf);
+                            return new BuildingPreviewPayload(cells, count, sizeText);
+                        });
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：手册「登记建筑」按钮。
+     *
+     * @param townId 目标城镇
+     */
+    public record BuildingTogglePayload(String townId, byte mode) implements CustomPacketPayload {
+
+        public static final Type<BuildingTogglePayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_toggle"));
+
+        /**
+         * <h2>为什么要带 mode（2026-11-29）</h2>
+         * 用户报障："选择登记建筑的时候默认还是自动识别"——对山坡错层、
+         * 墙体太稀的房子，自动识别注定失败，玩家一进来就被推到"扫描失败"，
+         * 得先自己找到切模式的入口（还得开手册）才能开始干活。
+         *
+         * <p>所以入口直接分两个：「自动识别」和「手动框选」。
+         * 后者一进来就是加框模式，右键第一下就开始定角，
+         * 不需要先失败一次、也不需要知道"模式"这个概念的存在。
+         */
+        public static final StreamCodec<ByteBuf, BuildingTogglePayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.STRING_UTF8, BuildingTogglePayload::townId,
+                        ByteBufCodecs.BYTE, BuildingTogglePayload::mode,
+                        BuildingTogglePayload::new);
+
+        /** 兼容旧调用（默认自动识别）。 */
+        public BuildingTogglePayload(String townId) {
+            this(townId, BuildingSessionSyncPayload.MODE_AUTO);
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：手册里切换编辑模式（自动 / 加框 / 擦除）。
+     *
+     * <p>只有 mode 一个字段：目标城镇从会话里取，不需要客户端重复报。
+     */
+    public record BuildingModePayload(byte mode) implements CustomPacketPayload {
+
+        public static final Type<BuildingModePayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_mode"));
+
+        public static final StreamCodec<ByteBuf, BuildingModePayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.BYTE, BuildingModePayload::mode,
+                        BuildingModePayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：手动框选两个角（加 / 擦）。
+     *
+     * <h2>为什么两个角一起发，不同步第一角</h2>
+     * 第一角<b>只是预览锚点</b>，没有任何权威含义——服务端不需要知道
+     * "玩家正在框"。如果它也发一次包，丢包或延迟就会出现
+     * "客户端有锚点、服务端没有"的错位，玩家下次点击被理解成第一角。
+     * 第二角时 A、B 一起发，零同步问题，也不会出现半个框。
+     *
+     * @param a    第一角（方块坐标）
+     * @param b    第二角
+     * @param mode {@code MODE_ADD} / {@code MODE_SUB}
+     */
+    public record BuildingBoxPayload(long a, long b, byte mode)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingBoxPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_box"));
+
+        public static final StreamCodec<ByteBuf, BuildingBoxPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_LONG, BuildingBoxPayload::a,
+                        ByteBufCodecs.VAR_LONG, BuildingBoxPayload::b,
+                        ByteBufCodecs.BYTE, BuildingBoxPayload::mode,
+                        BuildingBoxPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：撤销操作栈里的某一条（{@code index = -1} 表示撤销最后一条）。
+     *
+     * <p>为什么不是"撤销上一步"专用包：面板里每条操作都能单独点掉，
+     * 用一个带下标的包就能同时支持"撤销上一步"和"删掉第 2 个盒子"。
+     */
+    public record BuildingUndoPayload(int index) implements CustomPacketPayload {
+
+        public static final Type<BuildingUndoPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_undo"));
+
+        public static final StreamCodec<ByteBuf, BuildingUndoPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_INT, BuildingUndoPayload::index,
+                        BuildingUndoPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * S → C：编辑面板的完整状态（模式 + 工作集规模 + 操作列表）。
+     *
+     * <h2>为什么和 {@code BuildingPreviewPayload} 分开</h2>
+     * 预览包发的是<b>几百个格子的坐标</b>（渲染用），这个包发的是
+     * <b>几条操作的摘要</b>（面板用）。合成一个包的话，玩家每点一次
+     * "切换模式"（格子没变）都要重发几百个坐标。
+     *
+     * <p>操作列表<b>不打包格子本身</b>：AUTO 那条可能上万格，
+     * 面板只需要显示"识别整栋 1240 格"。真正的格子留服务端，
+     * 重放也在服务端做。
+     */
+    public record BuildingEditStatePayload(String townId, byte mode, int cellCount,
+                                           String sizeText, java.util.List<String> opLines)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingEditStatePayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_edit_state"));
+
+        public static final StreamCodec<ByteBuf, BuildingEditStatePayload> STREAM_CODEC =
+                StreamCodec.ofMember(
+                        (payload, buf) -> {
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.townId());
+                            ByteBufCodecs.BYTE.encode(buf, payload.mode());
+                            ByteBufCodecs.VAR_INT.encode(buf, payload.cellCount());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.sizeText());
+                            ByteBufCodecs.VAR_INT.encode(buf, payload.opLines().size());
+                            for (String line : payload.opLines()) {
+                                ByteBufCodecs.STRING_UTF8.encode(buf, line);
+                            }
+                        },
+                        buf -> {
+                            String townId = ByteBufCodecs.STRING_UTF8.decode(buf);
+                            byte mode = ByteBufCodecs.BYTE.decode(buf);
+                            int count = ByteBufCodecs.VAR_INT.decode(buf);
+                            String size = ByteBufCodecs.STRING_UTF8.decode(buf);
+                            int n = ByteBufCodecs.VAR_INT.decode(buf);
+                            java.util.List<String> lines = new java.util.ArrayList<>(n);
+                            for (int i = 0; i < n; i++) {
+                                lines.add(ByteBufCodecs.STRING_UTF8.decode(buf));
+                            }
+                            return new BuildingEditStatePayload(townId, mode, count, size, lines);
+                        });
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C → S：清空工作集与操作栈（从一次大失误里退出来的唯一出口）。 */
+    public record BuildingClearPayload() implements CustomPacketPayload {
+
+        public static final Type<BuildingClearPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_clear"));
+
+        public static final StreamCodec<ByteBuf, BuildingClearPayload> STREAM_CODEC =
+                StreamCodec.unit(new BuildingClearPayload());
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：把某栋<b>已有</b>建筑载入会话开始编辑（手册建筑页的「编辑」按钮）。
+     *
+     * <p>为什么不合并进 {@code BuildingTogglePayload}：那个是"开/关新登记"的
+     * 开关语义，这个是"打开某一栋具体建筑"，多带一个 buildingId。
+     * 混在一起会让 toggle 那句"再点一次 = 取消"产生歧义
+     * （取消的是哪个？正在编辑的那栋？）。
+     */
+    public record BuildingEditStartPayload(String townId, String buildingId)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingEditStartPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_edit_start"));
+
+        public static final StreamCodec<ByteBuf, BuildingEditStartPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.STRING_UTF8, BuildingEditStartPayload::townId,
+                        ByteBufCodecs.STRING_UTF8, BuildingEditStartPayload::buildingId,
+                        BuildingEditStartPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * S → C：编辑会话里"这栋楼原来叫什么、原来写了什么"（命名屏预填）。
+     *
+     * <h2>为什么名字和描述一起发</h2>
+     * 命名屏要同时预填两个框。分两个包发的话，客户端得处理"名字到了、
+     * 描述还没到"的中间态（先渲染成空框，玩家可能已经开始打字，
+     * 后到的故事把光标位置顶乱）。一个包一次到位，没有中间态。
+     *
+     * <p>描述 2000 字 ≈ 6KB，独立成包远低于 32767 字节上限（坑120）。
+     */
+    public record BuildingEditIdentityPayload(String name, String story)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingEditIdentityPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_edit_identity"));
+
+        public static final StreamCodec<ByteBuf, BuildingEditIdentityPayload> STREAM_CODEC =
+                StreamCodec.ofMember(
+                        (payload, buf) -> {
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.name());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.story());
+                        },
+                        buf -> new BuildingEditIdentityPayload(
+                                ByteBufCodecs.STRING_UTF8.decode(buf),
+                                ByteBufCodecs.STRING_UTF8.decode(buf)));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：确认登记时提交名字与描述。
+     *
+     * <p>与 {@code BuildingScanPayload.ACTION_CONFIRM} 的区别：
+     * 那条是"我要确认了，用默认名"，这条是"确认，名字和描述是这个"。
+     * 保留前者是有意的——老客户端/快捷路径不该因为多两个字符串就断掉。
+     */
+    public record BuildingConfirmPayload(String name, String story)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingConfirmPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_confirm"));
+
+        /**
+         * <h2>为什么这里用 ofMember 而不是 composite + STRING_UTF8</h2>
+         * story 上限 2000 字（中文 ≈ 6KB）。{@code STRING_UTF8} 的默认上限是
+         * 32767 <b>字节</b>，够用，但 composite 拼三个字段时读起来容易漏字段。
+         * 这里字段少，用最直白的写法，读的人一眼能对上顺序。
+         */
+        public static final StreamCodec<ByteBuf, BuildingConfirmPayload> STREAM_CODEC =
+                StreamCodec.ofMember(
+                        (payload, buf) -> {
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.name());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.story());
+                        },
+                        buf -> new BuildingConfirmPayload(
+                                ByteBufCodecs.STRING_UTF8.decode(buf),
+                                ByteBufCodecs.STRING_UTF8.decode(buf)));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：打开「编辑资料」前，先要这栋楼的原名字与原描述（命名屏预填）。
+     *
+     * <h2>为什么不直接用客户端缓存</h2>
+     * 手册里已经有名字，但没有描述（描述是按需拉的，可能还没拉到、
+     * 或者拉到的是上一轮修改前的旧值）。拿旧值预填，玩家一点保存
+     * 就会把刚写的东西退回旧版——而且是静默的。所以每次开屏都现要一次。
+     */
+    public record BuildingProfileRequestPayload(String buildingId)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingProfileRequestPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_profile_req"));
+
+        public static final StreamCodec<ByteBuf, BuildingProfileRequestPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.STRING_UTF8, BuildingProfileRequestPayload::buildingId,
+                        BuildingProfileRequestPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * S → C：某栋楼的原名字 + 原描述（回应 {@link BuildingProfileRequestPayload}）。
+     *
+     * <p>与 {@link BuildingEditIdentityPayload} 的区别：那条是<b>编辑形状会话</b>
+     * 启动时推的（给会话中的命名屏预填），这条是<b>纯改名改描述</b>请求的回应。
+     * 两条通道分开是因为触发时机不同——混用会让"改个名字"也顺手开一个形状会话。
+     */
+    public record BuildingProfilePayload(String buildingId, String name, String story)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingProfilePayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_profile"));
+
+        public static final StreamCodec<ByteBuf, BuildingProfilePayload> STREAM_CODEC =
+                StreamCodec.ofMember(
+                        (payload, buf) -> {
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.buildingId());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.name());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.story());
+                        },
+                        buf -> new BuildingProfilePayload(
+                                ByteBufCodecs.STRING_UTF8.decode(buf),
+                                ByteBufCodecs.STRING_UTF8.decode(buf),
+                                ByteBufCodecs.STRING_UTF8.decode(buf)));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：按需拉取某栋建筑的描述（story）。
+     *
+     * <h2>为什么 story 不再塞在手册 blob 里（2026-11-29）</h2>
+     * 手册同步包是<b>整包一个字符串</b>，上限 32767 <b>字节</b>（中文 3 字节/字）。
+     * story 上限从 512 提到 2000 后，<b>十六栋楼就能撑爆整个 blob</b>，
+     * 而超限的后果是 {@code readUtf} 抛异常 → 整个手册同步失败 →
+     * <b>玩家看到空手册</b>。这不是"描述太长"，是"一个字段毁掉一整个功能"。
+     *
+     * <p>所以 story 移出 blob，打开建筑详情时才单独拉一次。
+     * 单栋 2000 字 ≈ 6KB，独立成包毫无压力，而 blob 反而变小了。
+     */
+    public record BuildingStoryRequestPayload(String buildingId)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingStoryRequestPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_story_req"));
+
+        public static final StreamCodec<ByteBuf, BuildingStoryRequestPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.STRING_UTF8, BuildingStoryRequestPayload::buildingId,
+                        BuildingStoryRequestPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S → C：某栋建筑的描述（回应 {@link BuildingStoryRequestPayload}）。 */
+    public record BuildingStoryPayload(String buildingId, String story)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingStoryPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_story"));
+
+        public static final StreamCodec<ByteBuf, BuildingStoryPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.STRING_UTF8, BuildingStoryPayload::buildingId,
+                        ByteBufCodecs.STRING_UTF8, BuildingStoryPayload::story,
+                        BuildingStoryPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C → S：改建筑的名字 / 描述（手册详情页用）。 */
+    public record BuildingEditPayload(String buildingId, String name, String story)
+            implements CustomPacketPayload {
+
+        public static final Type<BuildingEditPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_edit"));
+
+        public static final StreamCodec<ByteBuf, BuildingEditPayload> STREAM_CODEC =
+                StreamCodec.ofMember(
+                        (payload, buf) -> {
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.buildingId());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.name());
+                            ByteBufCodecs.STRING_UTF8.encode(buf, payload.story());
+                        },
+                        buf -> new BuildingEditPayload(
+                                ByteBufCodecs.STRING_UTF8.decode(buf),
+                                ByteBufCodecs.STRING_UTF8.decode(buf),
+                                ByteBufCodecs.STRING_UTF8.decode(buf)));
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /**
+     * C → S：会话中的右键。服务端按理自己也能收到 useOn，
+     * 但潜行竞速与"够不到"两个老坑（见 TownWandClient 注释）一样适用，
+     * 所以统一走客户端准星结果。
+     *
+     * <h2>为什么要带 face（v0.17.7）</h2>
+     * 右键必然命中一个<b>有碰撞箱的方块</b>（地板/墙/屋顶），把命中方块当种子
+     * 永远不"空地"，会 100% 报 NOT_OPEN。真正能站人的格子在命中面<b>外侧</b>，
+     * 而面只有客户端知道（服务端的 useOn 也带面，但会被潜行竞速与够不到弄丢），
+     * 所以这里把面一并送上去，由服务端 {@code BuildingScanner.seedFromClick} 推种子。
+     * {@code face = -1} 表示没有面（对着空气/实体）。
+     */
+    public record BuildingScanPayload(long pos, byte action, byte face)
+            implements CustomPacketPayload {
+
+        /** 扫描这一层。 */
+        public static final byte ACTION_SCAN = 0;
+        /** 确认登记。 */
+        public static final byte ACTION_CONFIRM = 1;
+        /** 退出会话（对着空气右键）。 */
+        public static final byte ACTION_EXIT = 2;
+
+        public static final Type<BuildingScanPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_scan"));
+
+        public static final StreamCodec<ByteBuf, BuildingScanPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_LONG, BuildingScanPayload::pos,
+                        ByteBufCodecs.BYTE, BuildingScanPayload::action,
+                        ByteBufCodecs.BYTE, BuildingScanPayload::face,
+                        BuildingScanPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S → C：清空建筑预览（会话结束/取消时）。 */
+    public record BuildingPreviewClearPayload() implements CustomPacketPayload {
+
+        public static final Type<BuildingPreviewClearPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "building_preview_clear"));
+
+        public static final StreamCodec<ByteBuf, BuildingPreviewClearPayload> STREAM_CODEC =
+                StreamCodec.unit(new BuildingPreviewClearPayload());
 
         @Override
         public Type<? extends CustomPacketPayload> type() {
@@ -2122,6 +2745,35 @@ public final class ModNetworking {
         });
     }
 
+    /** 手册「改范围」：开一个"选完写回已有目标"的选区会话。 */
+    private static void handleHandbookResizeZone(HandbookResizeZonePayload payload,
+                                                 IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.startResizeZone(serverPlayer, payload.townId(), payload.targetId());
+            }
+        });
+    }
+
+    /**
+     * 选区会话里选一个点（客户端权威路径，见 {@link ZoneSelectPointPayload}）。
+     *
+     * <p>服务端仍然自己判"会话活着 + 主手是选区工具"，不信任客户端：
+     * 这个包只是把"玩家点了哪一格"送进来，不是"批准这次选点"。
+     */
+    private static void handleZoneSelectPoint(ZoneSelectPointPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (!(ctx.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            if (!com.bmf.bmfstown.town.ZoneSelectEvents.holdsSelector(serverPlayer)) {
+                return; // 主手不是手册/魔杖：包可能是延迟到的旧包
+            }
+            com.bmf.bmfstown.town.ZoneSelectEvents.handlePoint(
+                    serverPlayer, BlockPos.of(payload.pos()));
+        });
+    }
+
     /** 手册城镇页「登记方块」：开关工坊登记会话（城镇级）。 */
     private static void handleHandbookRegisterSession(HandbookRegisterSessionPayload payload,
                                                       IPayloadContext ctx) {
@@ -2134,7 +2786,10 @@ public final class ModNetworking {
 
     private static void handleZoneSelectSync(ZoneSelectSyncPayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() ->
-                com.bmf.bmfstown.client.TownHandbookClient.setZoneSelecting(payload.active()));
+                com.bmf.bmfstown.client.TownHandbookClient.setZoneSelecting(
+                        payload.active(), payload.townId(),
+                        payload.hasFirst(), payload.firstPos(),
+                        payload.editTarget()));
     }
 
     private static void handleRegisterSessionSync(RegisterSessionSyncPayload payload,
@@ -2183,9 +2838,25 @@ public final class ModNetworking {
         PacketDistributor.sendToPlayersInDimension(level, new TimeSpeedSyncPayload(perTick));
     }
 
-    /** 选区会话状态推送给客户端（会话开始/结束时调）。 */
+    /**
+     * 选区会话状态推送给客户端（会话开始/结束时调）。
+     *
+     * <p>v0.17.6：带上目标城镇与**第一个点**——客户端据此像手持魔杖一样
+     * 画出"第 1 点 + 准心跟随"的棋盘格预览。以前只发 active，
+     * 选区模式下玩家在世界里完全看不见自己在选什么（用户点名的痛点）。
+     * 只带第 1 点就够了：第 2 点客户端用准心实时算，不需要服务端回传。
+     */
     public static void sendZoneSelectSync(ServerPlayer player, boolean active) {
-        PacketDistributor.sendToPlayer(player, new ZoneSelectSyncPayload(active));
+        BlockPos first = active
+                ? ZoneSelectSessions.firstPoint(player.getUUID()) : null;
+        java.util.UUID townId = active ? ZoneSelectSessions.townId(player.getUUID()) : null;
+        String editTarget = active ? ZoneSelectSessions.editTargetId(player.getUUID()) : null;
+        PacketDistributor.sendToPlayer(player, new ZoneSelectSyncPayload(
+                active,
+                townId == null ? "" : townId.toString(),
+                first != null,
+                first == null ? 0L : first.asLong(),
+                editTarget == null ? "" : editTarget));
     }
 
     /** 工坊登记会话状态推送给客户端（开始/结束/每次登记后调——后者顺带刷小框数据）。 */
@@ -2199,6 +2870,262 @@ public final class ModNetworking {
                 TownManager.delete(serverPlayer, payload.targetId());
             }
         });
+    }
+
+    // ==========================================================
+    //  建筑登记（v0.17.5）
+    // ==========================================================
+
+    /** 手册「登记建筑」按钮 → 开启/取消会话。 */
+    private static void handleBuildingToggle(BuildingTogglePayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.toggleBuildingSession(serverPlayer, payload.townId(), payload.mode());
+            }
+        });
+    }
+
+    /** 会话中右键：扫描 / 确认 / 退出。 */
+    private static void handleBuildingScan(BuildingScanPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (!(ctx.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            if (!BuildingSessions.active(serverPlayer.getUUID())) {
+                return; // 会话已过期：静默，别刷屏
+            }
+            switch (payload.action()) {
+                case BuildingScanPayload.ACTION_CONFIRM ->
+                        TownManager.confirmBuilding(serverPlayer);
+                case BuildingScanPayload.ACTION_EXIT ->
+                        TownManager.exitBuildingSession(serverPlayer);
+                default -> TownManager.scanBuilding(serverPlayer,
+                        BlockPos.of(payload.pos()), faceOf(payload.face()));
+            }
+        });
+    }
+
+    /** 网络字节还原成方向；-1 / 越界 = 没有面。 */
+    @Nullable
+    private static net.minecraft.core.Direction faceOf(byte raw) {
+        net.minecraft.core.Direction[] all = net.minecraft.core.Direction.values();
+        return raw >= 0 && raw < all.length ? all[raw] : null;
+    }
+
+    /** 会话状态推送（开始/结束）。 */
+    public static void sendBuildingSync(ServerPlayer player, boolean active, String townId) {
+        PacketDistributor.sendToPlayer(player,
+                new BuildingSessionSyncPayload(active, townId,
+                        BuildingSessionSyncPayload.MODE_AUTO));
+        if (!active) {
+            PacketDistributor.sendToPlayer(player, new BuildingPreviewClearPayload());
+        }
+    }
+
+    /** 会话同步（带模式）。模式是服务端权威，客户端按它决定右键行为。 */
+    public static void sendBuildingSync(ServerPlayer player, boolean active, String townId,
+                                        byte mode) {
+        PacketDistributor.sendToPlayer(player,
+                new BuildingSessionSyncPayload(active, townId, mode));
+        if (!active) {
+            PacketDistributor.sendToPlayer(player, new BuildingPreviewClearPayload());
+        }
+    }
+
+    private static void handleBuildingSessionSync(BuildingSessionSyncPayload payload,
+                                                  IPayloadContext ctx) {
+        ctx.enqueueWork(() ->
+                com.bmf.bmfstown.client.BuildingPreviewClient.setSession(
+                        payload.active(), payload.townId(), payload.mode()));
+    }
+
+    /** 把扫描结果（外壳格）推给客户端画预览。 */
+    public static void sendBuildingPreview(ServerPlayer player, BuildingShape shape) {
+        java.util.List<BlockPos> shell = shape.shellCells();
+        long[] packed = new long[shell.size()];
+        for (int i = 0; i < shell.size(); i++) {
+            packed[i] = shell.get(i).asLong();
+        }
+        PacketDistributor.sendToPlayer(player,
+                new BuildingPreviewPayload(packed, shape.count(), shape.sizeText()));
+    }
+
+    private static void handleBuildingPreview(BuildingPreviewPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() ->
+                com.bmf.bmfstown.client.BuildingPreviewClient.set(
+                        payload.shellCells(), payload.count(), payload.sizeText()));
+    }
+
+    private static void handleBuildingPreviewClear(BuildingPreviewClearPayload payload,
+                                                   IPayloadContext ctx) {
+        ctx.enqueueWork(() -> com.bmf.bmfstown.client.BuildingPreviewClient.clear());
+    }
+
+    // ---- 建筑手动编辑（2026-11-29） ----
+
+    private static void handleBuildingMode(BuildingModePayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.setBuildingMode(serverPlayer, payload.mode());
+            }
+        });
+    }
+
+    private static void handleBuildingBox(BuildingBoxPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.applyBuildingBox(serverPlayer, BlockPos.of(payload.a()),
+                        BlockPos.of(payload.b()), payload.mode());
+            }
+        });
+    }
+
+    private static void handleBuildingUndo(BuildingUndoPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.undoBuildingOp(serverPlayer, payload.index());
+            }
+        });
+    }
+
+    private static void handleBuildingClear(BuildingClearPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.clearBuildingWork(serverPlayer);
+            }
+        });
+    }
+
+    private static void handleBuildingConfirm(BuildingConfirmPayload payload,
+                                              IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.confirmBuilding(serverPlayer, payload.name(), payload.story());
+            }
+        });
+    }
+
+    private static void handleBuildingStoryRequest(BuildingStoryRequestPayload payload,
+                                                   IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.sendBuildingStory(serverPlayer, payload.buildingId());
+            }
+        });
+    }
+
+    private static void handleBuildingStory(BuildingStoryPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() ->
+                com.bmf.bmfstown.client.TownHandbookClient.setBuildingStory(
+                        payload.buildingId(), payload.story()));
+    }
+
+    private static void handleBuildingEdit(BuildingEditPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.editBuilding(serverPlayer, payload.buildingId(),
+                        payload.name(), payload.story());
+            }
+        });
+    }
+
+    private static void handleBuildingProfileRequest(BuildingProfileRequestPayload payload,
+                                                     IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.sendBuildingProfile(serverPlayer, payload.buildingId());
+            }
+        });
+    }
+
+    private static void handleBuildingProfile(BuildingProfilePayload payload,
+                                              IPayloadContext ctx) {
+        ctx.enqueueWork(() ->
+                com.bmf.bmfstown.client.TownHandbookClient.openBuildingProfile(
+                        payload.buildingId(), payload.name(), payload.story()));
+    }
+
+    /** 让客户端清掉预览（工作集被清空时用）。 */
+    public static void sendPreviewClear(ServerPlayer player) {
+        PacketDistributor.sendToPlayer(player, new BuildingPreviewClearPayload());
+    }
+
+    /** C → S：把某栋已有建筑载入会话开始编辑。 */
+    private static void handleBuildingEditStart(BuildingEditStartPayload payload,
+                                                IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownManager.editBuildingSession(serverPlayer, payload.townId(),
+                        payload.buildingId());
+            }
+        });
+    }
+
+    /** S → C：编辑会话的原名与旧描述（命名屏预填）。 */
+    private static void handleBuildingEditIdentity(BuildingEditIdentityPayload payload,
+                                                   IPayloadContext ctx) {
+        ctx.enqueueWork(() -> com.bmf.bmfstown.client.BuildingPreviewClient.setEditingIdentity(
+                payload.name(), payload.story()));
+    }
+
+    /** 请客户端拉某栋的描述（服务端不该主动推全量 story）。 */
+    public static void sendBuildingStory(ServerPlayer player, String buildingId, String story) {
+        PacketDistributor.sendToPlayer(player, new BuildingStoryPayload(buildingId, story));
+    }
+
+    /** 回应「编辑资料」请求：原名字 + 原描述。 */
+    public static void sendBuildingProfile(ServerPlayer player, String buildingId,
+                                           String name, String story) {
+        PacketDistributor.sendToPlayer(player, new BuildingProfilePayload(
+                buildingId, name == null ? "" : name, story == null ? "" : story));
+    }
+
+    /** 编辑会话起点：把"原来叫什么、原来写了什么"推给客户端，命名屏预填用。 */
+    public static void sendBuildingEditIdentity(ServerPlayer player, String name,
+                                               String story) {
+        PacketDistributor.sendToPlayer(player,
+                new BuildingEditIdentityPayload(
+                        name == null ? "" : name, story == null ? "" : story));
+    }
+
+    /** 推编辑面板状态：模式 / 工作集规模 / 操作列表（纯展示用文字行）。 */
+    public static void sendBuildingEditState(
+            ServerPlayer player, String townId, byte mode, int cellCount, String sizeText,
+            java.util.List<com.bmf.bmfstown.town.BuildingSessions.Op> ops) {
+        java.util.List<String> lines = new java.util.ArrayList<>(ops.size());
+        for (com.bmf.bmfstown.town.BuildingSessions.Op op : ops) {
+            lines.add(describeOp(op));
+        }
+        PacketDistributor.sendToPlayer(player,
+                new BuildingEditStatePayload(townId, mode, cellCount, sizeText, lines));
+    }
+
+    /**
+     * 一条操作 → 面板上的一行文字。
+     *
+     * <p><b>在服务端拼好再发</b>，不在客户端拼：客户端不知道玩家的语言设置之外
+     * 的东西（比如"识别"这个动作的语义），而且这样面板只负责画字符串，
+     * 逻辑全在一处。代价是这一行<b>跟随服务端语言</b>——单机/好友服无所谓，
+     * 真要国际化再拆成 key+参数。
+     */
+    private static String describeOp(com.bmf.bmfstown.town.BuildingSessions.Op op) {
+        String size = op.boxSize();
+        return switch (op.kind()) {
+            case AUTO -> net.minecraft.network.chat.Component.translatable(
+                    "gui.bmfstown.handbook.op_auto", op.delta()).getString();
+            case BOX_ADD -> net.minecraft.network.chat.Component.translatable(
+                    "gui.bmfstown.handbook.op_add", size, op.delta()).getString();
+            case BOX_SUB -> net.minecraft.network.chat.Component.translatable(
+                    "gui.bmfstown.handbook.op_sub", size, op.delta()).getString();
+        };
+    }
+
+    private static void handleBuildingEditState(BuildingEditStatePayload payload,
+                                                IPayloadContext ctx) {
+        ctx.enqueueWork(() ->
+                com.bmf.bmfstown.client.BuildingPreviewClient.setEditState(
+                        payload.townId(), payload.mode(), payload.cellCount(),
+                        payload.sizeText(), payload.opLines()));
     }
 
     private static void handleHandbookSync(HandbookSyncPayload payload, IPayloadContext ctx) {
@@ -2602,6 +3529,11 @@ public final class ModNetworking {
                 ModNetworking::handlePracticeFollow);
         registrar.playToServer(HandbookAppendZonePayload.TYPE, HandbookAppendZonePayload.STREAM_CODEC,
                 ModNetworking::handleHandbookAppendZone);
+        registrar.playToServer(HandbookResizeZonePayload.TYPE,
+                HandbookResizeZonePayload.STREAM_CODEC,
+                ModNetworking::handleHandbookResizeZone);
+        registrar.playToServer(ZoneSelectPointPayload.TYPE, ZoneSelectPointPayload.STREAM_CODEC,
+                ModNetworking::handleZoneSelectPoint);
         registrar.playToClient(ZoneSelectSyncPayload.TYPE, ZoneSelectSyncPayload.STREAM_CODEC,
                 ModNetworking::handleZoneSelectSync);
         registrar.playToClient(RegisterSessionSyncPayload.TYPE, RegisterSessionSyncPayload.STREAM_CODEC,
@@ -2629,6 +3561,54 @@ public final class ModNetworking {
                 ModNetworking::handleGraveEpitaph);
         registrar.playToServer(GraveCarvePayload.TYPE, GraveCarvePayload.STREAM_CODEC,
                 ModNetworking::handleGraveCarve);
+        // 建筑登记（v0.17.5）
+        registrar.playToServer(BuildingTogglePayload.TYPE, BuildingTogglePayload.STREAM_CODEC,
+                ModNetworking::handleBuildingToggle);
+        registrar.playToServer(BuildingScanPayload.TYPE, BuildingScanPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingScan);
+        registrar.playToClient(BuildingSessionSyncPayload.TYPE,
+                BuildingSessionSyncPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingSessionSync);
+        registrar.playToClient(BuildingPreviewPayload.TYPE, BuildingPreviewPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingPreview);
+        registrar.playToClient(BuildingPreviewClearPayload.TYPE,
+                BuildingPreviewClearPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingPreviewClear);
+        // 建筑手动编辑（2026-11-29）
+        registrar.playToServer(BuildingModePayload.TYPE, BuildingModePayload.STREAM_CODEC,
+                ModNetworking::handleBuildingMode);
+        registrar.playToServer(BuildingBoxPayload.TYPE, BuildingBoxPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingBox);
+        registrar.playToServer(BuildingUndoPayload.TYPE, BuildingUndoPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingUndo);
+        registrar.playToServer(BuildingClearPayload.TYPE, BuildingClearPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingClear);
+        registrar.playToServer(BuildingConfirmPayload.TYPE, BuildingConfirmPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingConfirm);
+        registrar.playToServer(BuildingStoryRequestPayload.TYPE,
+                BuildingStoryRequestPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingStoryRequest);
+        registrar.playToClient(BuildingStoryPayload.TYPE, BuildingStoryPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingStory);
+        // 编辑已有建筑（2026-11-29 用户报障"只能改名字"）
+        registrar.playToServer(BuildingEditStartPayload.TYPE,
+                BuildingEditStartPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingEditStart);
+        registrar.playToClient(BuildingEditIdentityPayload.TYPE,
+                BuildingEditIdentityPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingEditIdentity);
+        registrar.playToServer(BuildingEditPayload.TYPE, BuildingEditPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingEdit);
+        // 「编辑资料」（纯改名字+描述，不动形状）
+        registrar.playToServer(BuildingProfileRequestPayload.TYPE,
+                BuildingProfileRequestPayload.STREAM_CODEC,
+                ModNetworking::handleBuildingProfileRequest);
+        registrar.playToClient(BuildingProfilePayload.TYPE,
+                BuildingProfilePayload.STREAM_CODEC,
+                ModNetworking::handleBuildingProfile);
+        registrar.playToClient(BuildingEditStatePayload.TYPE,
+                BuildingEditStatePayload.STREAM_CODEC,
+                ModNetworking::handleBuildingEditState);
     }
 
     private ModNetworking() {

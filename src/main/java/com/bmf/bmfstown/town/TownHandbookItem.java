@@ -38,6 +38,17 @@ public class TownHandbookItem extends Item {
         if (ZoneSelectSessions.active(player.getUUID())) {
             return InteractionResultHolder.pass(player.getItemInHand(hand));
         }
+        // 建筑登记会话同理（v0.17.6）：右键是"扫描这一层"。
+        // v0.17.7 补潜行例外：潜行右键在会话里是"确认"，但**确认失败/想收手**时
+        // 玩家得有个开手册的入口。这个例外只在没有扫描结果时放开——
+        // 有结果的时候潜行右键必须留给确认（那是主操作，不能被开屏抢走）。
+        if (BuildingSessions.active(player.getUUID())) {
+            BuildingSessions.Session session = BuildingSessions.get(player.getUUID());
+            boolean hasResult = session != null && session.hasResult();
+            if (hasResult || !player.isShiftKeyDown()) {
+                return InteractionResultHolder.pass(player.getItemInHand(hand));
+            }
+        }
         if (level.isClientSide) {
             TownHandbookClient.open();
         }

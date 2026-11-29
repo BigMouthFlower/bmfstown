@@ -43,6 +43,40 @@ public class TownHandbookScreen extends Screen {
     private static final int BTN_H = 14;
     /** 卷角大小（弧形弯角的半径）。 */
     private static final int CURL = 14;
+    /**
+     * 底部按钮行的可用横向范围（v0.17.8）。
+     *
+     * <h2>为什么不能从 bookX+6 一直排到 bookX+244（用户报障）</h2>
+     * 书页左右下角各有一个<b>卷角</b>热区，判定范围是
+     * {@code cornerX ± CURL}，即左边 {@code bookX+0 ~ +28}、
+     * 右边 {@code bookX+227 ~ +256}。老布局把四个按钮从 +6 铺到 +244，
+     * 首尾整块压在卷角上；而 {@code mouseClicked} 里<b>卷角判定在按钮之前</b>，
+     * 所以点最左/最右那两个按钮实际触发的是翻页——
+     * 用户原话："等级方块和等级建筑有点挡往前翻页"。
+     *
+     * <p>现在按钮只允许待在两个卷角之间：{@code [+31, +225]}，共 195 像素。
+     */
+    private static final int BTN_AREA_LEFT_OFF = 31;
+    private static final int BTN_AREA_RIGHT_OFF = 225;
+    /** 四个按钮并排时每个的宽度与间距：4×44 + 3×5 = 191 ≤ 195。 */
+    private static final int BTN_W_TIGHT = 44;
+    private static final int BTN_GAP = 5;
+    /** 底部按钮行的 y 偏移（相对 bookY）。 */
+    private static final int BTN_ROW_Y = 148;
+    /**
+     * 页码 y 偏移（相对 bookY）。
+     *
+     * <h2>为什么从底部的 +150 挪到顶部的 +16（v0.17.8 用户报障）</h2>
+     * 底部的 +150 与按钮行（{@code 148~162}）同一排，页码被压在按钮下面，
+     * 读出来是一团糊字。而底部已经没有第二条空行可放：纸面下缘只到 +165，
+     * 按钮行占满 148~162，下面的居民列表占到 146、区块列表占到 152。
+     *
+     * <p>顶部 +16 是两页之间装订线的上空：左页标题从 {@code lx = +24} 起、
+     * 右页预览图从 {@code rx = +140} 起，中间 {@code ~118-138} 这一段
+     * 本来就只有折痕，放"1 / 5"这种二十来像素宽的短字正好，
+     * 而且书脊上写页码本来就是书的惯例。
+     */
+    private static final int PAGE_NO_Y = 16;
 
     private static final int INK = 0x2B2B2B;
     private static final int INK_FADED = 0x6E5B40;
@@ -59,16 +93,42 @@ public class TownHandbookScreen extends Screen {
     private record Row(String name, String bounds, String targetId, boolean isTown, int kind) {
     }
 
-    private record InkButton(int x, int y, String label, Runnable action,
+    private record InkButton(int x, int y, int w, String label, Runnable action,
                              int edge, int text) {
-        /** 普通墨色按钮。 */
+        /** 普通墨色按钮（默认宽度）。 */
         InkButton(int x, int y, String label, Runnable action) {
-            this(x, y, label, action, BTN_EDGE, INK);
+            this(x, y, BTN_W, label, action, BTN_EDGE, INK);
+        }
+
+        /** 指定宽度（窄按钮行用）。 */
+        InkButton(int x, int y, int w, String label, Runnable action) {
+            this(x, y, w, label, action, BTN_EDGE, INK);
         }
 
         /** 危险操作按钮（红字红框，比如"永久删除"）。 */
         static InkButton danger(int x, int y, String label, Runnable action) {
-            return new InkButton(x, y, label, action, 0xFFC03020, 0xFFD04030);
+            return new InkButton(x, y, BTN_W, label, action, 0xFFC03020, 0xFFD04030);
+        }
+
+        /** 危险操作按钮（指定宽度，窄按钮行用）。 */
+        static InkButton danger(int x, int y, int w, String label, Runnable action) {
+            return new InkButton(x, y, w, label, action, 0xFFC03020, 0xFFD04030);
+        }
+
+        /**
+         * 可切换按钮（模式选择用）：{@code selected} 时用醒目的高亮色，
+         * 并画一条底色条。
+         *
+         * <p>为什么不做成 {@code ToggleButton}：本屏所有按钮都是<b>无状态的记录</b>，
+         * 每帧现算位置和文字（见 {@code rebuildButtons}）。加一个真正持久的
+         * 控件反而要处理"状态在控件里还是在会话里"的两份真相。
+         * 选中态直接读 {@code BuildingPreviewClient.mode()}，永远只有一个来源。
+         */
+        static InkButton toggle(int x, int y, int w, String label, boolean selected,
+                                Runnable action) {
+            return selected
+                    ? new InkButton(x, y, w, label, action, 0xFF8A6A20, 0xFFF0D898)
+                    : new InkButton(x, y, w, label, action, BTN_EDGE, INK);
         }
     }
 
@@ -97,6 +157,30 @@ public class TownHandbookScreen extends Screen {
     private String selectedBlockId;
     /** true = 正在看区块详情页（压在城镇页上的子页，同 zonePage 模式）。 */
     private boolean blockPage;
+
+    // ---- 建筑子页（v0.17.8）----
+    /**
+     * true = 正在看建筑子页。
+     *
+     * <h2>为什么建筑要有自己的子页，而不是塞进城镇页的按钮行</h2>
+     * 建筑是"一批东西"，玩家需要<b>看见列表、挑一栋、看详情、改名、删除</b>，
+     * 和功能区/区块是同一类需求。塞在城镇页意味着按钮行得再长一截，
+     * 而底部早就没有横向空间了（两侧是卷角）。开子页与 zonePage/blockPage
+     * 完全同款：视觉仍是这本书，只是换一页看。
+     */
+    private boolean buildingPage;
+    /**
+     * 打开屏幕时直接进建筑页（一次性，{@link #init()} 里用掉就清）。
+     *
+     * <p>由 {@link #openForBuildingSession()} 置位。为什么不用
+     * "isSessionActive() 就直接进建筑页"：那样玩家在建筑页按「返回」
+     * 会被 init() 立刻弹回来，返回键等于坏了。
+     */
+    private boolean openIntoBuildingPage;
+    /** 建筑子页选中的建筑 id（null = 未选）。 */
+    private String selectedBuildingId;
+    /** 建筑列表首行 y（渲染时更新，点击判定用）。 */
+    private int buildingListTop;
 
     // ---- 居民列表滚动条（v0.8.2：右侧可视滑条，可拖拽；实例态，关屏即清） ----
     /** 正在拖动滚动条滑块。 */
@@ -138,6 +222,11 @@ public class TownHandbookScreen extends Screen {
         super(Component.translatable("gui.bmfstown.handbook.title"));
     }
 
+    /** 下次 {@link #init()} 直接落在建筑页（会话中右键空气的出口用）。 */
+    public void requestBuildingPage() {
+        this.openIntoBuildingPage = true;
+    }
+
     // ==========================================================
     //  生命周期
     // ==========================================================
@@ -145,6 +234,26 @@ public class TownHandbookScreen extends Screen {
     @Override
     protected void init() {
         TownHandbookClient.screenOpened(this);
+        // ⚠ 会话进行中打开手册，必须直接落在建筑页（2026-11-29 用户实测报障）。
+        //
+        // 出口设计是"对着空气右键 → 打开手册 → 点结束登记 / 切模式"，
+        // 但模式按钮只在 buildingPage 为真时才装配。默认落在城镇页的话，
+        // 玩家根本看不到「自动 / 加框 / 擦除」，会以为手动编辑压根没做，
+        // 只能一直用自动识别（用户原话："我并没有看到在编辑选区的时候哪里有自定义编辑"）。
+        //
+        // 用一次性开关而不是直接判 isSessionActive()：直接判的话，
+        // 玩家在建筑页按「返回」会被 init() 立刻弹回来，返回键等于坏了。
+        if (openIntoBuildingPage) {
+            openIntoBuildingPage = false;
+            buildingPage = true;
+            blockPage = false;
+            zonePage = -1;
+            selected = -1;
+            scroll = 0;
+            confirmDelete = false;
+            renameMode = false;
+            nameBox = null;
+        }
         if (restorePageIndex >= 0) {
             this.pageIndex = Mth.clamp(restorePageIndex, 0,
                     Math.max(0, TownHandbookClient.towns().size() - 1));
@@ -160,6 +269,92 @@ public class TownHandbookScreen extends Screen {
         closeY = bookY + 16;
 
         buttons.clear();
+        if (buildingPage) {
+            // ---- 建筑子页（v0.17.8）----
+            // 左上返回 + 右上「登记建筑」；底部按选择状态给 改名/删除 或 拆除确认。
+            buttons.add(new InkButton(lx, bookY + 14,
+                    I18n.get("gui.bmfstown.handbook.back"), this::closeBuildingPage));
+            if (renameMode) {
+                nameBox = new EditBox(this.font, rx, bookY + 100, TEXT_W, 14,
+                        Component.translatable("gui.bmfstown.handbook.name_label"));
+                String current = selectedTargetName();
+                nameBox.setValue(current == null ? "" : current);
+                nameBox.setMaxLength(24);
+                nameBox.setHint(Component.translatable("gui.bmfstown.handbook.name_hint"));
+                addRenderableWidget(nameBox);
+                buttons.add(new InkButton(rx, bookY + 124, I18n.get("gui.bmfstown.handbook.ok"), this::confirmRename));
+                buttons.add(new InkButton(rx + 52, bookY + 124, I18n.get("gui.bmfstown.handbook.cancel"), this::endRename));
+            } else if (confirmDelete) {
+                buttons.add(InkButton.danger(bookX + 58, bookY + BTN_ROW_Y,
+                        I18n.get("gui.bmfstown.handbook.delete_forever"), this::deleteConfirmed));
+                buttons.add(new InkButton(bookX + 152, bookY + BTN_ROW_Y,
+                        I18n.get("gui.bmfstown.handbook.delete_cancel"), this::cancelDelete));
+            } else if (BuildingPreviewClient.isSessionActive()) {
+                // ⚠ 会话进行中：底部整块是编辑操作条，<b>且不画</b>编辑形状/改名/删除。
+                // 早先是两组都画，清空/结束在 BTN_ROW_Y 左侧、改名/删除在同一行右侧，
+                // 判定区重叠十几像素，点哪个看运气。
+                int baseX = bookX + 16;
+                int step = BTN_W_TIGHT + BTN_GAP;
+                byte mode = BuildingPreviewClient.mode();
+                int rowY = bookY + BTN_ROW_Y - 16;
+                buttons.add(InkButton.toggle(baseX, rowY,
+                        BTN_W_TIGHT, I18n.get("gui.bmfstown.handbook.mode_auto"),
+                        mode == ModNetworking.BuildingSessionSyncPayload.MODE_AUTO,
+                        () -> switchMode(ModNetworking.BuildingSessionSyncPayload.MODE_AUTO)));
+                buttons.add(InkButton.toggle(baseX + step, rowY,
+                        BTN_W_TIGHT, I18n.get("gui.bmfstown.handbook.mode_add"),
+                        mode == ModNetworking.BuildingSessionSyncPayload.MODE_ADD,
+                        () -> switchMode(ModNetworking.BuildingSessionSyncPayload.MODE_ADD)));
+                buttons.add(InkButton.toggle(baseX + 2 * step, rowY,
+                        BTN_W_TIGHT, I18n.get("gui.bmfstown.handbook.mode_sub"),
+                        mode == ModNetworking.BuildingSessionSyncPayload.MODE_SUB,
+                        () -> switchMode(ModNetworking.BuildingSessionSyncPayload.MODE_SUB)));
+                buttons.add(new InkButton(baseX + 3 * step, rowY,
+                        BTN_W_TIGHT, I18n.get("gui.bmfstown.handbook.undo"),
+                        this::undoBuilding));
+                // 第二行：清空 / 结束登记。都放在这里而不是顶部，
+                // 因为它们是"退出这一轮"的动作，跟模式按钮不属于同一层。
+                buttons.add(InkButton.danger(baseX, bookY + BTN_ROW_Y,
+                        BTN_W_TIGHT, I18n.get("gui.bmfstown.handbook.clear_work"),
+                        this::clearBuildingWork));
+                buttons.add(new InkButton(baseX + step, bookY + BTN_ROW_Y,
+                        BTN_W_TIGHT, I18n.get("gui.bmfstown.handbook.finish"),
+                        this::exitBuildingSession));
+            } else if (selectedBuildingId != null) {
+                // 选中建筑：编辑形状 / 编辑资料 / 删除。
+                //
+                // ⚠ 这里原来是「重命名」，走 HandbookRenamePayload → renameBuilding()，
+                // 那条路径<b>只写 name，不碰 story</b>——于是"事后改描述"根本没有入口
+                // （用户两次报障："后续编辑的时候只能改名字"）。
+                // 换成「编辑资料」：开同一块命名屏，名字与描述一起改。
+                int baseX = bookX + 16;
+                int step = BTN_W_TIGHT + BTN_GAP;
+                buttons.add(new InkButton(baseX, bookY + BTN_ROW_Y, BTN_W_TIGHT,
+                        I18n.get("gui.bmfstown.handbook.edit_shape"), this::beginEditBuildingSession));
+                buttons.add(new InkButton(baseX + step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
+                        I18n.get("gui.bmfstown.handbook.edit_info"), this::beginEditBuildingInfo));
+                buttons.add(InkButton.danger(baseX + 2 * step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
+                        I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
+            } else {
+                // 没选中建筑：给两条入口，直接把"用什么方式圈"摆在玩家面前。
+                //
+                // ⚠ 以前只有一枚「登记建筑」，进去一律是自动识别。
+                // 用户报障："选择登记建筑的时候默认还是自动识别"——
+                // 山坡错层/墙体太稀的房子自动识别注定失败，玩家得先撞一次失败，
+                // 再去别处找切模式的入口（还得开手册才知道有这回事）。
+                // 现在「自动识别」和「手动框选」并列，选哪个就是哪个。
+                int baseX = bookX + 74;
+                int step = BTN_W + BTN_GAP;
+                buttons.add(new InkButton(baseX, bookY + BTN_ROW_Y,
+                        I18n.get("gui.bmfstown.handbook.building_auto"),
+                        () -> beginBuildingSession(ModNetworking.BuildingSessionSyncPayload.MODE_AUTO)));
+                buttons.add(new InkButton(baseX + step, bookY + BTN_ROW_Y,
+                        I18n.get("gui.bmfstown.handbook.building_box"),
+                        () -> beginBuildingSession(ModNetworking.BuildingSessionSyncPayload.MODE_ADD)));
+            }
+            rebuildRows();
+            return;
+        }
         if (blockPage && zonePage < 0) {
             // ---- 区块详情页：左上角返回（回城镇页）----
             buttons.add(new InkButton(lx, bookY + 14,
@@ -178,9 +373,14 @@ public class TownHandbookScreen extends Screen {
                 buttons.add(InkButton.danger(bookX + 58, bookY + 148, I18n.get("gui.bmfstown.handbook.delete_forever"), this::deleteConfirmed));
                 buttons.add(new InkButton(bookX + 152, bookY + 148, I18n.get("gui.bmfstown.handbook.delete_cancel"), this::cancelDelete));
             } else if (selectedBlockId != null && !selectedBlockId.equals("main")) {
-                // 主区块（0 号外框）不可改名/删除——它就是城镇本体
-                buttons.add(new InkButton(bookX + 58, bookY + 148, I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
-                buttons.add(new InkButton(bookX + 152, bookY + 148, I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
+                // 主区块（0 号外框）不可改名/删除——它就是城镇本体。
+                // 同样不可改范围：那是"整座镇搬个地方"，不是一笔勾选能干的活。
+                buttons.add(new InkButton(bookX + 52, bookY + 148,
+                        I18n.get("gui.bmfstown.handbook.zone_resize"), this::beginResizeZone));
+                buttons.add(new InkButton(bookX + 110, bookY + 148,
+                        I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
+                buttons.add(new InkButton(bookX + 168, bookY + 148,
+                        I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
             }
             rebuildRows();
             return;
@@ -205,8 +405,12 @@ public class TownHandbookScreen extends Screen {
             } else if (selected >= 0 && selected < rows.size()) {
                 // 子页里没选中区域时不给改名/删除——currentTarget 会退回城镇本身，
                 // 那样"在区域页里改了城镇名"太容易误操作
-                buttons.add(new InkButton(bookX + 58, bookY + 148, I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
-                buttons.add(new InkButton(bookX + 152, bookY + 148, I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
+                buttons.add(new InkButton(bookX + 52, bookY + 148,
+                        I18n.get("gui.bmfstown.handbook.zone_resize"), this::beginResizeZone));
+                buttons.add(new InkButton(bookX + 110, bookY + 148,
+                        I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
+                buttons.add(new InkButton(bookX + 168, bookY + 148,
+                        I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
             }
             rebuildRows();
             return;
@@ -232,12 +436,18 @@ public class TownHandbookScreen extends Screen {
             Row target = currentTarget();
             boolean isTownTarget = target != null && target.targetId().startsWith("T:");
             if (isTownTarget) {
-                // 城镇本体：多一个「登记方块」（城镇级工坊登记，v0.12 修正）
-                buttons.add(new InkButton(bookX + 6, bookY + 148,
+                // 城镇本体：四个按钮，全部待在两个卷角之间（见 BTN_AREA_* 注释）。
+                // v0.17.8 把「登记建筑」挪进建筑子页，这里换成「建筑」入口——
+                // 建筑需要"看列表 / 改名 / 删除"，一个开关按钮装不下。
+                int baseX = bookX + BTN_AREA_LEFT_OFF;
+                int step = BTN_W_TIGHT + BTN_GAP;
+                buttons.add(new InkButton(baseX, bookY + BTN_ROW_Y, BTN_W_TIGHT,
                         I18n.get("gui.bmfstown.handbook.register"), this::beginRegisterSession));
-                buttons.add(new InkButton(bookX + 105, bookY + 148,
+                buttons.add(new InkButton(baseX + step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
+                        I18n.get("gui.bmfstown.handbook.buildings"), this::openBuildingPage));
+                buttons.add(new InkButton(baseX + 2 * step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
                         I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
-                buttons.add(new InkButton(bookX + 204, bookY + 148,
+                buttons.add(new InkButton(baseX + 3 * step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
                         I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
             } else {
                 buttons.add(new InkButton(bookX + 58, bookY + 148, I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
@@ -300,6 +510,13 @@ public class TownHandbookScreen extends Screen {
                         fmt(zone.min()) + "~" + fmt(zone.max()),
                         "Z:" + zone.id(), false, zone.kind()));
             }
+        } else if (town != null && buildingPage) {
+            // 建筑子页：行 = 该城镇登记的全部建筑。
+            // 第二列放"尺寸 + 格数"——玩家要靠它认出是哪栋楼（同一排房子长得一样）
+            for (TownHandbookClient.BuildingView b : town.buildings()) {
+                list.add(new Row(b.name(), b.size() + " · " + b.cells() + " 格",
+                        "G:" + b.id(), false, -2));
+            }
         } else if (town != null && blockPage) {
             // 区块详情：行 = 区块列表（主区域 + 追加区块）
             list.add(new Row(I18n.get("gui.bmfstown.handbook.block_main"),
@@ -328,6 +545,20 @@ public class TownHandbookScreen extends Screen {
         TownHandbookClient.TownView town = currentTown();
         if (town == null) {
             return null;
+        }
+        if (buildingPage) {
+            // 建筑子页的目标只能是"选中的那栋建筑"。
+            // ⚠ 绝不回退到城镇本体：在建筑页点"删除"却删掉整个镇
+            // 是 v0.9.1 区块页已经踩过一次的事故，层级隔离是铁律。
+            if (selectedBuildingId == null) {
+                return null;
+            }
+            for (TownHandbookClient.BuildingView b : town.buildings()) {
+                if (b.id().toString().equals(selectedBuildingId)) {
+                    return new Row(b.name(), b.size(), "G:" + b.id(), false, -2);
+                }
+            }
+            return null; // 建筑刚被删：等下一次同步
         }
         if (selected >= 0 && selected < rows.size()) {
             return rows.get(selected);
@@ -406,6 +637,8 @@ public class TownHandbookScreen extends Screen {
         zonePage = -1; // 换城镇 = 整页翻过去，子页与区块页跟着合上
         blockPage = false;
         selectedBlockId = null;
+        buildingPage = false;      // 建筑子页同理：换镇后选中态没有意义
+        selectedBuildingId = null;
         selected = -1;
         scroll = 0;
         renameMode = false;
@@ -426,6 +659,39 @@ public class TownHandbookScreen extends Screen {
         this.scroll = 0;
         this.confirmDelete = false;
         this.renameMode = false;
+        this.clearWidgets();
+        this.init();
+    }
+
+    /**
+     * 打开建筑子页（v0.17.8）。
+     *
+     * <p>与 {@link #openZonePage} 同款：清空选择态再重建控件，
+     * 避免上一次子页的选中索引泄漏到这一页（索引含义完全不同）。
+     */
+    private void openBuildingPage() {
+        this.buildingPage = true;
+        this.blockPage = false;
+        this.zonePage = -1;
+        this.selectedBuildingId = null;
+        this.selected = -1;
+        this.scroll = 0;
+        this.confirmDelete = false;
+        this.renameMode = false;
+        this.nameBox = null;
+        this.clearWidgets();
+        this.init();
+    }
+
+    /** 从建筑子页返回城镇页。 */
+    private void closeBuildingPage() {
+        this.buildingPage = false;
+        this.selectedBuildingId = null;
+        this.selected = -1;
+        this.scroll = 0;
+        this.confirmDelete = false;
+        this.renameMode = false;
+        this.nameBox = null;
         this.clearWidgets();
         this.init();
     }
@@ -458,6 +724,32 @@ public class TownHandbookScreen extends Screen {
     //  操作
     // ==========================================================
 
+    /**
+     * 「改范围」：进世界重新框两个角，把选中的功能区 / 追加区块的范围整体换掉。
+     *
+     * <h2>为什么只有一个按钮、三个动作</h2>
+     * 形状是 AABB 两个角，能改的就是"这两个角在哪"。所以这里<b>不做</b>
+     * 加框/擦除——那需要把一条记录变成多个盒子的集合，
+     * 而 {@code zone.contains()} 的下游消费者（居民觅食、职业岗位、酒馆菜单板）
+     * 全都要跟着改。用户明确表态先不要那个复杂度。
+     *
+     * <p>交互与「增加选区」完全一致（进世界、空手点两下），
+     * 差别只在服务端确认时写回旧记录而不是新建。
+     */
+    private void beginResizeZone() {
+        TownHandbookClient.TownView town = currentTown();
+        if (town == null) {
+            return;
+        }
+        String id = selectedTargetId();
+        if (id == null || !(id.startsWith("Z:") || id.startsWith("B:"))) {
+            return;
+        }
+        ModNetworking.sendToServer(new ModNetworking.HandbookResizeZonePayload(
+                town.id().toString(), id));
+        onClose();
+    }
+
     private void beginRename() {
         if (selectedTargetId() == null) {
             return;
@@ -479,6 +771,109 @@ public class TownHandbookScreen extends Screen {
         }
         ModNetworking.sendToServer(new ModNetworking.HandbookRegisterSessionPayload(
                 target.targetId().substring(2)));
+        onClose();
+    }
+
+    /**
+     * 「登记建筑」：关手册进世界，右键屋里任意一格让算法自动框出整栋楼。
+     * 与「登记方块」同一套会话心智，服务端负责互斥。
+     *
+     * <p>⚠ 目标城镇必须<b>直接取当前页的城镇</b>，不能走 {@code currentTarget()}：
+     * 这个按钮现在住在建筑子页里，而建筑子页的 currentTarget 在"没选中建筑"时
+     * 故意返回 null（为了不把删除落到城镇上）——那样点「登记建筑」就永远打不开。
+     */
+    private void beginBuildingSession() {
+        beginBuildingSession(ModNetworking.BuildingSessionSyncPayload.MODE_AUTO);
+    }
+
+    /**
+     * 开启建筑登记会话，并指定起始模式。
+     *
+     * <p>「自动识别」与「手动框选」是两个入口而不是一个入口加一个开关：
+     * 玩家心里想的是"这栋我要自己框"还是"让识别试试"，那是<b>两个决定</b>，
+     * 不是同一个决定的两个参数。分开摆，选哪个就是哪个。
+     */
+    private void beginBuildingSession(byte startMode) {
+        TownHandbookClient.TownView town = currentTown();
+        if (town == null) {
+            return;
+        }
+        ModNetworking.sendToServer(new ModNetworking.BuildingTogglePayload(
+                town.id().toString(), startMode));
+        onClose();
+    }
+
+    /**
+     * 「编辑资料」：改名字和描述，<b>不动形状</b>。
+     *
+     * <h2>为什么不直接开命名屏</h2>
+     * 客户端不知道这栋楼现在写了什么描述（描述是按需拉的，可能没拉过，
+     * 拉到的也可能是改之前的旧值）。所以先向服务端要一次原值，
+     * 回包到了再由 {@code TownHandbookClient.openBuildingProfile} 开屏。
+     * 开出来就是齐的，不会出现"玩家开始打字、值才填进来"。
+     *
+     * <p>这与「编辑形状」是两条独立的路：那条会开会话、进世界框方块，
+     * 这条只改两个文本框。混在一起会让"改个错字"也进世界走一圈。
+     */
+    private void beginEditBuildingInfo() {
+        if (selectedBuildingId == null) {
+            return;
+        }
+        TownHandbookClient.requestBuildingProfile(selectedBuildingId);
+    }
+
+    /**
+     * 「编辑形状」：把选中的已有建筑载入会话，进世界改。
+     *
+     * <p>它和「登记建筑」的区别<b>只在服务端</b>（会话带 editingId +
+     * 初始工作集 = 旧形状）。客户端这一侧的动作完全一样：发个包、关手册、
+     * 让玩家去世界里框。所以界面上两个按钮看起来是同一种交互，
+     * 这是对的——玩家不需要理解"新建"和"编辑"在内部是两条分支。
+     */
+    private void beginEditBuildingSession() {
+        TownHandbookClient.TownView town = currentTown();
+        if (town == null || selectedBuildingId == null) {
+            return;
+        }
+        ModNetworking.sendToServer(new ModNetworking.BuildingEditStartPayload(
+                town.id().toString(), selectedBuildingId));
+        onClose();
+    }
+
+    /**
+     * 切编辑模式：<b>只发请求</b>，本地状态等服务端同步回来。
+     *
+     * <p>这里刻意不 {@code BuildingPreviewClient.setLocalMode(...)}：
+     * 模式决定"世界里右键干什么"，必须只有一个权威。客户端自己先改的话，
+     * 丢一个包就会出现"面板说在擦、实际还在加"，玩家会反复擦十次都没反应，
+     * 然后彻底不信任这个功能。
+     */
+    private void switchMode(byte mode) {
+        ModNetworking.sendToServer(new ModNetworking.BuildingModePayload(mode));
+        // 面板要立刻有反应，否则玩家会以为没点中。refresh 重算按钮高亮，
+        // 真正的高亮状态仍以服务端同步回来的 mode 为准（下一次 refresh 覆盖）。
+        this.refresh();
+    }
+
+    /** 撤销最后一条操作（面板里每条也能单独点掉，见操作列表区）。 */
+    private void undoBuilding() {
+        ModNetworking.sendToServer(new ModNetworking.BuildingUndoPayload(-1));
+    }
+
+    /** 单独删掉第 {@code index} 条操作。 */
+    private void undoBuildingAt(int index) {
+        ModNetworking.sendToServer(new ModNetworking.BuildingUndoPayload(index));
+    }
+
+    /** 清空工作集（从一次大失误里退出来的出口）。 */
+    private void clearBuildingWork() {
+        ModNetworking.sendToServer(new ModNetworking.BuildingClearPayload());
+    }
+
+    /** 结束登记会话（显式出口，与"切走物品"等价）。 */
+    private void exitBuildingSession() {
+        ModNetworking.sendToServer(new ModNetworking.BuildingScanPayload(
+                0L, ModNetworking.BuildingScanPayload.ACTION_EXIT, (byte) -1));
         onClose();
     }
 
@@ -532,6 +927,10 @@ public class TownHandbookScreen extends Screen {
                 this.blockPage = false;
                 this.selectedBlockId = null;
             }
+            if (id.startsWith("G:")) {
+                // 删的是建筑：清掉选中，否则按钮停在"改名/删除"但点下去没目标
+                this.selectedBuildingId = null;
+            }
             this.clearWidgets();
             this.init();
         }
@@ -549,7 +948,9 @@ public class TownHandbookScreen extends Screen {
 
         TownHandbookClient.TownView town = currentTown();
         if (town != null) {
-            if (zonePage >= 0) {
+            if (buildingPage) {
+                renderBuildingPage(graphics, town, mouseX, mouseY);
+            } else if (zonePage >= 0) {
                 renderZonePage(graphics, town, mouseX, mouseY);
             } else if (blockPage) {
                 renderBlockPage(graphics, town, mouseX, mouseY);
@@ -563,7 +964,7 @@ public class TownHandbookScreen extends Screen {
         }
 
         for (InkButton btn : buttons) {
-            drawInkButton(graphics, btn.x(), btn.y(), btn.label(), mouseX, mouseY,
+            drawInkButton(graphics, btn.x(), btn.y(), btn.w(), btn.label(), mouseX, mouseY,
                     btn.edge(), btn.text());
         }
 
@@ -605,9 +1006,9 @@ public class TownHandbookScreen extends Screen {
             drawMemberList(graphics, town, mouseX, mouseY);
         }
 
-        // 页码
+        // 页码：v0.17.8 挪到顶部装订线上空（原来和按钮同排 +150，被按钮压住）。
         graphics.drawCenteredString(this.font, (pageIndex + 1) + " / "
-                + TownHandbookClient.towns().size(), bookX + BOOK_W / 2, bookY + 150, INK_FADED);
+                + TownHandbookClient.towns().size(), bookX + BOOK_W / 2, bookY + PAGE_NO_Y, INK_FADED);
 
         // ---- 右页：领地预览图（上）+ 改名模式 / 区域详情（下）----
         TownPreviewStore.Preview preview = TownPreviewStore.preview(town.id());
@@ -1038,6 +1439,216 @@ public class TownHandbookScreen extends Screen {
     }
 
     /**
+     * 建筑子页（v0.17.8）：左页 = 建筑列表，右页 = 选中建筑的详情。
+     *
+     * <h2>为什么列表放左页、详情放右页</h2>
+     * 与区块页、功能区页保持同一套翻书语言：左边"有什么"，右边"这一样是什么"。
+     * 玩家翻到新区块页不用重新学一遍。
+     *
+     * <h2>为什么选中后底部才出现改名/删除</h2>
+     * 没选中时给一条「登记建筑」——那是这页唯一的主动作。选中之后
+     * 主动作变成"处理这栋楼"（改名/删除），「登记建筑」自然退场，
+     * 而不是四个按钮挤在一行互相抢位置。
+     */
+    /**
+     * 画"正在编辑"块：工作集规模 + 操作记录。返回列表应该从哪个 y 开始。
+     *
+     * <h2>为什么这块必须有</h2>
+     * 手动编辑最怕的是<b>不知道自己改到哪一步了</b>：框了三个盒子、擦了两下，
+     * 结果 1240 格——到底哪个框是多余的？没有记录就只能清空重来。
+     *
+     * <p>操作列表<b>每条都能单独点掉</b>（{@link #undoBuildingAt}），
+     * 这正是"存操作栈而不是只存结果"的价值所在。
+     *
+     * @return 建筑列表可以开始画的最上沿 y
+     */
+    private int renderEditingBlock(GuiGraphics graphics, TownHandbookClient.TownView town) {
+        int top = bookY + 60;
+        graphics.drawString(this.font,
+                fit(I18n.get("gui.bmfstown.handbook.editing_header") + " · "
+                        + I18n.get("gui.bmfstown.handbook.editing_count",
+                        BuildingPreviewClient.editCellCount(),
+                        BuildingPreviewClient.editSizeText())),
+                lx, top, 0xFF9A7020, false);
+
+        java.util.List<String> ops = BuildingPreviewClient.editOpLines();
+        int y = top + 13;
+        int maxRows = 5; // 左页高度有限，多于 5 条只显示最近的几条
+        int from = Math.max(0, ops.size() - maxRows);
+        for (int i = from; i < ops.size(); i++) {
+            String line = ops.get(i);
+            graphics.drawString(this.font, fit(line), lx + 2, y, INK_FADED, false);
+            y += 10;
+        }
+        if (ops.isEmpty()) {
+            graphics.drawString(this.font,
+                    fit(I18n.get("gui.bmfstown.handbook.buildings_empty_hint")),
+                    lx + 2, y, INK_FADED, false);
+            y += 10;
+        }
+        return y + 4;
+    }
+
+    private void renderBuildingPage(GuiGraphics graphics, TownHandbookClient.TownView town,
+                                    int mouseX, int mouseY) {
+        java.util.List<TownHandbookClient.BuildingView> all = town.buildings();
+
+        // ---- 左页：标题 + 数量 + 建筑列表 ----
+        graphics.drawString(this.font, fit(I18n.get("gui.bmfstown.handbook.buildings")),
+                lx, bookY + 34, INK_HEADER, false);
+        graphics.drawString(this.font, I18n.get("gui.bmfstown.handbook.building_count", all.size()),
+                lx, bookY + 46, INK_FADED, false);
+
+        // ---- 编辑中：工作集与操作记录（会话进行时才显示）----
+        // 这块占左页列表上方，让玩家一眼看到"我现在在改什么、改过什么"。
+        int listStartY = bookY + 62;
+        if (BuildingPreviewClient.isSessionActive()) {
+            listStartY = renderEditingBlock(graphics, town);
+        }
+
+        int firstY = listStartY; // 标题(+34)与数量(+46)之下，给列表多留两行
+        this.buildingListTop = firstY;
+        int visible = Math.max(1, (bookY + 136 - firstY) / ROW_H);
+
+        if (all.isEmpty()) {
+            // 两段分开画：不用 \n\n（drawWordWrap 对连续空行的处理不稳）
+            graphics.drawWordWrap(this.font, Component.translatable(
+                            "gui.bmfstown.handbook.buildings_empty"),
+                    lx, firstY, TEXT_W, INK_FADED);
+            graphics.drawWordWrap(this.font, Component.translatable(
+                            "gui.bmfstown.handbook.buildings_empty_hint"),
+                    lx, firstY + 24, TEXT_W, INK_FADED);
+        } else {
+            int shown = Math.min(all.size() - scroll, visible);
+            graphics.fill(lx - 4, firstY - 2, lx + TEXT_W + 2,
+                    firstY + shown * ROW_H + 2, 0x28201508);
+        }
+        for (int i = 0; i < visible; i++) {
+            int index = scroll + i;
+            if (index >= all.size()) {
+                break;
+            }
+            TownHandbookClient.BuildingView b = all.get(index);
+            int y = firstY + i * ROW_H;
+            boolean isSel = b.id().toString().equals(selectedBuildingId);
+            boolean hover = mouseX >= lx - 4 && mouseX < lx + TEXT_W + 2
+                    && mouseY >= y && mouseY < y + ROW_H;
+            if (isSel) {
+                graphics.fill(lx - 4, y - 2, lx + TEXT_W + 2, y + ROW_H - 3, 0x40000000);
+            } else if (hover) {
+                graphics.fill(lx - 4, y - 1, lx + TEXT_W + 2, y + ROW_H - 2, 0x40201508);
+            }
+            graphics.drawString(this.font, fit("· " + b.name()), lx, y,
+                    isSel || hover ? INK : INK_FADED, false);
+            // 右对齐的格数：玩家靠它分辨两栋同名的房子
+            String n = b.cells() + "";
+            int w = this.font.width(n);
+            graphics.drawString(this.font, n, lx + TEXT_W - w, y,
+                    isSel ? INK_HEADER : 0x8A7A55, false);
+        }
+
+        // ---- 右页 ----
+        if (confirmDelete) {
+            String target = selectedTargetName();
+            graphics.drawWordWrap(this.font, Component.literal(
+                            I18n.get("gui.bmfstown.handbook.delete_warn1",
+                                    target == null ? "?" : target)),
+                    rx, bookY + 88, TEXT_W, 0xFFC03020);
+            graphics.drawWordWrap(this.font, Component.literal(
+                            I18n.get("gui.bmfstown.handbook.building_delete_warn")),
+                    rx, bookY + 106, TEXT_W, 0xFFC03020);
+            graphics.drawWordWrap(this.font, Component.literal(
+                            I18n.get("gui.bmfstown.handbook.delete_warn3")),
+                    rx, bookY + 128, TEXT_W, INK_FADED);
+            return;
+        }
+        if (renameMode) {
+            graphics.drawString(this.font, I18n.get("gui.bmfstown.handbook.rename_header"),
+                    rx, bookY + 84, INK_HEADER, false);
+            if (currentTarget() != null) {
+                graphics.drawString(this.font, fit(I18n.get("gui.bmfstown.handbook.rename_original",
+                                selectedTargetName())),
+                        rx, bookY + 96, INK_FADED, false);
+            }
+            return; // EditBox 由 super.render() 画
+        }
+
+        TownHandbookClient.BuildingView sel = selectedBuilding();
+        if (sel == null) {
+            graphics.drawWordWrap(this.font, Component.translatable(
+                            "gui.bmfstown.handbook.building_select_hint"),
+                    rx, bookY + 88, TEXT_W, INK_FADED);
+            return;
+        }
+        // 选中建筑的详情：名字 / 尺寸 / 格数 / 范围。
+        // 纵向预算：从 +84 到按钮行(+148)只有 64px，四个 10px 行 + 名字可能的换行。
+        // 所以名字下面各只占一行，超出用 fit() 裁，不再 word-wrap（会压到按钮上）。
+        graphics.drawWordWrap(this.font, Component.literal("■ " + sel.name()),
+                rx, bookY + 84, TEXT_W, INK);
+        int y = bookY + 84 + Math.max(10,
+                this.font.wordWrapHeight(Component.literal("■ " + sel.name()), TEXT_W));
+        graphics.drawString(this.font,
+                fit(I18n.get("gui.bmfstown.handbook.building_size", sel.size())),
+                rx, y, INK_FADED, false);
+        graphics.drawString(this.font,
+                fit(I18n.get("gui.bmfstown.handbook.building_cells", sel.cells())),
+                rx, y + 10, INK_FADED, false);
+        graphics.drawString(this.font,
+                fit(I18n.get("gui.bmfstown.handbook.building_bounds",
+                        fmt(sel.min()) + "~" + fmt(sel.max()))),
+                rx, y + 20, INK_FADED, false);
+
+        // 描述：按需拉取，拉回来之前显示"—"而不是空白
+        // （空白会让人以为"这栋楼没有描述"，其实只是还没请求）
+        int storyY = y + 34;
+        graphics.drawString(this.font, I18n.get("gui.bmfstown.building.story_section"),
+                rx, storyY, INK_HEADER, false);
+        String story = TownHandbookClient.buildingStory(sel.id().toString());
+        if (story == null) {
+            TownHandbookClient.requestBuildingStory(sel.id().toString());
+            graphics.drawString(this.font, "…", rx, storyY + 12, INK_FADED, false);
+        } else if (story.isEmpty()) {
+            graphics.drawString(this.font, I18n.get("gui.bmfstown.building.story_empty"),
+                    rx, storyY + 12, INK_FADED, false);
+        } else {
+            graphics.drawWordWrap(this.font, Component.literal(story),
+                    rx, storyY + 12, TEXT_W, INK_FADED);
+        }
+    }
+
+    /** 建筑子页左页列表的命中判定：返回建筑下标，没点中返回 -1。 */
+    private int buildingRowClick(double mouseX, double mouseY) {
+        TownHandbookClient.TownView town = currentTown();
+        if (town == null || buildingListTop <= 0) {
+            return -1;
+        }
+        if (mouseX < lx - 4 || mouseX > lx + TEXT_W + 2 || mouseY < buildingListTop) {
+            return -1;
+        }
+        int visible = Math.max(1, (bookY + 136 - buildingListTop) / ROW_H);
+        int row = (int) ((mouseY - buildingListTop) / ROW_H);
+        if (row < 0 || row >= visible) {
+            return -1;
+        }
+        int idx = scroll + row;
+        return idx >= 0 && idx < town.buildings().size() ? idx : -1;
+    }
+
+    /** 建筑子页选中的那栋建筑（没选 / 刚被删返回 null）。 */
+    private TownHandbookClient.BuildingView selectedBuilding() {
+        TownHandbookClient.TownView town = currentTown();
+        if (town == null || selectedBuildingId == null) {
+            return null;
+        }
+        for (TownHandbookClient.BuildingView b : town.buildings()) {
+            if (b.id().toString().equals(selectedBuildingId)) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    /**
      * 区域管理子页：视觉上还是这本书，逻辑上压在城镇页上面。
      *
      * <p>左页 = 该城镇该类型区域列表（可选中）；右页 = 选中区域的
@@ -1127,14 +1738,17 @@ public class TownHandbookScreen extends Screen {
         return idx >= 0 ? dimension.substring(idx + 1) : dimension;
     }
 
-    private void drawInkButton(GuiGraphics graphics, int x, int y, String label,
+    private void drawInkButton(GuiGraphics graphics, int x, int y, int w, String label,
                                int mouseX, int mouseY, int edgeColor, int textColor) {
-        boolean hover = mouseX >= x && mouseX < x + BTN_W
+        boolean hover = mouseX >= x && mouseX < x + w
                 && mouseY >= y && mouseY < y + BTN_H;
-        graphics.fill(x, y, x + BTN_W, y + BTN_H, hover ? BTN_FILL_HOVER : BTN_FILL);
-        graphics.renderOutline(x, y, BTN_W, BTN_H, edgeColor);
-        graphics.drawCenteredString(this.font, label,
-                x + BTN_W / 2, y + (BTN_H - 8) / 2, textColor);
+        graphics.fill(x, y, x + w, y + BTN_H, hover ? BTN_FILL_HOVER : BTN_FILL);
+        graphics.renderOutline(x, y, w, BTN_H, edgeColor);
+        // 按钮可能比文案窄（四联排时只有 44），按宽度裁一次，绝不溢出到邻钮上
+        String text = this.font.width(label) <= w - 4
+                ? label : this.font.plainSubstrByWidth(label, w - 6);
+        graphics.drawCenteredString(this.font, text,
+                x + w / 2, y + (BTN_H - 8) / 2, textColor);
     }
 
     /**
@@ -1205,14 +1819,28 @@ public class TownHandbookScreen extends Screen {
                 return true;
             }
             for (InkButton btn : buttons) {
-                if (mouseX >= btn.x() && mouseX < btn.x() + BTN_W
+                if (mouseX >= btn.x() && mouseX < btn.x() + btn.w()
                         && mouseY >= btn.y() && mouseY < btn.y() + BTN_H) {
                     btn.action().run();
                     return true;
                 }
             }
+            // 建筑子页：点左页列表选一栋（v0.17.8）
+            if (buildingPage && !renameMode && !confirmDelete) {
+                int idx = buildingRowClick(mouseX, mouseY);
+                if (idx >= 0) {
+                    var townNow = currentTown();
+                    if (townNow != null && idx < townNow.buildings().size()) {
+                        selectedBuildingId = townNow.buildings().get(idx).id().toString();
+                        // 选中变了 = 改名/删除的目标变了，按钮必须重建
+                        this.clearWidgets();
+                        this.init();
+                    }
+                    return true;
+                }
+            }
             // 城镇页：左页居民列表（滚动条/表头排序/行打开镇民面板）
-            if (zonePage < 0 && !blockPage && !renameMode && !confirmDelete) {
+            if (zonePage < 0 && !blockPage && !buildingPage && !renameMode && !confirmDelete) {
                 var townLeft = currentTown();
                 int scrollMax = memberScrollMax(townLeft);
                 if (scrollMax > 0) {
@@ -1335,15 +1963,27 @@ public class TownHandbookScreen extends Screen {
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double dx, double dy) {        // 城镇页左页居民列表滚轮
-        if (this.zonePage < 0 && !blockPage && !renameMode && mouseY >= this.memberListY
+    public boolean mouseScrolled(double mouseX, double mouseY, double dx, double dy) {
+        // 建筑子页：滚自己的列表（v0.17.8）。必须排在下面那些
+        // "城镇页居民/区块列表滚轮"之前，否则建筑页的滚动会去改那份列表的 scroll
+        if (buildingPage && !renameMode && !confirmDelete
+                && currentTown() != null
+                && mouseX >= lx - 4 && mouseX < lx + TEXT_W + 5
+                && mouseY >= buildingListTop
+                && mouseY < bookY + 136) {
+            scroll -= (int) Math.signum(dy);
+            clampScroll();
+            return true;
+        }
+        // 城镇页左页居民列表滚轮
+        if (this.zonePage < 0 && !blockPage && !buildingPage && !renameMode && mouseY >= this.memberListY
                 && mouseY < this.memberListY + MEMBER_VISIBLE * MEMBER_ROW_H
                 && mouseX >= lx && mouseX < memberScrollbarX() + MEMBER_SCROLLBAR_W) {
             this.memberScroll -= (int) Math.signum(dy);
             return true;
         }
         // 右页区块列表滚轮（v0.9.1：列表限高后跟滚轮）
-        if (this.zonePage < 0 && !blockPage && !renameMode
+        if (this.zonePage < 0 && !blockPage && !buildingPage && !renameMode
                 && mouseX >= rx - 4 && mouseX < rx + TEXT_W + 5
                 && mouseY >= bookY + 100 && mouseY < bookY + 152
                 && currentTown() != null

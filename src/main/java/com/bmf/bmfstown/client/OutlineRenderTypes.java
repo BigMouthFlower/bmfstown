@@ -90,4 +90,43 @@ public final class OutlineRenderTypes extends RenderType {
     public static RenderType faces(ResourceLocation texture, boolean cull) {
         return FACES.apply(texture, cull);
     }
+
+    /**
+     * 体素填充（建筑形状预览/已登记建筑）——
+     * <b>必须是 QUADS，不能用 {@code RenderType.debugFilledBox()}</b>。
+     *
+     * <h2>为什么（用户实测："一堆透视线组成的三角片，看着跟崩了一样"）</h2>
+     * 原版 {@code DEBUG_FILLED_BOX} 的顶点模式是 <b>TRIANGLE_STRIP</b>，
+     * 而我们每格写的是 4 顶点一块四边形。三角带模式下，
+     * <b>所有格子首尾相连成一条巨长的带</b>：
+     * 第 N 块的末两个顶点会和第 N+1 块的头两个顶点组成新三角形，
+     * 于是格子之间连出一堆斜的"桥"，再叠上半透明 —— 就是玩家看到的乱三角。
+     *
+     * <p>而且 {@code quad()} 正反两面共写 8 个顶点，在三角带里
+     * 这 8 个点还会两两凑出额外三角，所以即使只有一格也会穿出内部斜线。
+     *
+     * <h2>为什么用 POSITION_COLOR + 不写深度</h2>
+     * <ul>
+     *   <li>格子只有顶点色、没有纹理，{@code POSITION_COLOR} 最省且不会因为
+     *       缺 UV/LIGHT 元素崩客户端（见本类顶部"缺一个元素崩客户端"的坑）。</li>
+     *   <li>{@code COLOR_WRITE}（不写深度）：几百个格子层层叠叠，
+     *       写深度会在半透明叠加处切出脏边；只写颜色才是一整片连续的形体。</li>
+     *   <li>{@code NO_CULL}：靠 {@code BuildingMesh} 自己判"只画朝相机的面"，
+     *       这里再剔除一次会把从内侧看的墙剔没。</li>
+     * </ul>
+     */
+    private static final RenderType VOXEL_FILL = make("voxel_fill",
+            DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.QUADS, 1536, false, true,
+            CompositeState.builder()
+                    .setShaderState(POSITION_COLOR_SHADER)
+                    .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
+                    .setCullState(NO_CULL)
+                    .setWriteMaskState(COLOR_WRITE)
+                    .setLayeringState(VIEW_OFFSET_Z_LAYERING)
+                    .createCompositeState(false));
+
+    /** 体素填充类型（QUADS）。{@link BuildingMesh} 专用。 */
+    public static RenderType voxelFill() {
+        return VOXEL_FILL;
+    }
 }

@@ -135,8 +135,15 @@ public final class GuardPostClient {
         double x1 = pos.getX() + 1 + o, y1 = pos.getY() + 1 + o, z1 = pos.getZ() + 1 + o;
 
         // 半透明红色填充（只画朝向相机的面，避免重影）
+        //
+        // ⚠ 渲染类型必须是 QUADS（OutlineRenderTypes.voxelFill()），
+        // 不能用 RenderType.debugFilledBox()：后者是 TRIANGLE_STRIP。
+        // 原来每个面写 6 个顶点（0,1,2 / 0,2,3），在三角带里三个可见面会
+        // 首尾拼成一条带，面与面之间凭空连出斜三角——就是"看着跟崩了一样"。
+        // 而且同一个面里的 0,2 顶点会被重复使用，三角带按"相邻三点成三角"
+        // 的规则解读，连一块正常的立方体都拼不出来。
         VertexConsumer fill = mc.renderBuffers().bufferSource()
-                .getBuffer(RenderType.debugFilledBox());
+                .getBuffer(OutlineRenderTypes.voxelFill());
         double[][][] faces = {
                 {{x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0}},
                 {{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}},
@@ -153,13 +160,14 @@ public final class GuardPostClient {
                 continue;
             }
             double[][] quad = faces[f];
-            for (int i : new int[]{0, 1, 2, 0, 2, 3}) {
+            // QUADS 模式：一块面正好 4 个顶点，顺序必须成环（0,1,2,3）
+            for (int i = 0; i < 4; i++) {
                 double[] c = quad[i];
                 fill.addVertex(mat, (float) c[0], (float) c[1], (float) c[2])
                         .setColor(255, 40, 40, FILL_ALPHA);
             }
         }
-        mc.renderBuffers().bufferSource().endBatch(RenderType.debugFilledBox());
+        mc.renderBuffers().bufferSource().endBatch(OutlineRenderTypes.voxelFill());
 
         // 红色线框
         VertexConsumer line = mc.renderBuffers().bufferSource().getBuffer(RenderType.lines());

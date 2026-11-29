@@ -42,6 +42,17 @@ public class Town {
      * 这里存第 2 块起的不连续区块。镇民"在城镇中" = 在外框或任一追加区块内。
      */
     private final List<TownZone> townBlocks = new ArrayList<>();
+    /**
+     * 登记的建筑（v0.17.5，用户 2026-11-29 拍板）。
+     *
+     * <p><b>与 {@code zones} 完全独立</b>：建筑只是一层"壳"——名字 + 体素形状，
+     * 不承担任何职业语义。一栋楼可以既是建筑又是住宅，也可以只是建筑。
+     * 这样第一版不碰职业区那套稳定逻辑。
+     *
+     * <p>用 {@link BuildingShape} 位图存形状而不是 AABB：玩家明确要求
+     * "不能框进凹角"，L 形/带天井的房子退化成盒子就会让 NPC 跑到墙外。
+     */
+    private final List<Building> buildings = new ArrayList<>();
     /** 创建时间戳——手册里"新的排在后面"就靠它排序。 */
     private final long createdAt;
 
@@ -359,6 +370,28 @@ public class Town {
         return this.townBlocks;
     }
 
+    /**
+     * 把某个追加区块的范围整体换成新的一对对角（名字/id 不动）。
+     *
+     * <p>追加区块<b>没有</b> {@code parentBlock}（它本身就是别人的父级），
+     * 但同样保留 old 的那个字段——万一将来加了层级也不会静默丢。
+     *
+     * @return 被改掉的旧区块；{@code null} = 没找到
+     */
+    @Nullable
+    public TownZone resizeTownBlock(UUID blockId, BlockPos a, BlockPos b) {
+        for (int i = 0; i < this.townBlocks.size(); i++) {
+            TownZone old = this.townBlocks.get(i);
+            if (!old.id().equals(blockId)) {
+                continue;
+            }
+            TownZone next = new TownZone(old.id(), old.name(), a, b, old.parentBlock());
+            this.townBlocks.set(i, next);
+            return old;
+        }
+        return null;
+    }
+
     /** 某区块（含 0 号外框，blockId = null）名下的功能区数量。 */
     public int countZonesInBlock(UUID blockId) {
         int count = 0;
@@ -411,6 +444,92 @@ public class Town {
     /** 添加子区域（调用方负责归属校验）。 */
     public void addZone(TownWandMode kind, TownZone zone) {
         zones.computeIfAbsent(kind, k -> new ArrayList<>()).add(zone);
+    }
+
+    /**
+     * 把某个子区域的范围整体换成新的一对对角（名字、id、归属区块都不动）。
+     *
+     * <h2>为什么只换范围、不做加框/擦除</h2>
+     * 功能区的形状就是 AABB 两个角。要支持"加框/擦除"就必须把一条记录变成
+     * <b>多个盒子的集合</b>，而 {@code zone.contains()} 有十几个下游消费者
+     * （居民觅食、职业岗位、酒馆菜单板、寻路目标…），全部要跟着改成
+     * "遍历多个盒子"。用户明确表态先不要那个复杂度，所以这里只做整体重框。
+     *
+     * @return 被改掉的旧区域；{@code null} = 没找到
+     */
+    @Nullable
+    public TownZone resizeZone(TownWandMode kind, UUID zoneId, BlockPos a, BlockPos b) {
+        java.util.List<TownZone> list = zones.get(kind);
+        if (list == null) {
+            return null;
+        }
+        for (int i = 0; i < list.size(); i++) {
+            TownZone old = list.get(i);
+            if (!old.id().equals(zoneId)) {
+                continue;
+            }
+            // record 不可变：新建一条，只换 min/max；name / parentBlock 原样保留。
+            // 丢弃 parentBlock 会让这个功能区悄悄"改挂到主区块"，
+            // 于是"区块里还有功能区"的删除保护就失效了。
+            TownZone next = new TownZone(old.id(), old.name(), a, b, old.parentBlock());
+            list.set(i, next);
+            return old;
+        }
+        return null;
+    }
+
+    // ==========================================================
+    //  建筑（v0.17.5）
+    // ==========================================================
+
+    /** 全部登记建筑（只读）。 */
+    public List<Building> buildings() {
+        return java.util.Collections.unmodifiableList(buildings);
+    }
+
+    /** 可写列表（登记/删除用）。 */
+    public List<Building> buildingsForWrite() {
+        return buildings;
+    }
+
+    /** 按 ID 找建筑。 */
+    @Nullable
+    public Building findBuilding(UUID buildingId) {
+        for (Building b : buildings) {
+            if (b.id().equals(buildingId)) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    /** 改名（record 不可变，替换整条）。返回 false = 没找到。 */
+    public boolean renameBuilding(UUID buildingId, String newName) {
+        for (int i = 0; i < buildings.size(); i++) {
+            Building b = buildings.get(i);
+            if (b.id().equals(buildingId)) {
+                buildings.set(i, new Building(b.id(), newName, b.townId(), b.dimension(),
+                        b.shape(), b.story(), b.createdAt()));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 删建筑。返回 false = 没找到。 */
+    public boolean removeBuilding(UUID buildingId) {
+        return buildings.removeIf(b -> b.id().equals(buildingId));
+    }
+
+    /** 这一格落在哪些建筑里（理论上应为 0 或 1 栋，重叠不拦）。 */
+    public List<Building> buildingsAt(BlockPos pos) {
+        List<Building> out = new ArrayList<>();
+        for (Building b : buildings) {
+            if (b.contains(pos)) {
+                out.add(b);
+            }
+        }
+        return out;
     }
 
     void rename(String newName) {
@@ -486,6 +605,14 @@ public class Town {
             }
             tag.put("BrewXpDebts", debts);
         }
+        // 登记建筑（v0.17.5）。空表不写键 → 老档读回来是空表，天然兼容。
+        if (!this.buildings.isEmpty()) {
+            ListTag buildingList = new ListTag();
+            for (Building b : this.buildings) {
+                buildingList.add(b.save());
+            }
+            tag.put("Buildings", buildingList);
+        }
         return tag;
     }
 
@@ -549,6 +676,15 @@ public class Town {
             CompoundTag d = debts.getCompound(i);
             town.brewXpDebts.put(d.getLong("Keg"), new BrewXpDebt(
                     d.getUUID("Brewer"), d.getLong("Start"), d.getLong("Poured")));
+        }
+        // 登记建筑（v0.17.5）。老档没有这个键 → 空表，行为与旧版一致。
+        // 单条读失败（形状位图损坏）只跳过那一条，不让整座城镇读档失败。
+        ListTag buildingList = tag.getList("Buildings", Tag.TAG_COMPOUND);
+        for (int i = 0; i < buildingList.size(); i++) {
+            Building b = Building.load(buildingList.getCompound(i));
+            if (b != null) {
+                town.buildings.add(b);
+            }
         }
         // 老档自动归块（v0.9.1）：归属为空（区块功能实装前画的功能区）且
         // 几何上完整落在某个追加区块内 → 自动归到那个区块。主外框内的保持主区块。

@@ -373,8 +373,49 @@ public class TownSaveData extends SavedData {
                     sb.append('\n');
                 }
             }
+            // 建筑行：G|城镇ID|建筑ID|min|max|格数|尺寸|名字|位图base64
+            //
+            // ⚠ 2026-11-29：**故事（story）已从这一行拿掉**，改按需拉取
+            // （BuildingStoryRequestPayload）。原因不是"太长不好看"，是结构问题：
+            // 手册同步包是**整包一个字符串**，上限 32767 **字节**（中文 3 字节/字）。
+            // 描述上限从 512 提到 2000 后，十几栋楼就能把整包撑爆，
+            // 而超限的后果是 readUtf 抛异常 → 整包丢弃 → **玩家看到空手册**。
+            // 一个字段能毁掉一整个功能，这条不能留。
+            //
+            // 现在 G 行只剩 9 段（老格式 10 段的解析器仍然兼容，
+            // 见 TownHandbookClient 的 G 分支——它把第 9 段当形状位图读，
+            // 所以这里必须保持"位图紧跟在名字后"的顺序）。
+            // 名字在服务端清洗过（| 换全角），见 sanitizeBlobText。
+            //
+            // v0.17.6：位图（base64）——玩家登记完建筑就退出会话，之后手持魔杖
+            // 要能看见**这栋楼的真实形状**（凹角不算）。只发包围盒的话
+            // 魔杖只能画个盒子，等于把"逐格精确"这个卖点在世界里丢掉了。
+            // 位图很小（20×8×20 = 400 字节 → base64 536 字符），
+            // 极端 64³ = 32KB 会被 BuildingShape.MAX_AXIS 挡在外面，不会出现。
+            for (Building building : town.buildings()) {
+                sb.append("G|").append(town.id()).append('|').append(building.id())
+                        .append('|').append(TownWandItem.fmt(building.shape().min()))
+                        .append('|').append(TownWandItem.fmt(building.shape().max()))
+                        .append('|').append(building.shape().count())
+                        .append('|').append(building.shape().sizeText())
+                        .append('|').append(sanitizeBlobText(building.name()))
+                        .append('|').append(building.shape().bitsBase64());
+                sb.append('\n');
+            }
         }
         return sb.toString();
+    }
+
+    /**
+     * 玩家写的文本要进 blob 前先清洗：竖线换全角、换行换空格。
+     * 不清洗的话，故事里一个 "|" 就会把整行拆成多段，G 行解析全错。
+     * 全角"｜"在界面上看着一样，但不会破坏分隔符。
+     */
+    private static String sanitizeBlobText(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        return text.replace('|', '｜').replace('\n', ' ').replace('\r', ' ');
     }
 
     /** long 集合 → 十进制逗号分隔（空集合 = 空段，split(-1) 保位）。 */
