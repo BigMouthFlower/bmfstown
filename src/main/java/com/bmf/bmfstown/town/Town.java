@@ -25,6 +25,35 @@ import java.util.UUID;
  * （城镇本身就是外框，不会"城镇里有城镇"）。
  */
 public class Town {
+    private long lastTavernSongDay = Long.MIN_VALUE;
+    private BlockPos tavernRecordPlayer;
+    private long tavernRecordStoppedAt = Long.MIN_VALUE;
+
+    public long lastTavernSongDay() {
+        return this.lastTavernSongDay;
+    }
+
+    public void markTavernSongDay(long day) {
+        this.lastTavernSongDay = day;
+    }
+
+    public BlockPos tavernRecordPlayer() {
+        return this.tavernRecordPlayer;
+    }
+
+    public void markTavernRecordPlaying(BlockPos player) {
+        this.tavernRecordPlayer = player.immutable();
+    }
+
+    public void markTavernRecordStopped(long now) {
+        this.tavernRecordPlayer = null;
+        this.tavernRecordStoppedAt = now;
+    }
+
+    public boolean isTavernRecordResting(long now, int restTicks) {
+        return this.tavernRecordStoppedAt != Long.MIN_VALUE && now >= this.tavernRecordStoppedAt
+                && now - this.tavernRecordStoppedAt < restTicks;
+    }
 
     private final UUID id;
     private String name;
@@ -542,6 +571,15 @@ public class Town {
 
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
+        if (this.lastTavernSongDay != Long.MIN_VALUE) {
+            tag.putLong("LastTavernSongDay", this.lastTavernSongDay);
+        }
+        if (this.tavernRecordPlayer != null) {
+            tag.putLong("TavernRecordPlayer", this.tavernRecordPlayer.asLong());
+        }
+        if (this.tavernRecordStoppedAt != Long.MIN_VALUE) {
+            tag.putLong("TavernRecordStoppedAt", this.tavernRecordStoppedAt);
+        }
         tag.putUUID("Id", id);
         tag.putString("Name", name);
         tag.putString("Owner", ownerName);
@@ -635,6 +673,15 @@ public class Town {
                 BlockPos.of(tag.getLong("Min")),
                 BlockPos.of(tag.getLong("Max")),
                 tag.getLong("Created"));
+        if (tag.contains("LastTavernSongDay", Tag.TAG_LONG)) {
+            town.markTavernSongDay(tag.getLong("LastTavernSongDay"));
+        }
+        if (tag.contains("TavernRecordStoppedAt", Tag.TAG_LONG)) {
+            town.markTavernRecordStopped(tag.getLong("TavernRecordStoppedAt"));
+        }
+        if (tag.contains("TavernRecordPlayer", Tag.TAG_LONG)) {
+            town.markTavernRecordPlaying(BlockPos.of(tag.getLong("TavernRecordPlayer")));
+        }
         ListTag zoneList = tag.getList("Zones", Tag.TAG_COMPOUND);
         for (int i = 0; i < zoneList.size(); i++) {
             CompoundTag z = zoneList.getCompound(i);

@@ -88,7 +88,15 @@ public enum EventType implements SpeakTrigger {
      * <p>玩家睡床后时间被推到当天边界，比玩家早起的人此刻已经在外活动；
      * 全镇一天一次（声明表 {@code townCooldown = 24000}），无意向心情/想法。
      */
-    WOKE_UP;
+    WOKE_UP,
+    CAMPFIRE_REST,
+    TAUGHT_SKILL,
+    RECEIVED_TEACHING,
+    SPAR_WON,
+    SPAR_LOST,
+    TAVERN_SONG,
+    FOREIGN_VISIT_ARRIVED,
+    FOREIGN_VISIT_DEPARTED;
 
     @Override
     public String id() {

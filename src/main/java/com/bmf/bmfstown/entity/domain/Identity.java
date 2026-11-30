@@ -24,6 +24,8 @@ public final class Identity {
 
     /** 所属城镇；null = 无城镇（野镇民）。 */
     private UUID townId;
+    private UUID foreignVisitId;
+    private UUID foreignHostTownId;
     /** 绑定的床（HEAD 坐标）；null = 没绑床。 */
     private BlockPos homePos;
     /** 绑定的住宅区 ID；null = 未分配。 */
@@ -94,6 +96,23 @@ public final class Identity {
 
     public UUID townId() {
         return this.townId;
+    }
+
+    public boolean isForeignVisitor() {
+        return this.foreignVisitId != null;
+    }
+
+    public UUID foreignVisitId() {
+        return this.foreignVisitId;
+    }
+
+    public UUID foreignHostTownId() {
+        return this.foreignHostTownId;
+    }
+
+    public void markForeignVisit(UUID visitId, UUID hostTownId) {
+        this.foreignVisitId = visitId;
+        this.foreignHostTownId = hostTownId;
     }
 
     public BlockPos homePos() {
@@ -265,6 +284,8 @@ public final class Identity {
         Identity loaded = load(tag, false);
         this.profession = loaded.profession;
         this.townId = loaded.townId;
+        this.foreignVisitId = loaded.foreignVisitId;
+        this.foreignHostTownId = loaded.foreignHostTownId;
         this.homePos = loaded.homePos;
         this.housingZoneId = loaded.housingZoneId;
         this.housingAssignedAt = loaded.housingAssignedAt;
@@ -284,6 +305,10 @@ public final class Identity {
         tag.putString("Profession", this.profession.getSerializedName());
         if (this.townId != null) {
             tag.putUUID("TownId", this.townId);
+        }
+        if (this.foreignVisitId != null) {
+            tag.putUUID("ForeignVisit", this.foreignVisitId);
+            tag.putUUID("ForeignHostTown", this.foreignHostTownId);
         }
         if (this.homePos != null) {
             tag.putLong("HomePos", this.homePos.asLong());
@@ -310,6 +335,9 @@ public final class Identity {
         Identity id = new Identity();
         id.profession = ProfessionType.byName(tag.getString("Profession"));
         id.townId = tag.hasUUID("TownId") ? tag.getUUID("TownId") : null;
+        if (tag.hasUUID("ForeignVisit") && tag.hasUUID("ForeignHostTown")) {
+            id.markForeignVisit(tag.getUUID("ForeignVisit"), tag.getUUID("ForeignHostTown"));
+        }
         id.homePos = tag.contains("HomePos", Tag.TAG_ANY_NUMERIC)
                 ? BlockPos.of(tag.getLong("HomePos")) : null;
         id.housingZoneId = tag.hasUUID("HousingZoneId") ? tag.getUUID("HousingZoneId") : null;

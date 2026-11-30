@@ -105,13 +105,13 @@ public class EventSpecTests {
             // 所以它只允许出现在"纯表达"事件上：一旦挂了结算，别人说过话就会
             // 把这次的结算整条吞掉（心情不涨、想法不记），玩家会觉得时灵时不灵。
             if (spec.townCooldownTicks() > 0) {
-                c.isTrue(!spec.hasMood() && !spec.hasThought() && spec.memoryKind() == null,
+                c.isTrue(!spec.hasMood() && !spec.hasThought() && spec.memoryKind() == null && !spec.hasBehavior(),
                         t + " 声明了城镇冷却但不是纯表达事件（心情/想法/记忆会被镇冷却吞掉）");
             }
-            // "只开口"事件（如评价玩家）：没有想法，也就不查 thought key，
-            // 但必须有气泡，否则玩家什么都感知不到
+            // 没有想法的事件可以由气泡、心情结算或显式行为给出反馈。
             if (!spec.hasThought()) {
-                c.isTrue(spec.hasBubble(), t + " 无想法的事件必须用气泡给出可见反馈");
+                c.isTrue(spec.hasBubble() || spec.hasMood() || spec.hasBehavior()
+                        || spec.directBubbleKey() != null || spec.hasPresentation(), t + " 无想法的事件没有可见出口");
                 if (t == EventType.GEAR_SEEN) {
                     // 两把限流闸门都必须落在声明表里、且真的接到配置（#118 样板）：
                     // 只断言 >0 的话，配置改了而声明没跟上（或写死常量）测不出来。
@@ -135,6 +135,14 @@ public class EventSpecTests {
             }
         }
         // 全量登记（第二批）：每个 EventType 成员都必须有声明，防漏接
+        for (EventType type : EventSpecs.declaredTypes()) {
+            EventSpec spec = EventSpecs.of(type);
+            for (String key : new String[]{spec.openingBubbleKey(), spec.directBubbleKey()}) {
+                if (key != null) {
+                    c.isTrue(zh != null && zh.has(key) && en != null && en.has(key), type + " 主动气泡缺双语：" + key);
+                }
+            }
+        }
         c.eq(EventType.values().length, EventSpecs.declaredTypes().size(), "EventType 全量有声明");
         c.throwIfAny(helper, "declaredSpecsAndLang");
     }

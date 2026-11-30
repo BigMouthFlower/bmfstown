@@ -1,9 +1,16 @@
 package com.bmf.bmfstown.entity.domain;
 
 import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.SkillType;
+import net.minecraft.server.level.ServerLevel;
 
+import java.util.Objects;
+import java.util.function.BiPredicate;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
+import java.util.function.ToIntFunction;
 
 /**
  * 单条事件声明（Fluent 构建，决策 #116）。
@@ -41,6 +48,7 @@ public final class EventSpec {
     private IntSupplier mood;
     /** 是否允许调用方覆盖心情值（读书/喝酒的批注倍率）。 */
     private boolean moodOverride;
+    private ToIntFunction<Resident> residentMood;
 
     private String thoughtKey;
 
@@ -59,6 +67,14 @@ public final class EventSpec {
     private String bubbleTopic;
     private MemoryKind memoryKind;
     private String memoryKey;
+    private BiPredicate<Resident, ServerLevel> behavior;
+    private SkillReward skillReward;
+    private String directBubbleKey;
+    private String openingBubbleKey;
+    private Consumer<Resident> presentation;
+    private boolean plazaTopic;
+
+    record SkillReward(SkillType skill, IntSupplier amount) {}
 
     /** 城镇级冷却（dayTime tick）；IntSupplier 延迟读 Config，null = 不限。 */
     private IntSupplier townCooldown = null;
@@ -85,6 +101,12 @@ public final class EventSpec {
     public EventSpec moodOverride() {
         mutable();
         this.moodOverride = true;
+        return this;
+    }
+
+    public EventSpec moodForResident(ToIntFunction<Resident> mood) {
+        mutable();
+        this.residentMood = Objects.requireNonNull(mood);
         return this;
     }
 
@@ -209,6 +231,81 @@ public final class EventSpec {
         return this;
     }
 
+    /** Registers a gameplay behavior that returns true when it starts. */
+    public EventSpec behavior(BiPredicate<Resident, ServerLevel> behavior) {
+        mutable();
+        this.behavior = Objects.requireNonNull(behavior);
+        return this;
+    }
+
+    public boolean hasBehavior() {
+        return this.behavior != null;
+    }
+
+    boolean startBehavior(Resident resident, ServerLevel level) {
+        return this.behavior == null || this.behavior.test(resident, level);
+    }
+
+    /** skill 为空时，使用触发现场提交的技能。 */
+    public EventSpec skillXp(SkillType skill, IntSupplier amount) {
+        mutable();
+        this.skillReward = new SkillReward(skill, Objects.requireNonNull(amount));
+        return this;
+    }
+
+    SkillReward skillReward() {
+        return this.skillReward;
+    }
+
+    /** 活动中的主动台词，仍受 DialogEngine 的嘴忙锁约束。 */
+    public EventSpec directBubble(String key) {
+        mutable();
+        this.directBubbleKey = Objects.requireNonNull(key);
+        return this;
+    }
+
+    public String directBubbleKey() {
+        return this.directBubbleKey;
+    }
+
+    /** 活动真正开始时说的话，和完成结算共用同一条事件声明。 */
+    public EventSpec openingBubble(String key) {
+        mutable();
+        this.openingBubbleKey = Objects.requireNonNull(key);
+        return this;
+    }
+
+    public String openingBubbleKey() {
+        return this.openingBubbleKey;
+    }
+
+    public EventSpec presentation(Consumer<Resident> presentation) {
+        mutable();
+        this.presentation = Objects.requireNonNull(presentation);
+        return this;
+    }
+
+    /** 允许广场复述；使用铭记的事件同时保留一条供广场读取的短期印象。 */
+    public EventSpec plazaTopic() {
+        mutable();
+        this.plazaTopic = true;
+        return this;
+    }
+
+    boolean isPlazaTopic() {
+        return this.plazaTopic;
+    }
+
+    public boolean hasPresentation() {
+        return this.presentation != null;
+    }
+
+    void playPresentation(Resident resident) {
+        if (hasPresentation()) {
+            this.presentation.accept(resident);
+        }
+    }
+
     // ---- 只读访问器 ----
 
     public EventType type() {
@@ -225,6 +322,10 @@ public final class EventSpec {
 
     public int moodValue() {
         return this.mood.getAsInt();
+    }
+
+    int moodValue(Resident resident) {
+        return this.residentMood == null ? moodValue() : this.residentMood.applyAsInt(resident);
     }
 
     public boolean allowsOverride() {
@@ -306,7 +407,8 @@ public final class EventSpec {
     void seal() {
         // 至少有一个出口（心情/想法/记忆/气泡）——不强制必须有想法：
         // "只开口"（观察类）与"只调心情"都是合法声明，只要不是空声明。
-        if (!hasMood() && !hasThought() && this.memoryKind == null && !hasBubble()) {
+        if (!hasMood() && !hasThought() && this.memoryKind == null && !hasBubble() && !hasBehavior()
+                && this.skillReward == null && this.directBubbleKey == null && !hasPresentation()) {
             throw new IllegalStateException("EventSpec " + this.type + " 没有任何出口");
         }
         if (hasThought() && this.thoughtKey.isBlank()) {
@@ -314,6 +416,9 @@ public final class EventSpec {
         }
         if (this.moodOverride && !hasMood()) {
             throw new IllegalStateException("EventSpec " + this.type + " moodOverride 但无 mood");
+        }
+        if (this.plazaTopic && (this.memoryKey == null || !hasBubble())) {
+            throw new IllegalStateException("EventSpec " + this.type + " plazaTopic 需记忆和台词");
         }
         if ((this.memoryKind == null) != (this.memoryKey == null)) {
             throw new IllegalStateException("EventSpec " + this.type + " memory 需 kind+key 成对");

@@ -1,11 +1,18 @@
 package com.bmf.bmfstown.entity.domain;
 
 import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.SkillType;
+import com.bmf.bmfstown.leisure.CampfireRestActivity;
+import com.bmf.bmfstown.leisure.TavernSong;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.InteractionHand;
 
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -19,6 +26,9 @@ import java.util.Set;
 public final class EventSpecs {
 
     private static final Map<EventType, EventSpec> TABLE = new EnumMap<>(EventType.class);
+    // 全镇的空档天数、同一场的总人数、共享前奏、每句长度及完整收尾。
+    public static final TavernSong.Rules TAVERN_SONG_RULES =
+            new TavernSong.Rules(1, 4, 245, 61, 619, SoundEvents.NOTE_BLOCK_HARP.value(), SoundEvents.VILLAGER_AMBIENT);
 
     static {
         // 顺序即声明顺序。mood 声明的是"意图基准"（未经 HOPE、未经 clamp）；
@@ -32,7 +42,7 @@ public final class EventSpecs {
                 .daily(Config.MOOD_EAT_FAVORED_DAILY_LIMIT::get)
                 // v0.16.8：气泡与印象记忆从广播层搬回本表（原来分居 DialogEngine / MemoryState）
                 .bubble("eat_favored")
-                .memory(MemoryKind.IMPRESSION, "eat_favored"));
+                .memory(MemoryKind.IMPRESSION, "eat_favored").plazaTopic());
 
         register(new EventSpec(EventType.STARVING)
                 .mood(Config.MOOD_STARVING::get).moodOverride()
@@ -41,7 +51,7 @@ public final class EventSpecs {
                 .interval(Config.MOOD_STARVING_INTERVAL::get)
                 .clamp(ClampPolicy.NONE)
                 .memory(MemoryKind.FIRM, "starving")
-                .bubble("starving"));
+                .bubble("starving").plazaTopic());
 
         register(new EventSpec(EventType.JOB_LIKED)
                 .mood(Config.MOOD_JOB_LIKED::get)
@@ -73,7 +83,8 @@ public final class EventSpecs {
         register(new EventSpec(EventType.WEATHER_NEUTRAL)
                 .thought("weather_neutral").neutral()
                 // v0.16.8：天气台词搬回本表；变体（晴/雨/雷）由调用方运行时传入
-                .bubble("weather"));
+                .bubble("weather")
+                .memory(MemoryKind.IMPRESSION, "weather_neutral").plazaTopic());
 
         register(new EventSpec(EventType.MOB_DISLIKED)
                 // 负面事件：Config 存的是幅度（正数），声明取负
@@ -162,7 +173,7 @@ public final class EventSpecs {
                 .daily(1)
                 .clamp(ClampPolicy.NONE)
                 .memory(MemoryKind.FIRM, "sleepless")
-                .bubble("sleepless"));
+                .bubble("sleepless").plazaTopic());
 
         // ---- 休闲 / 知识（第一批升格）----
 
@@ -178,6 +189,62 @@ public final class EventSpecs {
 
         register(new EventSpec(EventType.LEARNED)
                 .thought("learned").knowledge());
+        register(new EventSpec(EventType.CAMPFIRE_REST)
+                .behavior((resident, level) -> CampfireRestActivity.sit(resident, level, 600, 1200))
+                .mood(3).clamp(ClampPolicy.NONE));
+        register(new EventSpec(EventType.TAUGHT_SKILL).mood(3)
+                .openingBubble("dialog.bmfstown.teach.give")
+                .skillXp(null, Config.TEACH_XP_GIVE::get)
+                .thought("taught").positive().clamp(ClampPolicy.NONE));
+        register(new EventSpec(EventType.RECEIVED_TEACHING).mood(3)
+                .skillXp(null, Config.TEACH_XP_LEARN::get)
+                .directBubble("dialog.bmfstown.teach.learn")
+                .thought("received_teaching").positive().clamp(ClampPolicy.NONE));
+        register(new EventSpec(EventType.SPAR_WON).mood(3).positive()
+                .moodForResident(resident -> sparMood(true, resident.axisValue(PersonalityAxis.WARLIKE),
+                        resident.axisValue(PersonalityAxis.COURAGE)))
+                .skillXp(SkillType.COMBAT, () -> 8)
+                .presentation(EventSpecs::playSparringHit).directBubble("dialog.bmfstown.spar.win")
+                .clamp(ClampPolicy.NONE).memory(MemoryKind.IMPRESSION, "sparred"));
+        register(new EventSpec(EventType.SPAR_LOST).mood(-3).negative()
+                .moodForResident(resident -> sparMood(false, resident.axisValue(PersonalityAxis.WARLIKE),
+                        resident.axisValue(PersonalityAxis.COURAGE)))
+                .skillXp(SkillType.COMBAT, () -> 4)
+                .presentation(EventSpecs::playSparringHit).directBubble("dialog.bmfstown.spar.lose")
+                .clamp(ClampPolicy.NONE).memory(MemoryKind.IMPRESSION, "sparred"));
+        register(new EventSpec(EventType.TAVERN_SONG)
+                .directBubble("dialog.bmfstown.sing")
+                .behavior((resident, level) -> TavernSong.start(resident, level,
+                        TAVERN_SONG_RULES, Config.TAVERN_SING_CHANCE.get())));
+        register(new EventSpec(EventType.FOREIGN_VISIT_ARRIVED)
+                .presentation(resident -> com.bmf.bmfstown.town.ForeignVisits.announce(
+                        resident, "msg.bmfstown.foreign.arrived")));
+        register(new EventSpec(EventType.FOREIGN_VISIT_DEPARTED)
+                .presentation(resident -> com.bmf.bmfstown.town.ForeignVisits.announce(
+                        resident, "msg.bmfstown.foreign.departed")));
+    }
+
+    private static int sparMood(boolean won, int warlike, int courage) {
+        if (warlike > 60) {
+            return won ? 6 : -6;
+        }
+        return won ? 3 : courage < 35 ? -1 : -3;
+    }
+
+    public static EventType plazaTopic(String memory) {
+        String key = "no_sleep".equals(memory) ? "sleepless" : memory;
+        for (EventSpec spec : TABLE.values()) {
+            if (spec.isPlazaTopic() && Objects.equals(spec.memoryKey(), key)) {
+                return spec.type();
+            }
+        }
+        return null;
+    }
+
+    private static void playSparringHit(Resident resident) {
+        resident.swing(InteractionHand.MAIN_HAND, true);
+        resident.playSound(SoundEvents.PLAYER_ATTACK_STRONG, 0.8F, 1.0F);
+        resident.playSound(SoundEvents.VILLAGER_HURT, 0.65F, 1.0F);
     }
 
     private EventSpecs() {

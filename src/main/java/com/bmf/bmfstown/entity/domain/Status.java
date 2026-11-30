@@ -217,6 +217,12 @@ public final class Status {
 
     /** 上次在酒馆喝到饮品是第几游戏日——每日一杯闸门（决策 #64）。 */
     private long lastTavernDay = -1;
+    private long lastPlazaDay = Long.MIN_VALUE;
+    private long lastTeachDay = Long.MIN_VALUE;
+    private long lastTaughtDay = Long.MIN_VALUE;
+    private long lastSparDay = Long.MIN_VALUE;
+    private long lastCampfireDay = Long.MIN_VALUE;
+    private final java.util.Set<Long> visitedCampfires = new java.util.HashSet<>();
 
     /** 昨晚结算是否罚了缺觉分（供 tickDaily 的记忆进度衰减判定，每日重置）。 */
     private boolean sleptBadToday = false;
@@ -533,7 +539,9 @@ public final class Status {
         settleCourageSafe(resident, level);
         settleSocial(resident, level);
         settleHomeMaterials(resident, level);
-        settleSleep(resident, level);
+        if (!resident.getIdentity().isForeignVisitor()) {
+            settleSleep(resident, level);
+        }
         settleMemory(resident, level);
         resident.getMemoryState().dailyDecay(); // 印象每日衰减：归零即遗忘（v0.9.2 接上钩子）
         settleOldAge(resident, level);          // 寿终：放在最后，别打断上面任何结算
@@ -558,7 +566,7 @@ public final class Status {
      */
     private void settleOldAge(Resident resident, ServerLevel level) {
         var identity = resident.getIdentity();
-        if (!identity.hasAging()) {
+        if (identity.isForeignVisitor() || !identity.hasAging()) {
             return; // 老档还没生成（ensureGenerated 在上面已经补过，正常不会走到）
         }
         long today = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
@@ -1078,33 +1086,27 @@ public final class Status {
         return actual;
     }
 
-    /** 每日触发计数：{@code limit <= 0} = 不限，恒放行且不计数（"绕限制用参数 0 表达"）。 */
-    boolean consumeDaily(EventType type, int limit) {
-        if (limit <= 0) {
-            return true;
-        }
-        int count = this.eventCountToday.getOrDefault(type, 0);
-        if (count >= limit) {
-            return false;
-        }
-        this.eventCountToday.put(type, count + 1);
-        return true;
+    /** 每日触发上限：0 表示不限。 */
+    boolean allowsDaily(EventType type, int limit) {
+        return limit <= 0 || this.eventCountToday.getOrDefault(type, 0) < limit;
     }
 
     /**
      * dayTime 间隔限流：距该事件上次触发是否已过 {@code intervalTicks}；
-     * {@code <= 0} = 不限恒放行；放行时覆写游标（统一收编挨饿/生物/勇气遇敌的旧独立字段）。
+     * {@code <= 0} = 不限恒放行。行为成功后才覆写游标。
      */
-    boolean consumeInterval(EventType type, int intervalTicks, long dayTime) {
-        if (intervalTicks <= 0) {
-            return true;
+    boolean allowsInterval(EventType type, int intervalTicks, long dayTime) {
+        return intervalTicks <= 0
+                || elapsed(dayTime, this.lastIntervalAt.getOrDefault(type, Long.MIN_VALUE), intervalTicks);
+    }
+
+    void markEventTriggered(EventType type, int dailyLimit, int intervalTicks, long dayTime) {
+        if (dailyLimit > 0) {
+            this.eventCountToday.merge(type, 1, Integer::sum);
         }
-        long last = this.lastIntervalAt.getOrDefault(type, Long.MIN_VALUE);
-        if (!elapsed(dayTime, last, intervalTicks)) {
-            return false;
+        if (intervalTicks > 0) {
+            this.lastIntervalAt.put(type, dayTime);
         }
-        this.lastIntervalAt.put(type, dayTime);
-        return true;
     }
 
     /** 距 last 是否已过 interval（dayTime 口径；必须走这个 helper 防 long 溢出误判）。 */
@@ -1150,6 +1152,27 @@ public final class Status {
     /** 标记"今天喝过了"（喝下那一口时落账）。 */
     public void setLastTavernDay(long day) {
         this.lastTavernDay = day;
+    }
+
+    public long lastPlazaDay() { return this.lastPlazaDay; }
+    public void markPlazaVisit(long day) { this.lastPlazaDay = day; }
+    public long lastTeachDay() { return this.lastTeachDay; }
+    public void markTeach(long day) { this.lastTeachDay = day; }
+    public long lastTaughtDay() { return this.lastTaughtDay; }
+    public void markTaught(long day) { this.lastTaughtDay = day; }
+    public long lastSparDay() { return this.lastSparDay; }
+    public void markSpar(long day) { this.lastSparDay = day; }
+
+    public boolean visitedCampfire(long day, BlockPos pos) {
+        return this.lastCampfireDay == day && this.visitedCampfires.contains(pos.asLong());
+    }
+
+    public void markCampfire(long day, BlockPos pos) {
+        if (this.lastCampfireDay != day) {
+            this.lastCampfireDay = day;
+            this.visitedCampfires.clear();
+        }
+        this.visitedCampfires.add(pos.asLong());
     }
 
     /**
@@ -1227,6 +1250,12 @@ public final class Status {
         }
         tag.putInt("LastKillDay", this.lastKillDay);
         tag.putLong("LastTavernDay", this.lastTavernDay);
+        tag.putLong("LastPlazaDay", this.lastPlazaDay);
+        tag.putLong("LastTeachDay", this.lastTeachDay);
+        tag.putLong("LastTaughtDay", this.lastTaughtDay);
+        tag.putLong("LastSparDay", this.lastSparDay);
+        tag.putLong("LastCampfireDay", this.lastCampfireDay);
+        tag.putLongArray("VisitedCampfires", this.visitedCampfires.stream().mapToLong(Long::longValue).toArray());
         tag.putInt("LastTimidScareDay", this.lastTimidScareDay);
         tag.putLong("LastWeatherAt", this.lastWeatherAt);
         if (this.lastWeather != null) {
@@ -1266,6 +1295,14 @@ public final class Status {
         s.lastFedDay = tag.contains("LastFedDay") ? tag.getInt("LastFedDay") : -1;
         // 每日一杯闸门也要落档：不落的话读档即重置，"存读档多喝一杯"就成立了
         s.lastTavernDay = tag.contains("LastTavernDay") ? tag.getLong("LastTavernDay") : -1;
+        s.lastPlazaDay = tag.contains("LastPlazaDay") ? tag.getLong("LastPlazaDay") : Long.MIN_VALUE;
+        s.lastTeachDay = tag.contains("LastTeachDay") ? tag.getLong("LastTeachDay") : Long.MIN_VALUE;
+        s.lastTaughtDay = tag.contains("LastTaughtDay") ? tag.getLong("LastTaughtDay") : Long.MIN_VALUE;
+        s.lastSparDay = tag.contains("LastSparDay") ? tag.getLong("LastSparDay") : Long.MIN_VALUE;
+        s.lastCampfireDay = tag.contains("LastCampfireDay") ? tag.getLong("LastCampfireDay") : Long.MIN_VALUE;
+        for (long visited : tag.getLongArray("VisitedCampfires")) {
+            s.visitedCampfires.add(visited);
+        }
         s.dailyDelta = tag.contains("DailyDelta") ? tag.getInt("DailyDelta") : 0;
         s.eventCountToday.clear();
         if (tag.contains("EventCounters")) {
@@ -1350,6 +1387,13 @@ public final class Status {
         this.settleOffset = other.settleOffset;
         this.lastFedDay = other.lastFedDay;
         this.lastTavernDay = other.lastTavernDay;
+        this.lastPlazaDay = other.lastPlazaDay;
+        this.lastTeachDay = other.lastTeachDay;
+        this.lastTaughtDay = other.lastTaughtDay;
+        this.lastSparDay = other.lastSparDay;
+        this.lastCampfireDay = other.lastCampfireDay;
+        this.visitedCampfires.clear();
+        this.visitedCampfires.addAll(other.visitedCampfires);
         this.dailyDelta = other.dailyDelta;
         this.eventCountToday.clear();
         this.eventCountToday.putAll(other.eventCountToday);

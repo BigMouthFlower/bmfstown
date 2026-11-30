@@ -234,9 +234,9 @@ public class Resident extends PathfinderMob {
     /** 楔死观察：从这个位置开始驻留的时刻（gameTime）。 */
     private long wedgeSince = 0L;
 
-    /** 职业挂起：人在城外回城期间，各职业 Goal 的 canUse/canContinueToUse 须让路。 */
+    /** 回城或唱完当前这首歌前，各职业 Goal 须让路。 */
     public boolean jobSuspended() {
-        return this.confinedReturning;
+        return this.confinedReturning || this.leisureGoal != null && this.leisureGoal.isPerformingTavernSong();
     }
 
     /** 进食冷却剩余 tick 数。 */
@@ -709,7 +709,8 @@ public class Resident extends PathfinderMob {
                 com.bmf.bmfstown.entity.domain.AgingRolls.daysSince(
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
-                        this.identity.arrivalDay())));
+                        this.identity.arrivalDay()),
+                com.bmf.bmfstown.town.ForeignVisits.origin(this)));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -1131,6 +1132,10 @@ public class Resident extends PathfinderMob {
     /** 工人 Goal 引用（注册时挂上；面板状态显示用）。 */
     @Nullable
     private com.bmf.bmfstown.leisure.LeisureGoal leisureGoal;
+
+    public com.bmf.bmfstown.leisure.LeisureGoal getLeisureGoal() {
+        return this.leisureGoal;
+    }
 
     /**
      * 手装导演（决策 #49）：主手物品的唯一决策者。
@@ -1820,14 +1825,14 @@ public class Resident extends PathfinderMob {
         this.spinWatch();
 
         // ---- 4. 城镇归属约束（跟随玩家时允许出领地，跳过） ----
-        if (this.getWorkMode() != WorkMode.FOLLOW) {
+        if (this.identity.isForeignVisitor() || this.getWorkMode() != WorkMode.FOLLOW) {
             this.tickTownConfinement();
         }
 
         // ---- 5. 觅食（就餐区箱子补给；睡着/回家路上/跟随玩家时不觅食）----
         // 簿记员带路差事进行中同样跳过：起来后寻路任务优先，别半路跑去吃饭
         if (this.sleepState == SleepState.AWAKE && this.getWorkMode() != WorkMode.FOLLOW
-                && this.getBookkeeperFindTarget() == null) {
+                && this.getBookkeeperFindTarget() == null && !this.leisureGoal.isPerformingTavernSong()) {
             this.tickForaging();
         }
 
@@ -1858,7 +1863,8 @@ public class Resident extends PathfinderMob {
         //      学者的写书/抄书模式必须睡觉（v0.10.3 修复：曾沿用
         //      "仅 NONE 才睡"的旧门，学者一进工作模式就永久不睡）----
         WorkMode sleepGate = this.getWorkMode();
-        if (sleepGate != WorkMode.FOLLOW && sleepGate != WorkMode.GUARD_POST) {
+        if (!this.identity.isForeignVisitor() && sleepGate != WorkMode.FOLLOW && sleepGate != WorkMode.GUARD_POST
+                && !this.leisureGoal.isPerformingTavernSong()) {
             this.tickSleep();
         }
     }
@@ -1899,13 +1905,16 @@ public class Resident extends PathfinderMob {
             return;
         }
 
-        UUID townId = this.identity.townId();
+        UUID townId = this.activityTownId();
         if (townId == null) {
             return;
         }
 
         Town town = com.bmf.bmfstown.town.TownSaveData.get(serverLevel).findTown(townId.toString());
         if (town == null || !town.dimension().equals(serverLevel.dimension().location().toString())) {
+            if (this.identity.isForeignVisitor()) {
+                return; // 来访单负责结束失去接待地的来访。
+            }
             // 城镇没了（手册里删掉了）或人被带去了别的维度：解除绑定。
             // 档案同步走 SynchedEntityData，面板上的"归属"行会立刻变回"自由身"。
             LOGGER.debug("[BmfTown] {} 的城镇 {} 已不存在，自动解除归属",
@@ -2367,13 +2376,21 @@ public class Resident extends PathfinderMob {
                 (town.min().getZ() + town.max().getZ()) / 2);
     }
 
+    private UUID activityTownId() {
+        return this.identity.isForeignVisitor() ? this.identity.foreignHostTownId() : this.identity.townId();
+    }
+
     /** 档案里绑定的城镇（仅在镇民当前所处维度有效时返回，否则 null）。服务端专用。 */
     @Nullable
     public Town boundTown() {
+        return this.townInCurrentDimension(this.identity.townId());
+    }
+
+    @Nullable
+    private Town townInCurrentDimension(@Nullable UUID townId) {
         if (!(this.level() instanceof net.minecraft.server.level.ServerLevel serverLevel)) {
             return null;
         }
-        UUID townId = this.identity.townId();
         if (townId == null) {
             return null;
         }
@@ -3585,7 +3602,7 @@ public class Resident extends PathfinderMob {
         @Nullable
         protected Vec3 getPosition() {
             if (this.mob instanceof Resident resident) {
-                Town town = resident.boundTown();
+                Town town = resident.townInCurrentDimension(resident.activityTownId());
                 if (town != null) {
                     return resident.randomTownPos(town);
                 }

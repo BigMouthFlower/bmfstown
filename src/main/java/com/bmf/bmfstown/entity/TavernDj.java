@@ -1,6 +1,12 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModDataComponents;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownSaveData;
+import com.bmf.bmfstown.town.TownWandMode;
+import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -13,7 +19,10 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.JukeboxBlockEntity;
 import net.neoforged.fml.ModList;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 
 import javax.annotation.Nullable;
@@ -65,6 +74,7 @@ import java.lang.reflect.Method;
  *       {@code removeTheItem()} 同理自动停播清状态（调用方保证非播放中才取）。</li>
  * </ul>
  */
+@EventBusSubscriber(modid = BmfTown.MOD_ID)
 public final class TavernDj {
 
     /** netmusic 的 modid（{@code ModList.isLoaded} 的 key）。 */
@@ -192,6 +202,88 @@ public final class TavernDj {
             case 7 -> MachineState.DISC_IDLE;
             default -> MachineState.EMPTY;
         };
+    }
+
+    /** 自动放盘和起唱共用的馆内播放判据。 */
+    public static boolean isPlayingIn(Level level, TownZone zone) {
+        return findPlayingIn(level, zone) != null;
+    }
+
+    @Nullable
+    private static BlockPos findPlayingIn(Level level, TownZone zone) {
+        Block netmusic = musicPlayerBlock();
+        for (BlockPos pos : TownZone.iterate(zone)) {
+            if (!level.hasChunkAt(pos)) {
+                continue;
+            }
+            var state = level.getBlockState(pos);
+            if ((state.is(net.minecraft.world.level.block.Blocks.JUKEBOX)
+                    || netmusic != null && state.is(netmusic)) && sense(level, pos) == MachineState.PLAYING) {
+                return pos.immutable();
+            }
+        }
+        return null;
+    }
+
+    public static boolean canAutoPlay(ServerLevel level, Town town) {
+        if (town == null) {
+            return false;
+        }
+        observePlaybackEnd(level, town);
+        if (town.isTavernRecordResting(level.getGameTime(), Config.TAVERN_DJ_REST_TICKS.get())) {
+            return false;
+        }
+        BlockPos playing = findPlayingInTown(level, town);
+        if (playing != null) {
+            trackPlayback(level, town, playing);
+            return false;
+        }
+        return true;
+    }
+
+    public static void trackPlayback(ServerLevel level, Town town, BlockPos player) {
+        if (!player.equals(town.tavernRecordPlayer())) {
+            town.markTavernRecordPlaying(player);
+            TownSaveData.get(level).setDirty();
+        }
+    }
+
+    @SubscribeEvent
+    public static void onLevelTick(LevelTickEvent.Post event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || level.getGameTime() % 20 != 0) {
+            return;
+        }
+        String dimension = level.dimension().location().toString();
+        for (Town town : TownSaveData.get(level).allTowns()) {
+            if (town.tavernRecordPlayer() != null && town.dimension().equals(dimension)) {
+                observePlaybackEnd(level, town);
+            }
+        }
+    }
+
+    private static void observePlaybackEnd(ServerLevel level, Town town) {
+        BlockPos player = town.tavernRecordPlayer();
+        if (player == null || !level.hasChunkAt(player) || sense(level, player) == MachineState.PLAYING) {
+            return;
+        }
+        BlockPos next = findPlayingInTown(level, town);
+        if (next != null) {
+            trackPlayback(level, town, next);
+            return;
+        }
+        town.markTavernRecordStopped(level.getGameTime());
+        TownSaveData.get(level).setDirty();
+    }
+
+    @Nullable
+    private static BlockPos findPlayingInTown(ServerLevel level, Town town) {
+        for (TownZone zone : town.zones(TownWandMode.TAVERN)) {
+            BlockPos playing = findPlayingIn(level, zone);
+            if (playing != null) {
+                return playing;
+            }
+        }
+        return null;
     }
 
     /** 唱片机槽位句柄（netmusic 用；mod 不在/方块不对 = null）。 */

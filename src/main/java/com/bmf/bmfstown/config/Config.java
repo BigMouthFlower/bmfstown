@@ -881,6 +881,22 @@ public final class Config {
                     "Weight for wandering during leisure (parallel draw)")
             .defineInRange("leisure.wanderWeight", 30, 0, 100);
 
+    public static final ModConfigSpec.IntValue PLAZA_START = BUILDER.defineInRange("plaza.startTick", 10000, 0, 23999);
+    public static final ModConfigSpec.IntValue PLAZA_END = BUILDER.defineInRange("plaza.endTick", 11800, 1, 24000);
+    public static final ModConfigSpec.IntValue PLAZA_WEIGHT = BUILDER.defineInRange("plaza.weight", 25, 0, 100);
+    public static final ModConfigSpec.IntValue PLAZA_MIN_MOOD = BUILDER.defineInRange("plaza.minMood", 40, 0, 100);
+    public static final ModConfigSpec.IntValue PLAZA_TALK_INTERVAL = BUILDER.defineInRange("plaza.talkInterval", 200, 40, 1200);
+    public static final ModConfigSpec.IntValue PLAZA_SPAR_ONE_IN = BUILDER
+            .comment("每个广场对话节拍尝试一次比武的概率分母（1 = 必定尝试）",
+                    "One-in-N chance to try starting a bout on a plaza conversation beat")
+            .defineInRange("plaza.sparOneIn", 8, 1, 100);
+    public static final ModConfigSpec.IntValue TEACH_XP_GIVE = BUILDER.defineInRange("skill.teachXpGive", 3, 0, 100);
+    public static final ModConfigSpec.IntValue TEACH_XP_LEARN = BUILDER.defineInRange("skill.teachXpLearn", 10, 0, 100);
+    public static final ModConfigSpec.IntValue TAVERN_SING_CHANCE = BUILDER.defineInRange("tavern.singChancePercent", 10, 0, 100);
+    public static final ModConfigSpec.BooleanValue TAVERN_SONG_RESOURCE_PACK =
+            BUILDER.comment("Use the tavern intro and six dry vocal phrases supplied by a resource pack.")
+                    .define("tavern.useSongResourcePack", false);
+
     public static final ModConfigSpec.IntValue LEISURE_IDLE_BOOK_READ = BUILDER
             .comment("读完一本闲书所需的连续阅读时长（gameTime tick，一次休闲段内完成）",
                     "Reading time to finish one idle book (gameTime ticks, finishes within one session)")
@@ -966,14 +982,16 @@ public final class Config {
                     "Mood bonus per drink")
             .defineInRange("tavern.moodBonus", 3, 0, 100);
 
-    // 酒保点歌（netmusic 联动）：工作时段每 5 秒掷一次骰，歌在放时机器会自然挡住
-    // 新触发（不打断），所以概率真正控制的是"上一首放完后隔多久接下一首"。
-    // 一首歌现实时长 3~4 分钟、工作窗默认 8000 刻（≈6.7 分钟）——10% 意味着
-    // 上一首放完后平均 50 秒内接上，一天期望 1~2 首；0 = 关闭。
+    // 酒保点歌：同镇的唱片停播并走完空档后，工作时段才重新掷骰。
     public static final ModConfigSpec.IntValue TAVERN_DJ_CHANCE = BUILDER
             .comment("酒保点歌概率（%）：营业时段每 5 秒掷骰一次，前置全满足才可能放歌；0=关闭",
                     "Chance (%) per 5s scan that the bartender queues a record (netmusic); 0 disables")
             .defineInRange("tavern.djChancePercent", 10, 0, 100);
+
+    public static final ModConfigSpec.IntValue TAVERN_DJ_REST_TICKS = BUILDER
+            .comment("唱片停播后，同镇酒保重新自动放盘前的等待（刻）；0=无空档",
+                    "Ticks after a tavern record stops before the town's bartenders may queue another; 0 disables")
+            .defineInRange("tavern.djRestTicks", 1200, 0, 24000);
 
     public static final ModConfigSpec.IntValue TAVERN_DRINK_FOOD = BUILDER
             .comment("喝一杯回复的饥饿值（点）",

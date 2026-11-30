@@ -4,15 +4,18 @@ import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.PersonalityFormulas;
+import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.social.DialogEngine;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import java.util.List;
 
 /**
  * 事件统一入口（决策 #116；v0.16.8 吸收气泡与印象记忆）：
  * 把声明表里的规则落成对 {@link Status} / {@link MemoryState} / 台词引擎的一次结算。
  *
- * <p>调用方只写 {@code Events.happen(...)}，不再自写"加心情 + 记想法 + 节流 + 记忆 + 气泡"
- * 的散落代码。心情链路统一：
+ * <p>调用方只提交触发现场的数据。经验、心情、想法、记忆、气泡、动作和音效
+ * 由声明执行。心情链路统一：
  * <b>意图基准 → HOPE 乘区（全覆盖）→ 每日 clamp → 想法 → 记忆 → 气泡</b>。
  *
  * <p><b>气泡归属</b>（v0.16.8）：气泡是"事件的一个出口"，不是独立事件。
@@ -37,7 +40,15 @@ public final class Events {
      */
     public record Args(String thoughtKey, String thoughtArg,
                        String bubbleVariant, String bubbleArg,
-                       String memoryArg) {
+                       String memoryArg, SkillType skill, List<Component> directArgs) {
+
+        public Args {
+            directArgs = List.copyOf(directArgs);
+        }
+
+        public Args(String thoughtKey, String thoughtArg, String bubbleVariant, String bubbleArg, String memoryArg) {
+            this(thoughtKey, thoughtArg, bubbleVariant, bubbleArg, memoryArg, null, List.of());
+        }
 
         /** 无任何动态参数。 */
         public static final Args NONE = new Args(null, null, null, null, null);
@@ -59,6 +70,12 @@ public final class Events {
     /** 无覆盖心情、无参想法。 */
     public static boolean happen(Resident resident, ServerLevel level, EventType type) {
         return happenWith(resident, level, type, null, Args.NONE);
+    }
+
+    /** 只播放已登记的开场气泡。活动随后调用 happen 完成结算。 */
+    public static boolean presentOpening(Resident resident, EventType type, Component... args) {
+        String key = EventSpecs.of(type).openingBubbleKey();
+        return key != null && DialogEngine.sayDirect(resident, Component.translatable(key, (Object[]) args));
     }
 
     /** 仅覆盖心情基准（无参想法）。 */
@@ -96,6 +113,11 @@ public final class Events {
     public static boolean happenWith(Resident resident, ServerLevel level, EventType type,
                                      Double moodBase, Args args) {
         EventSpec spec = EventSpecs.of(type);
+        var reward = spec.skillReward();
+        SkillType rewardSkill = reward == null || reward.skill() == null ? args.skill() : reward.skill();
+        if (reward != null && rewardSkill == null) {
+            throw new IllegalArgumentException("Event " + type + " requires a skill");
+        }
         Status status = resident.getStatus();
         status.ensureGenerated(resident, level); // 轴/偏好懒生成（幂等），色标/文案/HOPE 需要
 
@@ -109,21 +131,24 @@ public final class Events {
             return false;
         }
 
-        // 2. interval 节流（0 = 不限；放行即写游标，所以必须排在镇冷却之后，
-        //    否则被镇冷却挡下的那次会把"多久后才能再说"的计时重置掉）
-        if (!status.consumeInterval(type, spec.intervalTicks(), now)) {
+        // 先查询限流，行为启动成功后再消耗额度。
+        int interval = spec.intervalTicks();
+        int daily = spec.dailyLimit();
+        if (!status.allowsInterval(type, interval, now) || !status.allowsDaily(type, daily)) {
             return false;
         }
-
-        // 3. daily 节流（0 = 不限；consumeDaily 内部恒放行，同一条路径不写 if 跳过）
-        //    放在镇冷却之后：被全镇冷却挡下的人不烧掉自己当天的机会。
-        if (!status.consumeDaily(type, spec.dailyLimit())) {
+        if (!spec.startBehavior(resident, level)) {
             return false;
         }
+        status.markEventTriggered(type, daily, interval, now);
         markTownCooldown(resident, type, townCooldown, now);
 
+        if (reward != null) {
+            resident.addSkillXp(rewardSkill, reward.amount().getAsInt());
+        }
+
         // 4. 意图基准：调用方覆盖值 或 声明值（HOPE/clamp 之前）
-        double base = moodBase != null ? moodBase : (spec.hasMood() ? spec.moodValue() : 0.0);
+        double base = moodBase != null ? moodBase : (spec.hasMood() ? spec.moodValue(resident) : 0.0);
 
         // 5. HOPE 乘区（全覆盖，决策 #116 第二批）：基准 → 心态乘区 → 远离零取整。
         //    乘数恒正，符号不变，故色调拿 HOPE 前的 base 符号，不受缩放影响。
@@ -153,6 +178,10 @@ public final class Events {
         if (spec.hasBubble()) {
             DialogEngine.speak(resident, type, args.bubbleVariant(), args.bubbleArg());
         }
+        spec.playPresentation(resident);
+        if (spec.directBubbleKey() != null) {
+            DialogEngine.sayDirect(resident, Component.translatable(spec.directBubbleKey(), args.directArgs().toArray()));
+        }
         return true;
     }
 
@@ -165,6 +194,9 @@ public final class Events {
         int day = currentDay(level);
         if (spec.memoryKind() == MemoryKind.FIRM) {
             // 铭记：加进度，积满固化则宣布紫色想法（不冒泡）
+            if (spec.isPlazaTopic()) {
+                memory.addImpression(spec.memoryKey(), day, MemoryState.IMPRESSION_STRENGTH, "");
+            }
             if (memory.addProgress(spec.memoryKey(), day,
                     Config.MEMORY_GAIN.get(), Config.MEMORY_THRESHOLD.get())) {
                 status.addThought(level, Status.TONE_MEMORY_BAD,
@@ -198,7 +230,7 @@ public final class Events {
     /**
      * 城镇级冷却是否已过。{@code cooldown <= 0} = 不限；从未触发 / 时间回拨
      * （{@code now < last}，/time set 往回拨）一律放行——与
-     * {@code Status.consumeInterval} 的回拨处理同款。
+     * {@code Status.allowsInterval} 的回拨处理同款。
      */
     private static boolean townCooldownOk(Resident resident, EventType type,
                                           int cooldown, long now) {

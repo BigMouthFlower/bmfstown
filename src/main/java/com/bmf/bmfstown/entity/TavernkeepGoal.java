@@ -5,6 +5,7 @@ import com.bmf.bmfstown.entity.profile.EfficiencyMath;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillType;
+import com.bmf.bmfstown.leisure.TavernSong;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
@@ -1875,8 +1876,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (chance <= 0 || this.resident.getRandom().nextInt(100) >= chance) {
             return false;
         }
-        if (anyMachinePlaying(level)) {
-            return false; // 区内任何机器在放歌：绝不打断也绝不叠歌——一次只放一首（#102 三追）
+        if (!TavernDj.canAutoPlay(level, boundTown())) {
+            return false;
         }
         BlockPos machine = findMachine(level);
         if (machine == null) {
@@ -1912,37 +1913,18 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     }
 
     /**
-     * 区内是否有任何 DJ 机器（原版或 netmusic）正在放歌——掷骰命中后全店扫描
-     * 一遍：哪怕被选中的最近机器闲着，也别在另一台还唱着的时候开第二首
-     * （两台机器并存时防叠歌，#102 三追）。酒吧一次只有一首歌。
-     */
-    private boolean anyMachinePlaying(ServerLevel level) {
-        Block netmusicPlayer = TavernDj.musicPlayerBlock();
-        for (TownZone zone : tavernZones()) {
-            for (BlockPos pos : TownZone.iterate(zone)) {
-                net.minecraft.world.level.block.state.BlockState bs = level.getBlockState(pos);
-                if (!bs.is(net.minecraft.world.level.block.Blocks.JUKEBOX)
-                        && (netmusicPlayer == null || !bs.is(netmusicPlayer))) {
-                    continue;
-                }
-                if (TavernDj.sense(level, pos) == TavernDj.MachineState.PLAYING) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
      * 全酒吧<b>随机</b>挑一台可行动的 DJ 机器（原版唱片机或 netmusic 音乐机；
      * #102 五追 2026-11-21 用户拍板：不再就近也不再粘住一台——离哪台近就老放哪类
      * 没有随机性）。可行动 = 要收带标记旧盘（DISC_IDLE+标记），或机器空且窖里有
-     * 同型盘；放歌中（不该到这，anyMachinePlaying 已拦）与装着别人的盘的不算候选。
+     * 同型盘；放歌中与装着别人的盘的不算候选。
      */
     private BlockPos findMachine(ServerLevel level) {
         Block netmusicPlayer = TavernDj.musicPlayerBlock(); // netmusic 不在 = null，只扫原版
         List<BlockPos> actionable = new ArrayList<>();
         for (TownZone zone : tavernZones()) {
+            if (TavernSong.isPerformingIn(level, zone)) {
+                continue;
+            }
             for (BlockPos pos : TownZone.iterate(zone)) {
                 net.minecraft.world.level.block.state.BlockState bs = level.getBlockState(pos);
                 if (!bs.is(net.minecraft.world.level.block.Blocks.JUKEBOX)
@@ -2154,6 +2136,12 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         }
         // 放新盘段
         if (this.djHasNew) {
+            Town town = boundTown();
+            if (!TavernDj.canAutoPlay(level, town) || tavernZones().stream()
+                    .anyMatch(zone -> zone.contains(this.djMachinePos) && TavernSong.isPerformingIn(level, zone))) {
+                djAbort(level); // 等到动手才遇上演唱或播放：交回已经取出的盘。
+                return;
+            }
             ItemStack disc = takeDjDisc();
             this.djHasNew = false;
             if (disc.isEmpty()) {
@@ -2167,6 +2155,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 djAbort(level);
                 return;
             }
+            TavernDj.trackPlayback(level, town, this.djMachinePos);
             diag("dj", "放盘开演：" + TavernDj.cdTitle(disc));
             // 手上/货列还有收来的旧盘 → STORE 回窖；没有就直接收摊
             if (!cargo().isEmpty() || !this.carried.isEmpty()) {

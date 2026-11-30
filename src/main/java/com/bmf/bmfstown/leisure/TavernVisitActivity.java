@@ -6,6 +6,8 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.SeatBlocks;
 import com.bmf.bmfstown.entity.SeatEntity;
 import com.bmf.bmfstown.entity.TavernOrders;
+import com.bmf.bmfstown.entity.domain.EventType;
+import com.bmf.bmfstown.entity.domain.Events;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
 import com.bmf.bmfstown.town.TownZone;
@@ -78,6 +80,16 @@ import java.util.UUID;
  * 药效走原版 CONSUMABLE 组件通用应用（药水/BAC 酒全覆盖，零 BAC 类）。
  */
 public class TavernVisitActivity implements LeisureActivity {
+    private boolean requestedTestSong;
+    private boolean songAttempted;
+
+    public TavernVisitActivity() {
+        this(false);
+    }
+
+    TavernVisitActivity(boolean requestedTestSong) {
+        this.requestedTestSong = requestedTestSong;
+    }
 
     private enum Phase { GO_SEAT, ORDER_WAIT, GO_STOCK, DRINKING, RETURN_CUP, LINGER }
 
@@ -93,6 +105,52 @@ public class TavernVisitActivity implements LeisureActivity {
     private BlockPos zoneCenter;
     private BlockPos stockPos;
     private ItemStack drink = ItemStack.EMPTY;
+    private TavernSong song;
+
+    boolean isSinging() {
+        return this.song != null;
+    }
+
+    boolean isSingingIn(TownZone zone) {
+        return this.song != null && this.song.isIn(zone);
+    }
+
+    boolean holdsSinger(Resident resident) {
+        return this.song != null && this.song.holds(resident);
+    }
+
+    boolean startSong(Resident resident, ServerLevel level, TavernSong.Rules rules, int chance) {
+        if (this.song != null || !songWindow() || threatened(resident)) {
+            return false;
+        }
+        this.song = TavernSong.create(resident, level, zoneAt(level, resident), rules,
+                chance, this.requestedTestSong);
+        return this.song != null;
+    }
+
+    LeisureGoal.TestResult testSong(Resident resident, ServerLevel level) {
+        if (this.song != null || this.requestedTestSong) {
+            return LeisureGoal.TestResult.BUSY;
+        }
+        this.requestedTestSong = true;
+        if (!songWindow()) {
+            return LeisureGoal.TestResult.QUEUED;
+        }
+        return finishSongAttempt(resident, level) ? LeisureGoal.TestResult.STARTED : LeisureGoal.TestResult.CONDITIONS;
+    }
+
+    private boolean songWindow() {
+        return this.phase == Phase.LINGER;
+    }
+
+    private boolean finishSongAttempt(Resident resident, ServerLevel level) {
+        this.songAttempted = true;
+        try {
+            return Events.happen(resident, level, EventType.TAVERN_SONG);
+        } finally {
+            this.requestedTestSong = false;
+        }
+    }
     private ItemStack cup = ItemStack.EMPTY;
     private int waitTicksLeft;
     /** 走向座位/进区的计时（超时兜底：进不了区改天再来；座位走不到站着点单）。 */
@@ -124,7 +182,7 @@ public class TavernVisitActivity implements LeisureActivity {
      * <p>保留这条回落路径的原因：预算口径是新行为，万一有人更喜欢原版
      * "喝完再坐一会儿，时长随境"的手感，改配置就能退回去，不必改代码。
      */
-    private int legacyLingerLeft;
+    private int legacyLingerLeft = -1;
 
     @Override
     public String toString() {
@@ -331,6 +389,8 @@ public class TavernVisitActivity implements LeisureActivity {
         // 进馆预算：此刻还没起算（要等真正踏进区内，见 tickGoSeat）
         this.visitStarted = false;
         this.visitTicksLeft = 0;
+        this.legacyLingerLeft = -1;
+        this.songAttempted = false;
         this.phase = Phase.GO_SEAT;
         // 无座兜底目标=中心就近的可站立格（中心落在酒桶里时别往桶上撞，2026-11-19）
         BlockPos fallback = com.bmf.bmfstown.entity.NavOps.findStandable(level,
@@ -354,11 +414,24 @@ public class TavernVisitActivity implements LeisureActivity {
         }
         // ---- 进馆总预算（2026-11-25 用户拍板：进区起算，含喝酒）----
         // 没进区之前不递减：走过去的路上不计时（与图书馆"到了才计时"同口径）。
-        if (this.visitStarted && --this.visitTicksLeft <= 0) {
+        boolean holdingSong = holdsSinger(resident) || resident.getLeisureGoal().isFollowingTavernSong();
+        if (this.visitStarted && this.visitTicksLeft > 0) {
+            this.visitTicksLeft--;
+        }
+        boolean expired = this.visitStarted ? this.visitTicksLeft <= 0
+                : this.phase == Phase.LINGER && stepLegacyLinger(resident);
+        if (expired && !holdingSong) {
             // 预算到点：整段收尾。还杯/结账全走 abort 的既有路径
             // （"点了就喝完"+"绝不揣着杯走"），这里只是提前触发它。
             this.abort(resident, level);
             return false;
+        }
+        if (this.song != null && !this.song.tick(level, zoneAt(level, resident))) {
+            this.song = null;
+        }
+        if (holdingSong) {
+            resident.getNavigation().stop();
+            return true;
         }
         return switch (this.phase) {
             case GO_SEAT -> tickGoSeat(resident, level);
@@ -448,7 +521,7 @@ public class TavernVisitActivity implements LeisureActivity {
         this.phase = Phase.ORDER_WAIT;
     }
 
-    private static boolean zoneContainsXZ(TownZone zone, BlockPos pos) {
+    static boolean zoneContainsXZ(TownZone zone, BlockPos pos) {
         return pos.getX() >= zone.min().getX() && pos.getX() <= zone.max().getX()
                 && pos.getZ() >= zone.min().getZ() && pos.getZ() <= zone.max().getZ();
     }
@@ -706,18 +779,9 @@ public class TavernVisitActivity implements LeisureActivity {
             discardSeat();
             return false; // 遇险起身：酒已喝完杯已还，没什么好收尾的
         }
-        if (!this.visitStarted) {
-            // 预算停用（配置为 0）：回落到旧的"喝完再逗留 N tick"口径
-            if (this.legacyLingerLeft <= 0) {
-                int lMin = Math.max(1, Config.TAVERN_LINGER_MIN.get());
-                int lMax = Math.max(lMin, Config.TAVERN_LINGER_MAX.get());
-                this.legacyLingerLeft = lMin + resident.getRandom().nextInt(lMax - lMin + 1);
-            }
-            if (--this.legacyLingerLeft <= 0) {
-                dismountSeat(resident);
-                discardSeat();
-                return false;
-            }
+        if (!this.songAttempted && finishSongAttempt(resident, level)) {
+            resident.getNavigation().stop();
+            return true;
         }
         if (this.seat != null) {
             // 坐着逗留：还杯途中离座了就走回去再骑上
@@ -755,6 +819,18 @@ public class TavernVisitActivity implements LeisureActivity {
             navigateTo(resident, p);
         }
         return true;
+    }
+
+    private boolean stepLegacyLinger(Resident resident) {
+        if (this.legacyLingerLeft < 0) {
+            int min = Math.max(1, Config.TAVERN_LINGER_MIN.get());
+            int max = Math.max(min, Config.TAVERN_LINGER_MAX.get());
+            this.legacyLingerLeft = min + resident.getRandom().nextInt(max - min + 1);
+        }
+        if (this.legacyLingerLeft > 0) {
+            this.legacyLingerLeft--;
+        }
+        return this.legacyLingerLeft == 0;
     }
 
     /** 最近的、有空位的酒吧容器。 */
@@ -801,6 +877,10 @@ public class TavernVisitActivity implements LeisureActivity {
 
     @Override
     public void abort(Resident resident, ServerLevel level) {
+        if (this.song != null) {
+            this.song.stop();
+            this.song = null;
+        }
         TavernOrders.cancel(resident);
         // 坐着被掐：先起身再收尾（座位当场拆掉——活动都没了，座位不留）
         dismountSeat(resident);

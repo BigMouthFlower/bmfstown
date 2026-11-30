@@ -81,6 +81,17 @@ public class SeatEntity extends Entity {
 
     /** 在座位方块上放座位并让居民坐上（服务端）。返回 null = 骑乘失败。 */
     public static SeatEntity seat(Resident rider, BlockPos seatPos) {
+        return seat(rider, seatPos, false);
+    }
+
+    /** 以脚下的地面为座位支撑，不要求台阶或楼梯。 */
+    public static SeatEntity sitOnGround(Resident rider, BlockPos seatPos) {
+        return seat(rider, seatPos, true);
+    }
+
+    private boolean groundSeat;
+
+    private static SeatEntity seat(Resident rider, BlockPos seatPos, boolean groundSeat) {
         if (!(rider.level() instanceof ServerLevel sl)) {
             return null;
         }
@@ -89,6 +100,7 @@ public class SeatEntity extends Entity {
             return null;
         }
         seat.anchor = seatPos.immutable();
+        seat.groundSeat = groundSeat;
         // 坐高：骑乘模型髋部比实体坐标高约 0.7 格，实体要放到座面之下
         // （yOffset 详注见字段）
         seat.moveTo(seatPos.getX() + 0.5D, seatPos.getY() + yOffset,
@@ -127,7 +139,10 @@ public class SeatEntity extends Entity {
         // 座位方块没了（被挖/被改成别的）：弹人自毁——用锚点判，实体本体
         // 在负偏移下 blockPosition 已经落到隔壁方块了
         if (this.anchor == null
-                || !SeatBlocks.isSeat(this.level().getBlockState(this.anchor))) {
+                || !(this.groundSeat
+                        ? this.level().getBlockState(this.anchor.below()).isFaceSturdy(
+                                this.level(), this.anchor.below(), net.minecraft.core.Direction.UP)
+                        : SeatBlocks.isSeat(this.level().getBlockState(this.anchor)))) {
             this.evict();
         }
     }

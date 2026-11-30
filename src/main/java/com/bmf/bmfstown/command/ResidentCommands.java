@@ -64,6 +64,17 @@ public final class ResidentCommands {
         var root = Commands.literal("bmfstown")
                 .requires(source -> source.hasPermission(2));
 
+        var socialTest = Commands.literal("socialtest");
+        for (var test : com.bmf.bmfstown.leisure.LeisureGoal.SocialTest.values()) {
+            String name = test.name().toLowerCase(java.util.Locale.ROOT);
+            socialTest.then(Commands.literal(name)
+                    .executes(ctx -> testNearestResident(ctx.getSource(), test, name))
+                    .then(Commands.argument("targets", EntityArgument.entities())
+                            .executes(ctx -> testSocialActivity(ctx.getSource(),
+                                    EntityArgument.getEntities(ctx, "targets"), test, name))));
+        }
+        root.then(socialTest);
+
         // ---- /bmfstown hunger <目标> <0-20> ----
         root.then(Commands.literal("hunger")
                 .then(Commands.argument("targets", EntityArgument.entities())
@@ -346,6 +357,47 @@ public final class ResidentCommands {
                                         IntegerArgumentType.getInteger(ctx, "数量"))))));
 
         dispatcher.register(root);
+    }
+
+    private static int testSocialActivity(CommandSourceStack source, Collection<? extends Entity> targets,
+                                          com.bmf.bmfstown.leisure.LeisureGoal.SocialTest test, String name) {
+        int accepted = 0;
+        for (Entity target : targets) {
+            if (!(target instanceof Resident resident) || !(resident.level() instanceof ServerLevel level)) {
+                source.sendFailure(Component.translatable("cmd.bmfstown.socialtest.not_resident", target.getName()));
+                continue;
+            }
+            var result = resident.getLeisureGoal().requestSocialTest(test, level);
+            String key = result.name().toLowerCase(java.util.Locale.ROOT);
+            Component message = Component.translatable("cmd.bmfstown.socialtest." + key,
+                    resident.getName(), name);
+            switch (result) {
+                case STARTED, QUEUED -> {
+                    source.sendSuccess(() -> message, false);
+                    accepted++;
+                }
+                case CONDITIONS -> {
+                    source.sendFailure(message);
+                    source.sendFailure(Component.translatable("cmd.bmfstown.socialtest.hint." + name));
+                }
+                case UNAVAILABLE, BUSY -> source.sendFailure(message);
+            }
+        }
+        return accepted;
+    }
+
+    private static int testNearestResident(CommandSourceStack source,
+                                           com.bmf.bmfstown.leisure.LeisureGoal.SocialTest test, String name) {
+        var position = source.getPosition();
+        return source.getLevel().getEntitiesOfClass(Resident.class,
+                        net.minecraft.world.phys.AABB.ofSize(position, 10, 10, 10),
+                        resident -> resident.isAlive() && resident.distanceToSqr(position) <= 25)
+                .stream().min(java.util.Comparator.comparingDouble(resident -> resident.distanceToSqr(position)))
+                .map(resident -> testSocialActivity(source, java.util.List.of(resident), test, name))
+                .orElseGet(() -> {
+                    source.sendFailure(Component.translatable("cmd.bmfstown.socialtest.no_nearby"));
+                    return 0;
+                });
     }
 
     /** 酿酒催熟：视线 5 格内对准酒桶执行 {@link KegAccess#skipFerment}。 */

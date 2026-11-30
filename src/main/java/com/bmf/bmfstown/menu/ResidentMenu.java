@@ -413,6 +413,10 @@ public class ResidentMenu extends AbstractContainerMenu {
         if (player.level().isClientSide || !(player.level() instanceof net.minecraft.server.level.ServerLevel level)) {
             return true;
         }
+        // 访客开放面板和物品交互。菜单按钮会改镇籍、住宅或职业等本地管理状态。
+        if (this.resident.getIdentity().isForeignVisitor()) {
+            return false;
+        }
         com.bmf.bmfstown.town.TownSaveData data = com.bmf.bmfstown.town.TownSaveData.get(level);
         // 只给本维度的城镇——跨维度的城镇锁不住镇民，没有意义
         String dim = level.dimension().location().toString();

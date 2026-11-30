@@ -490,6 +490,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         // ---- 菜单底：整块深灰，和周围浅灰面板区分开（学原版语言列表） ----
         gfx.fill(x + 4, y + listTop(), x + this.imageWidth - 4, y + listBottom(), 0xFF373737);
 
+        if (foreignOrigin() != null) {
+            return;
+        }
         // ---- 顶部分节标签：城镇 / 住宅 ----
         drawSectionTabs(gfx, mouseX, mouseY);
 
@@ -767,7 +770,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         // 5. 归属（摘要）。口味与好恶职业去"喜好"页看，资料页不再重复。
         UUID townId = p.townId();
         String townText;
-        if (townId == null) {
+        if (p.foreignOrigin() != null) {
+            townText = foreignOriginText(p.foreignOrigin()).getString();
+        } else if (townId == null) {
             townText = I18n.get("gui.bmfstown.resident.town.free");
         } else {
             String found = null;
@@ -781,7 +786,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     ? I18n.get("gui.bmfstown.resident.town.bound", found)
                     : I18n.get("gui.bmfstown.resident.town.syncing");
         }
-        drawStat(gfx, textY + LINE * 4, I18n.get("gui.bmfstown.resident.stat.town"), townText, townId == null ? 0x808080 : 0x8A5A00);
+        String townLabel = p.foreignOrigin() == null ? "gui.bmfstown.resident.stat.town" : "gui.bmfstown.resident.foreign.origin";
+        drawStat(gfx, textY + LINE * 4, I18n.get(townLabel), townText, townId == null ? 0x808080 : 0x8A5A00);
 
         // ---- 特性行（用户定稿：特性属"资料"不在"喜好"；GATTACA 伪装按钮在此）----
         String trait = com.bmf.bmfstown.client.ClientMoodState.traitOf(resident.getUUID());
@@ -1339,6 +1345,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * 当前归属的行前面画 ✔。
      */
     private void renderTownPageText(GuiGraphics gfx) {
+        String origin = foreignOrigin();
+        if (origin != null) {
+            gfx.drawString(this.font, Component.translatable("gui.bmfstown.resident.foreign.origin"),
+                    8, listTop() + 9, 0xE0E0E0, false);
+            gfx.drawString(this.font, foreignOriginText(origin), 8, listTop() + 24, 0xFFFFFF, false);
+            return;
+        }
         List<ListRow> rows = currentRows();
         UUID current = currentSectionTargetId();
 
@@ -3335,6 +3348,16 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return r == null ? null : r.getArchive().townId();
     }
 
+    private String foreignOrigin() {
+        Resident resident = this.menu.getResident();
+        return resident == null ? null : resident.getArchive().foreignOrigin();
+    }
+
+    private static Component foreignOriginText(String origin) {
+        return origin.isEmpty() ? Component.translatable("gui.bmfstown.resident.foreign.unknown")
+                : Component.translatable("town.bmfstown.foreign.faction", origin);
+    }
+
     /** 当前绑定的住宅区（镇民档案里的 housingZoneId；镇民不在时 null）。 */
     private UUID currentHousingId() {
         Resident r = this.menu.getResident();
@@ -3959,7 +3982,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
         if (this.page == PAGE_TOWN && button == 0) {
             // ---- 分节标签点击（城镇 / 住宅）----
-            if (clickSectionTab(mouseX, mouseY)) {
+            boolean local = foreignOrigin() == null;
+            if (local && clickSectionTab(mouseX, mouseY)) {
                 return true;
             }
             // ---- 列表行点击 ----
@@ -3967,7 +3991,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             int rowBottom = this.topPos + listBottom();
             boolean inList = mouseX >= this.leftPos + 4 && mouseX < this.leftPos + this.imageWidth - 4
                     && mouseY >= rowTop && mouseY < rowBottom;
-            if (inList) {
+            if (local && inList) {
                 int visible = (int) ((mouseY - rowTop) / ROW_H);
                 int index = this.townScroll + visible;
                 List<ListRow> rows = currentRows();
@@ -4123,8 +4147,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             return true;
         }
         if (this.page == PAGE_TOWN) {
-            int max = Math.max(0, currentRows().size() - MAX_VISIBLE);
-            this.townScroll = Mth.clamp(this.townScroll - (int) Math.signum(scrollY), 0, max);
+            if (foreignOrigin() == null) {
+                int max = Math.max(0, currentRows().size() - MAX_VISIBLE);
+                this.townScroll = Mth.clamp(this.townScroll - (int) Math.signum(scrollY), 0, max);
+            }
             return true;
         }
         if (this.page == PAGE_THOUGHTS) {
@@ -4388,6 +4414,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // 特殊书想法：按登记表 lang 键现译书名（"他学会了《X》"）
             return I18n.get(t.key(),
                     specialBookName(t.arg().substring("book:".length())));
+        }
+        if (t.arg() != null && t.arg().startsWith("teaching:")) {
+            String[] parts = t.arg().split(":", 3);
+            if (parts.length == 3) {
+                return I18n.get(t.key(), I18n.get("skill.bmfstown." + parts[1]), parts[2]);
+            }
         }
         return t.arg() != null && !t.arg().isEmpty()
                 ? I18n.get(t.key(), t.arg()) : I18n.get(t.key());

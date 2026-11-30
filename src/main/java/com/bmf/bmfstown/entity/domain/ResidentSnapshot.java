@@ -47,6 +47,7 @@ public final class ResidentSnapshot {
     // ---- Identity ----
     private final ProfessionType profession;
     private final UUID townId;
+    private final String foreignOrigin;
     private final BlockPos homePos;
     private final UUID housingZoneId;
     private final long housingAssignedAt;
@@ -114,11 +115,12 @@ public final class ResidentSnapshot {
             int[] axes,
             String equippedBookId, List<String> learnedBooks, Map<String, Long> learnProgress,
             int writingPercent, int copyingPercent,
-            int literacy, int totalBooksRead, int ageYears, int daysInTown) {
+            int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin) {
         this.hunger = hunger;
         this.mood = mood;
         this.profession = profession;
         this.townId = townId;
+        this.foreignOrigin = foreignOrigin;
         this.homePos = homePos;
         this.housingZoneId = housingZoneId;
         this.housingAssignedAt = housingAssignedAt;
@@ -169,6 +171,12 @@ public final class ResidentSnapshot {
     public static ResidentSnapshot of(Identity identity, Growth growth,
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears, daysInTown, null);
+    }
+
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin) {
         return new ResidentSnapshot(
                 status.hunger(), status.mood(),
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -181,7 +189,7 @@ public final class ResidentSnapshot {
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
-                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown);
+                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin);
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -192,7 +200,7 @@ public final class ResidentSnapshot {
                 Hobbies.Food.SWEET, ProfessionType.NONE,
                 List.of(), null, null, false, null, null,
                 neutralAxes(),
-                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1);
+                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null);
     }
 
     /** 全中性轴数组（兜底展示用）。 */
@@ -220,6 +228,11 @@ public final class ResidentSnapshot {
 
     public UUID townId() {
         return this.townId;
+    }
+
+    /** null 为本地居民或野过客，空串为来处待同步的外镇访客。 */
+    public String foreignOrigin() {
+        return this.foreignOrigin;
     }
 
     public BlockPos homePos() {
@@ -379,6 +392,9 @@ public final class ResidentSnapshot {
         tag.putString("Profession", this.profession.getSerializedName());
         if (this.townId != null) {
             tag.putUUID("TownId", this.townId);
+        }
+        if (this.foreignOrigin != null) {
+            tag.putString("ForeignOrigin", this.foreignOrigin);
         }
         if (this.homePos != null) {
             tag.putLong("HomePos", this.homePos.asLong());
@@ -580,7 +596,8 @@ public final class ResidentSnapshot {
                 tag.contains("CopyingPercent") ? tag.getInt("CopyingPercent") : -1,
                 literacy, totalBooksRead,
                 tag.contains("AgeYears") ? tag.getInt("AgeYears") : -1,
-                tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1);
+                tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1,
+                tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null);
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

@@ -1655,4 +1655,34 @@ public class TavernTests {
             }
         }).thenSucceed();
     }
+
+    @GameTest(template = "empty3x3x3")
+    public static void djRestBeginsWhenRecordStops(GameTestHelper helper) {
+        var level = helper.getLevel();
+        BlockPos local = new BlockPos(1, 1, 1);
+        helper.setBlock(local, net.minecraft.world.level.block.Blocks.JUKEBOX);
+        BlockPos player = helper.absolutePos(local);
+        var town = new com.bmf.bmfstown.town.Town(UUID.randomUUID(), "Test", "GameTest",
+                level.dimension().location().toString(), player, player);
+        town.addZone(TownWandMode.TAVERN, new TownZone(UUID.randomUUID(), "Tavern", player, player));
+        var record = new ItemStack(Items.MUSIC_DISC_CAT);
+        helper.assertTrue(com.bmf.bmfstown.entity.TavernDj.canAutoPlay(level, town), "新酒馆不应凭空等待");
+        helper.assertTrue(com.bmf.bmfstown.entity.TavernDj.insertAndPlay(level, player, record), "测试唱片应能播放");
+        com.bmf.bmfstown.entity.TavernDj.trackPlayback(level, town, player);
+
+        long now = level.getGameTime();
+        town = com.bmf.bmfstown.town.Town.load(town.save());
+        helper.assertTrue(player.equals(town.tavernRecordPlayer()) && !town.isTavernRecordResting(now, 1200),
+                "唱片开播只存机器，空档还没开始");
+        helper.assertTrue(!com.bmf.bmfstown.entity.TavernDj.canAutoPlay(level, town), "播放中应禁止另一台抢播");
+        var box = (net.minecraft.world.level.block.entity.JukeboxBlockEntity) level.getBlockEntity(player);
+        box.getSongPlayer().stop(level, level.getBlockState(player));
+        int rest = com.bmf.bmfstown.config.Config.TAVERN_DJ_REST_TICKS.get();
+        helper.assertTrue(com.bmf.bmfstown.entity.TavernDj.canAutoPlay(level, town) == (rest == 0),
+                "停播后应等完配置的空档才允许新盘");
+        town = com.bmf.bmfstown.town.Town.load(town.save());
+        helper.assertTrue(town.tavernRecordPlayer() == null && town.isTavernRecordResting(now + 1199, 1200)
+                && !town.isTavernRecordResting(now + 1200, 1200), "空档应随城镇存盘并准时解锁");
+        helper.succeed();
+    }
 }

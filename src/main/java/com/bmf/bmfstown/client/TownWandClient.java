@@ -689,6 +689,8 @@ public final class TownWandClient {
             case HOUSING -> new float[]{0.33F, 1.0F, 1.0F};  // 青
             case WORK -> new float[]{0.65F, 1.0F, 0.33F};    // 绿
             case TAVERN -> new float[]{0.95F, 0.30F, 0.45F}; // 酒红（酒吧主题，白/橙/青/绿之外不撞色）
+            case PLAZA -> new float[]{0.85F, 0.75F, 0.30F};
+            case GRAVEYARD -> new float[]{0.64F, 0.61F, 0.68F};
             default -> new float[]{1.0F, 1.0F, 1.0F};        // 城镇外框独占白
         };
     }

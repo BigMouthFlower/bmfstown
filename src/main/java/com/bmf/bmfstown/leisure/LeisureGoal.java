@@ -36,6 +36,9 @@ public class LeisureGoal extends Goal {
     private final Resident resident;
     @javax.annotation.Nullable
     private LeisureActivity current;
+    private TavernSong tavernChorus;
+    private SocialTest requestedTestActivity;
+    private long testRequestExpires;
     private int breakCooldown;
     private final RandomSource random = RandomSource.create();
 
@@ -101,12 +104,20 @@ public class LeisureGoal extends Goal {
     @Override
     public boolean canUse() {
         // 城外回城期间挂起（2026-11-19 #91b）：散步等活动会跟回城抢导航
-        if (this.resident.jobSuspended()) {
+        if (this.resident.getIdentity().isForeignVisitor() || this.resident.jobSuspended()) {
             return false;
         }
         ServerLevel level = this.resident.level() instanceof ServerLevel sl ? sl : null;
         if (level == null) {
             return false;
+        }
+        if (this.requestedTestActivity != null) {
+            SocialTest test = this.requestedTestActivity;
+            this.requestedTestActivity = null;
+            if (level.getGameTime() <= this.testRequestExpires && windowOpen(level)
+                    && this.current == null && tryStart(testActivity(test), level)) {
+                return true;
+            }
         }
         if (this.breakCooldown > 0) {
             this.breakCooldown--;
@@ -126,6 +137,9 @@ public class LeisureGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
+        if (this.current instanceof TavernVisitActivity && isPerformingTavernSong()) {
+            return true;
+        }
         // 城外回城期间挂起（2026-11-19 #91b）
         if (this.resident.jobSuspended()) {
             return false;
@@ -145,6 +159,110 @@ public class LeisureGoal extends Goal {
     /** 是否正在阅读（书在手里）——孤儿书清扫网的守卫。 */
     public boolean isReadingNow() {
         return this.current instanceof LibraryReadActivity a && a.isReading();
+    }
+
+    public enum SocialTest {
+        PLAZA, TALK, SPAR, CAMPFIRE, READ, TEACH, SONG
+    }
+
+    public enum TestResult {
+        STARTED, QUEUED, UNAVAILABLE, BUSY, CONDITIONS
+    }
+
+    /** 管理员选定下一段活动，仍由 GoalSelector 获取 MOVE/LOOK 后推进。 */
+    public TestResult requestSocialTest(SocialTest test, ServerLevel level) {
+        if (this.resident.getIdentity().isForeignVisitor() || !this.resident.isAlive()
+                || this.resident.isNoAi() || this.resident.jobSuspended() || !windowOpen(level)) {
+            return TestResult.UNAVAILABLE;
+        }
+        switch (test) {
+            case TALK, SPAR -> {
+                if (!(this.current instanceof PlazaGatherActivity plaza)) {
+                    return TestResult.CONDITIONS;
+                }
+                boolean started = test == SocialTest.TALK
+                        ? plaza.testTalk(this.resident, level) : plaza.testSpar(this.resident, level);
+                return started ? TestResult.STARTED : TestResult.CONDITIONS;
+            }
+            case SONG -> {
+                if (this.current instanceof TavernVisitActivity tavern) {
+                    return tavern.testSong(this.resident, level);
+                }
+            }
+            default -> {
+            }
+        }
+        if (this.current != null || (this.requestedTestActivity != null && level.getGameTime() <= this.testRequestExpires)) {
+            return TestResult.BUSY;
+        }
+        if (!testActivity(test).canStart(this.resident, level)) {
+            return TestResult.CONDITIONS;
+        }
+        this.requestedTestActivity = test;
+        this.testRequestExpires = level.getGameTime() + 40;
+        return TestResult.QUEUED;
+    }
+
+    private static LeisureActivity testActivity(SocialTest test) {
+        return switch (test) {
+            case PLAZA -> new PlazaGatherActivity();
+            case CAMPFIRE -> new CampfireRestActivity();
+            case READ -> new LibraryReadActivity();
+            case TEACH -> new TeachKnowledgeActivity();
+            case SONG -> new TavernVisitActivity(true);
+            default -> throw new IllegalArgumentException("No queued activity for " + test);
+        };
+    }
+
+    boolean gatheringIn(com.bmf.bmfstown.town.TownZone zone) {
+        return this.current instanceof PlazaGatherActivity activity && activity.gatheringIn(zone);
+    }
+
+    boolean isSparring() {
+        return this.current instanceof PlazaGatherActivity activity && activity.isSparring();
+    }
+
+    void joinSparring(Sparring bout) {
+        if (this.current instanceof PlazaGatherActivity activity) {
+            activity.joinSparring(bout);
+        }
+    }
+
+    boolean isSinging() {
+        return this.current instanceof TavernVisitActivity activity && activity.isSinging();
+    }
+
+    boolean isSingingIn(com.bmf.bmfstown.town.TownZone zone) {
+        return this.current instanceof TavernVisitActivity activity && activity.isSingingIn(zone);
+    }
+
+    public boolean isPerformingTavernSong() {
+        return isFollowingTavernSong()
+                || this.current instanceof TavernVisitActivity activity && activity.holdsSinger(this.resident);
+    }
+
+    boolean isFollowingTavernSong() {
+        return this.tavernChorus != null && this.tavernChorus.holds(this.resident);
+    }
+
+    void joinTavernChorus(TavernSong song) {
+        this.tavernChorus = song;
+    }
+
+    void leaveTavernChorus(TavernSong song) {
+        if (this.tavernChorus == song) {
+            this.tavernChorus = null;
+        }
+    }
+
+    boolean startTavernSong(Resident resident, ServerLevel level, TavernSong.Rules rules, int chance) {
+        return this.current instanceof TavernVisitActivity activity
+                && activity.startSong(resident, level, rules, chance);
+    }
+
+    boolean sitAtCampfire(ServerLevel level, int minTicks, int maxTicks) {
+        return this.current instanceof CampfireRestActivity activity
+                && activity.takeSeat(this.resident, level, minTicks, maxTicks);
     }
 
     @Override
@@ -220,9 +338,10 @@ public class LeisureGoal extends Goal {
         int tavernWeight = clampChance(Config.TAVERN_VISIT_CHANCE.get());
         int libraryWeight = clampChance(Config.LEISURE_LIBRARY_CHANCE.get());
         int wanderWeight = clampChance(Config.LEISURE_WANDER_CHANCE.get());
-        int total = tavernWeight + libraryWeight + wanderWeight;
+        int plazaWeight = Config.PLAZA_WEIGHT.get();
+        int total = tavernWeight + libraryWeight + wanderWeight + plazaWeight;
         if (total <= 0) {
-            this.breakCooldown = this.randomBreak(); // 三项全 0：不休闲（纯冷却）
+            this.breakCooldown = this.randomBreak(); // 权重全 0：不休闲（纯冷却）
             return false;
         }
         int roll = this.random.nextInt(total);
@@ -240,6 +359,9 @@ public class LeisureGoal extends Goal {
 
         // ---- 图书馆 ----
         if (roll < libraryWeight) {
+            if (tryStart(new TeachKnowledgeActivity(), level)) {
+                return true;
+            }
             LeisureActivity library = new LibraryReadActivity();
             if (library.canStart(this.resident, level) && library.start(this.resident, level)) {
                 this.current = library;
@@ -249,8 +371,21 @@ public class LeisureGoal extends Goal {
             return false;
         }
 
-        // ---- 闲逛 ----
+        if (roll - libraryWeight >= wanderWeight && tryStart(new PlazaGatherActivity(), level)) {
+            return true;
+        }
+        if (tryStart(new CampfireRestActivity(), level)) {
+            return true;
+        }
         return wanderOff(level);
+    }
+
+    private boolean tryStart(LeisureActivity activity, ServerLevel level) {
+        if (!activity.canStart(this.resident, level) || !activity.start(this.resident, level)) {
+            return false;
+        }
+        this.current = activity;
+        return true;
     }
 
     /** 闲逛一段：定长度（{@code LEISURE_WANDER_*}，与段间冷却分开）+ 掷随机事件。 */

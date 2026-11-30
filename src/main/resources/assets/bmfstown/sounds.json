@@ -11,6 +11,12 @@
     "category": "hostile",
     "sounds": [{"name": "bmfstown:hunt_clang", "volume": 0.9}]
   },
+  "tavern.song.chorus_1": {"sounds": [{"name": "bmfstown:tavern.song.phrase_1", "type": "event"}]},
+  "tavern.song.chorus_2": {"sounds": [{"name": "bmfstown:tavern.song.phrase_2", "type": "event"}]},
+  "tavern.song.chorus_3": {"sounds": [{"name": "bmfstown:tavern.song.phrase_3", "type": "event"}]},
+  "tavern.song.chorus_4": {"sounds": [{"name": "bmfstown:tavern.song.phrase_4", "type": "event"}]},
+  "tavern.song.chorus_5": {"sounds": [{"name": "bmfstown:tavern.song.phrase_5", "type": "event"}]},
+  "tavern.song.chorus_6": {"sounds": [{"name": "bmfstown:tavern.song.phrase_6", "type": "event"}]},
   "perk.bulwark_hit": {
     "category": "hostile",
     "sounds": [{"name": "bmfstown:bulwark_hit", "volume": 1.0}]
