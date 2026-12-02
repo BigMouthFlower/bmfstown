@@ -4,19 +4,24 @@ import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.WorkMode;
+import com.bmf.bmfstown.town.TownWandMode;
+import com.bmf.bmfstown.town.TownZone;
+import net.minecraft.Util;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.ai.goal.Goal;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 /**
- * 休闲决策器（v0.10.3）：空闲的镇民从**动态活动池**里随机挑一件事做
- * （闲逛/图书馆看闲书/酒馆喝一杯（决策 #64））。一段结束 → 随机间歇 →
- * 再决策；优先级链（睡觉 &gt; 吃饭 &gt; 上班 &gt; 休闲）每 tick 复查，
- * 窗口一关立刻 {@link LeisureActivity#abort} 当场收尾。
+ * 休闲决策器：空闲的镇民从能启动的活动中等概率挑一件事做。
+ * 一段结束后随机停歇，再做决定。作息每 tick 复查。
  *
  * <p><b>窗口口径（全部 dayTime 世界时间）</b>：
  * <ul>
@@ -27,17 +32,17 @@ import java.util.List;
  *   <li>工人/学者：非工作日全天；工作日仅上班前+下班后；</li>
  *   <li>战士跟随/站岗：不休闲（守夜/守岗）。</li>
  * </ul>
- * 决策随机到看书 → 启动活动；没随机到 → **不启动任何活动**，镇民回到
- * 原有的漫无目的游走（用户 23:40 定稿：闲逛不需要额外赋予行为）。
- * 段倒计时与窗口判定都走世界时间（用户 20:49 定稿）；阅读进度走游戏刻。
+ * 选中闲逛时由居民原有的游走 Goal 接管。停歇和闲逛时长走游戏刻，作息窗口走世界时间。
  */
 public class LeisureGoal extends Goal {
+    private static final int SPAR_QUEUE_TICKS = 300;
 
     private final Resident resident;
     @javax.annotation.Nullable
     private LeisureActivity current;
     private TavernSong tavernChorus;
     private SocialTest requestedTestActivity;
+    private PlazaGatherActivity requestedSparPlaza;
     private long testRequestExpires;
     private int breakCooldown;
     private final RandomSource random = RandomSource.create();
@@ -111,12 +116,29 @@ public class LeisureGoal extends Goal {
         if (level == null) {
             return false;
         }
+        if (this.requestedSparPlaza != null) {
+            PlazaGatherActivity plaza = this.requestedSparPlaza;
+            boolean expired = level.getGameTime() > this.testRequestExpires;
+            this.requestedSparPlaza = null;
+            if (!expired && windowOpen(level) && this.current == null
+                    && plaza.hasLiveReservation() && tryStart(plaza, level)) {
+                return true;
+            }
+            plaza.traceTest(this.resident, expired ? "预约过期，未能开始赴约"
+                    : plaza.hasLiveReservation() ? "当前无法开始赴约" : "对方已取消，未能开始赴约");
+            plaza.cancelSparring();
+        }
         if (this.requestedTestActivity != null) {
             SocialTest test = this.requestedTestActivity;
             this.requestedTestActivity = null;
             if (level.getGameTime() <= this.testRequestExpires && windowOpen(level)
                     && this.current == null && tryStart(testActivity(test), level)) {
                 return true;
+            }
+            if (test == SocialTest.CAMPFIRE) {
+                com.bmf.bmfstown.BmfTown.LOGGER.info("[围火测试] {} 排队后未启动，已过期 {}，仍在休闲窗口 {}",
+                        this.resident.getName().getString(), level.getGameTime() > this.testRequestExpires,
+                        windowOpen(level));
             }
         }
         if (this.breakCooldown > 0) {
@@ -171,18 +193,18 @@ public class LeisureGoal extends Goal {
 
     /** 管理员选定下一段活动，仍由 GoalSelector 获取 MOVE/LOOK 后推进。 */
     public TestResult requestSocialTest(SocialTest test, ServerLevel level) {
-        if (this.resident.getIdentity().isForeignVisitor() || !this.resident.isAlive()
-                || this.resident.isNoAi() || this.resident.jobSuspended() || !windowOpen(level)) {
+        if (!availableForSocialTest(level)) {
             return TestResult.UNAVAILABLE;
         }
         switch (test) {
-            case TALK, SPAR -> {
+            case SPAR -> {
+                return TestResult.CONDITIONS; // 配对入口一次预订两个人。
+            }
+            case TALK -> {
                 if (!(this.current instanceof PlazaGatherActivity plaza)) {
                     return TestResult.CONDITIONS;
                 }
-                boolean started = test == SocialTest.TALK
-                        ? plaza.testTalk(this.resident, level) : plaza.testSpar(this.resident, level);
-                return started ? TestResult.STARTED : TestResult.CONDITIONS;
+                return plaza.testTalk(this.resident, level) ? TestResult.STARTED : TestResult.CONDITIONS;
             }
             case SONG -> {
                 if (this.current instanceof TavernVisitActivity tavern) {
@@ -192,7 +214,7 @@ public class LeisureGoal extends Goal {
             default -> {
             }
         }
-        if (this.current != null || (this.requestedTestActivity != null && level.getGameTime() <= this.testRequestExpires)) {
+        if (this.current != null || hasPendingSocialTest(level.getGameTime())) {
             return TestResult.BUSY;
         }
         if (!testActivity(test).canStart(this.resident, level)) {
@@ -203,10 +225,92 @@ public class LeisureGoal extends Goal {
         return TestResult.QUEUED;
     }
 
+    private boolean availableForSocialTest(ServerLevel level) {
+        return !this.resident.getIdentity().isForeignVisitor() && this.resident.isAlive()
+                && !this.resident.isNoAi() && !this.resident.jobSuspended() && windowOpen(level);
+    }
+
+    private boolean hasPendingSocialTest(long now) {
+        if (now > this.testRequestExpires) {
+            this.requestedTestActivity = null;
+            if (this.requestedSparPlaza != null) {
+                this.requestedSparPlaza.cancelSparring();
+                this.requestedSparPlaza = null;
+            }
+        }
+        return this.requestedTestActivity != null || this.requestedSparPlaza != null;
+    }
+
+    /** 两位镇民共用一个比武对象，到齐前只运行普通广场寻路。 */
+    public static boolean requestSparTest(Resident first, Resident second, ServerLevel level) {
+        long day = TownCalendar.absoluteDay(level);
+        if (first == second || first.level() != level || second.level() != level
+                || !Resident.isSameTown(first, second) || !Sparring.eligible(first, day) || !Sparring.eligible(second, day)) {
+            return false;
+        }
+        var town = first.boundTown();
+        if (town == null) {
+            return false;
+        }
+        var firstGoal = first.getLeisureGoal();
+        var secondGoal = second.getLeisureGoal();
+        var plazas = town.zones(TownWandMode.PLAZA).stream().sorted(Comparator.comparingDouble(zone -> {
+            var center = PlazaGatherActivity.center(zone);
+            return center.distSqr(first.blockPosition()) + center.distSqr(second.blockPosition());
+        })).toList();
+        for (TownZone zone : plazas) {
+            var firstPlaza = firstGoal.planSparPlaza(level, zone);
+            if (firstPlaza == null) {
+                continue;
+            }
+            var secondPlaza = secondGoal.planSparPlaza(level, zone);
+            if (secondPlaza != null) {
+                long now = level.getGameTime();
+                long gatherUntil = now + SPAR_QUEUE_TICKS + Math.max(firstPlaza.walkLimit(), secondPlaza.walkLimit());
+                var bout = Sparring.afterArrival(first, second, gatherUntil);
+                firstGoal.reserveSparPlaza(firstPlaza, bout, now);
+                secondGoal.reserveSparPlaza(secondPlaza, bout, now);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private PlazaGatherActivity planSparPlaza(ServerLevel level, TownZone zone) {
+        if (!availableForSocialTest(level) || hasPendingSocialTest(level.getGameTime())) {
+            return null;
+        }
+        if (this.current instanceof PlazaGatherActivity plaza) {
+            return plaza.canReserveSpar(this.resident, level, zone) ? plaza : null;
+        }
+        var plaza = new PlazaGatherActivity(zone);
+        return this.current == null && plaza.prepareSparApproach(this.resident, level) ? plaza : null;
+    }
+
+    private void reserveSparPlaza(PlazaGatherActivity plaza, Sparring bout, long now) {
+        plaza.joinSparring(bout);
+        if (this.current != plaza) {
+            this.requestedSparPlaza = plaza;
+            this.testRequestExpires = now + SPAR_QUEUE_TICKS;
+        }
+    }
+
+    /** 测试赴约可以接管普通闲逛，工作、避险等更高优先级行为仍照常。 */
+    public boolean hasQueuedSpar() {
+        return this.requestedSparPlaza != null && this.resident.level().getGameTime() <= this.testRequestExpires
+                && this.requestedSparPlaza.hasLiveReservation();
+    }
+
+    boolean hasSparReservation(Sparring bout, long now) {
+        return this.current instanceof PlazaGatherActivity plaza && plaza.waitingFor(bout)
+                || this.requestedSparPlaza != null && now <= this.testRequestExpires
+                        && this.requestedSparPlaza.waitingFor(bout);
+    }
+
     private static LeisureActivity testActivity(SocialTest test) {
         return switch (test) {
             case PLAZA -> new PlazaGatherActivity();
-            case CAMPFIRE -> new CampfireRestActivity();
+            case CAMPFIRE -> new CampfireRestActivity(true);
             case READ -> new LibraryReadActivity();
             case TEACH -> new TeachKnowledgeActivity();
             case SONG -> new TavernVisitActivity(true);
@@ -280,6 +384,12 @@ public class LeisureGoal extends Goal {
         if (this.current != null) {
             ServerLevel level = this.resident.level() instanceof ServerLevel sl ? sl : null;
             if (level != null) {
+                if (this.current instanceof CampfireRestActivity campfire) {
+                    campfire.interrupted(this.resident);
+                }
+                if (this.current instanceof PlazaGatherActivity plaza) {
+                    plaza.traceTest(this.resident, "休闲被其他行为打断");
+                }
                 this.current.abort(this.resident, level);
             }
             this.current = null;
@@ -304,80 +414,35 @@ public class LeisureGoal extends Goal {
     //  决策：动态活动池随机
     // ------------------------------------------------------------
 
-    /** 图书馆去不成时的短冷却（保留旧口径：200t=10s 后重摇，不落闲逛）。 */
-    private static final int LIBRARY_FAIL_RETRY_TICKS = 200;
+    private static final List<BiPredicate<LeisureGoal, ServerLevel>> CHOICES = List.of(
+            (goal, level) -> Config.LEISURE_LIBRARY_CHANCE.get() > 0 && goal.tryStartLibrary(level),
+            (goal, level) -> Config.TAVERN_VISIT_CHANCE.get() > 0 && goal.tryStart(new TavernVisitActivity(), level),
+            (goal, level) -> Config.PLAZA_WEIGHT.get() > 0 && goal.tryStart(new PlazaGatherActivity(), level),
+            (goal, level) -> Config.LEISURE_CAMPFIRE_ENABLED.get() && goal.tryStart(new CampfireRestActivity(), level),
+            (goal, level) -> Config.LEISURE_WANDER_CHANCE.get() > 0 && goal.wanderOff(level));
 
-    /**
-     * 休闲活动池：<b>并行抽取</b>（2026-11-25 用户拍板，推翻串行两段掷骰）。
-     *
-     * <h2>为什么改（旧实现的三个毛病）</h2>
-     * 旧代码是两段串行：先掷酒馆 20%，没成再用<b>另一颗骰子</b>掷图书馆 50%，
-     * 都没中就闲逛。用户原话：<i>"他们应该是一个并行的抽取"</i>。旧写法的问题：
-     * <ol>
-     *   <li><b>酒馆占先手</b>：图书馆实际只有 40%（0.8×0.5），不是标称的 50%；</li>
-     *   <li><b>去不成的份额漏掉</b>：酒馆掷中但今日已喝/没酒馆/窖空时，那 20%
-     *       会往下漏给图书馆和闲逛，比例随时漂移；</li>
-     *   <li><b>加第四件事就得插 if</b>：掷骰顺序本身成了隐性权重，越加越乱。</li>
-     * </ol>
-     *
-     * <h2>现在</h2>
-     * 三项各有一个<em>明确的权重</em>，一次掷出，权重和即分母——谁都不占先手：
-     * <ul>
-     *   <li>酒馆 {@code TAVERN_VISIT_CHANCE}（默认 20）；</li>
-     *   <li>图书馆 {@code LEISURE_LIBRARY_CHANCE}（默认 50）；</li>
-     *   <li>闲逛 {@code LEISURE_WANDER_CHANCE}（默认 30）。</li>
-     * </ul>
-     * 抽中但去不成（今日已喝/没酒馆/窖空）→ <b>落回闲逛</b>，不把份额偷偷
-     * 补贴给图书馆（那又是变相的顺序优先）。
-     *
-     * <p>v0.16 沉浸层（#57）：闲逛段开始时掷闲暇随机事件（闲逛→（概率）随机
-     * 事件→（子集）恐怖事件，见 {@code WanderEvents}）。<b>只有闲逛会掷</b>
-     * ——去酒馆、去图书馆的两段都不掷。
-     */
     private boolean pick(ServerLevel level) {
-        int tavernWeight = clampChance(Config.TAVERN_VISIT_CHANCE.get());
-        int libraryWeight = clampChance(Config.LEISURE_LIBRARY_CHANCE.get());
-        int wanderWeight = clampChance(Config.LEISURE_WANDER_CHANCE.get());
-        int plazaWeight = Config.PLAZA_WEIGHT.get();
-        int total = tavernWeight + libraryWeight + wanderWeight + plazaWeight;
-        if (total <= 0) {
-            this.breakCooldown = this.randomBreak(); // 权重全 0：不休闲（纯冷却）
-            return false;
+        if (!tryInRandomOrder(CHOICES, this.random, choice -> choice.test(this, level))) {
+            this.breakCooldown = this.randomBreak();
         }
-        int roll = this.random.nextInt(total);
+        // 闲逛已经选定，但不占用 LeisureGoal，让普通游走 Goal 接管。
+        return this.current != null;
+    }
 
-        // ---- 酒馆 ----
-        if (roll < tavernWeight) {
-            LeisureActivity tavern = new TavernVisitActivity();
-            if (tavern.canStart(this.resident, level) && tavern.start(this.resident, level)) {
-                this.current = tavern;
+    /** 等概率取可启动项中排在最前的一项，选定后就不再探测其他活动。 */
+    static <T> boolean tryInRandomOrder(List<T> choices, RandomSource random, Predicate<T> tryStart) {
+        List<T> shuffled = new ArrayList<>(choices);
+        Util.shuffle(shuffled, random);
+        for (T choice : shuffled) {
+            if (tryStart.test(choice)) {
                 return true;
             }
-            return wanderOff(level); // 抽中但去不成 → 落回闲逛（份额不补贴给别人）
         }
-        roll -= tavernWeight;
+        return false;
+    }
 
-        // ---- 图书馆 ----
-        if (roll < libraryWeight) {
-            if (tryStart(new TeachKnowledgeActivity(), level)) {
-                return true;
-            }
-            LeisureActivity library = new LibraryReadActivity();
-            if (library.canStart(this.resident, level) && library.start(this.resident, level)) {
-                this.current = library;
-                return true;
-            }
-            this.breakCooldown = LIBRARY_FAIL_RETRY_TICKS; // 馆里没闲书可看：短冷却后重摇
-            return false;
-        }
-
-        if (roll - libraryWeight >= wanderWeight && tryStart(new PlazaGatherActivity(), level)) {
-            return true;
-        }
-        if (tryStart(new CampfireRestActivity(), level)) {
-            return true;
-        }
-        return wanderOff(level);
+    private boolean tryStartLibrary(ServerLevel level) {
+        return tryStart(new TeachKnowledgeActivity(), level) || tryStart(new LibraryReadActivity(), level);
     }
 
     private boolean tryStart(LeisureActivity activity, ServerLevel level) {
@@ -392,11 +457,7 @@ public class LeisureGoal extends Goal {
     private boolean wanderOff(ServerLevel level) {
         this.breakCooldown = this.randomWander();
         com.bmf.bmfstown.eerie.WanderEvents.onWanderSegmentStart(this.resident, level);
-        return false;
-    }
-
-    private static int clampChance(int percent) {
-        return Math.min(100, Math.max(0, percent));
+        return true;
     }
 
     /** 段间冷却（活动结束→下次决策的空档）。 */

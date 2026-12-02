@@ -9,6 +9,7 @@ import com.bmf.bmfstown.entity.SeatEntity;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.domain.Events;
+import com.bmf.bmfstown.entity.domain.ResidentLedger;
 import com.bmf.bmfstown.entity.domain.Status;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.SkillType;
@@ -18,6 +19,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -43,6 +45,36 @@ public final class SocialActivityTests {
     }
 
     @GameTest(template = TEMPLATE)
+    public static void leisureDrawSharesChanceAmongAvailableChoices(GameTestHelper helper) {
+        List<Integer> choices = List.of(0, 1, 2, 3, 4, 5);
+        RandomSource random = RandomSource.create(42L);
+        int draws = 6000;
+        for (int available : List.of(5, 2, 6, 0)) {
+            int[] selected = new int[choices.size()];
+            for (int draw = 0; draw < draws; draw++) {
+                boolean started = LeisureGoal.tryInRandomOrder(choices, random, choice -> {
+                    if (choice < choices.size() - available) {
+                        return false;
+                    }
+                    selected[choice]++;
+                    return true;
+                });
+                helper.assertTrue(started == (available > 0), "抽取结果应当反映是否存在可用项");
+            }
+            for (int choice : choices) {
+                if (choice < choices.size() - available) {
+                    helper.assertTrue(selected[choice] == 0, "不可用项不能中签");
+                } else {
+                    int expected = draws / available;
+                    helper.assertTrue(Math.abs(selected[choice] - expected) < expected / 10,
+                            "可用项应该均分机会，期望 " + expected + " 次，实际 " + selected[choice] + " 次");
+                }
+            }
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
     public static void plazaZoneAppendOnly(GameTestHelper helper) {
         TownWandMode[] expected = {TownWandMode.TOWN, TownWandMode.DINING, TownWandMode.HOUSING,
                 TownWandMode.WORK, TownWandMode.TAVERN, TownWandMode.PLAZA, TownWandMode.GRAVEYARD};
@@ -53,25 +85,38 @@ public final class SocialActivityTests {
     }
 
     @GameTest(template = TEMPLATE)
-    public static void plazaWindowExcludesNight(GameTestHelper helper) {
-        helper.assertTrue(!PlazaGatherActivity.withinWindow(9999, 10000, 11800), "过早聚集");
-        helper.assertTrue(PlazaGatherActivity.withinWindow(10000, 10000, 11800), "边界应允许进广场");
-        helper.assertTrue(!PlazaGatherActivity.withinWindow(11800, 10000, 11800), "散场边界仍可聚集");
-        helper.assertTrue(!PlazaGatherActivity.withinWindow(24000 + 11900, 10000, 11800), "次日入夜前仍聚集");
+    public static void plazaUsesOrdinaryLeisureWindow(GameTestHelper helper) {
+        var level = helper.getLevel();
+        Resident resident = resident(helper, 1);
+        resident.getStatus().setMood(10);
+        resident.setNoAi(false);
+        BlockPos at = resident.blockPosition();
+        var townId = java.util.UUID.randomUUID();
+        var town = new com.bmf.bmfstown.town.Town(townId, "Test", "GameTest",
+                level.dimension().location().toString(), at.below(), at.above());
+        town.addZone(TownWandMode.PLAZA, new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(), "Plaza", at, at));
+        var towns = com.bmf.bmfstown.town.TownSaveData.get(level);
+        towns.add(town);
+        resident.getIdentity().setTownId(townId);
+        long time = level.getDayTime();
+        try {
+            level.setDayTime(time - Math.floorMod(time, 24000L) + 6000);
+            helper.assertTrue(resident.getLeisureGoal().requestSocialTest(LeisureGoal.SocialTest.PLAZA, level)
+                    == LeisureGoal.TestResult.QUEUED, "晴天正午休闲时，低心情也应能去广场");
+            level.setDayTime(time - Math.floorMod(time, 24000L) + 18000);
+            helper.assertTrue(resident.getLeisureGoal().requestSocialTest(LeisureGoal.SocialTest.PLAZA, level)
+                    == LeisureGoal.TestResult.UNAVAILABLE, "睡眠时间沿用普通休闲门槛");
+        } finally {
+            level.setDayTime(time);
+            towns.remove(townId.toString(), null);
+        }
         helper.succeed();
     }
 
     @GameTest(template = TEMPLATE)
     public static void plazaNeedsClearWeather(GameTestHelper helper) {
-        helper.assertTrue(!PlazaGatherActivity.mayVisit(70, 40, 0, 1, false), "非晴天应不去广场");
-        helper.assertTrue(PlazaGatherActivity.mayVisit(70, 40, 0, 1, true), "晴天应通过天气门");
-        helper.succeed();
-    }
-
-    @GameTest(template = TEMPLATE)
-    public static void plazaLowMoodSkips(GameTestHelper helper) {
-        helper.assertTrue(!PlazaGatherActivity.mayVisit(39, 40, 0, 1, true), "低心情进入广场");
-        helper.assertTrue(PlazaGatherActivity.mayVisit(40, 40, 0, 1, true), "恰好 40 应放行");
+        helper.assertTrue(!PlazaGatherActivity.mayVisit(0, 1, false), "非晴天应不去广场");
+        helper.assertTrue(PlazaGatherActivity.mayVisit(0, 1, true), "晴天应通过天气门");
         helper.succeed();
     }
 
@@ -80,8 +125,8 @@ public final class SocialActivityTests {
         var status = resident(helper, 1).getStatus();
         status.markPlazaVisit(6);
         Status loaded = Status.load(status.save(), new CompoundTag(), false);
-        helper.assertTrue(!PlazaGatherActivity.mayVisit(50, 40, loaded.lastPlazaDay(), 6, true), "同一天重复去广场");
-        helper.assertTrue(PlazaGatherActivity.mayVisit(50, 40, loaded.lastPlazaDay(), 7, true), "新一天应放行");
+        helper.assertTrue(!PlazaGatherActivity.mayVisit(loaded.lastPlazaDay(), 6, true), "同一天重复去广场");
+        helper.assertTrue(PlazaGatherActivity.mayVisit(loaded.lastPlazaDay(), 7, true), "新一天应放行");
         helper.succeed();
     }
 
@@ -137,7 +182,7 @@ public final class SocialActivityTests {
         Status status = resident.getStatus();
         helper.assertTrue(EventSpecs.of(EventType.CAMPFIRE_REST).hasBehavior(), "围火坐姿未登记为事件行为");
         helper.assertTrue(!Events.happen(resident, helper.getLevel(), EventType.CAMPFIRE_REST)
-                && status.mood() == 50, "未落座就发放围火心情");
+                && status.mood() == 50 && status.thoughts().isEmpty(), "未落座就写入围火心情或想法");
         BlockPos fire = new BlockPos(10, 2, 10);
         status.markCampfire(3, fire);
         Status loaded = Status.load(status.save(), new CompoundTag(), false);
@@ -151,6 +196,7 @@ public final class SocialActivityTests {
     public static void socialCommandRunsCampfireThroughGoal(GameTestHelper helper) {
         var level = helper.getLevel();
         Resident resident = resident(helper, 1);
+        resident.getStatus().setMood(10);
         resident.setNoAi(false);
         for (int x = 0; x < 3; x++) {
             for (int z = 0; z < 3; z++) {
@@ -168,7 +214,7 @@ public final class SocialActivityTests {
             helper.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.CAMPFIRE, level)
                     == LeisureGoal.TestResult.CONDITIONS, "没点火仍接受测试");
             helper.setBlock(fire, Blocks.CAMPFIRE);
-            BlockPos seat = CampfireRestActivity.findSeat(level, helper.absolutePos(fire));
+            BlockPos seat = CampfireRestActivity.findSeat(resident, level, helper.absolutePos(fire));
             helper.assertTrue(seat != null, "验收区没有可用座位");
             resident.moveTo(seat.getBottomCenter());
             source = source.withPosition(resident.position());
@@ -182,12 +228,120 @@ public final class SocialActivityTests {
                     == LeisureGoal.TestResult.BUSY, "管理员命令没有登记测试请求");
             helper.assertTrue(goal.canUse(), "请求没有进入原有休闲 Goal");
             goal.start();
+            helper.setBlock(helper.relativePos(seat.west().below()), Blocks.DIRT_PATH);
+            resident.moveTo(seat.getBottomCenter().add(-0.55D, -1D / 16D, 0D));
+            helper.assertTrue(resident.blockPosition().getY() == seat.getY() - 1,
+                    "应从旁边低一截的土径验收自然落座");
             goal.tick();
             helper.assertTrue(resident.getVehicle() instanceof SeatEntity, "没有执行原有营火落座行为");
-            helper.assertTrue(resident.getStatus().mood() == 53, "没有走事件声明的围火心情结算");
+            helper.assertTrue(resident.getStatus().mood() == 13, "没有走事件声明的围火心情结算");
+            helper.assertTrue(resident.getStatus().thoughts().stream().anyMatch(thought ->
+                    thought.key().equals(Events.THOUGHT_KEY_PREFIX + "campfire_rest")), "落座没有留下围火想法");
             goal.stop();
         } finally {
             level.setDayTime(time);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void campfireRetriesWhenItsFirstSeatTimesOut(GameTestHelper helper) {
+        var level = helper.getLevel();
+        Resident resident = resident(helper, 1);
+        resident.setNoAi(false);
+        for (int x = 0; x < 3; x++) {
+            for (int z = 0; z < 3; z++) {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.GRASS_BLOCK);
+            }
+        }
+        helper.setBlock(new BlockPos(0, 0, 0), Blocks.DIRT_PATH);
+        BlockPos fire = new BlockPos(2, 1, 1);
+        helper.setBlock(fire, Blocks.CAMPFIRE);
+        var goal = resident.getLeisureGoal();
+        long time = level.getDayTime();
+        try {
+            level.setDayTime(time - Math.floorMod(time, 24000L) + 6000);
+            BlockPos first = CampfireRestActivity.findSeat(resident, level, helper.absolutePos(fire));
+            helper.assertTrue(first != null, "混合地面应能选出草方块座位");
+            helper.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.CAMPFIRE, level)
+                    == LeisureGoal.TestResult.QUEUED && goal.canUse(), "围火应在首个座位上开始");
+            goal.start();
+
+            resident.moveTo(helper.absolutePos(new BlockPos(0, 1, 0)).getBottomCenter().add(0, -1D / 16D, 0));
+            helper.assertTrue(resident.distanceToSqr(first.getBottomCenter()) > 1.21,
+                    "验收时应让首选座位一直无法到位");
+            for (int tick = 0; tick <= 300; tick++) {
+                goal.tick();
+            }
+            helper.assertTrue(goal.hasCurrent(), "首选座位超时后应继续围火活动");
+
+            BlockPos next = CampfireRestActivity.findSeat(resident, level, helper.absolutePos(fire), java.util.Set.of(first));
+            helper.assertTrue(next != null && !next.equals(first), "应当还有另一处草地座位");
+            resident.moveTo(next.getBottomCenter());
+            goal.tick();
+            helper.assertTrue(resident.getVehicle() instanceof SeatEntity seat && seat.blockPosition().equals(next),
+                    "起初选的座位超时后应换到另一处并落座");
+            goal.stop();
+        } finally {
+            level.setDayTime(time);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void campfireSearchesTheTownAndIgnoresUnlitFires(GameTestHelper helper) {
+        var level = helper.getLevel();
+        for (int x = 1; x <= 11; x++) {
+            for (int z = 1; z <= 7; z++) {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+                for (int y = 1; y <= 3; y++) {
+                    helper.setBlock(new BlockPos(x, y, z), Blocks.AIR);
+                }
+            }
+        }
+        BlockPos far = new BlockPos(11, 1, 4);
+        var unlit = Blocks.CAMPFIRE.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.CampfireBlock.LIT, false);
+        helper.setBlock(new BlockPos(4, 1, 4), unlit);
+        helper.setBlock(new BlockPos(2, 1, 6), Blocks.CAMPFIRE);
+        helper.setBlock(far, unlit);
+        Resident resident = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(1, 1, 4));
+        resident.setOnGround(true);
+        resident.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE).setBaseValue(6);
+        var id = java.util.UUID.randomUUID();
+        var town = new com.bmf.bmfstown.town.Town(id, "Test", "GameTest",
+                level.dimension().location().toString(), helper.absolutePos(new BlockPos(1, 0, 1)),
+                helper.absolutePos(new BlockPos(6, 3, 5)));
+        town.addTownBlock(new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(), "Annex",
+                helper.absolutePos(new BlockPos(7, 0, 1)), helper.absolutePos(new BlockPos(11, 3, 5))));
+        var towns = com.bmf.bmfstown.town.TownSaveData.get(level);
+        towns.add(town);
+        resident.getIdentity().setTownId(id);
+        var goal = resident.getLeisureGoal();
+        long time = level.getDayTime();
+        try {
+            level.setDayTime(time - Math.floorMod(time, 24000L) + 6000);
+            helper.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.CAMPFIRE, level)
+                    == LeisureGoal.TestResult.CONDITIONS, "熄灭的镇内营火与点燃的镇外营火都不能选");
+            helper.setBlock(far, Blocks.SOUL_CAMPFIRE);
+            helper.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.CAMPFIRE, level)
+                    == LeisureGoal.TestResult.QUEUED && goal.canUse(), "追加区块内超过八格的点燃营火应该可选");
+            goal.start();
+            goal.tick();
+            BlockPos target = resident.getNavigation().getTargetPos();
+            BlockPos absoluteFire = helper.absolutePos(far);
+            helper.assertTrue(target != null && target.distSqr(absoluteFire) <= 9
+                    && resident.blockPosition().distSqr(absoluteFire) > 64
+                    && resident.blockPosition().distSqr(target) > 36,
+                    "应对远处营火座位发起真实寻路，导航目标 " + target);
+            resident.moveTo(target.getBottomCenter());
+            goal.tick();
+            long day = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
+            helper.assertTrue(resident.getStatus().visitedCampfire(day, absoluteFire), "应当在远处灵魂营火落座");
+            goal.stop();
+        } finally {
+            level.setDayTime(time);
+            towns.remove(id.toString(), null);
         }
         helper.succeed();
     }
@@ -227,14 +381,124 @@ public final class SocialActivityTests {
         float health = second.getHealth();
         helper.assertTrue(Sparring.eligible(first, 4) && Sparring.eligible(second, 4), "健康镇民不该被挡下");
         Sparring.perform(first, second, helper.getLevel(), 4, true);
+        helper.assertTrue(first.getStatus().thoughts().stream().anyMatch(thought ->
+                thought.key().equals(Events.THOUGHT_KEY_PREFIX + "spar_won")
+                        && second.getName().getString().equals(thought.arg())), "胜者没有留下带对手名的想法");
+        helper.assertTrue(second.getStatus().thoughts().stream().anyMatch(thought ->
+                thought.key().equals(Events.THOUGHT_KEY_PREFIX + "spar_lost")
+                        && first.getName().getString().equals(thought.arg())), "败者没有留下带对手名的想法");
         helper.assertTrue(second.getHealth() == health && second.getLastHurtByMob() == null, "比武触发真实伤害");
-        helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == 8
-                && second.getGrowth().skillXp(SkillType.COMBAT) == 4, "胜负经验错误");
+        int killXp = Config.WARRIOR_XP_PER_KILL.get();
+        helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
+                && second.getGrowth().skillXp(SkillType.COMBAT) == killXp, "胜败双方各应获得一次击杀的格斗经验");
+        helper.assertTrue(first.getLedger().get(ResidentLedger.Keys.MOBS_KILLED) == 0
+                && second.getLedger().get(ResidentLedger.Keys.MOBS_KILLED) == 0, "比武不能增加真实击杀次数");
         helper.assertTrue(first.getStatus().mood() == 56 && second.getStatus().mood() == 49, "性格心情结算错误");
         helper.assertTrue(!Sparring.eligible(first, 4) && !Sparring.eligible(second, 4), "同日重复比武");
         helper.assertTrue(second.getMemoryState().impressions().stream().anyMatch(impression ->
                 impression.type().equals("sparred") && impression.itemId().equals(first.getUUID().toString())),
                 "比武没有记录对手");
+        helper.succeed();
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void sparCommandSendsBothAndWaitsForArrival(GameTestHelper helper) {
+        var level = helper.getLevel();
+        for (int x = 1; x <= 11; x++) {
+            for (int z = 3; z <= 5; z++) {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+                for (int y = 1; y <= 3; y++) {
+                    helper.setBlock(new BlockPos(x, y, z), Blocks.AIR);
+                }
+            }
+        }
+        Resident first = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(1, 1, 4));
+        Resident second = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(11, 1, 4));
+        first.getStatus().setMood(10);
+        second.getStatus().setMood(10);
+        first.setOnGround(true);
+        second.setOnGround(true);
+        BlockPos floor = new BlockPos(6, 0, 4);
+        BlockPos spot = helper.absolutePos(floor.above());
+        var townId = java.util.UUID.randomUUID();
+        var town = new com.bmf.bmfstown.town.Town(townId, "Spar test", "GameTest",
+                level.dimension().location().toString(), helper.absolutePos(new BlockPos(1, 0, 3)),
+                helper.absolutePos(new BlockPos(11, 3, 5)));
+        var plaza = new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(), "Plaza",
+                spot.offset(-1, 0, -1), spot.offset(1, 0, 1));
+        town.addZone(TownWandMode.PLAZA, plaza);
+        var towns = com.bmf.bmfstown.town.TownSaveData.get(level);
+        towns.add(town);
+        first.getIdentity().setTownId(townId);
+        second.getIdentity().setTownId(townId);
+        long time = level.getDayTime();
+        try {
+            level.setDayTime(time - Math.floorMod(time, 24000L) + 10_100);
+            var source = level.getServer().createCommandSourceStack().withLevel(level)
+                    .withPosition(first.position()).withPermission(2).withSuppressedOutput();
+            helper.assertTrue(first.distanceToSqr(second) > 25, "第二名镇民应在指令旧五格范围外");
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    helper.setBlock(floor.offset(x, 1, z), Blocks.STONE);
+                }
+            }
+            helper.assertTrue(!LeisureGoal.requestSparTest(first, second, level), "没有落脚点的广场不得预约");
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    helper.setBlock(floor.offset(x, 1, z), Blocks.AIR);
+                }
+            }
+            var firstGoal = first.getLeisureGoal();
+            var secondGoal = second.getLeisureGoal();
+            var stroll = second.goalSelector.getAvailableGoals().stream()
+                    .filter(goal -> goal.getGoal() instanceof net.minecraft.world.entity.ai.goal.RandomStrollGoal)
+                    .findFirst().orElseThrow();
+            second.goalSelector.removeAllGoals(goal -> goal != stroll.getGoal() && goal != secondGoal);
+            ((net.minecraft.world.entity.ai.goal.RandomStrollGoal) stroll.getGoal()).trigger();
+            second.goalSelector.tick();
+            helper.assertTrue(stroll.isRunning() && !second.getNavigation().isDone(), "测试前应有正在运行的普通闲逛");
+            level.getServer().getCommands().performPrefixedCommand(source, "bmfstown socialtest spar");
+            helper.assertTrue(firstGoal.canUse(), "指令应为第一人安排前往广场");
+            second.goalSelector.tick();
+            helper.assertTrue(!stroll.isRunning() && secondGoal.hasCurrent(), "比武赴约应接管同优先级的普通闲逛");
+            helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring(), "应预订同一场比武");
+            firstGoal.tick();
+            secondGoal.tick();
+            helper.assertTrue(spot.equals(first.getNavigation().getTargetPos())
+                    && spot.equals(second.getNavigation().getTargetPos()), "双方应实际寻路前往同一广场");
+            first.moveTo(spot.getBottomCenter());
+            for (int i = 0; i < 45; i++) {
+                firstGoal.tick();
+            }
+            helper.assertTrue(firstGoal.gatheringIn(plaza) && first.getGrowth().skillXp(SkillType.COMBAT) == 0
+                    && firstGoal.isSparring(), "先到的人应该等候，不能结算或取消");
+            second.moveTo(spot.getBottomCenter().add(1.2, 0, 0));
+            secondGoal.tick();
+            helper.assertTrue(secondGoal.gatheringIn(plaza), "第二人到齐后才可以开打");
+            for (int i = 0; i < 40; i++) {
+                firstGoal.tick();
+                secondGoal.tick();
+            }
+            int killXp = Config.WARRIOR_XP_PER_KILL.get();
+            helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
+                    && second.getGrowth().skillXp(SkillType.COMBAT) == killXp, "到齐后双方各领取一次比武经验");
+            for (int i = 0; i < 39; i++) {
+                firstGoal.tick();
+                secondGoal.tick();
+            }
+            helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring(), "胜负反应应留足两秒");
+            firstGoal.tick();
+            secondGoal.tick();
+            helper.assertTrue(!firstGoal.hasCurrent() && !secondGoal.hasCurrent(),
+                    "比武收尾后双方应释放广场活动和移动控制");
+            helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
+                    && second.getGrowth().skillXp(SkillType.COMBAT) == killXp, "比武收尾不得重复结算经验");
+            firstGoal.stop();
+            secondGoal.stop();
+        } finally {
+            level.setDayTime(time);
+            towns.remove(townId.toString(), null);
+        }
         helper.succeed();
     }
 

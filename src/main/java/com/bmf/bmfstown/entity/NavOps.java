@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import net.minecraft.server.level.ServerLevel;
+
 import net.minecraft.core.BlockPos;
 
 import javax.annotation.Nullable;
@@ -113,8 +115,13 @@ public final class NavOps {
      */
     public static Nav approach(Resident r, BlockPos target, double range,
                                double speed, int maxDyAbove) {
-        if (r.blockPosition().closerThan(target, range) && lineClear(r, target)
-                && r.blockPosition().getY() - target.getY() <= maxDyAbove) {
+        return approachWithRange(r, target, speed, r.blockPosition().closerThan(target, range)
+                && r.blockPosition().getY() - target.getY() <= maxDyAbove, 0);
+    }
+
+    /** 使用调用方给出的到位判据和寻路范围。范围为 0 时沿用居民自己的寻路范围。 */
+    public static Nav approachWithRange(Resident r, BlockPos target, double speed, boolean inReach, int searchRange) {
+        if (inReach && lineClear(r, target)) {
             r.getNavigation().stop();
             St s = state(r);
             s.navTarget = null;
@@ -170,8 +177,12 @@ public final class NavOps {
                         MAX_ATTEMPTS, len / 20);
                 return Nav.STUCK;
             }
-            r.getNavigation().moveTo(target.getX() + 0.5D, target.getY(),
-                    target.getZ() + 0.5D, speed);
+            if (searchRange > 0) {
+                r.getNavigation().moveTo(r.getNavigation().createPath(target, 0, searchRange), speed);
+            } else {
+                r.getNavigation().moveTo(target.getX() + 0.5D, target.getY(),
+                        target.getZ() + 0.5D, speed);
+            }
             s.attempts++;
             s.nextAttemptAt = now + RETRY_TICKS;
             // 路线审计（2026-11-19 实测"传送完 5 秒楔回同一缝"二轮）：传送后
@@ -341,6 +352,29 @@ public final class NavOps {
     public static BlockPos spotNear(net.minecraft.world.level.Level level, Resident r,
                                     BlockPos station, int xzRadius, int yBand,
                                     double interactRange, boolean allowAbove) {
+        return spotNear(level, r, station, xzRadius, yBand, interactRange, allowAbove, pos -> true);
+    }
+
+    public static BlockPos spotNear(net.minecraft.world.level.Level level, Resident r,
+                                    BlockPos station, int xzRadius, int yBand,
+                                    double interactRange, boolean allowAbove,
+                                    java.util.function.Predicate<BlockPos> usable) {
+        return spotNear(level, r, station, xzRadius, yBand, interactRange, allowAbove, usable, pos -> false);
+    }
+
+    public static BlockPos spotNear(net.minecraft.world.level.Level level, Resident r,
+                                    BlockPos station, int xzRadius, int yBand,
+                                    double interactRange, boolean allowAbove,
+                                    java.util.function.Predicate<BlockPos> usable,
+                                    java.util.function.Predicate<BlockPos> withinReach) {
+        return spotNear(level, r, station, xzRadius, yBand, interactRange, allowAbove, usable, withinReach, 0);
+    }
+
+    public static BlockPos spotNear(net.minecraft.world.level.Level level, Resident r,
+                                    BlockPos station, int xzRadius, int yBand,
+                                    double interactRange, boolean allowAbove,
+                                    java.util.function.Predicate<BlockPos> usable,
+                                    java.util.function.Predicate<BlockPos> withinReach, int searchRange) {
         BlockPos from = r.blockPosition();
         double rangeSq = interactRange * interactRange;
         java.util.List<BlockPos> candidates = new java.util.ArrayList<>();
@@ -352,7 +386,7 @@ public final class NavOps {
                             || (p.getX() == station.getX() && p.getZ() == station.getZ())
                             || (!allowAbove && p.getY() > station.getY())
                             || p.distSqr(station) > rangeSq
-                            || blocked(r, p)
+                            || !usable.test(p)
                             || !isStandable(level, p)) {
                         continue;
                     }
@@ -368,7 +402,13 @@ public final class NavOps {
                 .thenComparingDouble(p -> p.distSqr(from)));
         St s = state(r);
         for (BlockPos p : candidates) {
-            int verdict = pathReaches(r, p, s);
+            if (withinReach.test(p) && lineClear(r, p)) {
+                return p;
+            }
+            if (blocked(r, p)) {
+                continue;
+            }
+            int verdict = pathReaches(r, p, s, searchRange, false);
             if (verdict == REACH_ROUTE_BLOCKED) {
                 // 路径穿拉黑格≠目标本身到不了（2026-11-20 雪崩根因：桶排近道
                 // 上的拉黑格让周围候选全"路径被拒"，逐个拉黑=一个 tick 把整个
@@ -401,21 +441,22 @@ public final class NavOps {
      * createPath）。返回 {@link #REACH_OK}/{@link #REACH_DEAD_END}/
      * {@link #REACH_ROUTE_BLOCKED} 三态——调用方据此决定拉黑与否。
      */
-    private static int pathReaches(Resident r, BlockPos p, St s) {
+    private static int pathReaches(Resident r, BlockPos p, St s, int searchRange, boolean exact) {
         if (p.equals(r.blockPosition())) {
             return REACH_OK; // 人已在格上：ARRIVED 短路，寻路器对自身坐标反而会退化
         }
         long now = r.level().getGameTime();
         Long ok = s.pathOk.get(p.asLong());
-        if (ok != null && now - ok < PATH_OK_TTL) {
+        if (!exact && searchRange == 0 && ok != null && now - ok < PATH_OK_TTL) {
             return REACH_OK;
         }
         net.minecraft.world.level.pathfinder.Path path =
-                r.getNavigation().createPath(p, 0);
+                searchRange > 0 ? r.getNavigation().createPath(p, 0, searchRange)
+                        : r.getNavigation().createPath(p, 0);
         net.minecraft.world.level.pathfinder.Node end =
                 path == null ? null : path.getEndNode();
         boolean reaches = path != null && !path.isDone() && end != null
-                && end.asBlockPos().distSqr(p) <= 1;
+                && end.asBlockPos().distSqr(p) <= (exact ? 0 : 1);
         if (s.pathOk.size() > 256) {
             s.pathOk.clear(); // 兜底防涨（正常几十个键，换点即过期）
         }
@@ -427,8 +468,15 @@ public final class NavOps {
         if (routeCrossesBlocked(r, path)) {
             return REACH_ROUTE_BLOCKED;
         }
-        s.pathOk.put(p.asLong(), now);
+        if (!exact && searchRange == 0) {
+            s.pathOk.put(p.asLong(), now);
+        }
         return REACH_OK;
+    }
+
+    public static boolean canReachStandingSpot(ServerLevel level, Resident resident, BlockPos spot, int searchRange) {
+        return level.hasChunkAt(spot) && isStandable(level, spot) && !blocked(resident, spot)
+                && pathReaches(resident, spot, state(resident), searchRange, true) == REACH_OK;
     }
 
     /**

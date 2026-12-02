@@ -3583,7 +3583,7 @@ public class Resident extends PathfinderMob {
         public boolean canUse() {
             // 睡着了不溜达：漫步一开跑就会把躺好的镇民拽下床
             if (this.mob instanceof Resident resident) {
-                if (resident.sleepState == SleepState.SLEEPING) {
+                if (resident.sleepState == SleepState.SLEEPING || resident.getLeisureGoal().hasQueuedSpar()) {
                     return false;
                 }
                 // 城外回城期间不溜达：漫步会跟回城路径抢导航（2026-11-19 #91b）
@@ -3596,6 +3596,12 @@ public class Resident extends PathfinderMob {
                 }
             }
             return super.canUse();
+        }
+
+        @Override
+        public boolean canContinueToUse() {
+            return (!(this.mob instanceof Resident resident) || !resident.getLeisureGoal().hasQueuedSpar())
+                    && super.canContinueToUse();
         }
 
         @Override

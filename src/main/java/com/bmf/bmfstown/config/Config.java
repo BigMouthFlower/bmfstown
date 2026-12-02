@@ -865,26 +865,25 @@ public final class Config {
                     "Maximum wander segment length (gameTime ticks)")
             .defineInRange("leisure.wanderMaxTicks", 2400, 100, 24000);
 
-    /**
-     * 休闲活动池权重（并行抽取，2026-11-25 用户拍板推翻串行两段掷骰）。
-     *
-     * <p>三项各是权重而非百分比，分母 = 三项之和。抽中但去不成（今日已喝/
-     * 没酒馆/窖空）→ 落回闲逛，不把份额偷偷补贴给别的活动。
-     */
+    // 保留旧配置键。0 禁用，正值启用；各可用活动等概率。
     public static final ModConfigSpec.IntValue LEISURE_LIBRARY_CHANCE = BUILDER
-            .comment("休闲时去图书馆看书的权重（与酒馆/闲逛并行抽取）",
-                    "Weight for visiting the library during leisure (parallel draw)")
+            .comment("休闲时去图书馆：0 禁用，正值启用，参加等概率抽取",
+                    "Library leisure: 0 disables, positive values enable one equal share")
             .defineInRange("leisure.libraryWeight", 50, 0, 100);
 
     public static final ModConfigSpec.IntValue LEISURE_WANDER_CHANCE = BUILDER
-            .comment("休闲时自然闲逛的权重（与酒馆/图书馆并行抽取）",
-                    "Weight for wandering during leisure (parallel draw)")
+            .comment("休闲时开始普通闲逛段：0 禁用，正值启用，参加等概率抽取",
+                    "Wandering segment: 0 disables, positive values enable one equal share")
             .defineInRange("leisure.wanderWeight", 30, 0, 100);
 
-    public static final ModConfigSpec.IntValue PLAZA_START = BUILDER.defineInRange("plaza.startTick", 10000, 0, 23999);
-    public static final ModConfigSpec.IntValue PLAZA_END = BUILDER.defineInRange("plaza.endTick", 11800, 1, 24000);
-    public static final ModConfigSpec.IntValue PLAZA_WEIGHT = BUILDER.defineInRange("plaza.weight", 25, 0, 100);
-    public static final ModConfigSpec.IntValue PLAZA_MIN_MOOD = BUILDER.defineInRange("plaza.minMood", 40, 0, 100);
+    public static final ModConfigSpec.BooleanValue LEISURE_CAMPFIRE_ENABLED = BUILDER
+            .comment("允许围火参加闲暇等概率抽取", "Enable campfire rest in the equal leisure draw")
+            .define("leisure.campfireEnabled", true);
+
+    public static final ModConfigSpec.IntValue PLAZA_WEIGHT = BUILDER
+            .comment("休闲时去广场：0 禁用，正值启用，参加等概率抽取",
+                    "Plaza leisure: 0 disables, positive values enable one equal share")
+            .defineInRange("plaza.weight", 25, 0, 100);
     public static final ModConfigSpec.IntValue PLAZA_TALK_INTERVAL = BUILDER.defineInRange("plaza.talkInterval", 200, 40, 1200);
     public static final ModConfigSpec.IntValue PLAZA_SPAR_ONE_IN = BUILDER
             .comment("每个广场对话节拍尝试一次比武的概率分母（1 = 必定尝试）",
@@ -919,8 +918,8 @@ public final class Config {
 
     // ---- 酒馆（决策 #63/#64/#65：划区+酒保+消费+反胃秘传）----
     public static final ModConfigSpec.IntValue TAVERN_VISIT_CHANCE = BUILDER
-            .comment("居民闲暇时去酒馆点单的概率（%）",
-                    "Chance (%) a patron visits the tavern during leisure")
+            .comment("休闲时去酒馆：0 禁用，正值启用，参加等概率抽取",
+                    "Tavern leisure: 0 disables, positive values enable one equal share")
             .defineInRange("tavern.visitChancePercent", 20, 0, 100);
 
     public static final ModConfigSpec.IntValue TAVERN_ORDER_WAIT = BUILDER

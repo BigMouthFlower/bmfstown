@@ -361,6 +361,15 @@ public final class ResidentCommands {
 
     private static int testSocialActivity(CommandSourceStack source, Collection<? extends Entity> targets,
                                           com.bmf.bmfstown.leisure.LeisureGoal.SocialTest test, String name) {
+        if (test == com.bmf.bmfstown.leisure.LeisureGoal.SocialTest.SPAR) {
+            var residents = targets.stream().filter(Resident.class::isInstance).map(Resident.class::cast).toList();
+            if (residents.size() == 1) {
+                Resident first = residents.getFirst();
+                var candidates = residentsForSpar(source.getLevel(), first.boundTown(), first.position());
+                return testSparPair(source, java.util.List.of(first), candidates);
+            }
+            return testSparPair(source, residents, residents);
+        }
         int accepted = 0;
         for (Entity target : targets) {
             if (!(target instanceof Resident resident) || !(resident.level() instanceof ServerLevel level)) {
@@ -388,16 +397,65 @@ public final class ResidentCommands {
 
     private static int testNearestResident(CommandSourceStack source,
                                            com.bmf.bmfstown.leisure.LeisureGoal.SocialTest test, String name) {
-        var position = source.getPosition();
-        return source.getLevel().getEntitiesOfClass(Resident.class,
-                        net.minecraft.world.phys.AABB.ofSize(position, 10, 10, 10),
-                        resident -> resident.isAlive() && resident.distanceToSqr(position) <= 25)
-                .stream().min(java.util.Comparator.comparingDouble(resident -> resident.distanceToSqr(position)))
+        var nearby = nearbyResidents(source.getLevel(), source.getPosition());
+        if (test == com.bmf.bmfstown.leisure.LeisureGoal.SocialTest.SPAR) {
+            ServerLevel level = source.getLevel();
+            var pos = net.minecraft.core.BlockPos.containing(source.getPosition());
+            String dimension = level.dimension().location().toString();
+            var towns = com.bmf.bmfstown.town.TownSaveData.get(level);
+            var town = towns.findOverlapping(dimension, pos, pos);
+            if (town == null) {
+                town = towns.allTowns().stream()
+                        .filter(candidate -> candidate.dimension().equals(dimension) && candidate.containsEntity(pos))
+                        .findFirst().orElse(null);
+            }
+            if (town == null) {
+                town = nearby.stream().map(Resident::boundTown).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+            }
+            var candidates = residentsForSpar(level, town, source.getPosition());
+            return testSparPair(source, candidates, candidates);
+        }
+        return nearby.stream().findFirst()
                 .map(resident -> testSocialActivity(source, java.util.List.of(resident), test, name))
                 .orElseGet(() -> {
                     source.sendFailure(Component.translatable("cmd.bmfstown.socialtest.no_nearby"));
                     return 0;
                 });
+    }
+
+    private static java.util.List<Resident> nearbyResidents(ServerLevel level, net.minecraft.world.phys.Vec3 position) {
+        return level.getEntitiesOfClass(Resident.class, net.minecraft.world.phys.AABB.ofSize(position, 10, 10, 10),
+                        resident -> resident.isAlive() && resident.distanceToSqr(position) <= 25)
+                .stream().sorted(java.util.Comparator.comparingDouble(resident -> resident.distanceToSqr(position))).toList();
+    }
+
+    private static java.util.List<Resident> residentsForSpar(ServerLevel level, Town town,
+                                                            net.minecraft.world.phys.Vec3 position) {
+        var residents = new java.util.ArrayList<Resident>();
+        if (town != null) {
+            for (Entity entity : level.getAllEntities()) {
+                if (entity instanceof Resident resident && resident.isAlive() && resident.boundTown() == town) {
+                    residents.add(resident);
+                }
+            }
+        }
+        residents.sort(java.util.Comparator.comparingDouble(resident -> resident.distanceToSqr(position)));
+        return residents;
+    }
+
+    private static int testSparPair(CommandSourceStack source, java.util.List<Resident> firstCandidates,
+                                   java.util.List<Resident> secondCandidates) {
+        for (Resident first : firstCandidates) {
+            for (Resident second : secondCandidates) {
+                if (com.bmf.bmfstown.leisure.LeisureGoal.requestSparTest(first, second, source.getLevel())) {
+                    source.sendSuccess(() -> Component.translatable("cmd.bmfstown.socialtest.spar_pair",
+                            first.getName(), second.getName()), false);
+                    return 1;
+                }
+            }
+        }
+        source.sendFailure(Component.translatable("cmd.bmfstown.socialtest.hint.spar"));
+        return 0;
     }
 
     /** 酿酒催熟：视线 5 格内对准酒桶执行 {@link KegAccess#skipFerment}。 */

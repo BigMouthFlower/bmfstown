@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.config.Speeds;
@@ -18,35 +19,43 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.AABB;
 
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
-/** 黄昏到广场，轮流用已有气泡谈起各自遇过的日常小事。 */
+/** 闲暇到广场，轮流用已有气泡谈起各自遇过的日常小事。 */
 final class PlazaGatherActivity implements LeisureActivity {
+    private static final int VISIT_TICKS = 1800;
+    private static final double SPAR_MEETING_REACH = 1.5;
+    private final TownZone requestedZone;
     private TownZone zone;
     private BlockPos spot;
     private int walkTicks;
+    private int walkLimit = 300;
     private boolean gathered;
+    private long leaveAt;
     private long visitDay;
     private UUID lastSpeaker;
     private Sparring sparring;
 
-    static boolean withinWindow(long dayTime, int start, int end) {
-        long time = Math.floorMod(dayTime, 24000L);
-        return time >= start && time < end;
+    PlazaGatherActivity() {
+        this(null);
     }
 
-    private static boolean weatherAndTime(ServerLevel level) {
-        // 社交窗口跟世界时钟对齐，每个人的作息偏移只管自己的睡觉和上班。
-        return withinWindow(level.getDayTime(), Config.PLAZA_START.get(), Config.PLAZA_END.get())
-                && WeatherPref.current(level) == WeatherPref.CLEAR;
+    PlazaGatherActivity(TownZone requestedZone) {
+        this.requestedZone = requestedZone;
     }
 
-    static boolean mayVisit(int mood, int minimum, long lastDay, long today, boolean clear) {
-        return clear && mood >= minimum && lastDay != today;
+    private static boolean clearWeather(ServerLevel level) {
+        return WeatherPref.current(level) == WeatherPref.CLEAR;
+    }
+
+    static boolean mayVisit(long lastDay, long today, boolean clear) {
+        return clear && lastDay != today;
     }
 
     @Override
@@ -54,18 +63,23 @@ final class PlazaGatherActivity implements LeisureActivity {
         var town = resident.boundTown();
         this.visitDay = TownCalendar.absoluteDay(level);
         if (town == null || !resident.getMainHandItem().isEmpty()
-                || !mayVisit(resident.getStatus().mood(), Config.PLAZA_MIN_MOOD.get(),
-                        resident.getStatus().lastPlazaDay(), this.visitDay, weatherAndTime(level))) {
+                || !mayVisit(resident.getStatus().lastPlazaDay(), this.visitDay, clearWeather(level))) {
             return false;
         }
-        this.zone = town.zones(TownWandMode.PLAZA).stream()
-                .min(Comparator.comparingDouble(candidate -> center(candidate).distSqr(resident.blockPosition())))
-                .orElse(null);
+        var plazas = town.zones(TownWandMode.PLAZA);
+        this.zone = this.requestedZone != null
+                ? (plazas.contains(this.requestedZone) ? this.requestedZone : null)
+                : plazas.stream().min(Comparator.comparingDouble(candidate -> center(candidate).distSqr(resident.blockPosition())))
+                        .orElse(null);
         return this.zone != null;
     }
 
     @Override
     public boolean start(Resident resident, ServerLevel level) {
+        if (this.spot != null) {
+            traceTest(resident, "开始前往广场");
+            return true;
+        }
         BlockPos center = center(this.zone);
         var random = resident.getRandom();
         BlockPos around = center.offset(random.nextInt(5) - 2, 0, random.nextInt(5) - 2);
@@ -74,7 +88,35 @@ final class PlazaGatherActivity implements LeisureActivity {
         return this.spot != null;
     }
 
-    private static BlockPos center(TownZone zone) {
+    boolean prepareSparApproach(Resident resident, ServerLevel level) {
+        if (!canStart(resident, level)) {
+            return false;
+        }
+        BlockPos center = center(this.zone);
+        this.spot = NavOps.findStandable(level, center, 8, this.zone.min().getY(), this.zone.max().getY(), null,
+                pos -> this.zone.contains(pos) && NavOps.canReachStandingSpot(level, resident, pos, pathRange(resident, pos)));
+        if (this.spot == null) {
+            return false;
+        }
+        this.walkLimit += Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(this.spot))) * 8;
+        return true;
+    }
+
+    int walkLimit() {
+        return this.walkLimit;
+    }
+
+    private static int pathRange(Resident resident, BlockPos target) {
+        int needed = Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(target))) + 10;
+        return needed > resident.getAttributeValue(Attributes.FOLLOW_RANGE) ? needed : 0;
+    }
+
+    static boolean containsResident(TownZone zone, Resident resident) {
+        return zone.contains(resident.blockPosition())
+                || zone.contains(BlockPos.containing(resident.getX(), resident.getY() + 0.125, resident.getZ()));
+    }
+
+    static BlockPos center(TownZone zone) {
         BlockPos min = zone.min();
         BlockPos max = zone.max();
         return min.offset((max.getX() - min.getX()) / 2, (max.getY() - min.getY()) / 2,
@@ -84,21 +126,31 @@ final class PlazaGatherActivity implements LeisureActivity {
     @Override
     public boolean tick(Resident resident, ServerLevel level) {
         var town = resident.boundTown();
-        if (town == null || !weatherAndTime(level) || TownCalendar.absoluteDay(level) != this.visitDay
+        if (town == null || !clearWeather(level) || TownCalendar.absoluteDay(level) != this.visitDay
                 || !town.zones(TownWandMode.PLAZA).contains(this.zone)) {
+            traceTest(resident, "广场活动条件变动，取消");
             abort(resident, level);
             return false;
         }
         if (!this.gathered) {
-            NavOps.Nav nav = NavOps.approach(resident, this.spot, 0.85D, Speeds.normal());
-            if (++this.walkTicks > 300 || nav == NavOps.Nav.STUCK) {
+            boolean sparTest = this.sparring != null && this.sparring.isTest();
+            double reach = sparTest ? SPAR_MEETING_REACH : 0.85;
+            boolean arrived = containsResident(this.zone, resident)
+                    && Math.abs(resident.getY() - this.spot.getY()) <= 0.25
+                    && resident.distanceToSqr(this.spot.getBottomCenter()) <= reach * reach;
+            int range = sparTest ? pathRange(resident, this.spot) : 0;
+            NavOps.Nav nav = NavOps.approachWithRange(resident, this.spot, Speeds.normal(), arrived, range);
+            if (++this.walkTicks > this.walkLimit || nav == NavOps.Nav.STUCK) {
+                traceTest(resident, nav == NavOps.Nav.STUCK ? "前往广场寻路卡住" : "前往广场超时");
                 abort(resident, level);
                 return false;
             }
-            if (nav == NavOps.Nav.ARRIVED && this.zone.contains(resident.blockPosition())) {
+            if (nav == NavOps.Nav.ARRIVED) {
                 this.gathered = true;
+                this.leaveAt = level.getGameTime() + VISIT_TICKS;
                 resident.getNavigation().stop();
                 resident.getStatus().markPlazaVisit(this.visitDay);
+                traceTest(resident, "已到广场，等待会合");
             }
             return true;
         }
@@ -107,7 +159,16 @@ final class PlazaGatherActivity implements LeisureActivity {
             if (this.sparring.tick(resident, level, this.zone, this.visitDay)) {
                 return true;
             }
+            if (this.sparring.isSettled()) {
+                traceTest(resident, "比武收尾完成，结束本次广场活动");
+                abort(resident, level);
+                return false;
+            }
             this.sparring = null;
+        }
+        if (level.getGameTime() >= this.leaveAt) {
+            abort(resident, level);
+            return false;
         }
         if (level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0) {
             converse(resident, level);
@@ -130,7 +191,7 @@ final class PlazaGatherActivity implements LeisureActivity {
     private List<Resident> participants(Resident resident, ServerLevel level) {
         return level.getEntitiesOfClass(Resident.class, AABB.encapsulatingFullBlocks(this.zone.min(), this.zone.max()),
                 other -> Resident.isSameTown(resident, other) && other.isAlive()
-                        && this.zone.contains(other.blockPosition()) && other.getLeisureGoal().gatheringIn(this.zone));
+                        && containsResident(this.zone, other) && other.getLeisureGoal().gatheringIn(this.zone));
     }
 
     boolean testTalk(Resident resident, ServerLevel level) {
@@ -141,22 +202,18 @@ final class PlazaGatherActivity implements LeisureActivity {
         return maySpeak(gathering.size()) && talk(level, gathering);
     }
 
-    boolean testSpar(Resident resident, ServerLevel level) {
-        if (!readyForTest(resident, level) || !canSpar(resident)) {
-            return false;
-        }
-        return participants(resident, level).stream().filter(other -> other != resident && canSpar(other))
-                .min(Comparator.comparingDouble(resident::distanceToSqr))
-                .map(opponent -> {
-                    startSpar(resident, opponent);
-                    return true;
-                }).orElse(false);
+    boolean canReserveSpar(Resident resident, ServerLevel level, TownZone zone) {
+        var town = resident.boundTown();
+        return this.sparring == null && zone.equals(this.zone) && town != null
+                && town.zones(TownWandMode.PLAZA).contains(zone) && clearWeather(level)
+                && TownCalendar.absoluteDay(level) == this.visitDay && Sparring.eligible(resident, this.visitDay)
+                && (this.gathered || NavOps.canReachStandingSpot(level, resident, this.spot, pathRange(resident, this.spot)));
     }
 
     private boolean readyForTest(Resident resident, ServerLevel level) {
         var town = resident.boundTown();
-        return this.gathered && !isSparring() && town != null && this.zone.contains(resident.blockPosition())
-                && town.zones(TownWandMode.PLAZA).contains(this.zone) && weatherAndTime(level)
+        return this.gathered && !isSparring() && town != null && containsResident(this.zone, resident)
+                && town.zones(TownWandMode.PLAZA).contains(this.zone) && clearWeather(level)
                 && TownCalendar.absoluteDay(level) == this.visitDay;
     }
 
@@ -234,12 +291,31 @@ final class PlazaGatherActivity implements LeisureActivity {
         this.sparring = bout;
     }
 
-    @Override
-    public void abort(Resident resident, ServerLevel level) {
+    boolean waitingFor(Sparring bout) {
+        return this.sparring == bout;
+    }
+
+    boolean hasLiveReservation() {
+        return this.sparring != null && !this.sparring.isDone();
+    }
+
+    void cancelSparring() {
         if (this.sparring != null) {
             this.sparring.cancel();
             this.sparring = null;
         }
+    }
+
+    void traceTest(Resident resident, String phase) {
+        if (this.sparring != null && this.sparring.isTest()) {
+            BmfTown.LOGGER.info("[比武测试] {} {}，镇民 {}，广场 {}，落脚点 {}",
+                    resident.getName().getString(), phase, resident.position(), this.zone.name(), this.spot);
+        }
+    }
+
+    @Override
+    public void abort(Resident resident, ServerLevel level) {
+        cancelSparring();
         this.gathered = false;
         resident.getNavigation().stop();
     }

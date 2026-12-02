@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.NavOps;
@@ -7,95 +8,228 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.SeatEntity;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
+import com.bmf.bmfstown.town.Town;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.CampfireBlock;
 import net.minecraft.world.phys.AABB;
 
-/** 闲逛抽中后，可在附近一堆点燃的营火旁坐一会儿。 */
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** 找镇内点燃的营火，在可达的空位上坐一会儿。 */
 public final class CampfireRestActivity implements LeisureActivity {
+    private static final double REACH = 1.10D;
+    private static final double SEAT_HEIGHT_TOLERANCE = 0.125D;
+    private static final int SEAT_WALK_LIMIT = 300;
+    private static final int TOTAL_WALK_LIMIT = 600;
+    private final boolean test;
+    private final Set<BlockPos> triedSeats = new HashSet<>();
+    private Town town;
     private BlockPos fire;
     private BlockPos spot;
     private SeatEntity seat;
     private int walkTicks;
+    private int totalWalkTicks;
+    private int travelAllowance;
     private int restTicks;
+
+    public CampfireRestActivity() {
+        this(false);
+    }
+
+    CampfireRestActivity(boolean test) {
+        this.test = test;
+    }
 
     @Override
     public boolean canStart(Resident resident, ServerLevel level) {
-        if (resident.getStatus().mood() < 40 || resident.isPassenger()) {
+        if (resident.isPassenger()) {
+            trace(resident, "正在骑乘");
             return false;
         }
         BlockPos origin = resident.blockPosition();
+        this.town = resident.boundTown();
         long day = TownCalendar.absoluteDay(level);
-        double distance = 65;
-        for (BlockPos pos : BlockPos.betweenClosed(origin.offset(-8, -8, -8), origin.offset(8, 8, 8))) {
-            double candidateDistance = origin.distSqr(pos);
-            if (candidateDistance > 64 || candidateDistance >= distance || !level.isLoaded(pos)
-                    || !CampfireBlock.isLitCampfire(level.getBlockState(pos))
-                    || resident.getStatus().visitedCampfire(day, pos)) {
-                continue;
-            }
-            BlockPos open = findSeat(level, pos);
+        List<BlockPos> fires = litFires(level, origin, this.town);
+        fires.removeIf(pos -> resident.getStatus().visitedCampfire(day, pos));
+        fires.sort(Comparator.comparingDouble(origin::distSqr));
+        for (BlockPos pos : fires) {
+            BlockPos open = chooseSeat(resident, level, pos);
             if (open != null) {
-                this.fire = pos.immutable();
+                this.fire = pos;
                 this.spot = open;
-                distance = candidateDistance;
+                return true;
             }
         }
-        return this.spot != null;
+        trace(resident, fires.isEmpty() ? "搜索范围内没有今天还能使用的点燃营火" : "营火旁找不到可达空位");
+        return false;
     }
 
-    static BlockPos findSeat(ServerLevel level, BlockPos fire) {
-        return NavOps.findStandable(level, fire, 2, fire.getY() - 1, fire.getY() + 1, fire,
-                pos -> !pos.atY(fire.getY()).equals(fire) && seatOpen(level, pos));
+    private static List<BlockPos> litFires(ServerLevel level, BlockPos origin, Town town) {
+        var chunks = new HashSet<ChunkPos>();
+        if (town == null) {
+            addChunks(chunks, origin.offset(-8, 0, -8), origin.offset(8, 0, 8));
+        } else {
+            addChunks(chunks, town.min(), town.max());
+            for (var block : town.townBlocks()) {
+                addChunks(chunks, block.min(), block.max());
+            }
+        }
+        var fires = new ArrayList<BlockPos>();
+        for (ChunkPos pos : chunks) {
+            var chunk = level.getChunkSource().getChunkNow(pos.x, pos.z);
+            if (chunk == null) {
+                continue;
+            }
+            for (BlockPos fire : chunk.getBlockEntitiesPos()) {
+                if ((town == null ? origin.distSqr(fire) <= 64 : town.contains(fire))
+                        && CampfireBlock.isLitCampfire(chunk.getBlockState(fire))) {
+                    fires.add(fire);
+                }
+            }
+        }
+        return fires;
     }
 
-    private static boolean seatOpen(ServerLevel level, BlockPos pos) {
-        return level.getBlockState(pos.below()).isFaceSturdy(level, pos.below(), Direction.UP)
-                && level.getEntitiesOfClass(SeatEntity.class, new AABB(pos)).isEmpty();
+    private static void addChunks(Set<ChunkPos> chunks, BlockPos min, BlockPos max) {
+        int maxX = SectionPos.blockToSectionCoord(max.getX());
+        int maxZ = SectionPos.blockToSectionCoord(max.getZ());
+        for (int x = SectionPos.blockToSectionCoord(min.getX()); x <= maxX; x++) {
+            for (int z = SectionPos.blockToSectionCoord(min.getZ()); z <= maxZ; z++) {
+                chunks.add(new ChunkPos(x, z));
+            }
+        }
+    }
+
+    static BlockPos findSeat(Resident resident, ServerLevel level, BlockPos fire) {
+        return findSeat(resident, level, fire, Set.of());
+    }
+
+    static BlockPos findSeat(Resident resident, ServerLevel level, BlockPos fire, Set<BlockPos> triedSeats) {
+        return findSeat(resident, level, fire, triedSeats, resident.boundTown(), false);
+    }
+
+    private BlockPos chooseSeat(Resident resident, ServerLevel level, BlockPos fire) {
+        return findSeat(resident, level, fire, this.triedSeats, this.town, this.test);
+    }
+
+    private static BlockPos findSeat(Resident resident, ServerLevel level, BlockPos fire,
+                                     Set<BlockPos> triedSeats, Town town, boolean traceCandidates) {
+        var candidates = traceCandidates ? new ArrayList<String>() : null;
+        BlockPos selected = NavOps.spotNear(level, resident, fire, 2, 1, 3D, true, pos -> {
+            String obstacle = triedSeats.contains(pos) ? "本次试过" : seatObstacle(level, pos, town);
+            if (candidates != null) {
+                candidates.add(pos.toShortString() + " " + (obstacle == null ? "待检查寻路" : obstacle));
+            }
+            return obstacle == null;
+        }, pos -> withinSeatReach(resident, pos), searchRange(resident, fire, town));
+        if (candidates != null) {
+            BmfTown.LOGGER.info("[围火测试] {} 搜索营火 {}，选中 {}，候选 {}",
+                    resident.getName().getString(), fire.toShortString(), selected, candidates);
+        }
+        return selected;
+    }
+
+    private static String seatObstacle(ServerLevel level, BlockPos pos, Town town) {
+        if (!level.hasChunkAt(pos)) {
+            return "区块未加载";
+        }
+        if (town != null && !town.containsEntity(pos)) {
+            return "座位在城镇外";
+        }
+        if (!level.getBlockState(pos.below()).isFaceSturdy(level, pos.below(), Direction.UP)) {
+            return "脚下支撑不足";
+        }
+        if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()
+                || !level.getBlockState(pos.above()).getCollisionShape(level, pos.above()).isEmpty()) {
+            return "座位或头顶有碰撞";
+        }
+        return level.getEntitiesOfClass(SeatEntity.class, new AABB(pos)).isEmpty() ? null : "座位被占";
     }
 
     @Override
     public boolean start(Resident resident, ServerLevel level) {
-        return this.spot != null;
+        if (this.spot == null) {
+            return false;
+        }
+        this.travelAllowance = Math.max(0, Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(this.fire)) - 8)) * 8;
+        trace(resident, "开始走向座位");
+        return true;
     }
 
     @Override
     public boolean tick(Resident resident, ServerLevel level) {
-        if (level.getGameTime() % 40 == 0 && !CampfireBlock.isLitCampfire(level.getBlockState(this.fire))) {
+        if (level.getGameTime() % 40 == 0 && (!isLit(level)
+                || this.town != resident.boundTown() || this.town != null && !this.town.contains(this.fire))) {
+            trace(resident, "营火熄灭、被移除或已不在活动范围内");
             abort(resident, level);
             return false;
         }
         if (this.seat != null) {
             if (resident.getVehicle() != this.seat || --this.restTicks <= 0) {
+                trace(resident, this.restTicks <= 0 ? "坐满时长" : "座位已失效");
                 abort(resident, level);
                 return false;
             }
+            resident.getLookControl().setLookAt(this.fire.getX() + .5, this.fire.getY() + .5, this.fire.getZ() + .5);
             this.seat.ping();
             return true;
         }
-        NavOps.Nav nav = NavOps.approach(resident, this.spot, 0.85D, Speeds.normal());
-        if (++this.walkTicks > 300 || nav == NavOps.Nav.STUCK) {
+        if (++this.totalWalkTicks > TOTAL_WALK_LIMIT + this.travelAllowance) {
+            trace(resident, "本次找座总时间用完");
             abort(resident, level);
             return false;
         }
-        if (nav != NavOps.Nav.ARRIVED) {
-            return true;
+        if (++this.walkTicks > SEAT_WALK_LIMIT + this.travelAllowance) {
+            return tryAnotherSeat(resident, level, "走向座位超时");
         }
-        if (!seatOpen(level, this.spot)) {
-            this.spot = findSeat(level, this.fire);
-            if (this.spot == null) {
-                abort(resident, level);
-                return false;
+        String obstacle = seatObstacle(level, this.spot, this.town);
+        if (obstacle != null) {
+            return tryAnotherSeat(resident, level, obstacle);
+        }
+        NavOps.Nav nav = NavOps.approachWithRange(resident, this.spot, Speeds.normal(),
+                withinSeatReach(resident, this.spot), searchRange(resident, this.spot, this.town));
+        if (nav == NavOps.Nav.STUCK) {
+            return tryAnotherSeat(resident, level, "寻路卡住");
+        }
+        if (nav != NavOps.Nav.ARRIVED) {
+            if (this.test && this.walkTicks % 60 == 0) {
+                BmfTown.LOGGER.info("[围火测试] {} 正在走位 {} 刻，镇民 {}，座位 {}，距离 {}，导航结束 {}，导航目标 {}",
+                        resident.getName().getString(), this.walkTicks, resident.position(), this.spot,
+                        Math.sqrt(resident.distanceToSqr(this.spot.getBottomCenter())), resident.getNavigation().isDone(),
+                        resident.getNavigation().getTargetPos());
             }
             return true;
         }
-        boolean seated = Events.happen(resident, level, EventType.CAMPFIRE_REST);
-        if (!seated) {
-            abort(resident, level);
+        if (Events.happen(resident, level, EventType.CAMPFIRE_REST)) {
+            return true;
         }
-        return seated;
+        if (!isLit(level)
+                || resident.getStatus().visitedCampfire(TownCalendar.absoluteDay(level), this.fire)) {
+            trace(resident, "结算时营火已灭或当日已坐过");
+            abort(resident, level);
+            return false;
+        }
+        return tryAnotherSeat(resident, level, "已到位但落座结算未通过");
+    }
+
+    private boolean tryAnotherSeat(Resident resident, ServerLevel level, String reason) {
+        trace(resident, reason + "，尝试换座");
+        this.triedSeats.add(this.spot);
+        resident.getNavigation().stop();
+        this.spot = chooseSeat(resident, level, this.fire);
+        this.walkTicks = 0;
+        trace(resident, this.spot == null ? "找不到替代空位" : "已换座");
+        return this.spot != null;
     }
 
     public static boolean sit(Resident resident, ServerLevel level, int minTicks, int maxTicks) {
@@ -104,20 +238,51 @@ public final class CampfireRestActivity implements LeisureActivity {
 
     boolean takeSeat(Resident resident, ServerLevel level, int minTicks, int maxTicks) {
         long day = TownCalendar.absoluteDay(level);
-        if (this.seat != null || !resident.blockPosition().equals(this.spot)
-                || !CampfireBlock.isLitCampfire(level.getBlockState(this.fire))
+        if (this.seat != null || !withinSeatReach(resident, this.spot) || seatObstacle(level, this.spot, this.town) != null
+                || !isLit(level)
                 || resident.getStatus().visitedCampfire(day, this.fire)) {
             return false;
         }
         resident.getNavigation().stop();
         this.seat = SeatEntity.sitOnGround(resident, this.spot);
         if (this.seat == null) {
+            trace(resident, "座位实体创建或骑乘失败");
             return false;
         }
         this.seat.ping();
         this.restTicks = minTicks + level.random.nextInt(maxTicks - minTicks + 1);
         resident.getStatus().markCampfire(day, this.fire);
+        trace(resident, "已落座");
         return true;
+    }
+
+    private static boolean withinSeatReach(Resident resident, BlockPos pos) {
+        return Math.abs(resident.getY() - pos.getY()) <= SEAT_HEIGHT_TOLERANCE
+                && resident.distanceToSqr(pos.getBottomCenter()) <= REACH * REACH;
+    }
+
+    private boolean isLit(ServerLevel level) {
+        return level.hasChunkAt(this.fire) && CampfireBlock.isLitCampfire(level.getBlockState(this.fire));
+    }
+
+    private static int searchRange(Resident resident, BlockPos target, Town town) {
+        if (town == null) {
+            return 0;
+        }
+        int needed = Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(target))) + 10;
+        return needed > resident.getAttributeValue(Attributes.FOLLOW_RANGE) ? needed : 0;
+    }
+
+    private void trace(Resident resident, String phase) {
+        if (this.test) {
+            BmfTown.LOGGER.info("[围火测试] {} {}，心情 {}，镇民 {}，营火 {}，座位 {}",
+                    resident.getName().getString(), phase, resident.getStatus().mood(),
+                    resident.position(), this.fire, this.spot);
+        }
+    }
+
+    void interrupted(Resident resident) {
+        trace(resident, this.seat == null ? "落座前休闲活动被中断" : "落座后休闲活动被中断");
     }
 
     @Override

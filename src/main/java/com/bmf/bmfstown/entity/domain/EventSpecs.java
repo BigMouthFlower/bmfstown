@@ -191,7 +191,7 @@ public final class EventSpecs {
                 .thought("learned").knowledge());
         register(new EventSpec(EventType.CAMPFIRE_REST)
                 .behavior((resident, level) -> CampfireRestActivity.sit(resident, level, 600, 1200))
-                .mood(3).clamp(ClampPolicy.NONE));
+                .mood(3).thought("campfire_rest").positive().clamp(ClampPolicy.NONE));
         register(new EventSpec(EventType.TAUGHT_SKILL).mood(3)
                 .openingBubble("dialog.bmfstown.teach.give")
                 .skillXp(null, Config.TEACH_XP_GIVE::get)
@@ -200,16 +200,16 @@ public final class EventSpecs {
                 .skillXp(null, Config.TEACH_XP_LEARN::get)
                 .directBubble("dialog.bmfstown.teach.learn")
                 .thought("received_teaching").positive().clamp(ClampPolicy.NONE));
-        register(new EventSpec(EventType.SPAR_WON).mood(3).positive()
+        register(new EventSpec(EventType.SPAR_WON).mood(3).thought("spar_won").positive()
                 .moodForResident(resident -> sparMood(true, resident.axisValue(PersonalityAxis.WARLIKE),
                         resident.axisValue(PersonalityAxis.COURAGE)))
-                .skillXp(SkillType.COMBAT, () -> 8)
+                .skillXp(SkillType.COMBAT, Config.WARRIOR_XP_PER_KILL::get)
                 .presentation(EventSpecs::playSparringHit).directBubble("dialog.bmfstown.spar.win")
                 .clamp(ClampPolicy.NONE).memory(MemoryKind.IMPRESSION, "sparred"));
-        register(new EventSpec(EventType.SPAR_LOST).mood(-3).negative()
+        register(new EventSpec(EventType.SPAR_LOST).mood(-3).thought("spar_lost").negative()
                 .moodForResident(resident -> sparMood(false, resident.axisValue(PersonalityAxis.WARLIKE),
                         resident.axisValue(PersonalityAxis.COURAGE)))
-                .skillXp(SkillType.COMBAT, () -> 4)
+                .skillXp(SkillType.COMBAT, Config.WARRIOR_XP_PER_KILL::get)
                 .presentation(EventSpecs::playSparringHit).directBubble("dialog.bmfstown.spar.lose")
                 .clamp(ClampPolicy.NONE).memory(MemoryKind.IMPRESSION, "sparred"));
         register(new EventSpec(EventType.TAVERN_SONG)

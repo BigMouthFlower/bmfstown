@@ -75,7 +75,7 @@ public class SeatEntity extends Entity {
     public void applyOffset() {
         if (this.anchor != null && !this.level().isClientSide) {
             this.moveTo(this.anchor.getX() + 0.5D,
-                    this.anchor.getY() + yOffset, this.anchor.getZ() + 0.5D);
+                    this.anchor.getY() + seatOffset(), this.anchor.getZ() + 0.5D);
         }
     }
 
@@ -91,6 +91,10 @@ public class SeatEntity extends Entity {
 
     private boolean groundSeat;
 
+    private double seatOffset() {
+        return this.groundSeat ? 0.05D : yOffset;
+    }
+
     private static SeatEntity seat(Resident rider, BlockPos seatPos, boolean groundSeat) {
         if (!(rider.level() instanceof ServerLevel sl)) {
             return null;
@@ -103,7 +107,7 @@ public class SeatEntity extends Entity {
         seat.groundSeat = groundSeat;
         // 坐高：骑乘模型髋部比实体坐标高约 0.7 格，实体要放到座面之下
         // （yOffset 详注见字段）
-        seat.moveTo(seatPos.getX() + 0.5D, seatPos.getY() + yOffset,
+        seat.moveTo(seatPos.getX() + 0.5D, seatPos.getY() + seat.seatOffset(),
                 seatPos.getZ() + 0.5D, 0.0F, 0.0F);
         sl.addFreshEntity(seat);
         if (!rider.startRiding(seat, true)) {
