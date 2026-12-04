@@ -90,6 +90,7 @@ public class StonemasonGoal extends Goal {
     }
 
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
 
     // ---- 岗位上下文 ----
     private BlockPos postPos;
@@ -327,6 +328,7 @@ public class StonemasonGoal extends Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         this.running = false;
         ServerLevel level = serverLevel();
         // ==========================================================
@@ -399,7 +401,7 @@ public class StonemasonGoal extends Goal {
                 return;
             }
         }
-        switch (NavOps.approach(this.resident, this.postPos,
+        switch (this.workstation.approach(this.resident, this.postPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 到不了这台：拉黑并换一台
@@ -481,7 +483,7 @@ public class StonemasonGoal extends Goal {
             this.phase = Phase.SCAN;
             return;
         }
-        switch (NavOps.approach(this.resident, this.fetchTarget,
+        switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.fetchTarget = null;
@@ -509,6 +511,12 @@ public class StonemasonGoal extends Goal {
     private void tickFetchTake(ServerLevel level) {
         if (this.fetchTarget == null) {
             this.phase = Phase.SCAN;
+            return;
+        }
+        if (!NavOps.canInteract(this.resident, this.fetchTarget, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.fetchTarget, false);
+            this.lidTimer = 0;
+            this.phase = Phase.FETCH_GO;
             return;
         }
         if (this.lidTimer == 0) {
@@ -563,7 +571,7 @@ public class StonemasonGoal extends Goal {
             navigateToPost();
             return;
         }
-        switch (NavOps.approach(this.resident, this.postPos,
+        switch (this.workstation.approach(this.resident, this.postPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 走不回岗位：把这批料退回箱子，避免揣着料卡死
@@ -590,6 +598,15 @@ public class StonemasonGoal extends Goal {
     private void tickWork(ServerLevel level) {
         if (this.workingItem == null || this.workingHeld <= 0) {
             this.phase = Phase.SCAN;
+            return;
+        }
+        if (!NavOps.canInteract(this.resident, this.postPos, OPEN_RANGE)) {
+            if (this.workstation.approach(this.resident, this.postPos, OPEN_RANGE, Config.STROLL_SPEED.get())
+                    == NavOps.Nav.STUCK) {
+                returnHeldInput(level);
+                releaseClaim();
+                this.retryCooldown = IDLE_RETRY_TICKS;
+            }
             return;
         }
         // 就地锤一会儿（象征在干活，也符合"消耗上班时间"的设定）
@@ -649,7 +666,7 @@ public class StonemasonGoal extends Goal {
             }
             navigateTo(this.storeTarget);
         }
-        switch (NavOps.approach(this.resident, this.storeTarget,
+        switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.storeTarget = null;
@@ -667,6 +684,12 @@ public class StonemasonGoal extends Goal {
     private void tickStorePut(ServerLevel level) {
         if (this.storeTarget == null) {
             this.phase = Phase.SCAN;
+            return;
+        }
+        if (!NavOps.canInteract(this.resident, this.storeTarget, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.storeTarget, false);
+            this.lidTimer = 0;
+            this.phase = Phase.STORE_GO;
             return;
         }
         if (this.lidTimer == 0) {
@@ -852,7 +875,7 @@ public class StonemasonGoal extends Goal {
         boolean placed = false;
         if (level != null) {
             // ① 原箱优先：料从哪来回哪去
-            if (this.workingFrom != null) {
+            if (NavOps.canInteract(this.resident, this.workingFrom, JobKit.RETURN_REACH)) {
                 Container origin = JobKit.containerAt(level, this.workingFrom);
                 if (origin != null && JobKit.hasSpaceFor(origin, back.getItem())) {
                     JobKit.storeItem(origin, back);
@@ -864,10 +887,10 @@ public class StonemasonGoal extends Goal {
                 Town town = this.resident.boundTown();
                 List<BlockPos> pool = town != null
                         ? JobKit.validContainers(level, town.workshop()) : List.of();
-                BlockPos target = JobKit.nearest(level, pool, null, this.resident,
+                BlockPos target = JobKit.nearest(level, pool.stream()
+                        .filter(pos -> NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)).toList(), null, this.resident,
                         c -> JobKit.hasSpaceFor(c, back.getItem()));
-                if (target != null && target.distSqr(this.resident.blockPosition())
-                        <= JobKit.RETURN_REACH * JobKit.RETURN_REACH) {
+                if (target != null) {
                     Container c = JobKit.containerAt(level, target);
                     if (c != null) {
                         JobKit.storeItem(c, back);
@@ -911,6 +934,9 @@ public class StonemasonGoal extends Goal {
                 }
                 // 挨个能收的容器试（走 JobKit.storeItem，绝不隔空/不丢）
                 for (BlockPos pos : pool) {
+                    if (!NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
+                        continue;
+                    }
                     Container c = JobKit.containerAt(level, pos);
                     if (c == null || !JobKit.hasSpaceFor(c, st.getItem())) {
                         continue;

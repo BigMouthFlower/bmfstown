@@ -4,6 +4,8 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.Status;
 import com.mojang.brigadier.CommandDispatcher;
 import com.bmf.bmfstown.book.BookContent;
+import com.bmf.bmfstown.town.BuildingPerception;
+import com.bmf.bmfstown.town.TownSaveData;
 import net.minecraft.world.item.ItemStack;
 import com.bmf.bmfstown.town.Town;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
@@ -63,6 +65,8 @@ public final class ResidentCommands {
         // 数不清的右括号（之前连续两次"需要';'"就是这么来的）。
         var root = Commands.literal("bmfstown")
                 .requires(source -> source.hasPermission(2));
+
+        root.then(Commands.literal("buildingperception").executes(ctx -> inspectBuildings(ctx.getSource())));
 
         var socialTest = Commands.literal("socialtest");
         for (var test : com.bmf.bmfstown.leisure.LeisureGoal.SocialTest.values()) {
@@ -357,6 +361,21 @@ public final class ResidentCommands {
                                         IntegerArgumentType.getInteger(ctx, "数量"))))));
 
         dispatcher.register(root);
+    }
+
+    private static int inspectBuildings(CommandSourceStack source) {
+        ServerLevel level = source.getLevel();
+        var position = net.minecraft.core.BlockPos.containing(source.getPosition());
+        for (Town town : TownSaveData.get(level).allTowns()) {
+            if (town.dimension().equals(level.dimension().location().toString()) && town.containsEntity(position)) {
+                for (String line : BuildingPerception.get(level).describe(town, level.getGameTime())) {
+                    source.sendSuccess(() -> Component.literal(line), false);
+                }
+                return 1;
+            }
+        }
+        source.sendFailure(Component.literal("请在城镇内查看建筑感知"));
+        return 0;
     }
 
     private static int testSocialActivity(CommandSourceStack source, Collection<? extends Entity> targets,

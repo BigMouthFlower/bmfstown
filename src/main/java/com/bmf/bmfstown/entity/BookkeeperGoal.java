@@ -33,6 +33,7 @@ public class BookkeeperGoal extends Goal {
     private static final int PARTICLE_INTERVAL = 5;
 
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
     private boolean running;
     private int markTimer;
     private int particleCooldown;
@@ -96,6 +97,7 @@ public class BookkeeperGoal extends Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         if (this.running) {
             com.mojang.logging.LogUtils.getLogger().info(
                     "[BmfTown][簿记] {} 带路结束（撒粒子剩余={} tick）",
@@ -148,7 +150,7 @@ public class BookkeeperGoal extends Goal {
         }
 
         // 前往目标容器（NavOps：有限重试，到不了就放弃这趟差事）
-        NavOps.Nav nav = NavOps.approach(this.resident, target, 3.0D,
+        NavOps.Nav nav = this.workstation.approach(this.resident, target, 3.0D,
                 com.bmf.bmfstown.config.Config.STROLL_SPEED.get());
         if (nav == NavOps.Nav.STUCK) {
             this.resident.setBookkeeperFindTarget(null); // 差事作废，下轮换目标

@@ -104,6 +104,23 @@ public final class AlchemyCatalog {
         return cache;
     }
 
+    public static boolean canOrder(net.minecraft.world.level.Level level, String key) {
+        if (!key.matches("alch\\|[a-z0-9_.:/-]+\\|(?:none|splash|lingering|(?:long|strong)(?:\\+(?:splash|lingering))?)")) {
+            return false;
+        }
+        String modifier = key.substring(key.lastIndexOf('|') + 1);
+        if (ResourceLocation.tryParse(key.substring(5, key.lastIndexOf('|'))) == null) {
+            return false;
+        }
+        Recipe recipe = resolve(level, key);
+        Holder<Potion> potion = recipe == null ? null : recipe.finalPotion(modifier);
+        if (potion == null) {
+            return false;
+        }
+        String secret = ModPotions.secretIdOf(potion);
+        return secret == null || AlchemyGate.isOpen(secret);
+    }
+
     /** 按订单键解析（找不到/档位不存在 = null）。 */
     @Nullable
     public static Recipe resolve(net.minecraft.world.level.Level level, String orderKey) {

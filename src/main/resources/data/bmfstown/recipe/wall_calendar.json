@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "S",
+    "C",
+    "P"
+  ],
+  "key": {
+    "S": {
+      "item": "minecraft:stick"
+    },
+    "C": {
+      "item": "minecraft:clock"
+    },
+    "P": {
+      "item": "minecraft:paper"
+    }
+  },
+  "category": "misc",
+  "result": {
+    "count": 1,
+    "id": "bmfstown:wall_calendar"
+  }
+}

@@ -8,6 +8,8 @@ import com.bmf.bmfstown.entity.profile.WorkshopCraft;
 import com.bmf.bmfstown.entity.profile.WorkshopCrafts;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
+import com.bmf.bmfstown.town.TownProduction;
+import com.bmf.bmfstown.town.WorkshopInventory;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -76,6 +78,7 @@ public class WorkerGoal extends Goal {
     // v0.13：认领表提取为 WorkshopClaims（工人/烟火工匠共池先到先得，决策 #30）
 
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
 
     // ---- 认领上下文（canUse/start 时确定；v0.12 修正：登记城镇级，无区概念） ----
     private UUID townId;
@@ -102,6 +105,9 @@ public class WorkerGoal extends Goal {
      */
     private boolean shortageIdle;
     private boolean running;
+    private boolean townWork;
+    private boolean townBatchTrimmed;
+    private TownProduction.Order townOrder;
 
     public WorkerGoal(Resident resident) {
         this.resident = resident;
@@ -132,7 +138,7 @@ public class WorkerGoal extends Goal {
         if (this.resident.jobSuspended()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
-        if (this.resident.getProfession() != ProfessionType.WORKER
+        if ((this.resident.getProfession() != ProfessionType.WORKER && this.resident.townOrderCargo().isEmpty())
                 || this.resident.isSleeping() || this.resident.isForaging()) {
             return false;
         }
@@ -149,6 +155,18 @@ public class WorkerGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
+        if (!this.resident.townOrderCargo().isEmpty() || job.takesTownOrders()) {
+            if (!this.resident.townOrderCargo().isEmpty() && job.townOrderTown() != null) {
+                var order = TownProduction.get(level).assigned(job.townOrderTown(), this.resident.getUUID());
+                if (order != null && job.townOrderTown().equals(this.resident.getIdentity().townId())
+                        && order.id().equals(job.townOrderId())
+                        && this.resident.getProfession() != ProfessionType.WORKER
+                        && TownProduction.professionFor(order.product()) == this.resident.getProfession()) {
+                    return false;
+                }
+            }
+            return canUseTownOrder(level);
+        }
         if (!job.workerEnabled() || job.orderItem().isEmpty()) {
             return false;
         }
@@ -191,8 +209,13 @@ public class WorkerGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
+        if (this.townWork) {
+            return this.townOrder != null && !this.shortageIdle && townAlive(level)
+                    && this.townId.equals(this.resident.getIdentity().townId())
+                    && (this.tablePos == null || isCraftingTable(level, this.tablePos));
+        }
         if (!job.workerEnabled() || job.orderItem().isEmpty()
-                || this.resident.getProfession() != ProfessionType.WORKER) {
+                || job.takesTownOrders() || this.resident.getProfession() != ProfessionType.WORKER) {
             return false;
         }
         // 缺料待工（决策 #62）：等料不蹲岗——Goal 结束落回闲暇池，stop() 释放认领
@@ -213,6 +236,10 @@ public class WorkerGoal extends Goal {
     public void start() {
         this.running = true;
         this.retryCooldown = 0;
+        if (this.townWork && !this.resident.townOrderCargo().isEmpty()) {
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         // 恢复被打断的批次（材料还在背包、还剩没做完的件数）：直接回岗接着合成，
         // 不重新取料——用户 23:05 定稿"被打断，继续恢复工作就行"
         boolean resumeBatch = this.craft != null && this.craftRemaining > 0;
@@ -228,9 +255,30 @@ public class WorkerGoal extends Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         this.running = false;
         this.resident.setWorkerVisual(false);
         ServerLevel level = serverLevel();
+        if (this.townWork && level != null) {
+            if (this.lidTimer > 0 && this.phase == Phase.FETCH_TAKE && this.fetchTarget != null) {
+                this.resident.containerFx(level, this.fetchTarget, false);
+            }
+            if (this.lidTimer > 0 && this.phase == Phase.STORE_PUT && this.storeTarget != null) {
+                this.resident.containerFx(level, this.storeTarget, false);
+            }
+            if (this.resident.townOrderCargo().isEmpty()) {
+                releaseTownOrder(level);
+            }
+            releaseClaim();
+            this.townWork = false;
+            this.townOrder = null;
+            this.fetchTarget = null;
+            this.storeTarget = null;
+            this.craft = null;
+            this.craftRemaining = 0;
+            this.lidTimer = 0;
+            return;
+        }
         boolean resumable = level != null && inWorkHours(level)
                 && this.resident.getJobState().workerEnabled()
                 && !this.resident.getJobState().orderItem().isEmpty()
@@ -276,6 +324,25 @@ public class WorkerGoal extends Goal {
         if (level == null) {
             return;
         }
+        if (this.townWork && this.townOrder == null) {
+            return;
+        }
+        boolean quotaExhausted = applyStockQuota();
+        if (this.townWork && (quotaExhausted || !this.townOrder.open() || !this.resident.getJobState().takesTownOrders()
+                || !this.resident.getJobState().workerEnabled() || this.resident.getProfession() != ProfessionType.WORKER)) {
+            if (this.lidTimer > 0 && this.phase == Phase.FETCH_TAKE && this.fetchTarget != null) {
+                this.resident.containerFx(level, this.fetchTarget, false);
+                this.lidTimer = 0;
+            }
+            if (this.resident.townOrderCargo().isEmpty()) {
+                releaseTownOrder(level);
+                return;
+            }
+            if (this.phase != Phase.STORE_GO && this.phase != Phase.STORE_PUT) {
+                this.lidTimer = 0;
+                this.phase = Phase.STORE_GO;
+            }
+        }
         // 认领心跳：持有者持续刷新时间戳，失踪 30 秒后别的工人可接管
         if (this.tablePos != null) {
             WorkshopClaims.put(this.tablePos.asLong(), this.resident.getUUID());
@@ -292,6 +359,35 @@ public class WorkerGoal extends Goal {
         this.resident.setWorkerVisual(this.phase != Phase.GO_POST);
     }
 
+    /** A fresh stock count may withdraw part of a batch while the worker is fetching or crafting. */
+    private boolean applyStockQuota() {
+        if (!this.townWork || !this.townOrder.automatic()
+                || this.phase == Phase.STORE_GO || this.phase == Phase.STORE_PUT) {
+            return false;
+        }
+        int stillToMake = this.townOrder.reserved(this.resident.getUUID()) - townCargoCount();
+        if (stillToMake <= 0) {
+            this.townBatchTrimmed = true;
+            return true;
+        }
+        if (this.craft != null) {
+            int yield = this.craft.resultCount();
+            int allowed = (stillToMake + yield - 1) / yield;
+            if (this.phase == Phase.CRAFT && allowed < this.craftRemaining) {
+                this.townBatchTrimmed = true;
+                this.craftRemaining = allowed;
+            } else if ((this.phase == Phase.FETCH_GO || this.phase == Phase.FETCH_TAKE) && allowed < this.batchTarget) {
+                this.townBatchTrimmed = true;
+                this.batchTarget = allowed;
+            }
+        }
+        return false;
+    }
+
+    private int townCargoCount() {
+        return this.resident.townOrderCargo().stream().mapToInt(ItemStack::getCount).sum();
+    }
+
     // ==========================================================
     //  阶段
     // ==========================================================
@@ -302,7 +398,7 @@ public class WorkerGoal extends Goal {
             this.retryCooldown = IDLE_RETRY_TICKS;
             return;
         }
-        switch (NavOps.approach(this.resident, this.tablePos,
+        switch (this.workstation.approach(this.resident, this.tablePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑）
@@ -323,7 +419,7 @@ public class WorkerGoal extends Goal {
 
     /** 规划本批（全池盘点）+ 选最近的缺料箱。 */
     private void tickFetchGo(ServerLevel level) {
-        String orderItem = this.resident.getJobState().orderItem();
+        String orderItem = this.townWork ? this.townOrder.product() : this.resident.getJobState().orderItem();
         WorkshopCraft order = findOrder(level, orderItem);
         if (order == null || !WorkshopCrafts.lineAllowed(this.resident.getArchive(), order.result())) {
             this.retryCooldown = IDLE_RETRY_TICKS;
@@ -336,11 +432,18 @@ public class WorkerGoal extends Goal {
         int invSets = inventorySets(order);
         int poolSets = poolSets(level, order);
         this.batchTarget = Math.min(BATCH_MAX, invSets + poolSets);
+        if (this.townWork) {
+            int reserved = this.townOrder.reserved(this.resident.getUUID());
+            this.batchTarget = Math.min(this.batchTarget, (reserved + order.resultCount() - 1) / order.resultCount());
+        }
         if (this.batchTarget <= invSets) {
             if (invSets <= 0) {
                 // 全池空 + 背包空：收工进闲暇池（决策 #62 用户拍板：缺料不蹲岗闲逛去，
                 // 闲逛段还带随机事件；订单保留，补料后 60t 内自动复工）
                 this.shortageIdle = true;
+                if (this.townWork) {
+                    TownProduction.get(level).report(this.townOrder, "materials");
+                }
                 this.nextScanAt = this.resident.tickCount + 60;
                 LOGGER.debug("[BmfTown][工人] {} 没料可做，收工闲逛（补料自动复工）",
                         this.resident.getName().getString());
@@ -371,7 +474,7 @@ public class WorkerGoal extends Goal {
 
     /** 到箱 → 开盖 → 见啥拿啥（按缺口封顶）→ 重算是否凑满。 */
     private void tickFetchTake(ServerLevel level) {
-        switch (NavOps.approach(this.resident, this.fetchTarget,
+        switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.fetchTarget = null;
@@ -393,7 +496,7 @@ public class WorkerGoal extends Goal {
         if (--this.lidTimer > 0) {
             return;
         }
-        Container chest = containerAt(level, this.fetchTarget);
+        Container chest = workContainerAt(level, this.fetchTarget);
         this.resident.containerFx(level, this.fetchTarget, false);
         if (chest == null) {
             this.fetchTarget = null;
@@ -420,6 +523,13 @@ public class WorkerGoal extends Goal {
 
     /** 合成：**逐件**——每件单独计时，到点扣一套料出一个成品；整批做完才去入库。 */
     private void tickCraft(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.tablePos, OPEN_RANGE)) {
+            if (this.workstation.approach(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get())
+                    == NavOps.Nav.STUCK) {
+                this.retryCooldown = IDLE_RETRY_TICKS;
+            }
+            return;
+        }
         if (--this.craftTicksLeft > 0) {
             this.resident.getNavigation().stop();
             return;
@@ -430,7 +540,7 @@ public class WorkerGoal extends Goal {
                 && this.resident.getRandom().nextInt(100) < Config.CRAFT_THRIFT_PERCENT.get();
         if (!thrift && !consumeFromInventory(this.craft, 1)) {
             this.retryCooldown = IDLE_RETRY_TICKS;
-            this.phase = Phase.FETCH_GO;
+            this.phase = this.townWork && !this.resident.townOrderCargo().isEmpty() ? Phase.STORE_GO : Phase.FETCH_GO;
             LOGGER.info("[BmfTown][工人] {} 合成中材料对不上，本批提前收工",
                     this.resident.getName().getString());
             return;
@@ -444,7 +554,17 @@ public class WorkerGoal extends Goal {
                 count += this.craft.resultCount();
             }
         }
-        this.resident.getInventory().addItem(new ItemStack(this.craft.result(), count));
+        if (this.townWork) {
+            int limit = new ItemStack(this.craft.result()).getMaxStackSize();
+            for (int left = count; left > 0; left -= limit) {
+                this.resident.townOrderCargo().add(new ItemStack(this.craft.result(), Math.min(left, limit)));
+            }
+            if (this.townOrder.automatic()) {
+                TownProduction.get(level).stage(this.townOrder, this.resident.getUUID(), townCargoCount());
+            }
+        } else {
+            this.resident.getInventory().addItem(new ItemStack(this.craft.result(), count));
+        }
         this.resident.addSkillXp(SkillType.CRAFTING, Config.CRAFT_XP_PER_ITEM.get());
         // 终身统计（2026-11-28）：按实际件数记（含开源 perk 多出的那一份）
         this.resident.getLedger().add(
@@ -464,17 +584,24 @@ public class WorkerGoal extends Goal {
     /** 选入库目标：**离工作站最近**的还有空位的登记容器（锚定岗位，不走位抖动）。 */
     private void tickStoreGo(ServerLevel level) {
         if (this.storeTarget == null) {
-            this.storeTarget = nearestContainerWithSpace(level, this.craft.result());
+            Item item = this.townWork ? this.resident.townOrderCargo().getFirst().getItem() : this.craft.result();
+            this.storeTarget = nearestContainerWithSpace(level, item);
             if (this.storeTarget == null) {
                 // 全满：抱着成品待机，等玩家清箱
                 this.retryCooldown = IDLE_RETRY_TICKS;
+                if (this.townWork) {
+                    TownProduction.get(level).report(this.townOrder, "storage");
+                }
                 return;
             }
         }
-        switch (NavOps.approach(this.resident, this.storeTarget,
+        switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：抱着成品等（箱已拉黑）
+                if (this.townWork) {
+                    this.storeTarget = null;
+                }
                 return;
             }
             case MOVING -> {
@@ -489,14 +616,31 @@ public class WorkerGoal extends Goal {
     }
 
     private void tickStorePut(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.storeTarget, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.storeTarget, false);
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         if (--this.lidTimer > 0) {
             return;
         }
-        Container output = containerAt(level, this.storeTarget);
+        Container output = workContainerAt(level, this.storeTarget);
         this.resident.containerFx(level, this.storeTarget, false);
         if (output == null) {
             this.storeTarget = null;
             this.phase = Phase.STORE_GO; // 目标箱没了：换下一个
+            return;
+        }
+        if (this.townWork) {
+            int delivered = unloadOrderCargo(output, this.resident.townOrderCargo());
+            TownProduction.get(level).deliver(this.townOrder, this.resident.getUUID(), delivered);
+            this.storeTarget = null;
+            if (this.resident.townOrderCargo().isEmpty()) {
+                PracticeObserver.observe(level, this.resident, ProfessionType.WORKER);
+                releaseTownOrder(level);
+            } else {
+                this.phase = Phase.STORE_GO;
+            }
             return;
         }
         moveAllFromInventory(output, this.craft.result());
@@ -579,9 +723,113 @@ public class WorkerGoal extends Goal {
 
     /** 城镇是否还活着（存在且同维度）。 */
     private boolean townAlive(ServerLevel level) {
+        if (this.townId == null) {
+            return false;
+        }
         Town town = TownSaveData.get(level).findTown(this.townId.toString());
         return town != null && town.dimension()
                 .equals(level.dimension().location().toString());
+    }
+
+    private boolean canUseTownOrder(ServerLevel level) {
+        if (this.resident.tickCount < this.nextScanAt) {
+            return false;
+        }
+        JobState job = this.resident.getJobState();
+        Town town = this.resident.boundTown();
+        TownProduction data = TownProduction.get(level);
+        if (!this.resident.townOrderCargo().isEmpty()) {
+            UUID origin = job.townOrderTown();
+            UUID id = job.townOrderId();
+            this.townOrder = origin == null || id == null ? null : data.find(origin, id);
+            if (this.townOrder == null || town == null || !town.id().equals(origin)
+                    || data.assigned(origin, this.resident.getUUID()) != this.townOrder) {
+                // An orphaned item remains physical even when its town or order is gone.
+                this.resident.townOrderCargo().forEach(this.resident::spawnAtLocation);
+                this.resident.townOrderCargo().clear();
+                if (origin != null && this.townOrder != null) {
+                    data.release(origin, this.townOrder, this.resident.getUUID());
+                }
+                this.townOrder = null;
+                job.setTownOrder(null, null);
+                return false;
+            }
+            this.townWork = true;
+            this.townBatchTrimmed = false;
+            this.townId = origin;
+            this.shortageIdle = false;
+            data.stage(this.townOrder, this.resident.getUUID(), townCargoCount());
+            return true;
+        }
+        if (town == null || !job.workerEnabled() || this.resident.getProfession() != ProfessionType.WORKER) {
+            return false;
+        }
+        this.nextScanAt = this.resident.tickCount + 60;
+        this.townId = town.id();
+        if (data.assigned(town.id(), this.resident.getUUID()) == null
+                && !data.hasBookkeeper(town.id(), level.getGameTime())) {
+            return false;
+        }
+        this.townOrder = data.claim(town.id(), this.resident.getUUID(), this.resident.getName().getString(), order -> {
+            if (TownProduction.professionFor(order.product()) != ProfessionType.WORKER) {
+                return 0;
+            }
+            WorkshopCraft recipe = findOrder(level, order.product());
+            if (recipe == null || !WorkshopCrafts.lineAllowed(this.resident.getArchive(), recipe.result())) {
+                return 0;
+            }
+            int sets = Math.min(BATCH_MAX, inventorySets(recipe) + poolSets(level, recipe));
+            if (sets == 0) {
+                data.report(order, "materials");
+            }
+            return sets * recipe.resultCount();
+        });
+        if (this.townOrder == null) {
+            return false;
+        }
+        job.setTownOrder(town.id(), this.townOrder.id());
+        if (!this.townOrder.open()) {
+            releaseTownOrder(level);
+            return false;
+        }
+        if (!claimPost(level)) {
+            data.report(this.townOrder, "station");
+            releaseTownOrder(level);
+            return false;
+        }
+        this.townWork = true;
+        this.townBatchTrimmed = false;
+        this.shortageIdle = false;
+        this.craft = null;
+        this.craftRemaining = 0;
+        return true;
+    }
+
+    private void releaseTownOrder(ServerLevel level) {
+        JobState job = this.resident.getJobState();
+        if (this.townOrder != null && job.townOrderTown() != null) {
+            if (this.craft != null && (this.townBatchTrimmed || !this.townOrder.open() || !job.takesTownOrders() || !job.workerEnabled())) {
+                JobKit.giveBack(level, this.resident, validContainers(level), stack ->
+                        !JobKit.isPersonal(stack) && this.craft.requirements().stream().anyMatch(req -> req.matches(stack)));
+            }
+            TownProduction.get(level).release(job.townOrderTown(), this.townOrder, this.resident.getUUID());
+        }
+        this.townOrder = null;
+        job.setTownOrder(null, null);
+    }
+
+    static int unloadOrderCargo(Container output, List<ItemStack> cargo) {
+        int delivered = 0;
+        for (ItemStack stack : cargo) {
+            int before = stack.getCount();
+            JobKit.storeItem(output, stack);
+            delivered += before - stack.getCount();
+        }
+        cargo.removeIf(ItemStack::isEmpty);
+        if (delivered > 0) {
+            output.setChanged();
+        }
+        return delivered;
     }
 
     /**
@@ -589,6 +837,16 @@ public class WorkerGoal extends Goal {
      * → 摘出登记表并标脏——"拆了自动重找"的容器版。
      */
     private List<BlockPos> validContainers(ServerLevel level) {
+        if (this.townWork || this.resident.getJobState().takesTownOrders()) {
+            Town town = TownSaveData.get(level).findTown(this.townId.toString());
+            if (town == null) {
+                return List.of();
+            }
+            return WorkshopInventory.positions(town).stream()
+                    .filter(pos -> !NavOps.blocked(this.resident, pos)
+                            && WorkshopInventory.loadedContainer(level, town, pos) != null)
+                    .toList();
+        }
         // #68 收编：惰性清理逻辑统一走 JobKit（原工人私有实现）
         List<BlockPos> out = new java.util.ArrayList<>(
                 JobKit.validContainers(level, register(level)));
@@ -761,6 +1019,16 @@ public class WorkerGoal extends Goal {
 
     private Container containerAt(ServerLevel level, BlockPos pos) {
         return JobKit.containerAt(level, pos); // #68 收编（BAC 安全同口径）
+    }
+
+    @Nullable
+    private Container workContainerAt(ServerLevel level, BlockPos pos) {
+        if (!this.townWork) {
+            return containerAt(level, pos);
+        }
+        Town.WorkshopRegister registration = register(level);
+        return registration != null && registration.containers.contains(pos.asLong()) && level.hasChunkAt(pos)
+                ? containerAt(level, pos) : null;
     }
 
     private int countMatching(Container container, Ingredient ingredient) {

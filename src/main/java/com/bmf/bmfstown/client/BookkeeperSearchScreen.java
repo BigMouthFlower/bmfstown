@@ -28,6 +28,17 @@ import java.util.List;
  * 低频快照，不做实时推送）。
  */
 public class BookkeeperSearchScreen extends Screen {
+    private static int token;
+    private static java.lang.ref.WeakReference<Screen> pendingScreen = new java.lang.ref.WeakReference<>(null);
+
+    public static void request(int entityId) {
+        pendingScreen = new java.lang.ref.WeakReference<>(Minecraft.getInstance().screen);
+        ModNetworking.sendToServer(new ModNetworking.CensusRequestPayload(entityId, ++token));
+    }
+
+    public static boolean accepts(ModNetworking.CensusDataPayload data) {
+        return data.token() == token && Minecraft.getInstance().screen == pendingScreen.get();
+    }
 
     /** 网格列数。 */
     private static final int COLS = 9;
@@ -64,7 +75,7 @@ public class BookkeeperSearchScreen extends Screen {
             // 按数量降序：常用的排前面
             entries.sort((a, b) -> Integer.compare(b.count(), a.count()));
             mc.setScreen(new BookkeeperSearchScreen(payload.entityId(), payload.townName(),
-                    payload.precision(), List.copyOf(entries)));
+                    payload.precision(), payload.unchecked(), List.copyOf(entries)));
         });
     }
 
@@ -72,6 +83,7 @@ public class BookkeeperSearchScreen extends Screen {
     private final String townName;
     /** 精度：0 有/无，1 数量级，2 精确。 */
     private final int precision;
+    private final int unchecked;
     private final List<Entry> all;
 
     private EditBox searchBox;
@@ -80,12 +92,13 @@ public class BookkeeperSearchScreen extends Screen {
     private double lastMouseX;
     private double lastMouseY;
 
-    private BookkeeperSearchScreen(int entityId, String townName, int precision,
+    private BookkeeperSearchScreen(int entityId, String townName, int precision, int unchecked,
             List<Entry> all) {
         super(Component.translatable("gui.bmfstown.bookkeeper.title", townName));
         this.entityId = entityId;
         this.townName = townName;
         this.precision = precision;
+        this.unchecked = unchecked;
         this.all = all;
     }
 
@@ -106,6 +119,9 @@ public class BookkeeperSearchScreen extends Screen {
             this.scrollRow = 0;
         });
         this.addRenderableWidget(this.searchBox);
+        this.addRenderableWidget(net.minecraft.client.gui.components.Button.builder(
+                Component.translatable("gui.bmfstown.bookkeeper.refresh"), button -> request(this.entityId))
+                .bounds(x0 + W - 60, y0() + 161, 54, 16).build());
     }
 
     /** 网格区左上角。 */
@@ -166,11 +182,18 @@ public class BookkeeperSearchScreen extends Screen {
         gfx.fill(x0, y0, x0 + W, y0 + 1, 0xFF8A7A55);
         gfx.drawCenteredString(this.font, this.title, x0 + W / 2, y0 + 8, 0xFFE0C878);
 
-        this.searchBox.render(gfx, mouseX, mouseY, partialTick);
+        super.render(gfx, mouseX, mouseY, partialTick);
+        gfx.drawString(this.font, Component.translatable(this.unchecked > 0
+                        ? "gui.bmfstown.bookkeeper.partial" : "gui.bmfstown.bookkeeper.registered"),
+                x0 + 6, y0 + 165, 0xFFE0C878, false);
 
         // 网格
         List<Entry> list = filtered();
         int gridY = y0() + 46;
+        if (this.all.isEmpty()) {
+            gfx.drawCenteredString(this.font, Component.translatable("gui.bmfstown.bookkeeper.empty"),
+                    x0 + W / 2, gridY + 30, 0xFFA8A8A8);
+        }
         int maxFirstRow = Math.max(0, (list.size() + COLS - 1) / COLS - VISIBLE_ROWS);
         this.scrollRow = Math.min(this.scrollRow, maxFirstRow);
         int hoverIdx = -1;

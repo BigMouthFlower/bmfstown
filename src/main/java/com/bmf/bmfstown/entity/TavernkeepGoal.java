@@ -98,6 +98,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     // ---- 运行状态 ----
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
     private Phase phase = Phase.SCAN;
     private Kind kind = Kind.IDLE;
     /** 当前用的酒窖容器。 */
@@ -165,7 +166,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     /** 水源站目标（GO_WATER 相位用；复用工坊登记池，炼金 #34 同口径）。 */
     private BlockPos waterTarget;
     /** 当前水源站的落脚点（站旁可站立格；换站即清）。 */
-    private BlockPos waterSpot;
     /** 当前操作的唱片机（原版唱片机或 netmusic 音乐机；DJ 通道）——也是区内唱片机的扫描缓存。 */
     private BlockPos djMachinePos;
     /** DJ 周期：本轮机器类型（true=原版唱片机）。盘与机器必须同型配对（#102 追记）。 */
@@ -226,6 +226,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         // 被掐断（出工作窗/睡觉/开饭）不占着货：手上的货（含主手展示品）当场
         // 回窖——与客人"还杯铁律"同源（#65），也杜绝"货卡在停用 Goal 里"的竞态
         ServerLevel level = serverLevel();
@@ -505,7 +506,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (NavOps.approach(this.resident, this.cellarPos,
+        switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 backToScan(); // 窖到不了：放弃本单，容器拉黑 10 秒
@@ -1085,7 +1086,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         // 计划与 computeResumePlan 同源，结论矛盾=竞态，下轮重算。
         this.waterPlan = null;
         this.waterTarget = null;
-        this.waterSpot = null;
         if (isWaterBase(plan.recipe())) {
             int remainMb = plan.assumedFluidId() == null
                     ? plan.recipe().baseAmountMb()
@@ -1387,7 +1387,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             return;
         }
         // 取料必须人到位（#66 实测）；NavOps 有限重试，窖到不了就放弃本单
-        switch (NavOps.approach(this.resident, this.cellarPos,
+        switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 backToScan();
@@ -1464,7 +1464,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (this.waterPlan != null && this.waterPlan.needsStation()) {
             this.phase = Phase.GO_WATER; // 先去水源站装水，再投桶
             this.waterTarget = null; // tickGoWater 定位
-            this.waterSpot = null;
             return;
         }
         this.phase = Phase.GO_KEG;
@@ -1480,7 +1479,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (NavOps.approach(this.resident, this.cellarPos,
+        switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 backToScan();
@@ -1524,7 +1523,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (NavOps.approach(this.resident, this.cellarPos,
+        switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 backToScan();
@@ -1572,26 +1571,11 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        // 导航目标=桶旁可站立落脚点而非桶本身（坑37 口径，2026-11-19 实测：
-        // 酒保反复楔死在酒桶旁 1/16 缝里——20,69,21 紧贴桶 20,69,20）。
-        // allowAbove=false（2026-11-20 实测"封桶顶他站盖板上隔着交互"）：
-        // 桶顶/盖板顶永远不是工作位，交互只在桶侧同层或更低——侧面全围死
-        // 就弃桶，绝不爬顶。
-        // 落脚点被拉黑=spotNear 自动换下一个（桶的另一面）；全失败才弃桶回窖。
-        BlockPos spot = NavOps.spotNear(level, this.resident, this.kegPos,
-                2, 2, OPEN_RANGE, false);
-        if (spot == null) {
-            // 桶周围全被拉黑/围死：货回窖重排，桶拉黑，SCAN 换别的桶/别的活
-            NavOps.blacklist(this.resident, this.kegPos);
-            returnCargoToCellar(level);
-            backToScan();
-            return;
-        }
-        switch (NavOps.approach(this.resident, spot,
-                OPEN_RANGE, Config.STROLL_SPEED.get(), 0)) {
+        switch (this.workstation.approachKeg(this.resident, this.kegPos,
+                OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
-                // 落脚点级联：approach 已把 spot 拉黑，下 tick spotNear 换新点；
-                // 全部落脚点烧完才走上面的 null 分支弃桶
+                returnCargoToCellar(level);
+                backToScan();
                 return;
             }
             case MOVING -> {
@@ -1701,8 +1685,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (NavOps.approach(this.resident, this.kegPos,
-                OPEN_RANGE, Config.STROLL_SPEED.get(), 0)) {
+        switch (this.workstation.approachKeg(this.resident, this.kegPos,
+                OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 投料途中桶被围死：手上货回窖（已倒进桶的基液归续桶自愈）
                 returnCargoToCellar(level);
@@ -1819,7 +1803,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (NavOps.approach(this.resident, store,
+        switch (this.workstation.approach(this.resident, store,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 窖到不了：货留在货列（持久化），绝不清不丢——下轮孤儿回收重试
@@ -2014,7 +1998,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             }
             return;
         }
-        switch (NavOps.approach(this.resident, this.cellarPos,
+        switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 djAbort(level); // 窖到不了：周期作废，盘回窖
@@ -2077,7 +2061,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             djAbort(level);
             return;
         }
-        switch (NavOps.approach(this.resident, this.djMachinePos,
+        switch (this.workstation.approach(this.resident, this.djMachinePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 djAbort(level); // 唱片机到不了：拉黑，周期作废
@@ -2212,6 +2196,9 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             }
             boolean stored = false;
             for (BlockPos pos : cellarContainers(level)) {
+                if (!NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
+                    continue;
+                }
                 Container c = containerAt(level, pos);
                 if (c != null && KegAccess.insertInto(c, st)) {
                     stored = true;
@@ -2226,13 +2213,13 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     }
 
     private void backToScan() {
+        this.workstation.reset();
         this.patron = null;
         this.recipe = null;
         this.brewPlan = null;
         this.brewStartedAtGameTime = 0L;
         this.waterPlan = null;
         this.waterTarget = null;
-        this.waterSpot = null;
         this.kegPos = null;
         this.cellarPos = null;
         this.djMachinePos = null;
@@ -3192,29 +3179,13 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 backToScan();
                 return;
             }
-            this.waterSpot = null;
         }
-        if (this.waterSpot == null) {
-            // 半径 3/范围 4.0（2026-11-19 实测：半径 2 时唯一可站格在围挡
-            // 走廊深处，路径必穿桶排缝=必楔死；装水是模拟记账不需要贴身，
-            // 放宽后站这侧的空位也能选中，不必硬穿走廊）
-            this.waterSpot = NavOps.spotNear(level, this.resident, this.waterTarget,
-                    3, 1, 4.0D);
-            if (this.waterSpot == null) {
-                // 站周围没有可站且不被拉黑的格子：整站拉黑（递增退避），换下一站
-                NavOps.blacklist(this.resident, this.waterTarget);
+        switch (this.workstation.approachWater(this.resident, this.waterTarget,
+                4.0D, Config.STROLL_SPEED.get(), 3)) {
+            case STUCK -> {
                 this.waterTarget = null;
                 returnCargoToCellar(level);
                 backToScan();
-                return;
-            }
-        }
-        switch (NavOps.approach(this.resident, this.waterSpot,
-                1.5D, Config.STROLL_SPEED.get())) {
-            case STUCK -> {
-                // 这个落脚点到不了（已被 NavOps 拉黑）：换下一个落脚点；
-                // 站和货列都不动——别的落脚点也许能到（站的另一面）
-                this.waterSpot = null;
                 return;
             }
             case MOVING -> {
@@ -3233,6 +3204,10 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
      * 取完变空锅）——材料账与玩家手动右键完全一致。
      */
     private void tickWaterFill(ServerLevel level) {
+        if (!NavOps.withinInteractionRange(this.resident, this.waterTarget, 4.0D)) {
+            this.phase = Phase.GO_WATER;
+            return;
+        }
         // 货物列里数玻璃瓶（装水前 FETCH 只拿了空瓶）
         int empties = 0;
         for (ItemStack st : cargo()) {
@@ -3242,7 +3217,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         }
         if (empties <= 0) {
             this.waterTarget = null;
-            this.waterSpot = null;
             this.phase = Phase.GO_KEG;
             navigateTo(this.kegPos);
             return;
@@ -3256,7 +3230,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (canTake <= 0) {
             // 锅被舀干：重找下一个水源站（下 tick tickGoWater 重定位）
             this.waterTarget = null;
-            this.waterSpot = null;
             this.retryCooldown = 20;
             return;
         }
@@ -3290,7 +3263,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 this.resident.getName().getString(), filled,
                 cauldron ? "炼药锅扣格" : "水源/含水方块");
         this.waterTarget = null;
-        this.waterSpot = null;
         this.phase = Phase.GO_KEG;
         navigateTo(this.kegPos);
     }

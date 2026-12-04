@@ -99,7 +99,13 @@ public class AlchemistGoal extends Goal {
         STORE_GO, STORE_PUT
     }
 
+    private static final String TOWN_BREW_OWNER = "BmfTownBrewOwner";
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
+    private final SpecialtyTownOrder townOrder;
+    private boolean townBatchDone;
+    private UUID shortOrder;
+    private int retryShortOrderAt;
 
     // ---- 认领上下文 ----
     private UUID townId;
@@ -109,7 +115,6 @@ public class AlchemistGoal extends Goal {
     private BlockPos waterTarget;
     /** 当前水源站的落脚点（站旁可站立格；换站即清）。 */
     @Nullable
-    private BlockPos waterSpot;
     /** 缺水瓶时先去容器取空瓶（取完转 WATER_GO）。 */
     private boolean fetchForWater;
 
@@ -141,6 +146,7 @@ public class AlchemistGoal extends Goal {
 
     // ---- 运行态 ----
     private Phase phase = Phase.GO_POST;
+    private boolean standUnreachable;
     private BlockPos fetchTarget;
     private BlockPos storeTarget;
     private int lidTimer;
@@ -150,6 +156,7 @@ public class AlchemistGoal extends Goal {
 
     public AlchemistGoal(Resident resident) {
         this.resident = resident;
+        this.townOrder = new SpecialtyTownOrder(resident, ProfessionType.ALCHEMIST);
         this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
     }
 
@@ -182,24 +189,46 @@ public class AlchemistGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
-        if (!job.workerEnabled() || !job.orderItem().startsWith("alch|")) {
+        boolean townMode = job.takesTownOrders() || this.townOrder.hasCargo();
+        if (!townMode && (!job.workerEnabled() || !job.orderItem().startsWith("alch|"))) {
             return false;
         }
         if (this.resident.boundTown() == null
-                || this.resident.boundTown().workshop().brewStations.isEmpty()) {
+                || (this.resident.boundTown().workshop().brewStations.isEmpty() && !this.townOrder.hasCargo())) {
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
         }
         if (this.resident.tickCount < this.nextScanAt) {
             return false;
         }
-        this.recipe = AlchemyCatalog.resolve(level, job.orderItem());
+        if (!townMode && this.townOrder.active()) {
+            finishTownOrder(level, true);
+        }
+        if (townMode) {
+            this.nextScanAt = this.resident.tickCount + 60;
+            if (!this.townOrder.claim(level, candidate -> {
+                if (candidate.id().equals(this.shortOrder) && this.resident.tickCount < this.retryShortOrderAt) {
+                    return 0;
+                }
+                return AlchemyCatalog.canOrder(level, candidate.product()) ? 4 : 0;
+            })) {
+                return false;
+            }
+            this.townId = this.resident.getIdentity().townId();
+            this.townBatchDone = false;
+            if (this.townOrder.hasCargo()) {
+                return true;
+            }
+        }
+        String key = this.townOrder.key();
+        this.recipe = AlchemyCatalog.resolve(level, key);
         if (this.recipe == null) {
+            this.townOrder.release(level);
             this.nextScanAt = this.resident.tickCount + 200;
             return false;
         }
-        this.currentOrderKey = job.orderItem();
-        this.orderMod = job.orderItem().split("\\|")[2];
+        this.currentOrderKey = key;
+        this.orderMod = key.split("\\|")[2];
         this.finalPotion = this.recipe.finalPotion(this.orderMod);
         if (this.finalPotion == null) {
             this.nextScanAt = this.resident.tickCount + 200;
@@ -213,6 +242,33 @@ public class AlchemistGoal extends Goal {
         }
         // 批次链：地狱疣 → 主料 → 药水修饰（红石/荧石）→ 容器修饰（火药→龙息）
         rebuildSteps(level);
+        if (townMode) {
+            BlockPos saved = job.townBrewStand();
+            if (saved != null && level.hasChunkAt(saved) && level.getBlockEntity(saved) instanceof BrewingStandBlockEntity stand
+                    && ownsTownStand(stand) && this.resident.boundTown().workshop().brewStations.contains(saved.asLong())) {
+                this.standPos = saved;
+                BREW_CLAIMS.put(saved.asLong(), new Claim(this.resident, System.currentTimeMillis()));
+                return true;
+            }
+            if (saved != null && !level.hasChunkAt(saved)) {
+                return false;
+            }
+            if (!claimStand(level)) {
+                this.townOrder.report(level, "station");
+                this.townOrder.release(level);
+                return false;
+            }
+            var stand = standAt(level);
+            if (stand == null) {
+                releaseClaim();
+                this.townOrder.release(level);
+                return false;
+            }
+            stand.getPersistentData().putUUID(TOWN_BREW_OWNER, this.resident.getUUID());
+            stand.setChanged();
+            job.setTownBrewStand(this.standPos);
+            return true;
+        }
         // 续作优先：已认领的台还活着且认领权在自己手里 → 原台接着用；
         // 只有没台/台被拆/认领已被别人接管才重新认领（防"换台双份原料"）
         if (this.standPos != null && isBrewingStand(level, this.standPos)) {
@@ -233,9 +289,14 @@ public class AlchemistGoal extends Goal {
         return true;
     }
 
+    private boolean ownsTownStand(BrewingStandBlockEntity stand) {
+        var marker = stand.getPersistentData();
+        return marker.hasUUID(TOWN_BREW_OWNER) && marker.getUUID(TOWN_BREW_OWNER).equals(this.resident.getUUID());
+    }
+
     @Override
     public boolean canContinueToUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.jobSuspended() || this.standUnreachable) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         ServerLevel level = serverLevel();
@@ -245,7 +306,11 @@ public class AlchemistGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
-        return job.workerEnabled() && job.orderItem().startsWith("alch|")
+        if (this.townOrder.active()) {
+            return !this.townBatchDone && this.townOrder.canContinue() && townAlive(level)
+                    && (this.townOrder.hasCargo() || this.standPos != null && isBrewingStand(level, this.standPos));
+        }
+        return !job.takesTownOrders() && job.workerEnabled() && job.orderItem().startsWith("alch|")
                 && townAlive(level)
                 && (this.standPos == null || isBrewingStand(level, this.standPos));
     }
@@ -258,10 +323,16 @@ public class AlchemistGoal extends Goal {
     @Override
     public void start() {
         this.running = true;
+        this.standUnreachable = false;
         this.retryCooldown = 0;
         this.brewStallTicks = 0;
         this.stallRetries = 0;
         this.phase = Phase.GO_POST;
+        if (this.townOrder.active() && this.townOrder.hasCargo()) {
+            this.storeTarget = null;
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         // 孤儿货回收（#84 货列随实体存档后）：读档/重载 Goal 从头跑，而存档
         // 瞬间手上正端着料——原地退回登记容器，再由 planNeeds 按缺口重取
         ServerLevel orphanLevel = serverLevel();
@@ -279,6 +350,7 @@ public class AlchemistGoal extends Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         this.running = false;
         this.resident.setWorkerVisual(false);
         ServerLevel level = serverLevel();
@@ -289,7 +361,19 @@ public class AlchemistGoal extends Goal {
             returnCargoToContainers(level);
         }
         JobState job = this.resident.getJobState();
-        boolean resumable = level != null && inWorkHours(level)
+        if (level != null && this.townOrder.active()) {
+            if (!this.townOrder.hasCargo() && (this.townBatchDone || !this.townOrder.shouldProduce()
+                    || this.standUnreachable || this.standPos == null || !isBrewingStand(level, this.standPos)
+                    || !this.townOrder.canContinue())) {
+                finishTownOrder(level, !this.townBatchDone);
+            }
+            this.pendingNeed = null;
+            this.fetchTarget = null;
+            this.storeTarget = null;
+            this.fetchForWater = false;
+            return;
+        }
+        boolean resumable = level != null && !this.standUnreachable && inWorkHours(level)
                 && job.workerEnabled() && job.orderItem().startsWith("alch|")
                 && townAlive(level);
         if (resumable && this.standPos != null && isBrewingStand(level, this.standPos)) {
@@ -314,12 +398,24 @@ public class AlchemistGoal extends Goal {
         this.fetchTarget = null;
         this.storeTarget = null;
         this.waterTarget = null;
-        this.waterSpot = null;
         this.fetchForWater = false;
         this.brewStallTicks = 0;
         this.stallRetries = 0;
         this.phase = Phase.GO_POST;
         this.retryCooldown = IDLE_RETRY_TICKS;
+    }
+
+    private void finishTownOrder(ServerLevel level, boolean reclaimContents) {
+        var stand = standAt(level);
+        if (stand != null && ownsTownStand(stand)) {
+            if (reclaimContents) {
+                salvageStand(stand);
+            }
+            stand.getPersistentData().remove(TOWN_BREW_OWNER);
+            stand.setChanged();
+        }
+        releaseClaim();
+        this.townOrder.release(level);
     }
 
     @Override
@@ -339,10 +435,15 @@ public class AlchemistGoal extends Goal {
         // 换单立即生效（2026-11-07 修：之前配方/步骤只在开工时解析，运行中换单
         // NPC 会按旧订单一直做下去）：重解析 + 回台对账——台上产物与新链兼容
         // 就复用（普通→喷溅：基础药直接接着转火药），不兼容整台回收进箱子
-        String orderKey = this.resident.getJobState().orderItem();
-        if (!orderKey.equals(this.currentOrderKey)) {
+        String orderKey = this.townOrder.key();
+        if (!this.townOrder.active() && !orderKey.equals(this.currentOrderKey)) {
             this.currentOrderKey = orderKey;
             onOrderChanged(level);
+        }
+        if ((this.phase == Phase.LOAD || this.phase == Phase.BREW || this.phase == Phase.TAKE)
+                && !reachStand()) {
+            this.resident.setWorkerVisual(false);
+            return;
         }
         switch (this.phase) {
             case GO_POST -> tickGoPost(level);
@@ -364,20 +465,8 @@ public class AlchemistGoal extends Goal {
     // ==========================================================
 
     private void tickGoPost(ServerLevel level) {
-        if (this.standPos == null) {
-            this.retryCooldown = IDLE_RETRY_TICKS;
+        if (!reachStand()) {
             return;
-        }        switch (NavOps.approach(this.resident, this.standPos,
-                OPEN_RANGE, Config.STROLL_SPEED.get())) {
-            case STUCK -> {
-                this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑，下轮认领别的）
-                return;
-            }
-            case MOVING -> {
-                return;
-            }
-            case ARRIVED -> {
-            }
         }
         BrewingStandBlockEntity stand = standAt(level);
         if (stand == null) {
@@ -387,6 +476,22 @@ public class AlchemistGoal extends Goal {
         // 回台第一件事：对账（不管是不是被打断过）——台上实物是唯一权威，
         // 隔夜酿完的、被打断半路的、被玩家动过的，都在这里统一裁决
         reconcileStand(stand);
+    }
+
+    private boolean reachStand() {
+        if (this.standPos == null || !this.resident.level().hasChunkAt(this.standPos)) {
+            this.standUnreachable = true;
+            return false;
+        }
+        return switch (this.workstation.approach(this.resident, this.standPos, OPEN_RANGE, Config.STROLL_SPEED.get())) {
+            case ARRIVED -> true;
+            case MOVING -> false;
+            case STUCK -> {
+                this.standUnreachable = true;
+                this.nextScanAt = this.resident.tickCount + IDLE_RETRY_TICKS;
+                yield false;
+            }
+        };
     }
     // ==========================================================
     //  回台对账（打断/隔夜/换单恢复的统一入口）
@@ -746,7 +851,7 @@ public class AlchemistGoal extends Goal {
     private void returnCargoToContainers(ServerLevel level) {
         List<Container> targets = new ArrayList<>();
         for (BlockPos pos : validContainers(level)) {
-            if (level.getBlockEntity(pos) instanceof Container c) {
+            if (NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH) && level.getBlockEntity(pos) instanceof Container c) {
                 targets.add(c);
             }
         }
@@ -855,6 +960,16 @@ public class AlchemistGoal extends Goal {
                     this.resident.getName().getString(), valid.size(), needDesc);
             // 等料可视化（2026-11-07 用户抓出信息断层）：附近玩家 30 秒节流播报缺什么
             notifyShortage(level, needs);
+            if (this.townOrder.active()) {
+                this.shortOrder = this.resident.getJobState().townOrderId();
+                this.retryShortOrderAt = this.resident.tickCount + 120;
+                this.townOrder.report(level, "materials");
+                var stand = standAt(level);
+                if (stand != null && ownsTownStand(stand)) {
+                    salvageStand(stand);
+                }
+                this.townBatchDone = true;
+            }
             return;
         }
         this.fetchTarget = target;
@@ -863,7 +978,7 @@ public class AlchemistGoal extends Goal {
     }
 
     private void tickFetchTake(ServerLevel level) {
-        switch (NavOps.approach(this.resident, this.fetchTarget,
+        switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.fetchTarget = null;
@@ -918,32 +1033,17 @@ public class AlchemistGoal extends Goal {
             this.waterTarget = nearestWaterStation(level);
             if (this.waterTarget == null) {
                 // 水源站没了（被拆/被舀干）：回常规凑料（缺水瓶就走等料播报）
-                this.waterSpot = null;
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 this.phase = Phase.FETCH_GO;
                 return;
             }
-            this.waterSpot = null;
         }
-        if (this.waterSpot == null) {
-            // 2026-11-19 重做：不寻路到水源方块/含水树叶本身（围挡场景路径
-            // 退化、楔进方块缝任务永远完不成），改寻站旁可站立落脚点——
-            // 落脚点失败自动换下一个，全部失败才整站拉黑换下一站
-            this.waterSpot = NavOps.spotNear(level, this.resident, this.waterTarget,
-                    2, 1, OPEN_RANGE);
-            if (this.waterSpot == null) {
-                NavOps.blacklist(this.resident, this.waterTarget);
+        switch (this.workstation.approachWater(this.resident, this.waterTarget,
+                OPEN_RANGE, Config.STROLL_SPEED.get(), 2)) {
+            case STUCK -> {
                 this.waterTarget = null;
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 this.phase = Phase.FETCH_GO;
-                return;
-            }
-        }
-        switch (NavOps.approach(this.resident, this.waterSpot,
-                1.5D, Config.STROLL_SPEED.get())) {
-            case STUCK -> {
-                // 这个落脚点到不了（已被 NavOps 拉黑）：换下一个落脚点，站不动
-                this.waterSpot = null;
                 return;
             }
             case MOVING -> {
@@ -962,10 +1062,13 @@ public class AlchemistGoal extends Goal {
      * （NPC 寻路到精确点击面成本高、收益为零，模拟的账实相符即可）。
      */
     private void tickWaterFill(ServerLevel level) {
+        if (!NavOps.withinInteractionRange(this.resident, this.waterTarget, OPEN_RANGE)) {
+            this.phase = Phase.WATER_GO;
+            return;
+        }
         int deficit = 3 - countCargo(waterBottleTest());
         if (deficit <= 0) {
             this.waterTarget = null;
-            this.waterSpot = null;
             this.phase = Phase.FETCH_GO;
             return;
         }
@@ -976,7 +1079,6 @@ public class AlchemistGoal extends Goal {
         if (canTake <= 0) {
             // 锅被舀干（非本次操作也可能）：重找下一个水源站
             this.waterTarget = null;
-            this.waterSpot = null;
             this.retryCooldown = 20;
             this.phase = Phase.WATER_GO;
             return;
@@ -1008,7 +1110,6 @@ public class AlchemistGoal extends Goal {
                 this.resident.getName().getString(), filled,
                 cauldron ? "炼药锅扣格" : "水源/含水方块");
         this.waterTarget = null;
-        this.waterSpot = null;
         this.phase = Phase.FETCH_GO;
     }
 
@@ -1217,7 +1318,6 @@ public class AlchemistGoal extends Goal {
             this.phase = Phase.FETCH_GO;
             return;
         }
-        var inv = this.resident.getInventory();
         int bottles = 0;
         for (int slot = 0; slot < 3; slot++) {
             ItemStack potion = stand.removeItem(slot, 1);
@@ -1225,7 +1325,7 @@ public class AlchemistGoal extends Goal {
                 continue;
             }
             PurityRules.stamp(potion, rollPurity(), this.resident);
-            inv.addItem(potion);
+            this.townOrder.produce(level, potion);
             bottles++;
         }
         // 料槽剩余物（原版龙息 craftRemainder=玻璃瓶——每步龙息酿完料槽会留一个
@@ -1237,7 +1337,7 @@ public class AlchemistGoal extends Goal {
         ItemStack extra = PotionContents.createItemStack(
                 finalContainer(containerMod(this.orderMod)), this.finalPotion);
         PurityRules.stamp(extra, rollPurity(), this.resident);
-        inv.addItem(extra);
+        this.townOrder.produce(level, extra);
         bottles++;
         // 经验按链长结算（决策 #33 修订 2026-11-07，用户拍板）：步是整批一次的劳动
         // （一次投料 3 瓶同时酿），一批只付一次——批经验 = 步数 × 每步经验，不乘瓶数
@@ -1257,13 +1357,15 @@ public class AlchemistGoal extends Goal {
     /** 入库：离酿造台最近的、装得下成品药水的登记容器。 */
     private void tickStoreGo(ServerLevel level) {
         if (this.storeTarget == null) {
-            this.storeTarget = nearestContainerWithSpace(level, Items.POTION); // 药水物品家族共用判定
+            this.storeTarget = this.townOrder.active() ? this.townOrder.output(level, this.standPos)
+                    : nearestContainerWithSpace(level, Items.POTION);
             if (this.storeTarget == null) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
+                this.townOrder.report(level, "storage");
                 return; // 抱着成品等清箱
             }
         }
-        switch (NavOps.approach(this.resident, this.storeTarget,
+        switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：抱着成品等（箱已拉黑，下轮选别的）
@@ -1281,13 +1383,26 @@ public class AlchemistGoal extends Goal {
     }
 
     private void tickStorePut(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.storeTarget, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.storeTarget, false);
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         if (--this.lidTimer > 0) {
             return;
         }
-        var output = containerAt(level, this.storeTarget);
+        var output = this.townOrder.active() ? this.townOrder.container(level, this.storeTarget)
+                : containerAt(level, this.storeTarget);
         this.resident.containerFx(level, this.storeTarget, false);
         if (output == null) {
             this.storeTarget = null;
+            this.phase = Phase.STORE_GO;
+            return;
+        }
+        if (this.townOrder.active()) {
+            this.townOrder.deliver(level, output);
+            this.storeTarget = null;
+            this.townBatchDone = !this.townOrder.hasCargo();
             this.phase = Phase.STORE_GO;
             return;
         }
@@ -1541,11 +1656,14 @@ public class AlchemistGoal extends Goal {
      *  （2026-11-07 修：之前只进背包，反复回收塞满后剩余物掉地上 5 分钟消失
      *  = 用户看到的"药水被吞掉，什么都没剩下"）。回收的药水照常盖章。 */
     private void salvageStand(BrewingStandBlockEntity stand) {
+        if (!NavOps.canInteract(this.resident, stand.getBlockPos(), OPEN_RANGE)) {
+            return;
+        }
         ServerLevel level = serverLevel();
         Container out = null;
         if (level != null && this.standPos != null) {
             BlockPos target = nearestContainerWithSpace(level, Items.POTION);
-            if (target != null) {
+            if (NavOps.canInteract(this.resident, target, JobKit.RETURN_REACH)) {
                 out = containerAt(level, target);
             }
         }
@@ -1599,6 +1717,14 @@ public class AlchemistGoal extends Goal {
             }
             if (NavOps.blocked(this.resident, pos)) {
                 continue; // 寻路黑名单：放弃过的酿造台 10 秒内不认领
+            }
+            if (level.getBlockEntity(pos) instanceof BrewingStandBlockEntity stand
+                    && stand.getPersistentData().hasUUID(TOWN_BREW_OWNER)) {
+                UUID owner = stand.getPersistentData().getUUID(TOWN_BREW_OWNER);
+                var active = com.bmf.bmfstown.town.TownProduction.get(level).assigned(town.id(), owner);
+                if (active != null && !owner.equals(self)) {
+                    continue;
+                }
             }
             Claim claim = BREW_CLAIMS.get(p);
             boolean taken = claim != null && !claim.holder().equals(self)
@@ -1669,12 +1795,13 @@ public class AlchemistGoal extends Goal {
     }
 
     private static boolean isBrewingStand(ServerLevel level, BlockPos pos) {
-        return level.getBlockState(pos).is(Blocks.BREWING_STAND);
+        return level.hasChunkAt(pos) && level.getBlockState(pos).is(Blocks.BREWING_STAND);
     }
 
     @Nullable
     private BrewingStandBlockEntity standAt(ServerLevel level) {
-        return level.getBlockEntity(this.standPos) instanceof BrewingStandBlockEntity stand
+        return this.standPos != null && level.hasChunkAt(this.standPos)
+                && level.getBlockEntity(this.standPos) instanceof BrewingStandBlockEntity stand
                 ? stand : null;
     }
 

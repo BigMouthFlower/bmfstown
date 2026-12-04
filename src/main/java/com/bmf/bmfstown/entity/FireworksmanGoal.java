@@ -76,6 +76,8 @@ public class FireworksmanGoal extends Goal {
     }
 
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
+    private final SpecialtyTownOrder townOrder;
 
     // ---- 认领上下文（城镇级登记，与工人同构） ----
     private UUID townId;
@@ -113,6 +115,7 @@ public class FireworksmanGoal extends Goal {
 
     public FireworksmanGoal(Resident resident) {
         this.resident = resident;
+        this.townOrder = new SpecialtyTownOrder(resident, ProfessionType.FIREWORKSMAN);
         this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
     }
 
@@ -156,6 +159,9 @@ public class FireworksmanGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
+        if (job.takesTownOrders() || this.townOrder.hasCargo()) {
+            return canUseTownOrder(level);
+        }
         if (!job.workerEnabled() || job.orderItem().isEmpty()) {
             return false;
         }
@@ -185,6 +191,32 @@ public class FireworksmanGoal extends Goal {
         return true;
     }
 
+    private boolean canUseTownOrder(ServerLevel level) {
+        if (this.resident.tickCount < this.nextScanAt || this.resident.boundTown() == null) {
+            return false;
+        }
+        this.nextScanAt = this.resident.tickCount + 60;
+        this.townId = this.resident.boundTown().id();
+        var production = com.bmf.bmfstown.town.TownProduction.get(level);
+        if (!this.townOrder.claim(level, candidate -> {
+            this.order = FireworksCatalog.parse(candidate.product());
+            int sets = setsSupportedBy(level, validContainers(level));
+            if (sets == 0) {
+                production.report(candidate, "materials");
+            }
+            return sets * 3;
+        })) {
+            return false;
+        }
+        this.shortageIdle = false;
+        if (this.townOrder.hasCargo() || claimPost(level)) {
+            return true;
+        }
+        this.townOrder.report(level, "station");
+        this.townOrder.release(level);
+        return false;
+    }
+
     @Override
     public boolean canContinueToUse() {
         if (this.resident.jobSuspended()) {
@@ -196,7 +228,12 @@ public class FireworksmanGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
-        if (!job.workerEnabled() || job.orderItem().isEmpty()
+        if (this.townOrder.active()) {
+            return this.resident.getProfession() == ProfessionType.FIREWORKSMAN
+                    && this.townOrder.canContinue() && !this.shortageIdle && townAlive(level)
+                    && (this.tablePos == null || isCraftingTable(level, this.tablePos));
+        }
+        if (!job.workerEnabled() || job.takesTownOrders() || job.orderItem().isEmpty()
                 || this.resident.getProfession() != ProfessionType.FIREWORKSMAN) {
             return false;
         }
@@ -217,7 +254,16 @@ public class FireworksmanGoal extends Goal {
     public void start() {
         this.running = true;
         this.retryCooldown = 0;
-        this.order = FireworksCatalog.parse(this.resident.getJobState().orderItem());
+        this.order = FireworksCatalog.parse(this.townOrder.key());
+        if (this.townOrder.active()) {
+            finishBatch();
+            this.phase = this.townOrder.hasCargo() ? Phase.STORE_GO : Phase.GO_POST;
+            this.afterPostFetch = true;
+            if (this.phase == Phase.GO_POST) {
+                navigateToTable();
+            }
+            return;
+        }
         // 恢复被打断的批次：星/材料还在背包、还剩没做完的件数 → 直接回岗接着做
         boolean resumeBatch = this.order != null && (this.rocketRemaining > 0
                 || !this.starsToCraft.isEmpty());
@@ -233,9 +279,22 @@ public class FireworksmanGoal extends Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         this.running = false;
         this.resident.setWorkerVisual(false);
         ServerLevel level = serverLevel();
+        if (this.townOrder.active() && level != null) {
+            if (!this.townOrder.hasCargo()) {
+                this.townOrder.release(level);
+                JobKit.giveBack(level, this.resident, validContainers(level),
+                        st -> !JobKit.isPersonal(st) && !st.is(Items.FIREWORK_ROCKET));
+            }
+            finishBatch();
+            releaseClaim();
+            this.fetchTarget = null;
+            this.storeTarget = null;
+            return;
+        }
         boolean resumable = level != null && inWorkHours(level)
                 && this.resident.getJobState().workerEnabled()
                 && !this.resident.getJobState().orderItem().isEmpty()
@@ -270,11 +329,16 @@ public class FireworksmanGoal extends Goal {
             return;
         }
         if (this.order == null) {
-            this.order = FireworksCatalog.parse(this.resident.getJobState().orderItem());
+            this.order = FireworksCatalog.parse(this.townOrder.key());
             if (this.order == null) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 return;
             }
+        }
+        if (this.townOrder.active() && !this.townOrder.shouldProduce()
+                && this.phase != Phase.STORE_GO && this.phase != Phase.STORE_PUT) {
+            this.storeTarget = null;
+            this.phase = Phase.STORE_GO;
         }
         // 认领心跳（共池：与工人互斥）
         if (this.tablePos != null) {
@@ -308,7 +372,7 @@ public class FireworksmanGoal extends Goal {
             this.retryCooldown = IDLE_RETRY_TICKS;
             return;
         }
-        switch (NavOps.approach(this.resident, this.tablePos,
+        switch (this.workstation.approach(this.resident, this.tablePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑）
@@ -333,7 +397,7 @@ public class FireworksmanGoal extends Goal {
      * 现成星（背包+池）按爆炸组件精确匹配，规格 s 的缺口才需要造星材料。
      */
     private void tickFetchGo(ServerLevel level) {
-        this.order = FireworksCatalog.parse(this.resident.getJobState().orderItem());
+        this.order = FireworksCatalog.parse(this.townOrder.key());
         if (this.order == null) {
             LOGGER.warn("[BmfTown][烟火] {} 订单键非法（{}），停工待改单",
                     this.resident.getName().getString(),
@@ -346,6 +410,9 @@ public class FireworksmanGoal extends Goal {
 
         List<BlockPos> containers = validContainers(level);
         int sets = setsSupportedBy(level, containers);
+        if (this.townOrder.active()) {
+            sets = Math.min(sets, this.townOrder.remainingCrafts(3));
+        }
         if (sets <= 0) {
             // 无活可干：收工进闲暇池（决策 #62 用户拍板：缺料不蹲岗闲逛去，订单保留，
             // 补料后自动复工；释放工作台——共池先到先得，蹲台会饿死另一职业）
@@ -353,6 +420,7 @@ public class FireworksmanGoal extends Goal {
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
             logShortage(level, containers);
+            this.townOrder.report(level, "materials");
             return;
         }
         this.batchTarget = sets;
@@ -383,7 +451,7 @@ public class FireworksmanGoal extends Goal {
 
     /** 到箱 → 开盖 → 见啥拿啥（按缺口封顶）→ 池里还有缺口料就跑下一箱。 */
     private void tickFetchTake(ServerLevel level) {
-        switch (NavOps.approach(this.resident, this.fetchTarget,
+        switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.fetchTarget = null;
@@ -432,6 +500,13 @@ public class FireworksmanGoal extends Goal {
      * 星造完 → 组装 → 整批做完去入库。
      */
     private void tickCraft(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.tablePos, OPEN_RANGE)) {
+            if (this.workstation.approach(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get())
+                    == NavOps.Nav.STUCK) {
+                this.retryCooldown = IDLE_RETRY_TICKS;
+            }
+            return;
+        }
         if (--this.craftTicksLeft > 0) {
             this.resident.getNavigation().stop();
             return;
@@ -535,7 +610,7 @@ public class FireworksmanGoal extends Goal {
             return;
         }
         stampMark(rocket);
-        this.resident.getInventory().addItem(rocket);
+        this.townOrder.produce(level, rocket);
         this.resident.addSkillXp(this.resident.getProfession().mainSkill(),
                 Config.FIREWORK_XP_PER_ITEM.get());
         this.rocketRemaining--;
@@ -559,14 +634,19 @@ public class FireworksmanGoal extends Goal {
 
     /** 选入库目标：离工作站最近的、还有空位的登记容器（锚定岗位，不走位抖动）。 */
     private void tickStoreGo(ServerLevel level) {
+        if (this.townOrder.active() && !this.townOrder.hasCargo()) {
+            this.shortageIdle = true;
+            return;
+        }
         if (this.storeTarget == null) {
-            this.storeTarget = nearestContainerWithSpaceForAny(level);
+            this.storeTarget = this.townOrder.active() ? this.townOrder.output(level, this.tablePos) : nearestContainerWithSpaceForAny(level);
             if (this.storeTarget == null) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
+                this.townOrder.report(level, "storage");
                 return;
             }
         }
-        switch (NavOps.approach(this.resident, this.storeTarget,
+        switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：抱着成品等（箱已拉黑）
@@ -584,14 +664,31 @@ public class FireworksmanGoal extends Goal {
     }
 
     private void tickStorePut(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.storeTarget, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.storeTarget, false);
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         if (--this.lidTimer > 0) {
             return;
         }
-        Container output = containerAt(level, this.storeTarget);
+        Container output = this.townOrder.active() ? this.townOrder.container(level, this.storeTarget)
+                : containerAt(level, this.storeTarget);
         this.resident.containerFx(level, this.storeTarget, false);
         if (output == null) {
             this.storeTarget = null;
             this.phase = Phase.STORE_GO;
+            return;
+        }
+        if (this.townOrder.active()) {
+            int moved = this.townOrder.deliver(level, output);
+            this.resident.getLedger().add(com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.FIREWORKS_MADE, moved);
+            this.storeTarget = null;
+            this.phase = Phase.STORE_GO;
+            if (!this.townOrder.hasCargo()) {
+                PracticeObserver.observe(level, this.resident, ProfessionType.FIREWORKSMAN);
+                this.shortageIdle = true;
+            }
             return;
         }
         // 烟花成品 + 盈余星（合法中间物）全部入库
@@ -625,7 +722,7 @@ public class FireworksmanGoal extends Goal {
                 return;
             }
         }
-        switch (NavOps.approach(this.resident, this.storeTarget,
+        switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 箱到不了：材料留身上，就地收尾（箱已拉黑，下批换别的箱）
@@ -646,6 +743,11 @@ public class FireworksmanGoal extends Goal {
     }
 
     private void tickTidyPut(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.storeTarget, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.storeTarget, false);
+            this.phase = Phase.TIDY_GO;
+            return;
+        }
         if (--this.lidTimer > 0) {
             return;
         }
@@ -1170,6 +1272,9 @@ public class FireworksmanGoal extends Goal {
         }
         // 回岗：按背包实际（池不参与——料已取回）重算套数（宁可少做不做空账）
         int sets = setsSupportedBy(serverLevel(), List.of());
+        if (this.townOrder.active()) {
+            sets = Math.min(sets, this.townOrder.remainingCrafts(3));
+        }
         if (sets <= 0) {
             this.phase = Phase.FETCH_GO;
             return;

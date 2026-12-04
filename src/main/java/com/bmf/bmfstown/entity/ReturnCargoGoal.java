@@ -27,9 +27,8 @@ import java.util.Set;
  *   <li>每 tick 先做<b>到位结算</b>：可达范围内的登记容器挨个卸
  *       （沿路路过箱子也顺手卸——接力归还的 Goal 版）；</li>
  *   <li>卸空 → 清待还、停导航，Goal 自然退出；</li>
- *   <li>还有剩 → 挑池子里最近的、没试死过的容器发导航（每 20t 重发，
- *       路径被门/障碍打断后自愈）；"收不进"（满箱）的记入失败名单，
- *       全部试死 = 池子全满，清待还留身上（#70 兜底口径）。</li>
+ *   <li>还有剩 → 挑最近的未失败容器，交给 {@link NavOps} 绕路和限次重试。
+ *       箱满或确实走不到时尝试下一个。全都失败时货物留在身上。</li>
  * </ol>
  *
  * <h2>优先级</h2>
@@ -43,13 +42,7 @@ import java.util.Set;
 public class ReturnCargoGoal extends Goal {
 
     private final Resident resident;
-
-    /** 导航重发倒计时（tick）。 */
-    private int retargetTimer;
-
-    /** 当前导航目标（仅作导航用途；结算永远按实时距离算）。 */
-    @Nullable
-    private BlockPos dest;
+    private final WorkstationApproach workstation = new WorkstationApproach();
 
     /**
      * 自上次成功送达以来"收不进"的容器（满箱）。卸进任何一格就清空——
@@ -74,14 +67,12 @@ public class ReturnCargoGoal extends Goal {
 
     @Override
     public void start() {
-        this.retargetTimer = 0; // 立即发第一次导航
-        this.dest = null;
         this.failed.clear();
     }
 
     @Override
     public void stop() {
-        this.dest = null;
+        this.workstation.reset();
         this.resident.getNavigation().stop();
     }
 
@@ -104,7 +95,6 @@ public class ReturnCargoGoal extends Goal {
         if (!JobKit.hasMatching(this.resident.getInventory(), pending.filter())) {
             this.resident.clearPendingReturn();
             this.resident.getNavigation().stop();
-            this.dest = null;
             return;
         }
 
@@ -114,17 +104,12 @@ public class ReturnCargoGoal extends Goal {
             // 池子全部试死（满/被拆）= #70 兜底口径：留身上，清待还
             this.resident.clearPendingReturn();
             this.resident.getNavigation().stop();
-            this.dest = null;
             return;
         }
-        this.dest = next;
-
-        // ---- 3. 导航（每 20t 重发自愈；到位由下一 tick 的 settleInRange 结算） ----
-        if (--this.retargetTimer <= 0) {
-            this.retargetTimer = 20;
-            this.resident.getNavigation().moveTo(
-                    next.getX() + 0.5, next.getY(), next.getZ() + 0.5,
-                    com.bmf.bmfstown.config.Speeds.normal());
+        // 到位后的卸货由下一刻按实时距离核对；卡住时让出目标。
+        if (!level.hasChunkAt(next) || this.workstation.approach(this.resident, next, JobKit.RETURN_REACH,
+                com.bmf.bmfstown.config.Speeds.normal()) == NavOps.Nav.STUCK) {
+            this.failed.add(next);
         }
     }
 
@@ -137,6 +122,9 @@ public class ReturnCargoGoal extends Goal {
             }
             if (pos.distSqr(this.resident.blockPosition()) > reachSqr) {
                 break; // 后面只会更远
+            }
+            if (!NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
+                continue;
             }
             Container target = JobKit.containerAt(level, pos);
             if (target == null) {

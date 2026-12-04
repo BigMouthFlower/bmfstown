@@ -200,6 +200,11 @@ public class Resident extends PathfinderMob {
      * 读档后 Goal 从头跑，首轮 SCAN 见货列非空即孤儿回收（交还酒窖）。
      */
     private final java.util.List<ItemStack> workCargo = new java.util.ArrayList<>();
+    private final java.util.List<ItemStack> townOrderCargo = new java.util.ArrayList<>();
+
+    public java.util.List<ItemStack> townOrderCargo() {
+        return this.townOrderCargo;
+    }
 
     /** 工作货列（Goal 直接以引用操作，见字段注释）。 */
     public java.util.List<ItemStack> getWorkCargo() {
@@ -627,7 +632,8 @@ public class Resident extends PathfinderMob {
         this.goalSelector.addGoal(4, new ScholarGoal(this));
         this.goalSelector.addGoal(4, new ScholarFollowGoal(this));
         // ---- 炼金术士真酿造（v0.12：酿造台岗位池自动认领，见 AlchemistGoal） ----
-        this.goalSelector.addGoal(4, new AlchemistGoal(this));
+        this.alchemistGoal = new AlchemistGoal(this);
+        this.goalSelector.addGoal(4, this.alchemistGoal);
         // ---- 烟火工匠两段真合成（v0.13：工作台岗位池自动认领，与工人共池先到先得，
         //      见 FireworksmanGoal 与 designs/fireworksmaker.md） ----
         this.fireworksGoal = new FireworksmanGoal(this);
@@ -710,7 +716,7 @@ public class Resident extends PathfinderMob {
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
-                com.bmf.bmfstown.town.ForeignVisits.origin(this)));
+                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders()));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -1153,6 +1159,7 @@ public class Resident extends PathfinderMob {
     /** 烟火工匠 Goal 引用（v0.13；面板状态显示用）。 */
     @Nullable
     private FireworksmanGoal fireworksGoal;
+    private AlchemistGoal alchemistGoal;
     /** 石匠 Goal 引用（v0.17；面板状态显示用）。 */
     @Nullable
     private StonemasonGoal stonemasonGoal;
@@ -1295,6 +1302,11 @@ public class Resident extends PathfinderMob {
     }
 
     private void dropEverythingOnDeath() {
+        this.townOrderCargo.forEach(this::spawnAtLocation);
+        this.townOrderCargo.clear();
+        if (this.level() instanceof ServerLevel level) {
+            releaseUnusedTownOrder(level);
+        }
         // 写作中的书（学者工作页格子）与知识装备——系统实装后自动纳入
         if (!this.writingBook.isEmpty()) {
             this.spawnAtLocation(this.writingBook);
@@ -1320,6 +1332,19 @@ public class Resident extends PathfinderMob {
                 this.spawnAtLocation(stack);
                 this.setItemSlot(slot, ItemStack.EMPTY);
             }
+        }
+    }
+
+    private void releaseUnusedTownOrder(ServerLevel level) {
+        UUID town = this.jobState.townOrderTown();
+        UUID order = this.jobState.townOrderId();
+        if (town != null && order != null) {
+            var production = com.bmf.bmfstown.town.TownProduction.get(level);
+            var entry = production.find(town, order);
+            if (entry != null) {
+                production.release(town, entry, this.getUUID());
+            }
+            this.jobState.setTownOrder(null, null);
         }
     }
 
@@ -1605,6 +1630,15 @@ public class Resident extends PathfinderMob {
             }
             tag.put("WorkCargo", cargoList);
         }
+        if (!this.townOrderCargo.isEmpty()) {
+            net.minecraft.nbt.ListTag cargo = new net.minecraft.nbt.ListTag();
+            for (ItemStack stack : this.townOrderCargo) {
+                if (!stack.isEmpty()) {
+                    cargo.add(stack.save(this.registryAccess()));
+                }
+            }
+            tag.put("TownOrderCargo", cargo);
+        }
         // 皮肤 id（v0.15；空串不写，保持 NBT 干净，读档后懒生成兜底）
         if (!this.getSkinId().isEmpty()) {
             tag.putString("SkinId", this.getSkinId());
@@ -1671,6 +1705,11 @@ public class Resident extends PathfinderMob {
 
         // 工作货列：读档恢复（Goal 侧首轮 SCAN 孤儿回收，交还酒窖）
         this.workCargo.clear();
+        this.townOrderCargo.clear();
+        for (Tag entry : tag.getList("TownOrderCargo", Tag.TAG_COMPOUND)) {
+            ItemStack.parse(this.registryAccess(), entry).filter(stack -> !stack.isEmpty())
+                    .ifPresent(this.townOrderCargo::add);
+        }
         if (tag.contains("WorkCargo", Tag.TAG_LIST)) {
             net.minecraft.nbt.ListTag cargoList = tag.getList("WorkCargo", Tag.TAG_COMPOUND);
             for (int i = 0; i < cargoList.size(); i++) {
@@ -1769,10 +1808,24 @@ public class Resident extends PathfinderMob {
         // ---- 0.5 簿记员在职成长（决策 #40：+1/5 秒提配置 bookkeeper.xpPerGain，数值不变） ----
         if (this.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER
                 && this.isAlive()) {
+            if (this.tickCount % 40 == 0 && this.level() instanceof ServerLevel level && this.boundTown() != null) {
+                com.bmf.bmfstown.town.TownProduction.get(level).reportBookkeeper(
+                        this.identity.townId(), level.getGameTime());
+            }
             if (++this.bookkeepingXpTimer >= 100) { // 100 tick = 5 秒
                 this.bookkeepingXpTimer = 0;
                 this.addSkillXp(com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING,
                         Config.BOOKKEEPER_XP_PER_GAIN.get());
+            }
+        }
+        if (this.tickCount % 40 == 0 && this.level() instanceof ServerLevel level
+                && this.jobState.townOrderTown() != null && this.townOrderCargo.isEmpty() && !this.workerGoalRunning()
+                && (this.alchemistGoal == null || !this.alchemistGoal.isRunningGoal())) {
+            var order = com.bmf.bmfstown.town.TownProduction.get(level).find(this.jobState.townOrderTown(), this.jobState.townOrderId());
+            if (order == null || com.bmf.bmfstown.town.TownProduction.professionFor(order.product()) != this.getProfession()
+                    || !this.jobState.takesTownOrders() || !this.jobState.workerEnabled()
+                    || !this.jobState.townOrderTown().equals(this.identity.townId())) {
+                releaseUnusedTownOrder(level);
             }
         }
 
@@ -2998,6 +3051,9 @@ public class Resident extends PathfinderMob {
      * 里也是 {@code state.getSoundType().getOpenSound()}）。
      */
     public void containerFx(net.minecraft.server.level.ServerLevel level, BlockPos pos, boolean open) {
+        if (pos == null || !level.hasChunkAt(pos)) {
+            return;
+        }
         var state = level.getBlockState(pos);
         var block = state.getBlock();
         if (block instanceof net.minecraft.world.level.block.ChestBlock
@@ -3562,6 +3618,11 @@ public class Resident extends PathfinderMob {
 
         /** 运行标志（Goal 基类不暴露运行状态，自持）。 */
         private boolean strolling;
+        private com.bmf.bmfstown.town.BuildingPerception.Observation buildingTarget;
+        private java.util.UUID observationTown;
+        private java.util.UUID lastObservedPlace;
+        private long lastObservedAt;
+        private boolean observedBuilding;
 
         TownBoundedStrollGoal(Resident mob, double speedModifier) {
             super(mob, speedModifier);
@@ -3570,13 +3631,24 @@ public class Resident extends PathfinderMob {
         @Override
         public void start() {
             this.strolling = true;
+            this.observedBuilding = false;
             super.start();
         }
 
         @Override
         public void stop() {
             this.strolling = false;
+            this.releaseBuildingTarget();
             super.stop();
+        }
+
+        private void releaseBuildingTarget() {
+            if (this.buildingTarget != null && this.mob.level() instanceof ServerLevel level) {
+                com.bmf.bmfstown.town.BuildingPerception.get(level).finish(
+                        this.observationTown, this.mob.getUUID(), this.buildingTarget);
+                this.buildingTarget = null;
+                this.observationTown = null;
+            }
         }
 
         @Override
@@ -3605,11 +3677,42 @@ public class Resident extends PathfinderMob {
         }
 
         @Override
+        public void tick() {
+            super.tick();
+            if (this.buildingTarget == null || this.observedBuilding
+                    || !(this.mob instanceof Resident resident)
+                    || !(resident.level() instanceof ServerLevel level)
+                    || this.mob.distanceToSqr(Vec3.atBottomCenterOf(this.buildingTarget.stand())) > 2.25) {
+                return;
+            }
+            var town = resident.townInCurrentDimension(this.observationTown);
+            var perception = com.bmf.bmfstown.town.BuildingPerception.get(level);
+            if (town != null && perception.observed(level, town, this.buildingTarget, resident.getEyePosition())) {
+                var feature = this.buildingTarget.feature();
+                resident.getLookControl().setLookAt(feature.getX() + 0.5, feature.getY() + 0.5, feature.getZ() + 0.5);
+                this.observedBuilding = true;
+                this.lastObservedAt = level.getGameTime();
+                this.lastObservedPlace = this.buildingTarget.place();
+            }
+        }
+
+        @Override
         @Nullable
         protected Vec3 getPosition() {
+            this.releaseBuildingTarget();
             if (this.mob instanceof Resident resident) {
                 Town town = resident.townInCurrentDimension(resident.activityTownId());
                 if (town != null) {
+                    if (resident.level() instanceof ServerLevel level
+                            && town.id().equals(resident.getIdentity().townId())) {
+                        var recent = level.getGameTime() - this.lastObservedAt < 1200 ? this.lastObservedPlace : null;
+                        this.buildingTarget = com.bmf.bmfstown.town.BuildingPerception.get(level).choose(
+                                level, town, resident.blockPosition(), resident.getUUID(), recent, resident.getRandom());
+                        if (this.buildingTarget != null) {
+                            this.observationTown = town.id();
+                            return Vec3.atBottomCenterOf(this.buildingTarget.stand());
+                        }
+                    }
                     return resident.randomTownPos(town);
                 }
             }

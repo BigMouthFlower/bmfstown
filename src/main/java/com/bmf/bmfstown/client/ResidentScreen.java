@@ -2111,7 +2111,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * 弹层点击（工作页 mouseClicked 前置调用；返回 true = 已吞）。
      * 段一：火药档位 / 星删除复制 / 三按钮；段二：形状 / 主色 / 渐变 / 修饰 / 确认取消。
      */
-    private boolean clickFireworksPicker(double mouseX, double mouseY) {
+    private boolean clickFireworksPicker(double mouseX, double mouseY, Runnable submit) {
         int[] r = this.fwPickerRect();
         int px = r[0];
         int py = r[1];
@@ -2176,7 +2176,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                             this.fwTrail = false;
                             this.fwTwinkle = false;
                         } else if (b == 1) {
-                            submitFireworksOrder();
+                            submit.run();
                         } else {
                             this.fwPickerOpen = false;
                         }
@@ -2284,6 +2284,45 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             return true;
         }
         return true;
+    }
+
+    void beginTownFireworks(String selected) {
+        this.fwStage = 0;
+        this.fwScroll = 0;
+        this.fwStars.clear();
+        var previous = com.bmf.bmfstown.fireworks.FireworksCatalog.parse(selected);
+        this.fwGunpowder = previous == null ? 1 : previous.gunpowder();
+        if (previous != null) {
+            this.fwStars.addAll(previous.stars());
+        }
+        this.fwPickerOpen = true;
+    }
+
+    void renderTownFireworks(GuiGraphics gfx, int mouseX, int mouseY, int width, int height) {
+        this.width = width;
+        this.height = height;
+        gfx.pose().pushPose();
+        gfx.pose().translate(this.leftPos, this.topPos, 200);
+        renderFireworksPicker(gfx, mouseX, mouseY);
+        gfx.pose().popPose();
+    }
+
+    boolean clickTownFireworks(double mouseX, double mouseY, java.util.function.Consumer<String> accept) {
+        clickFireworksPicker(mouseX, mouseY, () -> {
+            String key = fwDraftKey();
+            if (com.bmf.bmfstown.fireworks.FireworksCatalog.parse(key) != null) {
+                accept.accept(key);
+                this.fwPickerOpen = false;
+            }
+        });
+        return this.fwPickerOpen;
+    }
+
+    void scrollTownFireworks(double delta) {
+        if (this.fwStage == 0) {
+            int maxScroll = Math.max(0, this.fwStars.size() - FW_VIS_STAR_ROWS);
+            this.fwScroll = Mth.clamp(this.fwScroll - (int) Math.signum(delta), 0, maxScroll);
+        }
     }
 
     /** 提交订单（乐观更新缓存 + 服务端复核落账；8 格约束服务端再校验一次）。 */
@@ -2437,7 +2476,14 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             int bw = this.imageWidth - 10;
             int followY = y + workButtonsTop();
             int guardY = followY + WORK_BTN_H + WORK_BTN_GAP;
-            drawWorkButton(gfx, bx, bw, followY, workMode == 1, mouseX, mouseY);
+            if (com.bmf.bmfstown.town.TownProduction.isProducer(current)) {
+                int half = (bw - WORK_BTN_GAP) / 2;
+                drawWorkButton(gfx, bx, half, followY, false, mouseX, mouseY);
+                drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, followY,
+                        this.menu.getResident() != null && this.menu.getResident().getArchive().takesTownOrders(), mouseX, mouseY);
+            } else {
+                drawWorkButton(gfx, bx, bw, followY, workMode == 1, mouseX, mouseY);
+            }
             if (current == com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR) {
                 // 战士第二行 = 站岗(左半) + 武器偏好(右半) 并排（2026-11-16 用户拍板：
                 // 原第三行武器偏好压在经验条上，两行各半后战士与其他职业同高，重叠消失）
@@ -2640,17 +2686,22 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // 簿记员：查询物资按钮（统计+寻物都从这里进）
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_btn"),
                     5, bw, followY + 3, 0xE0E0E0);
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_hint"),
-                    5, bw, guardY + 3, 0x707070);
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.production.title"),
+                    5, bw, guardY + 3, 0xE0E0E0);
         } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.WORKER) {
             // 工人：开工开关（全宽，v0.12 工坊区自动认领后无"设置工坊"）；
             // 岗位从绑定城镇的登记工坊区自动认领，玩家只管登记方块和下订单
             boolean enabled = resident.workerEnabledSynced();
+            boolean townOrders = resident.getArchive().takesTownOrders();
+            int half = (bw - WORK_BTN_GAP) / 2;
             drawCenteredInPanel(gfx, I18n.get(enabled
                             ? "gui.bmfstown.resident.work.ws_toggle_on"
                             : "gui.bmfstown.resident.work.ws_toggle_off"),
-                    5, bw, followY + 3, enabled ? 0xA8FFA8 : 0xE0E0E0);
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.product_label"),
+                    5, half, followY + 3, enabled ? 0xA8FFA8 : 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get(townOrders ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
+                    5 + half + WORK_BTN_GAP, half, followY + 3, 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get(townOrders ? "gui.bmfstown.production.bookkeeper_assigns"
+                            : "gui.bmfstown.resident.work.product_label"),
                     5, bw, guardY + 3, 0xE0E0E0);
             int bound = resident.workerClaimedSynced() ? 1 : 0;
             int phase = resident.workerPhaseSynced();
@@ -2658,12 +2709,14 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     resident.getUUID());
             var orderStack = new ItemStack(com.bmf.bmfstown.entity.profile.WorkshopCrafts
                     .BuiltInItemKey.item(orderItem));
-            drawOrderSlot(gfx, this.imageWidth - 29, guardY - 2, orderStack, mouseX, mouseY);
+            if (!townOrders) {
+                drawOrderSlot(gfx, this.imageWidth - 29, guardY - 2, orderStack, mouseX, mouseY);
+            }
             // ---- 状态行（实体同步通道，实时）：岗位 / 订单 / 阶段 ----
             String boundTxt = I18n.get(bound == 1
                     ? "gui.bmfstown.resident.work.ws_bound"
                     : "gui.bmfstown.resident.work.ws_unbound");
-            String orderTxt = orderStack.isEmpty()
+            String orderTxt = townOrders ? I18n.get("gui.bmfstown.production.town_mode") : orderStack.isEmpty()
                     ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
                     : orderStack.getHoverName().getString();
             // 面板打开时镇民必然被玩家优先交互（不工作中），阶段只在干活时出现
@@ -2674,13 +2727,18 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // perk 区下方现在是玩家背包（v0.11），状态行改画在 perk 区上方空档
             drawCenteredInPanel(gfx, line, 5, bw, perkAreaTop() - 10, 0x9E9E9E);
         } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
-            // 炼金术士：开工开关（酿造台登记池自动认领）+ 药水选择弹层入口
             boolean enabled = resident.workerEnabledSynced();
+            boolean townOrders = resident.getArchive().takesTownOrders();
+            int half = (bw - WORK_BTN_GAP) / 2;
             drawCenteredInPanel(gfx, I18n.get(enabled
                             ? "gui.bmfstown.resident.work.ws_toggle_on"
                             : "gui.bmfstown.resident.work.ws_toggle_off"),
-                    5, bw, followY + 3, enabled ? 0xA8FFA8 : 0xE0E0E0);
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.alch_potion_label"),
+                    5, half, followY + 3, enabled ? 0xA8FFA8 : 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
+                    5 + half + WORK_BTN_GAP, half, followY + 3, 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.alch_potion_label"),
                     5, bw, guardY + 3, 0xE0E0E0);
             // ---- 当前订单预览（工人同款：右上物品槽 + perk 区上方状态行）----
             String alchOrderKey = com.bmf.bmfstown.client.ClientMoodState.workerOrderOf(
@@ -2711,13 +2769,18 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             }
             drawCenteredInPanel(gfx, stoneLine, 5, bw, perkAreaTop() - 10, 0x9E9E9E);
         } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
-            // 烟火工匠（v0.13）：开工开关 + 星配置器入口（与工人共池工作台自动认领）
             boolean enabled = resident.workerEnabledSynced();
+            boolean townOrders = resident.getArchive().takesTownOrders();
+            int half = (bw - WORK_BTN_GAP) / 2;
             drawCenteredInPanel(gfx, I18n.get(enabled
                             ? "gui.bmfstown.resident.work.ws_toggle_on"
                             : "gui.bmfstown.resident.work.ws_toggle_off"),
-                    5, bw, followY + 3, enabled ? 0xA8FFA8 : 0xE0E0E0);
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.fw_config_label"),
+                    5, half, followY + 3, enabled ? 0xA8FFA8 : 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
+                    5 + half + WORK_BTN_GAP, half, followY + 3, 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.fw_config_label"),
                     5, bw, guardY + 3, 0xE0E0E0);
             // ---- 当前订单预览（炼金同款：右上物品槽 + perk 区上方状态行）----
             String fwOrderKey = com.bmf.bmfstown.client.ClientMoodState.workerOrderOf(
@@ -3617,7 +3680,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // ---- 烟火星配置器打开：点击优先归弹层（段内控件 / 点外面收起） ----
             if (this.fwPickerOpen
                     && clickedProf == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
-                if (clickFireworksPicker(mouseX, mouseY)) {
+                if (clickFireworksPicker(mouseX, mouseY, this::submitFireworksOrder)) {
                     return true;
                 }
             }
@@ -3780,13 +3843,16 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
                     Resident r = this.menu.getResident();
                     if (r != null) {
-                        ModNetworking.sendToServer(new ModNetworking.CensusRequestPayload(
-                                r.getId()));
+                        BookkeeperSearchScreen.request(r.getId());
                     }
                     return true;
                 }
                 if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
-                    return true; // 提示行，无点击
+                    Resident r = this.menu.getResident();
+                    if (r != null) {
+                        TownProductionScreen.open(r.getId());
+                    }
+                    return true;
                 }
                 // 按钮带以外放行
             }
@@ -3797,13 +3863,17 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     return true;
                 }
                 if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
-                    // 全宽 = 开工/停工切换（v0.12：工坊由登记表供给，无绑定按钮）
-                    ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                    if (mouseX >= listX + (listW + WORK_BTN_GAP) / 2) {
+                        ModNetworking.sendToServer(new com.bmf.bmfstown.network.TownProductionNetwork.Request(
+                                r.getId(), "toggle", "", 0, 0));
+                    } else {
+                        ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                    }
                     return true;
                 }
                 if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
                     // 打开产物选择弹层（合成书式格子）
-                    this.orderPickerOpen = true;
+                    this.orderPickerOpen = !r.getArchive().takesTownOrders();
                     return true;
                 }
                 // 不在按钮上：掉出本块，交给后面的 perk 区点击
@@ -3816,10 +3886,18 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     return true;
                 }
                 if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
-                    ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                    if (mouseX >= listX + (listW + WORK_BTN_GAP) / 2) {
+                        ModNetworking.sendToServer(new com.bmf.bmfstown.network.TownProductionNetwork.Request(
+                                r.getId(), "toggle", "", 0, 0));
+                    } else {
+                        ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                    }
                     return true;
                 }
                 if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+                    if (r.getArchive().takesTownOrders()) {
+                        return true;
+                    }
                     this.alchModPotion = "none"; // 每次打开重置修饰档
                     this.alchModContainer = "none";
                     this.alchScroll = 0;
@@ -3837,10 +3915,18 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     return true;
                 }
                 if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
-                    ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                    if (mouseX >= listX + (listW + WORK_BTN_GAP) / 2) {
+                        ModNetworking.sendToServer(new com.bmf.bmfstown.network.TownProductionNetwork.Request(
+                                r.getId(), "toggle", "", 0, 0));
+                    } else {
+                        ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                    }
                     return true;
                 }
                 if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+                    if (r.getArchive().takesTownOrders()) {
+                        return true;
+                    }
                     this.fwStage = 0;
                     this.fwScroll = 0;
                     // 打开时从当前订单回填草稿（改订单 = 在旧单基础上改）

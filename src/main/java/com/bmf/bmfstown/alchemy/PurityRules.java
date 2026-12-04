@@ -131,6 +131,8 @@ public final class PurityRules {
         if (!contents.hasEffects()) {
             return; // 水瓶/平凡/粗制：无效果可藏杂质，不打章（打了章的水瓶喝下去也会窜味）
         }
+        contents.potion().flatMap(Holder::unwrapKey).ifPresent(key ->
+                stack.set(com.bmf.bmfstown.ModDataComponents.ALCHEMY_FORMULA.get(), key.location()));
         // 浓缩（boost_one）：对纯药同样生效（2026-11-07 GameTest 抓出——原实现纯药
         // 提前返回，浓缩 perk 对 P≥1 的瓶完全不生效）。纯药物化不掺灰不改名，
         // 仅 holder→customEffects（等级+1、时长不变）防原版双份施加。

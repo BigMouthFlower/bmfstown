@@ -84,6 +84,41 @@ public final class JobState {
         return !this.data.contains(KEY_WORKER_ENABLED) || this.data.getBoolean(KEY_WORKER_ENABLED);
     }
 
+    public boolean takesTownOrders() {
+        return this.data.getBoolean("TownOrders");
+    }
+
+    public void setTakesTownOrders(boolean enabled) {
+        this.data.putBoolean("TownOrders", enabled);
+    }
+
+    public UUID townOrderId() {
+        return this.data.hasUUID("TownOrderId") ? this.data.getUUID("TownOrderId") : null;
+    }
+
+    public UUID townOrderTown() {
+        return this.data.hasUUID("TownOrderTown") ? this.data.getUUID("TownOrderTown") : null;
+    }
+
+    public void setTownOrder(UUID town, UUID order) {
+        if (town == null || order == null) {
+            this.data.remove("TownOrderId");
+            this.data.remove("TownOrderTown");
+            this.data.remove("TownBrewStand");
+        } else {
+            this.data.putUUID("TownOrderId", order);
+            this.data.putUUID("TownOrderTown", town);
+        }
+    }
+
+    public BlockPos townBrewStand() {
+        return this.data.contains("TownBrewStand") ? BlockPos.of(this.data.getLong("TownBrewStand")) : null;
+    }
+
+    public void setTownBrewStand(BlockPos stand) {
+        this.data.putLong("TownBrewStand", stand.asLong());
+    }
+
     // ---- 写 ----
 
     public void setWorkMode(WorkMode mode) {

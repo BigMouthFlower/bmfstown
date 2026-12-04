@@ -26,6 +26,54 @@ public class AlchemyFlowTests {
     private static final net.minecraft.core.Holder<net.minecraft.world.item.alchemy.Potion> SWIFT =
             Potions.SWIFTNESS;
 
+    @GameTest(template = "multi13x4x11", batch = "workInteraction", timeoutTicks = 2800)
+    public static void returnsToBrewingStandBeforeLoadingDistantSupplies(GameTestHelper helper) {
+        var setup = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1), new BlockPos(11, 0, 9), 1);
+        AlchemyScaffold.stockChest(setup, helper, false, 1);
+        BlockPos standRel = setup.standRels().getFirst();
+        BlockPos stand = helper.absolutePos(standRel);
+        BlockPos box = helper.absolutePos(setup.chestRel());
+        helper.assertTrue(box.distSqr(stand) >= 64, "原料箱必须离酿造台至少八格");
+        var resident = AlchemyScaffold.spawnAlchemist(setup, helper, "alch|minecraft:swiftness|none",
+                standRel.offset(0, 0, -2));
+        boolean[] pickedUpAwayFromStand = {false};
+        Boolean[] atStandOnFirstLoad = {null};
+        helper.succeedWhen(() -> {
+            if (!pickedUpAwayFromStand[0] && setup.chest(helper).getItem(0).isEmpty()) {
+                if (resident.blockPosition().closerThan(stand, 4.0)) {
+                    helper.fail("拿走第一瓶时应仍远离酿造台");
+                }
+                pickedUpAwayFromStand[0] = true;
+            }
+            var station = setup.stand(helper, standRel);
+            if (atStandOnFirstLoad[0] == null && station != null && !station.getItem(0).isEmpty()) {
+                atStandOnFirstLoad[0] = com.bmf.bmfstown.entity.NavOps.canInteract(resident, stand, 3.0);
+            }
+            helper.assertTrue(pickedUpAwayFromStand[0] && atStandOnFirstLoad[0] != null, "等待远处取料后投瓶");
+            helper.assertTrue(Boolean.TRUE.equals(atStandOnFirstLoad[0]), "投瓶那一刻炼金术士还没走回酿造台");
+        });
+    }
+
+    @GameTest(template = "flow11x4x11", batch = "workInteraction")
+    public static void interruptedCargoCannotReturnThroughWall(GameTestHelper helper) {
+        var level = helper.getLevel();
+        BlockPos chest = new BlockPos(6, 1, 5);
+        helper.setBlock(chest, net.minecraft.world.level.block.Blocks.CHEST);
+        var resident = helper.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(), new BlockPos(4, 1, 5));
+        BlockPos wall = chest.west();
+        helper.setBlock(wall, net.minecraft.world.level.block.Blocks.STONE);
+        helper.setBlock(wall.above(), net.minecraft.world.level.block.Blocks.STONE);
+        resident.getInventory().addItem(new ItemStack(Items.BLAZE_POWDER));
+        var positions = java.util.List.of(helper.absolutePos(chest));
+        helper.assertTrue(!com.bmf.bmfstown.entity.JobKit.giveBack(level, resident, positions, stack -> stack.is(Items.BLAZE_POWDER)),
+                "隔墙的箱子不能即时退料");
+        helper.setBlock(wall, net.minecraft.world.level.block.Blocks.AIR);
+        helper.setBlock(wall.above(), net.minecraft.world.level.block.Blocks.AIR);
+        helper.assertTrue(com.bmf.bmfstown.entity.JobKit.giveBack(level, resident, positions, stack -> stack.is(Items.BLAZE_POWDER)),
+                "撤墙后同一只箱子应可正常退料");
+        helper.succeed();
+    }
+
     /** 滞留全链：取料→疣→主料→火药→龙息→收瓶（玻璃瓶不残留）→4 瓶盖章入库。 */
     @GameTest(template = "flow11x4x11", timeoutTicks = 24000)
     public static void lingeringChainFullFlow(GameTestHelper helper) {

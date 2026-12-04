@@ -1182,9 +1182,9 @@ public final class ModNetworking {
 
     /**
      * C → S：簿记员请求城镇物资统计（面板按钮）。
-     * 服务端：有新鲜数据 → 直接回 CensusDataPayload；没有 → 委托扫描并提示稍候。
+     * 服务端按请求盘点登记容器，同镇玩家共享进行中的任务。
      */
-    public record CensusRequestPayload(int entityId) implements CustomPacketPayload {
+    public record CensusRequestPayload(int entityId, int token) implements CustomPacketPayload {
 
         public static final Type<CensusRequestPayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "census_request"));
@@ -1192,6 +1192,7 @@ public final class ModNetworking {
         public static final StreamCodec<ByteBuf, CensusRequestPayload> STREAM_CODEC =
                 StreamCodec.composite(
                         ByteBufCodecs.VAR_INT, CensusRequestPayload::entityId,
+                        ByteBufCodecs.VAR_INT, CensusRequestPayload::token,
                         CensusRequestPayload::new);
 
         @Override
@@ -1213,7 +1214,7 @@ public final class ModNetworking {
                         CensusEntryPayload::new);
     }
 
-    public record CensusDataPayload(int entityId, String townName, int precision,
+    public record CensusDataPayload(int entityId, String townName, int precision, int unchecked, int token,
             java.util.List<CensusEntryPayload> entries) implements CustomPacketPayload {
 
         public static final Type<CensusDataPayload> TYPE = new Type<>(
@@ -1224,6 +1225,8 @@ public final class ModNetworking {
                     ByteBufCodecs.VAR_INT.encode(buf, payload.entityId());
                     ByteBufCodecs.STRING_UTF8.encode(buf, payload.townName());
                     ByteBufCodecs.VAR_INT.encode(buf, payload.precision());
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.unchecked());
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.token());
                     ByteBufCodecs.VAR_INT.encode(buf, payload.entries().size());
                     for (CensusEntryPayload e : payload.entries()) {
                         CensusEntryPayload.STREAM_CODEC.encode(buf, e);
@@ -1233,12 +1236,14 @@ public final class ModNetworking {
                     int entityId = ByteBufCodecs.VAR_INT.decode(buf);
                     String townName = ByteBufCodecs.STRING_UTF8.decode(buf);
                     int precision = ByteBufCodecs.VAR_INT.decode(buf);
+                    int unchecked = ByteBufCodecs.VAR_INT.decode(buf);
+                    int token = ByteBufCodecs.VAR_INT.decode(buf);
                     int size = ByteBufCodecs.VAR_INT.decode(buf);
                     java.util.List<CensusEntryPayload> list = new java.util.ArrayList<>(size);
                     for (int i = 0; i < size; i++) {
                         list.add(CensusEntryPayload.STREAM_CODEC.decode(buf));
                     }
-                    return new CensusDataPayload(entityId, townName, precision,
+                    return new CensusDataPayload(entityId, townName, precision, unchecked, token,
                             java.util.List.copyOf(list));
                 });
 
@@ -2214,6 +2219,9 @@ public final class ModNetworking {
     private static void handleCensusData(CensusDataPayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> {
             if (ctx.player() instanceof net.minecraft.client.player.LocalPlayer player) {
+                if (!com.bmf.bmfstown.client.BookkeeperSearchScreen.accepts(payload)) {
+                    return;
+                }
                 // 先关容器：面板 → 搜索屏是 setScreen 直接替换，容器不关的话
                 // 服务端交互锁残留（FaceInteractingPlayerGoal 占 MOVE+LOOK），
                 // 簿记员带路 Goal 被冻结（"选完物品不走，重开面板才走"根因）
@@ -2226,7 +2234,7 @@ public final class ModNetworking {
         });
     }
 
-    /** 簿记员：请求城镇物资统计（有新鲜数据直接下发，否则委托扫描）。 */
+    /** 簿记员：按请求排队盘点登记容器。 */
     private static void handleCensusRequest(CensusRequestPayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> {
             Player player = ctx.player();
@@ -2237,7 +2245,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getProfession()
+            if (serverPlayer.distanceToSqr(resident) > 64 || resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.bookkeeper.need_bookkeeper"), true);
@@ -2249,21 +2257,8 @@ public final class ModNetworking {
                         "msg.bmfstown.bookkeeper.no_town"), true);
                 return;
             }
-            var census = com.bmf.bmfstown.town.TownCensusManager.request(
-                    serverPlayer.serverLevel(), town, resident, serverPlayer);
-            if (census == null) {
-                // 扫描完成会自动推送给请求者并弹出选择界面，无需再点
-                serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                        "msg.bmfstown.bookkeeper.counting"), false);
-                return;
-            }
-            java.util.List<CensusEntryPayload> entries = new java.util.ArrayList<>();
-            for (var e : census.totals().entrySet()) {
-                entries.add(new CensusEntryPayload(
-                        com.bmf.bmfstown.entity.profile.WorkshopCrafts.keyOf(e.getKey()),
-                        e.getValue()));
-            }
-            playCensusSync(serverPlayer, resident, town, census);
+            com.bmf.bmfstown.town.TownCensusManager.request(
+                    serverPlayer.serverLevel(), town, resident, serverPlayer, payload.token());
         });
     }
 
@@ -2274,7 +2269,7 @@ public final class ModNetworking {
     public static void playCensusSync(ServerPlayer player,
             com.bmf.bmfstown.entity.Resident resident,
             com.bmf.bmfstown.town.Town town,
-            com.bmf.bmfstown.town.TownCensusManager.Census census) {
+            com.bmf.bmfstown.town.TownCensusManager.Census census, int token) {
         int bkTier = com.bmf.bmfstown.entity.profile.SkillTiers.tierOf(
                 resident.getGrowth().skillXp(com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING));
         int precision = bkTier < 2 ? 0 : bkTier < 4 ? 1 : 2;
@@ -2285,7 +2280,7 @@ public final class ModNetworking {
                     e.getValue()));
         }
         player.connection.send(new CensusDataPayload(
-                resident.getId(), town.name(), precision, entries));
+                resident.getId(), town.name(), precision, census.unchecked(), token, entries));
     }
 
     /** 簿记员寻物：找最近的装着该物品的容器，挂带路目标。 */
@@ -2299,37 +2294,25 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getProfession()
+            if (serverPlayer.distanceToSqr(resident) > 64 || resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.bookkeeper.need_bookkeeper"), true);
                 return;
             }
             var town = resident.boundTown();
-            var census = town == null ? null : com.bmf.bmfstown.town.TownCensusManager.peek(town);
-            if (census == null) {
-                serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                        "msg.bmfstown.bookkeeper.counting"), true);
+            if (town == null) {
                 return;
             }
             var item = com.bmf.bmfstown.entity.profile.WorkshopCrafts.BuiltInItemKey.item(
                     payload.item());
-            var where = census.where().get(item);
-            if (where == null || where.isEmpty()) {
+            BlockPos best = com.bmf.bmfstown.town.TownCensusManager.find(
+                    serverPlayer.serverLevel(), town, serverPlayer.blockPosition(), item);
+            if (best == null) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.bookkeeper.not_found",
                         item.getDefaultInstance().getHoverName()), false);
                 return;
-            }
-            // 离玩家最近的容器
-            BlockPos best = null;
-            double bestDist = Double.MAX_VALUE;
-            for (BlockPos pos : where) {
-                double d = pos.distSqr(serverPlayer.blockPosition());
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = pos;
-                }
             }
             resident.setBookkeeperFindTarget(best);
             // 夜里被点单：叫醒去带路（用户定稿：叫醒就干活，别躺回去），
@@ -3461,6 +3444,7 @@ public final class ModNetworking {
     private static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
         // "1" 是协议版本号；客户端与服务端不一致时拒绝连接，防串版本。
         PayloadRegistrar registrar = event.registrar("1");
+        TownProductionNetwork.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);
         registrar.playToServer(WandPointPayload.TYPE, WandPointPayload.STREAM_CODEC,

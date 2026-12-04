@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " P ",
+    " S ",
+    "WWW"
+  ],
+  "key": {
+    "P": {
+      "item": "minecraft:paper"
+    },
+    "S": {
+      "tag": "minecraft:signs"
+    },
+    "W": {
+      "tag": "minecraft:planks"
+    }
+  },
+  "category": "misc",
+  "result": {
+    "count": 1,
+    "id": "bmfstown:bulletin_board"
+  }
+}

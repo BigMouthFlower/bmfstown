@@ -55,6 +55,7 @@ public class ScholarGoal extends Goal {
     }
 
     private final Resident resident;
+    private final WorkstationApproach workstation = new WorkstationApproach();
     private Phase phase = Phase.GO_INPUT;
     private BlockPos lecternPos;
     private BlockPos inputPos;
@@ -169,6 +170,7 @@ public class ScholarGoal extends Goal {
 
     @Override
     public void stop() {
+        this.workstation.reset();
         this.resident.setScholarVisual(false);
         // 材料随身（已进背包）、WIP 书在工作页格子——恢复后从断点继续。
         // 与工人一致：不强制退料（书墨本来就要随身带去讲台）。
@@ -225,7 +227,7 @@ public class ScholarGoal extends Goal {
                 return; // 馆里没有书墨：待机等补料
             }
         }
-        switch (NavOps.approach(this.resident, this.inputPos,
+        switch (this.workstation.approach(this.resident, this.inputPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 料箱到不了：待机（箱已拉黑）
@@ -242,7 +244,7 @@ public class ScholarGoal extends Goal {
 
     /** 开料箱（盖子动画）——工人同款。 */
     private void tickFetchOpen(ServerLevel level) {
-        if (!this.resident.blockPosition().closerThan(this.inputPos, OPEN_RANGE)) {
+        if (!NavOps.canInteract(this.resident, this.inputPos, OPEN_RANGE)) {
             this.phase = Phase.GO_INPUT;
             return;
         }
@@ -260,6 +262,11 @@ public class ScholarGoal extends Goal {
 
     /** 取料：1 书 + 1 墨囊 **真进背包**（随身带去讲台）——工人同款语义。 */
     private void tickFetchTake(ServerLevel level) {
+        if (!NavOps.canInteract(this.resident, this.inputPos, OPEN_RANGE)) {
+            this.resident.containerFx(level, this.inputPos, false);
+            this.phase = Phase.GO_INPUT;
+            return;
+        }
         if (--this.lidTimer > 0) {
             return;
         }
@@ -292,7 +299,7 @@ public class ScholarGoal extends Goal {
                 return; // 馆里没有讲台
             }
         }
-        switch (NavOps.approach(this.resident, this.lecternPos,
+        switch (this.workstation.approach(this.resident, this.lecternPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 讲台到不了：待机（台已拉黑）
@@ -373,6 +380,10 @@ public class ScholarGoal extends Goal {
             this.phase = content != null ? Phase.STORE_GO : Phase.GO_INPUT;
             return;
         }
+        if (!NavOps.canInteract(this.resident, this.lecternPos, OPEN_RANGE)) {
+            this.phase = Phase.GO_LECTERN;
+            return;
+        }
         // ---- 50% 卡点（仅 perk 书）：传奇判定 + 自动跟随实践 ----
         if (content.isStuck() && !legendPresent(level, content)) {
             sayStuckOnce(level);
@@ -412,7 +423,7 @@ public class ScholarGoal extends Goal {
                 return;
             }
         }
-        switch (NavOps.approach(this.resident, this.shelfPos,
+        switch (this.workstation.approach(this.resident, this.shelfPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 书架到不了：成书进背包继续写下一本（架已拉黑，下轮换架）
@@ -431,6 +442,10 @@ public class ScholarGoal extends Goal {
 
     /** 插书（复刻原版 updateState）→ 回料箱写下一本。 */
     private void tickStorePut(ServerLevel level) {
+        if (this.shelfPos != null && !NavOps.canInteract(this.resident, this.shelfPos, OPEN_RANGE)) {
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         ItemStack wip = activeWip();
         BookContent content = wip.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         // 清的必须是"当前模式的 WIP"——曾写死 setWritingBook 导致抄本

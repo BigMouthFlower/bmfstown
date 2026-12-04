@@ -276,6 +276,9 @@ public final class JobKit {
             if (pos.distSqr(self) > reachSqr) {
                 break; // 后面只会更远：范围内已尽力，剩下交给待还任务（#72）
             }
+            if (!NavOps.canInteract(resident, pos, RETURN_REACH)) {
+                continue;
+            }
             Container target = containerAt(level, pos);
             if (target == null) {
                 continue;

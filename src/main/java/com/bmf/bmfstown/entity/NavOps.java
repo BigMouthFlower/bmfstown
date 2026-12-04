@@ -105,6 +105,15 @@ public final class NavOps {
         return approach(r, target, range, speed, Integer.MAX_VALUE);
     }
 
+    /** Same reach and visibility test as a normal approach, without changing navigation state. */
+    public static boolean canInteract(Resident resident, BlockPos target, double range) {
+        return withinInteractionRange(resident, target, range) && lineClear(resident, target);
+    }
+
+    public static boolean withinInteractionRange(Resident resident, BlockPos target, double range) {
+        return target != null && resident.level().hasChunkAt(target) && resident.blockPosition().closerThan(target, range);
+    }
+
     /**
      * 同上，{@code maxDyAbove} 给"到位"加 Y 门槛：居民脚 Y 超出目标
      * {@code maxDyAbove} 格时<b>不算到位</b>（2026-11-20 实测"封桶顶酒保站
@@ -121,14 +130,13 @@ public final class NavOps {
 
     /** 使用调用方给出的到位判据和寻路范围。范围为 0 时沿用居民自己的寻路范围。 */
     public static Nav approachWithRange(Resident r, BlockPos target, double speed, boolean inReach, int searchRange) {
+        return approachWithRange(r, target, speed, inReach, searchRange, true);
+    }
+
+    static Nav approachWithRange(Resident r, BlockPos target, double speed, boolean inReach,
+                                 int searchRange, boolean blacklistOnFailure) {
         if (inReach && lineClear(r, target)) {
-            r.getNavigation().stop();
-            St s = state(r);
-            s.navTarget = null;
-            s.attempts = 0;
-            s.lastPos = null;
-            s.blocked.remove(target.asLong()); // 到得了就解除历史拉黑（障碍拆了自愈）
-            return Nav.ARRIVED;
+            return finishApproach(r, target);
         }
         St s = state(r);
         if (blocked(r, target)) {
@@ -162,6 +170,9 @@ public final class NavOps {
             if (s.attempts >= MAX_ATTEMPTS) {
                 s.attempts = 0;
                 s.navTarget = null;
+                if (!blacklistOnFailure) {
+                    return Nav.STUCK;
+                }
                 // 递增退避（2026-11-19 改版）：按"连续失败次数"翻倍。旧版要求
                 // "上次拉黑到期后 11 秒内再失败"——掐掉-换点循环里永远赶不上
                 // 这个窗口，拉黑永远只有 10 秒，堵死的目标每 25 秒被撞一次。
@@ -196,6 +207,16 @@ public final class NavOps {
             }
         }
         return Nav.MOVING;
+    }
+
+    static Nav finishApproach(Resident r, BlockPos target) {
+        r.getNavigation().stop();
+        St s = state(r);
+        s.navTarget = null;
+        s.attempts = 0;
+        s.lastPos = null;
+        s.blocked.remove(target.asLong()); // 到得了就解除历史拉黑（障碍拆了自愈）
+        return Nav.ARRIVED;
     }
 
     /**
@@ -375,6 +396,23 @@ public final class NavOps {
                                     double interactRange, boolean allowAbove,
                                     java.util.function.Predicate<BlockPos> usable,
                                     java.util.function.Predicate<BlockPos> withinReach, int searchRange) {
+        return spotNear(level, r, station, xzRadius, yBand, interactRange, allowAbove,
+                usable, withinReach, searchRange, pos -> blacklist(r, pos));
+    }
+
+    static BlockPos interactionSpot(Resident r, BlockPos station, int xzRadius, int yBand,
+                                    double interactRange, boolean allowAbove, java.util.Set<BlockPos> tried) {
+        return spotNear(r.level(), r, station, xzRadius, yBand, interactRange, allowAbove,
+                pos -> !tried.contains(pos), pos -> false, 0, tried::add);
+    }
+
+    @Nullable
+    private static BlockPos spotNear(net.minecraft.world.level.Level level, Resident r,
+                                     BlockPos station, int xzRadius, int yBand,
+                                     double interactRange, boolean allowAbove,
+                                     java.util.function.Predicate<BlockPos> usable,
+                                     java.util.function.Predicate<BlockPos> withinReach, int searchRange,
+                                     java.util.function.Consumer<BlockPos> rejectDeadEnd) {
         BlockPos from = r.blockPosition();
         double rangeSq = interactRange * interactRange;
         java.util.List<BlockPos> candidates = new java.util.ArrayList<>();
@@ -416,8 +454,7 @@ public final class NavOps {
                 continue;
             }
             if (verdict == REACH_DEAD_END) {
-                // 终点确实到不了：当场拉黑，选点级联不再每轮从同一个死点烧起
-                blacklist(r, p);
+                rejectDeadEnd.accept(p);
                 continue;
             }
             return p;

@@ -1,0 +1,195 @@
+package com.bmf.bmfstown.network;
+
+import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.WorkshopCrafts;
+import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownProduction;
+import io.netty.buffer.ByteBuf;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.neoforge.network.handling.IPayloadContext;
+import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.WeakHashMap;
+
+public final class TownProductionNetwork {
+    private static final Map<ServerPlayer, PlanningSession> SESSIONS = new WeakHashMap<>();
+
+    record PlanningSession(UUID bookkeeper, UUID town, BlockPos openedAt) {
+        boolean allows(ServerPlayer player, Resident resident, Town currentTown) {
+            return bookkeeper.equals(resident.getUUID()) && town.equals(currentTown.id())
+                    && openedAt.closerToCenterThan(player.position(), 8);
+        }
+    }
+
+    private TownProductionNetwork() {}
+
+    public record Request(int entity, String action, String key, int count, int minimum) implements CustomPacketPayload {
+        public static final Type<Request> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "production_request"));
+        static final StreamCodec<ByteBuf, Request> CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, Request::entity, ByteBufCodecs.stringUtf8(16), Request::action,
+                ByteBufCodecs.stringUtf8(2048), Request::key, ByteBufCodecs.VAR_INT, Request::count,
+                ByteBufCodecs.VAR_INT, Request::minimum, Request::new);
+
+        @Override public Type<Request> type() { return TYPE; }
+    }
+
+    public record Snapshot(int entity, boolean open, CompoundTag data) implements CustomPacketPayload {
+        public static final Type<Snapshot> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "production_snapshot"));
+        static final StreamCodec<ByteBuf, Snapshot> CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, Snapshot::entity, ByteBufCodecs.BOOL, Snapshot::open,
+                ByteBufCodecs.COMPOUND_TAG, Snapshot::data, Snapshot::new);
+
+        @Override public Type<Snapshot> type() { return TYPE; }
+    }
+
+    static void register(PayloadRegistrar registrar) {
+        registrar.playToServer(Request.TYPE, Request.CODEC, TownProductionNetwork::handle);
+        registrar.playToClient(Snapshot.TYPE, Snapshot.CODEC, (snapshot, context) ->
+                context.enqueueWork(() -> com.bmf.bmfstown.client.TownProductionScreen.receive(snapshot)));
+    }
+
+    private static void handle(Request message, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer player)) {
+                return;
+            }
+            boolean opening = message.action().equals("open");
+            boolean toggling = message.action().equals("toggle");
+            if (!(player.serverLevel().getEntity(message.entity()) instanceof Resident resident)
+                    || !resident.isAlive()) {
+                reject(player, message, "unavailable");
+                return;
+            }
+            Town town = resident.boundTown();
+            if (town == null || ((opening || toggling) && player.distanceToSqr(resident) > 64)) {
+                reject(player, message, "unavailable");
+                return;
+            }
+            if (!player.isCreative() && !town.isMember(player.getUUID())) {
+                reject(player, message, "permission");
+                return;
+            }
+            if (toggling) {
+                if (TownProduction.isProducer(resident.getProfession())) {
+                    var job = resident.getJobState();
+                    job.setTakesTownOrders(!job.takesTownOrders());
+                    resident.syncClient();
+                }
+                return;
+            }
+            if (resident.getProfession() != ProfessionType.BOOKKEEPER) {
+                reject(player, message, "unavailable");
+                return;
+            }
+            if (opening) {
+                SESSIONS.put(player, new PlanningSession(resident.getUUID(), town.id(), player.blockPosition()));
+            } else {
+                PlanningSession session = SESSIONS.get(player);
+                if (session == null || !session.allows(player, resident, town)) {
+                    reject(player, message, "unavailable");
+                    return;
+                }
+            }
+            var level = player.serverLevel();
+            var plans = TownProduction.get(level);
+            UUID townId = town.id();
+            plans.reportBookkeeper(townId, level.getGameTime());
+            List<String> products = switch (message.action()) {
+                case "open", "add", "rule" -> WorkshopCrafts.catalog(level.getServer().getRecipeManager(), level.registryAccess()).stream()
+                    .map(craft -> WorkshopCrafts.keyOf(craft.result())).distinct().toList();
+                default -> List.of();
+            };
+            CompoundTag data = new CompoundTag();
+            boolean validProduct = switch (message.action()) {
+                case "add", "rule" -> switch (TownProduction.professionFor(message.key())) {
+                    case ALCHEMIST -> com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, message.key());
+                    case FIREWORKSMAN -> com.bmf.bmfstown.fireworks.FireworksCatalog.parse(message.key()) != null;
+                    default -> products.contains(message.key());
+                };
+                default -> false;
+            };
+            boolean applied = switch (message.action()) {
+                case "open", "read" -> true;
+                case "add" -> {
+                    var order = validProduct ? plans.add(townId, message.key(), message.count(), false) : null;
+                    if (order != null) {
+                        data.putUUID("SavedOrder", order.id());
+                    }
+                    yield order != null;
+                }
+                case "rule" -> validProduct
+                        && plans.setRule(townId, message.key(), message.minimum(), message.count());
+                case "unrule" -> {
+                    plans.removeRule(townId, message.key());
+                    yield true;
+                }
+                case "cancel" -> {
+                    try {
+                        yield plans.cancel(townId, UUID.fromString(message.key()));
+                    } catch (IllegalArgumentException exception) {
+                        yield false;
+                    }
+                }
+                default -> false;
+            };
+            data.putString("Town", town.name());
+            data.putBoolean("Rejected", !applied);
+            data.putString("Reply", message.action());
+            data.putString("Product", message.key());
+            if (message.action().equals("open")) {
+                ListTag catalog = new ListTag();
+                products.forEach(product -> catalog.add(net.minecraft.nbt.StringTag.valueOf(product)));
+                data.put("Catalog", catalog);
+            }
+            ListTag entries = new ListTag();
+            for (var entry : plans.entries(townId)) {
+                CompoundTag tag = new CompoundTag();
+                tag.putUUID("Id", entry.id());
+                tag.putString("Product", entry.product());
+                tag.putInt("Target", entry.target());
+                tag.putInt("Delivered", entry.delivered());
+                tag.putInt("InFlight", entry.inFlight());
+                tag.putString("Status", entry.status());
+                tag.putString("Worker", entry.worker());
+                tag.putBoolean("Automatic", entry.automatic());
+                entries.add(tag);
+            }
+            data.put("Orders", entries);
+            ListTag rules = new ListTag();
+            for (var rule : plans.rules(townId)) {
+                CompoundTag tag = new CompoundTag();
+                tag.putString("Product", rule.product());
+                tag.putInt("Minimum", rule.minimum());
+                tag.putInt("Target", rule.target());
+                tag.putInt("Stock", plans.lastStock(townId, rule.product()));
+                rules.add(tag);
+            }
+            data.put("Rules", rules);
+            player.connection.send(new Snapshot(message.entity(), message.action().equals("open"), data));
+        });
+    }
+
+    private static void reject(ServerPlayer player, Request message, String reason) {
+        if (message.action().equals("open") || message.action().equals("toggle")) {
+            player.displayClientMessage(Component.translatable("gui.bmfstown.production." + reason), true);
+            return;
+        }
+        CompoundTag data = new CompoundTag();
+        data.putString("Reply", message.action());
+        data.putString("Error", reason);
+        player.connection.send(new Snapshot(message.entity(), false, data));
+    }
+}

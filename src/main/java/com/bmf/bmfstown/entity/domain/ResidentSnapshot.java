@@ -104,6 +104,7 @@ public final class ResidentSnapshot {
      * 精确统计仍在履历页（走 {@code LedgerDataPayload}，按需拉）。
      */
     private final int daysInTown;
+    private final boolean takesTownOrders;
 
     private ResidentSnapshot(int hunger, int mood,
             ProfessionType profession, UUID townId, BlockPos homePos,
@@ -115,7 +116,8 @@ public final class ResidentSnapshot {
             int[] axes,
             String equippedBookId, List<String> learnedBooks, Map<String, Long> learnProgress,
             int writingPercent, int copyingPercent,
-            int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin) {
+            int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin,
+            boolean takesTownOrders) {
         this.hunger = hunger;
         this.mood = mood;
         this.profession = profession;
@@ -144,6 +146,7 @@ public final class ResidentSnapshot {
         this.totalBooksRead = totalBooksRead;
         this.ageYears = ageYears;
         this.daysInTown = daysInTown;
+        this.takesTownOrders = takesTownOrders;
     }
 
     /** 服务端：从六域中的四域构建同步快照（附知识域与写作/抄写进度）。 */
@@ -171,12 +174,12 @@ public final class ResidentSnapshot {
     public static ResidentSnapshot of(Identity identity, Growth growth,
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown) {
-        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears, daysInTown, null);
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears, daysInTown, null, false);
     }
 
     public static ResidentSnapshot of(Identity identity, Growth growth,
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
-            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin) {
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders) {
         return new ResidentSnapshot(
                 status.hunger(), status.mood(),
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -189,7 +192,7 @@ public final class ResidentSnapshot {
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
-                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin);
+                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders);
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -200,7 +203,7 @@ public final class ResidentSnapshot {
                 Hobbies.Food.SWEET, ProfessionType.NONE,
                 List.of(), null, null, false, null, null,
                 neutralAxes(),
-                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null);
+                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false);
     }
 
     /** 全中性轴数组（兜底展示用）。 */
@@ -233,6 +236,10 @@ public final class ResidentSnapshot {
     /** null 为本地居民或野过客，空串为来处待同步的外镇访客。 */
     public String foreignOrigin() {
         return this.foreignOrigin;
+    }
+
+    public boolean takesTownOrders() {
+        return this.takesTownOrders;
     }
 
     public BlockPos homePos() {
@@ -395,6 +402,9 @@ public final class ResidentSnapshot {
         }
         if (this.foreignOrigin != null) {
             tag.putString("ForeignOrigin", this.foreignOrigin);
+        }
+        if (this.takesTownOrders) {
+            tag.putBoolean("TownOrders", true);
         }
         if (this.homePos != null) {
             tag.putLong("HomePos", this.homePos.asLong());
@@ -597,7 +607,8 @@ public final class ResidentSnapshot {
                 literacy, totalBooksRead,
                 tag.contains("AgeYears") ? tag.getInt("AgeYears") : -1,
                 tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1,
-                tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null);
+                tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null,
+                tag.getBoolean("TownOrders"));
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

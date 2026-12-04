@@ -93,6 +93,13 @@ public final class ModDataComponents {
                     .networkSynchronized(net.minecraft.network.codec.ByteBufCodecs.FLOAT)
                     .build());
 
+    /** The brewed potion before purity or perks turn its effects into custom effects. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<net.minecraft.resources.ResourceLocation>> ALCHEMY_FORMULA =
+            COMPONENTS.register("alchemy_formula", () -> DataComponentType.<net.minecraft.resources.ResourceLocation>builder()
+                    .persistent(net.minecraft.resources.ResourceLocation.CODEC)
+                    .networkSynchronized(net.minecraft.resources.ResourceLocation.STREAM_CODEC)
+                    .build());
+
     /**
      * 杂质豁免（v0.12 炼金，决策 #28 医师/毒石）：炼金术士盖章时若选了对称净化
      * 分支（医师=正面药免负面杂质 / 毒石=负面药免正面杂质），浊药打上此标记；
