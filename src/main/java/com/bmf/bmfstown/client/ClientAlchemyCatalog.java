@@ -8,6 +8,7 @@ import net.minecraft.world.item.alchemy.Potion;
 import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * 客户端炼金目录缓存（v0.12 炼金）：客户端的 PotionBrewing 是 vanilla
@@ -19,7 +20,7 @@ public final class ClientAlchemyCatalog {
 
     /** 一条可酿药水：注册名 + 延时/强化/喷溅/滞留变体是否存在。 */
     public record Entry(String potionId, boolean hasLong, boolean hasStrong,
-                        boolean hasSplash, boolean hasLingering) {
+                        boolean hasSplash, boolean hasLingering, @Nullable String secretId) {
     }
 
     private static volatile List<Entry> entries = List.of();
@@ -33,15 +34,18 @@ public final class ClientAlchemyCatalog {
         for (String line : raw) {
             String[] parts = line.split("\\|");
             if (parts.length == 5) {
+                Holder<Potion> potion = holderOf(parts[0]);
+                String secret = potion == null ? null : com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(potion);
                 out.add(new Entry(parts[0], parts[1].equals("1"), parts[2].equals("1"),
-                        parts[3].equals("1"), parts[4].equals("1")));
+                        parts[3].equals("1"), parts[4].equals("1"), secret));
             }
         }
         entries = List.copyOf(out);
     }
 
-    public static List<Entry> entries() {
-        return entries;
+    public static List<Entry> entries(@Nullable UUID townId) {
+        return entries.stream().filter(entry -> entry.secretId() == null
+                || (townId != null && ClientUnlockState.isUnlocked(townId, entry.secretId()))).toList();
     }
 
     /** 显示名（本地化；注册表是同步的，键→Holder→Potion.getName 拼键）。 */

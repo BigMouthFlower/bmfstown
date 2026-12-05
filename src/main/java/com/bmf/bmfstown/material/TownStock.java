@@ -9,7 +9,6 @@ import net.minecraft.world.Container;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
-import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -47,7 +46,7 @@ public final class TownStock {
      * @return 取到的物品堆（1 个），取不到返回 {@link ItemStack#EMPTY}
      */
     public static ItemStack withdrawForStonecutter(ServerLevel level, BlockPos cutterPos) {
-        Town town = townContaining(level, cutterPos);
+        Town town = TownSaveData.get(level).townAt(level, cutterPos);
         if (town == null) {
             return ItemStack.EMPTY; // 不在城镇内：不补（用户要求"位于城镇内部"）
         }
@@ -111,19 +110,4 @@ public final class TownStock {
         return false;
     }
 
-    /** 该坐标落在哪个城镇的框内（三轴严格，与领地保护同口径）。 */
-    @Nullable
-    private static Town townContaining(ServerLevel level, BlockPos pos) {
-        // 维度也要匹配——跨维度同坐标不能误判为同镇
-        String dim = level.dimension().location().toString();
-        for (Town town : TownSaveData.get(level).allTowns()) {
-            if (!dim.equals(town.dimension())) {
-                continue;
-            }
-            if (town.contains(pos)) {
-                return town;
-            }
-        }
-        return null;
-    }
 }

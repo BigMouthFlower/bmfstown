@@ -57,7 +57,7 @@ public final class SalvageTests {
                 .filter(r -> r.line() == SalvageRecipes.Line.WOOD).count();
         long sand = SalvageRecipes.all().stream()
                 .filter(r -> r.line() == SalvageRecipes.Line.SAND).count();
-        if (stone < 80) {
+        if (stone < 61) {
             throw new GameTestAssertException("石材条目过少：" + stone);
         }
         if (wood < 60) {
@@ -633,28 +633,28 @@ public final class SalvageTests {
     }
 
     /**
-     * 熔炉仍然吃碎沙（{@code 1 碎沙 → 1 玻璃}）。
-     *
-     * <p>切石机管"砂岩族的形态"，熔炉管"烧成玻璃"——两条出口并存，
-     * 熔炉这条是原版"沙子烧玻璃"的等价路径，不能因为加了切石配方就删掉。
+     * 碎沙按一块砂岩计，烧成四块玻璃，与普通沙和红沙的单件烧炼区别开。
      */
     @GameTest(template = "empty3x3x3", timeoutTicks = 200)
     public static void sandCurrencyStillSmeltsToGlass(GameTestHelper helper) {
         var level = helper.getLevel();
         ItemStack sandCur = new ItemStack(ModItems.MATERIAL_SAND.get());
-        boolean hasGlass = false;
+        int glassFromCurrency = 0;
+        int glassFromSand = 0;
         for (var h : level.getRecipeManager().getRecipes()) {
             if (!(h.value() instanceof net.minecraft.world.item.crafting.SmeltingRecipe sr)) {
                 continue;
             }
             ItemStack res = sr.getResultItem(level.registryAccess());
             if (res.is(Blocks.GLASS.asItem()) && sr.getIngredients().get(0).test(sandCur)) {
-                hasGlass = true;
-                break;
+                glassFromCurrency = res.getCount();
+            }
+            if (res.is(Blocks.GLASS.asItem()) && sr.getIngredients().get(0).test(Blocks.SAND.asItem().getDefaultInstance())) {
+                glassFromSand = res.getCount();
             }
         }
-        if (!hasGlass) {
-            throw new GameTestAssertException("1 碎沙 → 1 玻璃 的熔炉配方缺失");
+        if (glassFromCurrency != 4 || glassFromSand != 1) {
+            throw new GameTestAssertException("碎沙应烧出四块玻璃，原版沙应烧出一块玻璃");
         }
         helper.succeed();
     }

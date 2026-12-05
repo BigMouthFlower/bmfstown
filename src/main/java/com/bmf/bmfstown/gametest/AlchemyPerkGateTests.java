@@ -33,8 +33,12 @@ public class AlchemyPerkGateTests {
     /** 摆一个"粗制瓶×3 + 石英 + 烈焰粉"的酿造台（秘传门禁的玩家手酿场景）。 */
     private static void setupLockedSecretStand(GameTestHelper helper) {
         BlockPos stand = new BlockPos(2, 1, 2);
-        helper.setBlock(stand, net.minecraft.world.level.block.Blocks.BREWING_STAND);
-        var be = helper.getLevel().getBlockEntity(helper.absolutePos(stand));
+        setupSecretStand(helper, helper.absolutePos(stand));
+    }
+
+    private static void setupSecretStand(GameTestHelper helper, BlockPos pos) {
+        helper.getLevel().setBlockAndUpdate(pos, net.minecraft.world.level.block.Blocks.BREWING_STAND.defaultBlockState());
+        var be = helper.getLevel().getBlockEntity(pos);
         if (!(be instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity bs)) {
             helper.fail("酿造台 BE 未创建");
             return;
@@ -59,19 +63,33 @@ public class AlchemyPerkGateTests {
             }
             ItemStack slot0 = b.getItem(0);
             var c = slot0.getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY);
-            if (c.potion().orElse(null) != Potions.AWKWARD) {
+            if (c.potion().orElse(null) != Potions.AWKWARD
+                    || ((com.bmf.bmfstown.mixin.BrewingStandBlockEntityAccessor) b).bmfstown$getBrewTime() != 0) {
                 helper.fail("未解锁的秘传被酿出来了（门禁失效）");
                 return;
             }
         }).thenSucceed();
     }
 
-    /** 门禁·解锁后：AlchemyGate.open 即放行（同一结构里把料换成已解锁组合）。 */
+    /** Only the town that knows the recipe may brew it and order it. */
     @GameTest(template = "tiny3x3x3", timeoutTicks = 1200)
     public static void gateOpensAfterUnlock(GameTestHelper helper) {
-        com.bmf.bmfstown.alchemy.AlchemyGate.open(helper.getLevel().getServer(),
-                "unlock.alchemy.haste");
+        var level = helper.getLevel();
+        var town = townAt(helper, standAbs(helper));
+        BlockPos otherStand = standAbs(helper).east(2);
+        var otherTown = townAt(helper, otherStand);
+        BlockPos outside = otherStand.east();
+        String secret = "unlock.alchemy.haste";
+        com.bmf.bmfstown.unlock.UnlockState.get(level).unlockIfNew(level, town.id(), secret);
+        String key = "alch|bmfstown:bmfstown_haste|none";
+        helper.assertTrue(com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, town.id(), key),
+                "The discovering town can place a production order");
+        helper.assertTrue(!com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, otherTown.id(), key)
+                && !com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, null, key),
+                "Other towns and unbound residents cannot order the secret");
         setupLockedSecretStand(helper);
+        setupSecretStand(helper, otherStand);
+        setupSecretStand(helper, outside);
         helper.succeedWhen(() -> {
             var bs = helper.getLevel().getBlockEntity(standAbs(helper));
             if (!(bs instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity b)) {
@@ -82,10 +100,13 @@ public class AlchemyPerkGateTests {
             var potionHolder = c.potion().orElse(null);
             if (potionHolder != null
                     && potionHolder.value() == com.bmf.bmfstown.alchemy.ModPotions.HASTE.get()) {
-                return; // 酿成了
-            }
-            if (!com.bmf.bmfstown.alchemy.AlchemyGate.isOpen("unlock.alchemy.haste")) {
-                helper.fail("AlchemyGate.open 未生效（isOpen=false）——门禁解锁链路断");
+                for (BlockPos pos : java.util.List.of(otherStand, outside)) {
+                    var other = (net.minecraft.world.level.block.entity.BrewingStandBlockEntity) level.getBlockEntity(pos);
+                    helper.assertTrue(other != null && other.getItem(3).is(Items.QUARTZ)
+                            && ((com.bmf.bmfstown.mixin.BrewingStandBlockEntityAccessor) other).bmfstown$getBrewTime() == 0,
+                            "Secret stand elsewhere must stay idle");
+                }
+                return;
             }
             StringBuilder st = new StringBuilder("[");
             for (int i = 0; i < 5; i++) {
@@ -98,6 +119,85 @@ public class AlchemyPerkGateTests {
             throw new net.minecraft.gametest.framework.GameTestAssertException(
                     "已解锁但未起酿 stand=" + st + " bottle0=" + c);
         });
+    }
+
+    @GameTest(template = "tiny3x3x3", timeoutTicks = 900)
+    public static void ordinaryBottleCanBrewWithoutUnlockingTheSecretBottle(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = standAbs(helper);
+        townAt(helper, pos);
+        setupSecretStand(helper, pos);
+        var stand = (net.minecraft.world.level.block.entity.BrewingStandBlockEntity) level.getBlockEntity(pos);
+        stand.setItem(0, PotionContents.createItemStack(Items.POTION, Potions.SLOW_FALLING));
+        stand.setItem(1, PotionContents.createItemStack(Items.POTION, Potions.NIGHT_VISION));
+        stand.setItem(2, ItemStack.EMPTY);
+        stand.setItem(3, new ItemStack(Items.FERMENTED_SPIDER_EYE));
+        helper.succeedWhen(() -> {
+            helper.assertTrue(stand.getItem(1).getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY)
+                    .potion().orElse(null) == Potions.INVISIBILITY, "Vanilla corruption can still brew");
+            helper.assertTrue(stand.getItem(0).getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY)
+                    .potion().orElse(null) == Potions.SLOW_FALLING, "A locked secret bottle cannot ride a vanilla batch");
+        });
+    }
+
+    @GameTest(template = "tiny3x3x3")
+    public static void recipeUnlockAnnouncesOnceToItsTown(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = standAbs(helper);
+        var town = townAt(helper, pos);
+        var otherPos = pos.east(3);
+        townAt(helper, otherPos);
+        int[] local = {0, 0};
+        int[] other = {0, 0};
+        var inTown = addNoticeListener(level, pos, local);
+        var inOtherTown = addNoticeListener(level, otherPos, other);
+        try {
+            var state = com.bmf.bmfstown.unlock.UnlockState.get(level);
+            String secret = "unlock.alchemy.levitation";
+            helper.assertTrue(state.unlockIfNew(level, town.id(), secret), "First secret discovery succeeds");
+            helper.assertTrue(!state.unlockIfNew(level, town.id(), secret), "Repeat discovery is idempotent");
+            helper.assertTrue(local[0] == 1 && local[1] == 1 && other[0] == 0 && other[1] == 0,
+                    "Only the unlocking town receives the named recipe announcement and the chime");
+        } finally {
+            level.removePlayerImmediately(inTown, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            level.removePlayerImmediately(inOtherTown, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+        }
+        helper.succeed();
+    }
+
+    private static net.minecraft.server.level.ServerPlayer addNoticeListener(
+            net.minecraft.server.level.ServerLevel level, BlockPos pos, int[] notices) {
+        var player = new net.neoforged.neoforge.common.util.FakePlayer(level,
+                new com.mojang.authlib.GameProfile(java.util.UUID.randomUUID(), "recipe_notice")) {
+            @Override
+            public void displayClientMessage(net.minecraft.network.chat.Component message, boolean actionBar) {
+                String json = net.minecraft.network.chat.Component.Serializer.toJson(message, level.registryAccess());
+                if (!actionBar && json.contains("msg.bmfstown.unlock.notice.town")
+                        && json.contains("msg.bmfstown.unlock.notice.unlocked")
+                        && json.contains("unlock.bmfstown.alchemy.levitation.name")) {
+                    notices[0]++;
+                }
+            }
+
+            @Override
+            public void playNotifySound(net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source,
+                    float volume, float pitch) {
+                if (sound == net.minecraft.sounds.SoundEvents.EXPERIENCE_ORB_PICKUP) {
+                    notices[1]++;
+                }
+            }
+        };
+        player.setPos(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
+        level.addNewPlayer(player);
+        return player;
+    }
+
+    private static com.bmf.bmfstown.town.Town townAt(GameTestHelper helper, BlockPos pos) {
+        var level = helper.getLevel();
+        var town = new com.bmf.bmfstown.town.Town(java.util.UUID.randomUUID(), "Alchemy test", "tester",
+                level.dimension().location().toString(), pos, pos);
+        com.bmf.bmfstown.town.TownSaveData.get(level).add(town);
+        return town;
     }
 
     /** 医师：正面浊药打豁免章——且**不掺灰不改名**（玩家视角=干净药，2026-11-07 拍板）。 */
@@ -277,6 +377,7 @@ public class AlchemyPerkGateTests {
     @GameTest(template = "tiny3x3x3", timeoutTicks = 1600)
     public static void gateLevitationLockedThenUnlocked(GameTestHelper helper) {
         BlockPos stand = new BlockPos(2, 1, 2);
+        var town = townAt(helper, helper.absolutePos(stand));
         helper.setBlock(stand, net.minecraft.world.level.block.Blocks.BREWING_STAND);
         var be0 = helper.getLevel().getBlockEntity(helper.absolutePos(stand));
         if (be0 instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity bs) {
@@ -298,8 +399,8 @@ public class AlchemyPerkGateTests {
                     return;
                 }
             }
-        }).thenExecute(() -> com.bmf.bmfstown.alchemy.AlchemyGate.open(
-                helper.getLevel().getServer(), "unlock.alchemy.levitation"))
+        }).thenExecute(() -> com.bmf.bmfstown.unlock.UnlockState.get(helper.getLevel())
+                .unlockIfNew(helper.getLevel(), town.id(), "unlock.alchemy.levitation"))
                 .thenWaitUntil(() -> {
                     var be = helper.getLevel().getBlockEntity(helper.absolutePos(stand));
                     if (be instanceof net.minecraft.world.level.block.entity.BrewingStandBlockEntity b) {

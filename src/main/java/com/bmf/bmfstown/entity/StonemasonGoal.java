@@ -3,10 +3,16 @@ package com.bmf.bmfstown.entity;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillType;
+import com.bmf.bmfstown.entity.profile.Perks;
+import com.bmf.bmfstown.material.MasonMaterials;
+import com.bmf.bmfstown.material.MasonRecycling;
 import com.bmf.bmfstown.material.SalvageRecipes;
 import com.bmf.bmfstown.town.Town;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -19,6 +25,7 @@ import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -73,9 +80,6 @@ public class StonemasonGoal extends Goal {
     /** 开/关盖动画停留时长（tick）。 */
     private static final int LID_TICKS = 10;
 
-    /** 一批最多拆几组（受手上数量与背包空间约束）。 */
-    private static final int BATCH_MAX = 8;
-
     private enum Phase {
         /** 去认领的切石机旁（新阶段：没有岗位不干活）。 */
         GO_POST,
@@ -104,33 +108,17 @@ public class StonemasonGoal extends Goal {
     private int retryCooldown;
     private long nextScanAt;
 
-    /**
-     * 扫描阶段选中的<b>候选</b>物品（**不代表已经持有**）。
-     *
-     * <p>坑 65 的核心：这个字段只管"打算去拆什么"，走到箱子、真正扣减成功
-     * 才会转成 {@link #workingItem}。绝不能在这里就赋 {@link #workingHeld}
-     * ——旧版正是那么写的，于是"还没走到箱子就被打断"时 {@code stop()}
-     * 会把<b>还在箱子里的料</b>当成手上这批又存一份，每打断一次箱子多一份。
-     */
-    @Nullable
-    private Item plannedItem;
+    /** 计划不拥有物品。只有箱子实际扣减的 ItemStack 才加入 held。 */
+    private MasonSalvagePlanner.Plan plan;
+    private int pickupIndex;
+    private int roundIndex;
+    private boolean testPlanned;
 
-    /**
-     * 真正端在手上的原料与数量。
-     *
-     * <p><b>语义铁律（坑 65）</b>：只有"已从容器扣减成功"才允许赋值。
-     * 这保证了 {@code stop()} 的退料逻辑（见到非空就退）永远退的是
-     * 真·已离开箱子的那一批，退一次不会多出一份。
-     */
-    @Nullable
-    private Item workingItem;
-    private int workingHeld;
-    /** 手上这批料的来源容器：退料时优先回原位，玩家不会发现"料跑箱子了"。 */
-    @Nullable
-    private BlockPos workingFrom;
-
-    /** 拆出来的通货（拆完统一入库；入库失败留在身上下次再存）。 */
+    private record Cargo(BlockPos source, ItemStack stack) {}
+    private final List<Cargo> held = new ArrayList<>();
     private final List<ItemStack> pending = new ArrayList<>();
+    private UUID cargoTown;
+    private boolean recoverOnLoad;
     /** 缺料待工标记：容器里没有可拆的东西 → 落回闲暇池闲逛，补货自动复工。 */
     private boolean shortageIdle;
     private boolean running;
@@ -173,51 +161,27 @@ public class StonemasonGoal extends Goal {
 
     /** 只读状态快照（仅 GameTest 用，见 {@link TestSnapshot}）。 */
     public TestSnapshot testSnapshot() {
-        return new TestSnapshot(this.phase.ordinal(), this.workingHeld,
-                this.plannedItem != null, this.pending.size());
+        return new TestSnapshot(this.phase.ordinal(),
+                this.held.stream().mapToInt(cargo -> cargo.stack().getCount()).sum(),
+                this.plan != null || this.testPlanned, this.pending.size());
     }
 
-    /**
-     * 仅 GameTest：把"已从容器取走某批料"这个状态直接摆出来（含真实扣减）。
-     *
-     * <p>为什么需要这个钩子：坑 65 的两个洞都发生在 {@code stop()} 的退料
-     * 路径上，而"让 AI 恰好走到那一步"受摸索鱼/寻路/作息影响，测试不稳定。
-     * 这里把前置状态<b>连同容器扣减一起</b>摆好（扣减与记账同源，正是
-     * {@code tickFetchTake} 的做法），再让测试去调 {@code stop()} 验守恒。
-     *
-     * @param chest  要扣减的容器
-     * @param item   料
-     * @param count  扣减数量（会按 batch 向下取整）
-     * @return 实际落账的数量（0 = 箱里不够一批，什么都没做）
-     */
+    /** 仅 GameTest：用真实取货路径摆出在手状态。 */
     public int testTakeIntoHandForTest(Container chest, Item item, int count, BlockPos fromPos) {
-        int batch = SalvageRecipes.batchOf(new ItemStack(item));
-        if (count < batch) {
-            return 0; // 凑不够一批：与 Goal 的"绝不吞货"口径一致
-        }
-        // 真扣减（走 tickFetchTake 的同一条私有路径，不复制逻辑）
-        int taken = takeInBatchesIntoHand(chest, item);
-        if (taken <= 0) {
+        var rule = MasonRecycling.ruleOf(new ItemStack(item));
+        if (rule == null || count < rule.batch()) {
             return 0;
         }
-        this.workingItem = item;
-        this.workingHeld = taken;
-        this.workingFrom = fromPos;
-        this.plannedItem = null;
-        return taken;
+        var reserved = MasonSalvagePlanner.ordinary(chest, fromPos, rule, false);
+        if (reserved == null || !take(chest, reserved.pickups().getFirst())) {
+            return 0;
+        }
+        this.cargoTown = this.resident.getIdentity().townId();
+        return this.held.stream().mapToInt(cargo -> cargo.stack().getCount()).sum();
     }
 
-    /**
-     * 仅 GameTest：只摆"我已选好要拆什么，但还没走到箱子"这个状态。
-     *
-     * <p>这正是用户反复打断的那个窗口。修复后的语义要求此时
-     * {@code workingHeld == 0}（料还在箱子里，没资格算"手上"）。
-     */
     public void testPlanOnlyForTest(Item item) {
-        this.plannedItem = item;
-        this.workingItem = null;
-        this.workingHeld = 0;
-        this.workingFrom = null;
+        this.testPlanned = true;
     }
 
     /**
@@ -225,6 +189,7 @@ public class StonemasonGoal extends Goal {
      * 结算完但 {@code STORE_PUT} 还没执行即被打断）。
      */
     public void testAddPendingForTest(ItemStack out) {
+        this.cargoTown = this.resident.getIdentity().townId();
         this.pending.add(out);
     }
 
@@ -263,20 +228,19 @@ public class StonemasonGoal extends Goal {
         if (this.resident.tickCount < this.nextScanAt) {
             return false;
         }
-        // 缺料待工：上次全池无可拆物 → 补货前不蹲岗，留在闲暇池
-        if (this.shortageIdle) {
-            if (!hasSalvageable(level)) {
-                this.nextScanAt = this.resident.tickCount + 60;
-                return false;
-            }
-            this.shortageIdle = false;
-        }
-        // 认领岗位：没有空闲切石机就不开工（这是"必须到岗"的硬门）
         if (!claimPost(level)) {
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
         }
-        return hasSalvageable(level);
+        this.plan = hasCargo() ? null : MasonSalvagePlanner.plan(level, this.resident, town, this.postPos);
+        if (!hasCargo() && this.plan == null) {
+            this.shortageIdle = true;
+            this.nextScanAt = this.resident.tickCount + 60;
+            releaseClaim();
+            return false;
+        }
+        this.shortageIdle = false;
+        return true;
     }
 
     @Override
@@ -311,15 +275,11 @@ public class StonemasonGoal extends Goal {
         this.phase = Phase.GO_POST;
         this.fetchTarget = null;
         this.storeTarget = null;
-        this.plannedItem = null;
-        // 注意：workingItem/workingHeld **不在这里清**（坑 65）。
-        // 正常流程 stop() 已把它们清空；万一有残留（旧存档/异常路径），
-        // 那是真·手上的料，开工首件事应该是退回而不是抹掉（抹掉=吞掉）。
-        if (this.workingItem != null && this.workingHeld > 0) {
-            ServerLevel level = serverLevel();
-            if (level != null) {
-                returnHeldInput(level);
-            }
+        this.lidTimer = 0;
+        this.pickupIndex = 0;
+        this.roundIndex = 0;
+        if (!this.held.isEmpty()) {
+            returnHeldInput(serverLevel());
         }
         LOGGER.debug("[BmfTown][石匠] {} 开工（岗位 {}）",
                 this.resident.getName().getString(),
@@ -331,31 +291,25 @@ public class StonemasonGoal extends Goal {
         this.workstation.reset();
         this.running = false;
         ServerLevel level = serverLevel();
-        // ==========================================================
-        //  退料顺序（坑 65 重写，2026-11-25 用户实测刷物品）
-        // ==========================================================
-        //  ① 手上那批**原料**：只有在 tickFetchTake 真扣成功后才非空，
-        //     退一次恰好抵掉扣一次，绝不会多出一份。
-        //  ② pending 那批**通货**：拆完的产物，还没入库就必须退，否则凭空消失。
-        //     旧版这里只有 giveBack（扫背包）+ pending.clear() —— pending 是
-        //     Goal 内存里的 List，不在背包，giveBack 扫不到，clear() 直接吞掉。
-        //  ③ 背包里别的货：走 giveBack 收尾理货。
-        // 顺序不能反：原料先回箱，否则通货占满位置可能让原料塞不下而掉地。
-        returnHeldInput(level);
-        returnPendingCargo(level);
-        // 收尾理货（JobKit 铁律）：身上别的建材都退登记容器；
-        // 够不着就挂待还任务（#72 不隔空放货）
-        if (level != null) {
-            Town town = this.resident.boundTown();
-            if (town != null) {
-                List<BlockPos> pool = JobKit.validContainers(level, town.workshop());
-                JobKit.giveBack(level, this.resident, pool, StonemasonGoal::isCargo);
+        if (level != null && this.lidTimer > 0) {
+            BlockPos open = this.fetchTarget != null ? this.fetchTarget : this.storeTarget;
+            if (open != null && level.hasChunkAt(open)) {
+                this.resident.containerFx(level, open, false);
             }
         }
+        this.lidTimer = 0;
+        returnHeldInput(level);
+        returnPendingCargo(level);
+        Town town = level == null ? null : this.resident.boundTown();
+        if (town != null) {
+            JobKit.giveBack(level, this.resident, MasonSalvagePlanner.loadedContainers(level, town),
+                    StonemasonGoal::isCargo);
+        }
         releaseClaim();
-        this.fetchTarget = null;
+        clearPlan();
         this.storeTarget = null;
-        this.plannedItem = null;
+        this.cargoTown = null;
+        this.testPlanned = false;
         this.phase = Phase.SCAN;
         this.retryCooldown = IDLE_RETRY_TICKS;
         this.resident.setWorkerVisual(false);
@@ -415,83 +369,45 @@ public class StonemasonGoal extends Goal {
         }
     }
 
-    /**
-     * 扫描：找"有可拆建材、且能凑够一批"的最近容器。
-     *
-     * <p>身上还有 pending 就先入库，否则选箱子。扫描是 O(容器数 × 槽位)，
-     * 登记池通常几十个箱子，每 100 tick 一次、且 canUse 已节流，成本可接受。
-     */
     private void tickScan(ServerLevel level) {
-        // 身上还有上次没存进去的通货：先入库，别急着拆新的
         if (hasCargo()) {
             this.phase = Phase.STORE_GO;
             return;
         }
         Town town = this.resident.boundTown();
-        if (town == null) {
-            this.retryCooldown = IDLE_RETRY_TICKS;
+        if (town == null || this.postPos == null) {
+            this.phase = Phase.GO_POST;
             return;
         }
-        List<BlockPos> pool = JobKit.validContainers(level, town.workshop());
-        if (pool.isEmpty()) {
+        if (this.plan == null) {
+            this.plan = MasonSalvagePlanner.plan(level, this.resident, town, this.postPos);
+        }
+        if (this.plan == null) {
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
             return;
         }
-        BlockPos best = null;
-        Item bestItem = null;
-        double bestDist = Double.MAX_VALUE;
-        BlockPos from = this.postPos != null ? this.postPos : this.resident.blockPosition();
-        for (BlockPos pos : pool) {
-            Container c = JobKit.containerAt(level, pos);
-            if (c == null) {
-                continue;
-            }
-            for (int i = 0; i < c.getContainerSize(); i++) {
-                ItemStack slot = c.getItem(i);
-                SalvageRecipes.Rule rule = SalvageRecipes.ruleOf(slot);
-                if (rule == null || slot.getCount() < rule.batch()) {
-                    continue; // 不可拆，或凑不够一批（绝不吞货）
-                }
-                // 以岗位为锚：石匠不想到处乱跑（用户要求"在切石机上工作"）
-                double d = pos.distSqr(from);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = pos;
-                    bestItem = slot.getItem();
-                }
-            }
-        }
-        if (best == null) {
-            // 全池没有可拆的：收工进闲暇池，补货 60t 内自动复工
-            this.shortageIdle = true;
-            this.nextScanAt = this.resident.tickCount + 60;
-            LOGGER.debug("[BmfTown][石匠] {} 没有可拆的建材，收工闲逛",
-                    this.resident.getName().getString());
-            return;
-        }
-        this.fetchTarget = best;
-        // **只记"打算拆什么"，绝不记数量**（坑 65：这里若写 workingHeld，
-        // 玩家在石匠走过去之前打断他，stop() 就会把还在箱子里的料又存一份）。
-        this.plannedItem = bestItem;
-        navigateTo(this.fetchTarget);
+        beginPickup();
+    }
+
+    private void beginPickup() {
+        this.fetchTarget = this.plan.pickups().get(this.pickupIndex).pos();
+        this.lidTimer = 0;
         this.phase = Phase.FETCH_GO;
     }
 
     private void tickFetchGo(ServerLevel level) {
-        if (this.fetchTarget == null) {
-            this.phase = Phase.SCAN;
+        if (!planAllowed(level) || pickupContainer(level) == null) {
+            abandon(level);
             return;
         }
         switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
-                this.fetchTarget = null;
-                this.retryCooldown = IDLE_RETRY_TICKS;
-                this.phase = Phase.SCAN;
+                NavOps.blocked(this.resident, this.fetchTarget);
+                abandon(level);
             }
-            case MOVING -> {
-            }
+            case MOVING -> {}
             case ARRIVED -> {
                 this.phase = Phase.FETCH_TAKE;
                 this.lidTimer = 0;
@@ -499,18 +415,10 @@ public class StonemasonGoal extends Goal {
         }
     }
 
-    /**
-     * 取货：开盖 → 停顿 → 按批取整 → 关盖。
-     *
-     * <p><b>关键：取出来的料不放背包，只记在 {@link #workingHeld} 里</b>。
-     * 理由（v0.17 自查修正）：若先塞背包再在 WORK 阶段扣，背包满时
-     * {@code stowOrDrop} 会把料掉在地上，之后扣不到就变成"料已掉地、石匠走了"。
-     * 现在原料从箱子直接进"手中"，WORK 结算后直接产出通货，全程不碰背包，
-     * 只有"背包满"这一条路径根本不会出现。
-     */
     private void tickFetchTake(ServerLevel level) {
-        if (this.fetchTarget == null) {
-            this.phase = Phase.SCAN;
+        Container chest = pickupContainer(level);
+        if (chest == null || !planAllowed(level)) {
+            abandon(level);
             return;
         }
         if (!NavOps.canInteract(this.resident, this.fetchTarget, OPEN_RANGE)) {
@@ -527,45 +435,106 @@ public class StonemasonGoal extends Goal {
         if (--this.lidTimer > 0) {
             return;
         }
-        Container chest = JobKit.containerAt(level, this.fetchTarget);
+        if (!MasonMaterials.inspectContainer(level, this.resident, this.fetchTarget, chest)) {
+            this.lidTimer = 1;
+            return;
+        }
         this.resident.containerFx(level, this.fetchTarget, false);
-        if (chest == null || this.plannedItem == null) {
-            this.fetchTarget = null;
-            this.plannedItem = null;
+        if (this.plan.rounds().isEmpty()) {
+            clearPlan();
             this.phase = Phase.SCAN;
             return;
         }
-        // 直接从箱子拿走整批，扣减与记录同时完成（不经过背包）
-        BlockPos fromPos = this.fetchTarget;
-        int taken = takeInBatchesIntoHand(chest, this.plannedItem);
-        if (taken <= 0) {
-            // 走过来的路上被玩家拿走了：换下一个
-            this.fetchTarget = null;
-            this.plannedItem = null;
-            this.phase = Phase.SCAN;
+        if (!take(chest, this.plan.pickups().get(this.pickupIndex))) {
+            abandon(level);
             return;
         }
-        // **扣减成功才落账**（坑 65）：到这里料确实已经离开箱子了，
-        // 现在把 workingItem/workingHeld 立起来，stop() 退料才对得上账。
-        this.workingItem = this.plannedItem;
-        this.workingHeld = taken;
-        this.workingFrom = fromPos;
-        this.plannedItem = null;
+        if (++this.pickupIndex < this.plan.pickups().size()) {
+            beginPickup();
+        } else {
+            this.fetchTarget = null;
+            this.phase = Phase.WORK_GO;
+            navigateToPost();
+        }
+    }
+
+    @Nullable
+    private Container pickupContainer(ServerLevel level) {
+        Town town = this.resident.boundTown();
+        return town != null && this.fetchTarget != null && level.hasChunkAt(this.fetchTarget)
+                && town.contains(this.fetchTarget) && town.workshop().containers.contains(this.fetchTarget.asLong())
+                ? JobKit.containerAt(level, this.fetchTarget) : null;
+    }
+
+    boolean take(Container chest, MasonSalvagePlanner.Pickup pickup) {
+        for (var pick : pickup.picks()) {
+            if (pick.slot() >= chest.getContainerSize()) {
+                return false;
+            }
+            ItemStack actual = chest.getItem(pick.slot());
+            if (!ItemStack.isSameItemSameComponents(actual, pick.stack())
+                    || actual.getCount() < pick.stack().getCount()) {
+                return false;
+            }
+        }
+        for (var pick : pickup.picks()) {
+            ItemStack removed = chest.removeItem(pick.slot(), pick.stack().getCount());
+            if (!removed.isEmpty()) {
+                this.cargoTown = this.resident.getIdentity().townId();
+                this.held.add(new Cargo(pickup.pos(), removed));
+            }
+            if (removed.getCount() != pick.stack().getCount()
+                    || !ItemStack.isSameItemSameComponents(removed, pick.stack())) {
+                return false;
+            }
+        }
+        chest.setChanged();
+        return true;
+    }
+
+    private boolean planAllowed(ServerLevel level) {
+        if (this.plan == null || !Objects.equals(this.townId, this.resident.getIdentity().townId())
+                || this.resident.getIdentity().profession() != ProfessionType.STONEMASON) {
+            return false;
+        }
+        return (this.plan.perk() == null || this.resident.hasPerk(Perks.NODE_SM_ADEPT, this.plan.perk()))
+                && (this.plan.rule() == null || MasonRecycling.canUse(level, this.resident, this.plan.rule()));
+    }
+
+    private void abandon(ServerLevel level) {
+        if (this.lidTimer > 0 && this.fetchTarget != null && level.hasChunkAt(this.fetchTarget)) {
+            this.resident.containerFx(level, this.fetchTarget, false);
+            this.lidTimer = 0;
+        }
+        returnHeldInput(level);
+        clearPlan();
+        this.phase = Phase.SCAN;
+        this.retryCooldown = 20;
+    }
+
+    private void clearPlan() {
+        this.plan = null;
+        this.pickupIndex = 0;
+        this.roundIndex = 0;
         this.fetchTarget = null;
-        // 拿到料 → 走回切石机再锤（"在切石机上工作"的实体体现）
-        this.phase = Phase.WORK_GO;
-        navigateToPost();
     }
 
     /** 走回岗位（切石机）；岗位丢了就重新认领，认不到就换一台。 */
     private void tickWorkGo(ServerLevel level) {
+        if (!planAllowed(level) || this.held.isEmpty()) {
+            if (this.plan == null && this.held.isEmpty()) {
+                this.phase = Phase.GO_POST;
+            } else {
+                abandon(level);
+            }
+            return;
+        }
         if (this.postPos == null || !isStonecutter(level, this.postPos)) {
             releaseClaim();
             if (!claimPost(level)) {
                 // 一手料没处放：退回容器（绝不吞货），本轮放弃
-                returnHeldInput(level);
+                abandon(level);
                 this.retryCooldown = IDLE_RETRY_TICKS;
-                this.phase = Phase.SCAN;
                 return;
             }
             navigateToPost();
@@ -575,7 +544,7 @@ public class StonemasonGoal extends Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 走不回岗位：把这批料退回箱子，避免揣着料卡死
-                returnHeldInput(level);
+                abandon(level);
                 NavOps.blocked(this.resident, this.postPos);
                 releaseClaim();
                 this.retryCooldown = IDLE_RETRY_TICKS;
@@ -589,63 +558,56 @@ public class StonemasonGoal extends Goal {
         }
     }
 
-    /**
-     * 拆解：在切石机旁锤 {@link #workTicksLeft} 拍，再按
-     * {@link SalvageRecipes#evaluate} 结算——一次结清整批。
-     *
-     * <p>取货时已保证取的是整批，所以余数为 0。
-     */
     private void tickWork(ServerLevel level) {
-        if (this.workingItem == null || this.workingHeld <= 0) {
-            this.phase = Phase.SCAN;
+        if (!planAllowed(level) || this.held.isEmpty()) {
+            abandon(level);
             return;
         }
         if (!NavOps.canInteract(this.resident, this.postPos, OPEN_RANGE)) {
             if (this.workstation.approach(this.resident, this.postPos, OPEN_RANGE, Config.STROLL_SPEED.get())
                     == NavOps.Nav.STUCK) {
-                returnHeldInput(level);
+                abandon(level);
                 releaseClaim();
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             return;
         }
-        // 就地锤一会儿（象征在干活，也符合"消耗上班时间"的设定）
         if (--this.workTicksLeft > 0) {
             this.resident.getNavigation().stop();
             this.resident.getLookControl().setLookAt(
-                    this.postPos.getX() + 0.5, this.postPos.getY() + 0.5,
-                    this.postPos.getZ() + 0.5);
+                    this.postPos.getX() + 0.5, this.postPos.getY() + 0.5, this.postPos.getZ() + 0.5);
             return;
         }
-        ItemStack batch = new ItemStack(this.workingItem, this.workingHeld);
-        SalvageRecipes.Exchange ex = SalvageRecipes.evaluate(batch);
-        if (ex == null) {
-            // 理论上不该发生（取货时已按批校验）；兜底把料还给登记容器/掉脚边
-            LOGGER.warn("[BmfTown][石匠] {} 兑换结算失败（{}×{}），原料退还",
-                    this.resident.getName().getString(),
-                    this.workingHeld, new ItemStack(this.workingItem).getHoverName().getString());
-            returnHeldInput(level);
-            this.phase = Phase.SCAN;
+        var round = this.plan.rounds().get(this.roundIndex);
+        if (this.held.stream().mapToInt(cargo -> cargo.stack().getCount()).sum() < round.inputCount()) {
+            abandon(level);
             return;
         }
-        // 料已经在取货时从箱子里拿走了，这里不需要再扣背包
-        ItemStack out = ex.line().stack(ex.output());
-        this.pending.add(out);
-        this.resident.addSkillXp(SkillType.CRAFTING, ex.output() * Config.SALVAGE_XP_PER_UNIT.get());
-        // 终身统计（2026-11-28）：按拆出的份数记（与经验同一口径）
+        int remaining = round.inputCount();
+        while (remaining > 0) {
+            ItemStack stack = this.held.getFirst().stack();
+            int consumed = Math.min(remaining, stack.getCount());
+            stack.shrink(consumed);
+            remaining -= consumed;
+            if (stack.isEmpty()) {
+                this.held.removeFirst();
+            }
+        }
+        for (int left = round.count(); left > 0;) {
+            ItemStack stack = new ItemStack(round.output(), left);
+            stack.limitSize(stack.getMaxStackSize());
+            this.pending.add(stack);
+            left -= stack.getCount();
+        }
+        this.resident.addSkillXp(SkillType.CRAFTING, round.count() * Config.SALVAGE_XP_PER_UNIT.get());
         this.resident.getLedger().add(
-                com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.MATERIALS_SAVED, ex.output());
-
-        LOGGER.debug("[BmfTown][石匠] {} 拆了 {}×{} → {}×{}",
-                this.resident.getName().getString(),
-                ex.consumed(), new ItemStack(this.workingItem).getHoverName().getString(),
-                ex.output(), ex.line().item().getDescription().getString());
-
-        this.workingItem = null;
-        this.workingHeld = 0;
-        this.workingFrom = null;
-        // 还有别的可拆的：继续扫（守着岗位找下一个箱子）
-        this.phase = Phase.SCAN;
+                com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.MATERIALS_SAVED, round.count());
+        if (++this.roundIndex < this.plan.rounds().size()) {
+            this.workTicksLeft = salvageTicks();
+        } else {
+            clearPlan();
+            this.phase = Phase.SCAN;
+        }
     }
 
     /** 入库：选最近的有空位容器，把 pending 全部倒进去。 */
@@ -656,7 +618,7 @@ public class StonemasonGoal extends Goal {
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 return;
             }
-            List<BlockPos> pool = JobKit.validContainers(level, town.workshop());
+            List<BlockPos> pool = MasonSalvagePlanner.loadedContainers(level, town);
             this.storeTarget = JobKit.nearest(level, pool, null, this.resident,
                     c -> canAcceptPending(c));
             if (this.storeTarget == null) {
@@ -700,7 +662,9 @@ public class StonemasonGoal extends Goal {
         if (--this.lidTimer > 0) {
             return;
         }
-        Container chest = JobKit.containerAt(level, this.storeTarget);
+        Town town = this.resident.boundTown();
+        Container chest = town != null && town.workshop().containers.contains(this.storeTarget.asLong())
+                ? JobKit.containerAt(level, this.storeTarget) : null;
         this.resident.containerFx(level, this.storeTarget, false);
         if (chest == null) {
             this.storeTarget = null;
@@ -711,10 +675,11 @@ public class StonemasonGoal extends Goal {
             JobKit.storeItem(chest, st);
             // storeItem 会消耗 stack 的数量；没进完的留身上下轮再存
         }
+        chest.setChanged();
         this.pending.removeIf(ItemStack::isEmpty);
         this.storeTarget = null;
         // 存完回岗位，别越跑越远（石匠绑在切石机上）
-        this.phase = this.postPos != null ? Phase.WORK_GO : Phase.SCAN;
+        this.phase = this.pending.isEmpty() ? Phase.GO_POST : Phase.STORE_GO;
     }
 
     // ==========================================================
@@ -739,7 +704,7 @@ public class StonemasonGoal extends Goal {
         double bestDist = Double.MAX_VALUE;
         for (Long p : town.workshop().stations) {
             BlockPos pos = BlockPos.of(p);
-            if (!isStonecutter(level, pos)) {
+            if (!town.contains(pos) || !isStonecutter(level, pos)) {
                 continue; // 不是切石机（可能是工作台/已拆）：跳过
             }
             if (NavOps.blocked(this.resident, pos)) {
@@ -773,8 +738,7 @@ public class StonemasonGoal extends Goal {
     /** 城镇是否还活着（存在且同维度）。 */
     private boolean townAlive(ServerLevel level) {
         Town town = this.resident.boundTown();
-        return town != null && town.dimension()
-                .equals(level.dimension().location().toString());
+        return town != null && Objects.equals(town.id(), this.townId);
     }
 
     // ==========================================================
@@ -814,172 +778,126 @@ public class StonemasonGoal extends Goal {
                 Config.SALVAGE_TICKS_PER_BATCH.get() / efficiency));
     }
 
-    /**
-     * 从容器里按"整批"拿走指定物品，**不进背包**，只在 {@link #workingHeld} 记账。
-     *
-     * <p>返回实际取到的数量（保证是 batch 的整数倍）。
-     * 为什么不过背包：见 {@link #tickFetchTake} 的注释——背包满会把料掉在地上。
-     * 这些料在 WORK 阶段被"消耗"（兑换成通货），是逻辑上的一手持料一手出货，
-     * 物理上不存在"背包放不下"的问题。若 Goal 中途被打断（stop），
-     * 这批料已经不在箱子里了——由 {@link #stop} 的理货路径负责兜底
-     * （把 {@link #workingHeld} 对应的原料退回容器）。
-     */
-    private int takeInBatchesIntoHand(Container chest, Item target) {
-        int batch = SalvageRecipes.batchOf(new ItemStack(target));
-        int have = 0;
-        for (int i = 0; i < chest.getContainerSize(); i++) {
-            ItemStack slot = chest.getItem(i);
-            if (slot.is(target)) {
-                have += slot.getCount();
-            }
-        }
-        int usable = (Math.min(have, BATCH_MAX * batch) / batch) * batch;
-        if (usable <= 0) {
-            return 0;
-        }
-        int need = usable;
-        for (int i = 0; i < chest.getContainerSize() && need > 0; i++) {
-            ItemStack slot = chest.getItem(i);
-            if (!slot.is(target)) {
-                continue;
-            }
-            int move = Math.min(slot.getCount(), need);
-            slot.shrink(move);
-            if (slot.isEmpty()) {
-                chest.setItem(i, ItemStack.EMPTY);
-            }
-            need -= move;
-        }
-        chest.setChanged();
-        return usable - need;
-    }
-
-    /**
-     * 把手上那批料退回容器（走不回岗位/认领不到/被打断时用，绝不吞货）。
-     *
-     * <p><b>只退"真·已从容器扣减"的那批</b>（坑 65）：调用方不需要自己判，
-     * 本方法见到 {@link #workingItem} 为空直接返回——这正是旧版 spawn 刷物品
-     * 那个洞的反面：记账前提是扣减成功，所以退一次恰好抵一次。
-     *
-     * <p>退料优先级：**原箱优先**（玩家不会发现料"跑箱子了"）→ 最近的能收容器
-     * → 背包 → 掉脚边。退完无条件清账，避免下次 stop 退第二遍。
-     */
-    private void returnHeldInput(ServerLevel level) {
-        if (this.workingItem == null || this.workingHeld <= 0) {
-            this.workingItem = null;
-            this.workingHeld = 0;
-            this.workingFrom = null;
+    private void returnHeldInput(@Nullable ServerLevel level) {
+        if (this.held.isEmpty()) {
             return;
         }
-        ItemStack back = new ItemStack(this.workingItem, this.workingHeld);
-        boolean placed = false;
-        if (level != null) {
-            // ① 原箱优先：料从哪来回哪去
-            if (NavOps.canInteract(this.resident, this.workingFrom, JobKit.RETURN_REACH)) {
-                Container origin = JobKit.containerAt(level, this.workingFrom);
-                if (origin != null && JobKit.hasSpaceFor(origin, back.getItem())) {
-                    JobKit.storeItem(origin, back);
-                    placed = back.isEmpty();
-                }
-            }
-            // ② 原箱没了/满了：退最近的能收容器
-            if (!placed && !back.isEmpty()) {
-                Town town = this.resident.boundTown();
-                List<BlockPos> pool = town != null
-                        ? JobKit.validContainers(level, town.workshop()) : List.of();
-                BlockPos target = JobKit.nearest(level, pool.stream()
-                        .filter(pos -> NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)).toList(), null, this.resident,
-                        c -> JobKit.hasSpaceFor(c, back.getItem()));
-                if (target != null) {
-                    Container c = JobKit.containerAt(level, target);
-                    if (c != null) {
-                        JobKit.storeItem(c, back);
-                        placed = back.isEmpty();
-                    }
-                }
-            }
+        Town town = cargoTown(level);
+        for (Cargo cargo : this.held) {
+            returnCargo(level, town, cargo.source(), cargo.stack());
         }
-        // ③ 退不进容器：塞背包，塞不下才掉脚边（绝不吞）
-        if (!back.isEmpty()) {
-            JobKit.stowOrDrop(this.resident, back);
-        }
-        this.workingItem = null;
-        this.workingHeld = 0;
-        this.workingFrom = null;
+        this.held.clear();
     }
 
-    /**
-     * 拆出来的通货（{@link #pending}）退回登记容器。
-     *
-     * <p><b>坑 65 的第二个洞</b>：旧版 {@code stop()} 只调 {@code giveBack}
-     * 然后 {@code pending.clear()}。但 {@code pending} 是 Goal 内存里的
-     * {@code List}，<b>不在背包里</b>，{@code giveBack} 扫背包根本扫不到它，
-     * 紧跟着的 {@code clear()} 就把这批通货直接抹了——玩家看到的是"拆完
-     * 被打断，产物凭空消失"。
-     *
-     * <p>现在显式倒进容器（原箱优先不够格——通货是产物，任何能收的都行），
-     * 塞不下才进背包/掉地；倒完才清列表。
-     */
     private void returnPendingCargo(@Nullable ServerLevel level) {
         if (this.pending.isEmpty()) {
             return;
         }
-        if (level != null) {
-            Town town = this.resident.boundTown();
-            List<BlockPos> pool = town != null
-                    ? JobKit.validContainers(level, town.workshop()) : List.of();
-            for (ItemStack st : this.pending) {
-                if (st.isEmpty()) {
-                    continue;
-                }
-                // 挨个能收的容器试（走 JobKit.storeItem，绝不隔空/不丢）
-                for (BlockPos pos : pool) {
-                    if (!NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
-                        continue;
-                    }
-                    Container c = JobKit.containerAt(level, pos);
-                    if (c == null || !JobKit.hasSpaceFor(c, st.getItem())) {
-                        continue;
-                    }
-                    JobKit.storeItem(c, st);
-                    if (st.isEmpty()) {
-                        break;
-                    }
-                }
-                if (!st.isEmpty()) {
-                    JobKit.stowOrDrop(this.resident, st); // 背包兜底再满掉脚边
-                }
-            }
-        } else {
-            for (ItemStack st : this.pending) {
-                if (!st.isEmpty()) {
-                    JobKit.stowOrDrop(this.resident, st);
-                }
-            }
+        Town town = cargoTown(level);
+        for (ItemStack stack : this.pending) {
+            returnCargo(level, town, null, stack);
         }
         this.pending.clear();
     }
 
-    /** 容器池里是否至少有一处可拆（凑够一批）。 */
-    private boolean hasSalvageable(ServerLevel level) {
-        Town town = this.resident.boundTown();
-        if (town == null) {
-            return false;
+    @Nullable
+    private Town cargoTown(@Nullable ServerLevel level) {
+        if (level == null || this.cargoTown == null) {
+            return null;
         }
-        for (long p : town.workshop().containers) {
-            Container c = JobKit.containerAt(level, BlockPos.of(p));
-            if (c == null) {
-                continue;
+        Town town = com.bmf.bmfstown.town.TownSaveData.get(level).findTown(this.cargoTown.toString());
+        return town != null && town.dimension().equals(level.dimension().location().toString()) ? town : null;
+    }
+
+    private void returnCargo(@Nullable ServerLevel level, @Nullable Town town,
+            @Nullable BlockPos preferred, ItemStack stack) {
+        if (level != null && town != null) {
+            if (preferred != null && town.workshop().containers.contains(preferred.asLong())) {
+                tryReturn(level, preferred, stack);
             }
-            for (int i = 0; i < c.getContainerSize(); i++) {
-                ItemStack slot = c.getItem(i);
-                SalvageRecipes.Rule rule = SalvageRecipes.ruleOf(slot);
-                if (rule != null && slot.getCount() >= rule.batch()) {
-                    return true;
+            if (!stack.isEmpty()) {
+                for (BlockPos pos : MasonSalvagePlanner.loadedContainers(level, town)) {
+                    if (!pos.equals(preferred)) {
+                        tryReturn(level, pos, stack);
+                    }
+                    if (stack.isEmpty()) {
+                        return;
+                    }
                 }
             }
         }
-        return false;
+        if (!stack.isEmpty()) {
+            JobKit.stowOrDrop(this.resident, stack);
+        }
+    }
+
+    private void tryReturn(ServerLevel level, BlockPos pos, ItemStack stack) {
+        if (NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
+            Container target = JobKit.containerAt(level, pos);
+            if (target != null && JobKit.hasSpaceFor(target, stack.getItem())) {
+                JobKit.storeItem(target, stack);
+                target.setChanged();
+            }
+        }
+    }
+
+    void saveCargo(CompoundTag tag) {
+        if (this.held.isEmpty() && this.pending.isEmpty()) {
+            return;
+        }
+        CompoundTag data = new CompoundTag();
+        if (this.cargoTown != null) {
+            data.putUUID("Town", this.cargoTown);
+        }
+        ListTag input = new ListTag();
+        for (Cargo cargo : this.held) {
+            CompoundTag entry = new CompoundTag();
+            entry.putLong("Source", cargo.source().asLong());
+            entry.put("Stack", cargo.stack().save(this.resident.registryAccess()));
+            input.add(entry);
+        }
+        ListTag output = new ListTag();
+        for (ItemStack stack : this.pending) {
+            output.add(stack.save(this.resident.registryAccess()));
+        }
+        data.put("Held", input);
+        data.put("Pending", output);
+        tag.put("MasonCargo", data);
+    }
+
+    void loadCargo(CompoundTag tag) {
+        CompoundTag data = tag.getCompound("MasonCargo");
+        this.cargoTown = data.hasUUID("Town") ? data.getUUID("Town") : null;
+        this.held.clear();
+        this.pending.clear();
+        for (Tag heldEntry : data.getList("Held", Tag.TAG_COMPOUND)) {
+            CompoundTag entry = (CompoundTag) heldEntry;
+            BlockPos source = BlockPos.of(entry.getLong("Source"));
+            ItemStack.parse(this.resident.registryAccess(), entry.get("Stack"))
+                    .ifPresent(stack -> this.held.add(new Cargo(source, stack)));
+        }
+        for (Tag entry : data.getList("Pending", Tag.TAG_COMPOUND)) {
+            ItemStack.parse(this.resident.registryAccess(), entry).ifPresent(this.pending::add);
+        }
+        this.recoverOnLoad = !this.held.isEmpty() || !this.pending.isEmpty();
+    }
+
+    void recoverCargo(ServerLevel level) {
+        if (this.recoverOnLoad) {
+            this.recoverOnLoad = false;
+            returnHeldInput(level);
+            returnPendingCargo(level);
+        }
+    }
+
+    void dropCargo() {
+        for (Cargo cargo : this.held) {
+            this.resident.spawnAtLocation(cargo.stack());
+        }
+        this.pending.forEach(this.resident::spawnAtLocation);
+        this.held.clear();
+        this.pending.clear();
+        clearPlan();
     }
 
     private boolean canAcceptPending(Container c) {
@@ -1007,7 +925,7 @@ public class StonemasonGoal extends Goal {
 
     /** 岗位方块判定：只认切石机（工作台归工人/烟火商）。 */
     private static boolean isStonecutter(ServerLevel level, BlockPos pos) {
-        return level.getBlockState(pos).is(Blocks.STONECUTTER);
+        return level.hasChunkAt(pos) && level.getBlockState(pos).is(Blocks.STONECUTTER);
     }
 
     private void navigateTo(BlockPos pos) {

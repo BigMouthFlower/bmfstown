@@ -2,6 +2,10 @@ package com.bmf.bmfstown.gametest;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.alchemy.AlchemyGate;
+import com.bmf.bmfstown.alchemy.NauseaSecretLedger;
+import com.bmf.bmfstown.book.BookDraft;
+import com.bmf.bmfstown.book.BookDrafting;
 import com.bmf.bmfstown.entity.KegAccess;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.TavernkeepGoal;
@@ -10,10 +14,13 @@ import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.gametest.framework.AfterBatch;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -33,6 +40,8 @@ import java.util.UUID;
  */
 @GameTestHolder(BmfTown.MOD_ID)
 public class TavernTests {
+
+    private static final String NAUSEA_SECRET_BATCH = "nausea_secret";
 
     /** 划满结构酒馆区 + 酒保入职（消费/营业用例共用）。 */
     private static AlchemyScaffold.Setup tavern(AlchemyScaffold.Setup s, GameTestHelper helper,
@@ -499,58 +508,36 @@ public class TavernTests {
 
     /**
      * 酒保通道（决策 #64）：掷骰概率临时拉满 → 酒保把一本反胃秘传<b>成书</b>
-     * 放进酒窖，且放下即全局解锁。测完把配置还原（两通道共用上限，先放大防
-     * 其它测试的计数干扰）。
+     * 放进酒窖，且放下即全局解锁。发放额度和概率由测试镇的内存账本提供。
      */
-    @GameTest(template = "room11x4x11", timeoutTicks = 6000)
+    @GameTest(template = "room11x4x11", timeoutTicks = 6000, batch = NAUSEA_SECRET_BATCH)
     public static void tavernkeeperIssuesNauseaSecret(GameTestHelper helper) {
         AlchemyScaffold.Setup s = AlchemyScaffold.prepareTown(
                 helper, new BlockPos(1, 1, 1), new BlockPos(11, 1, 9), 0);
-        // 概率/上限必须在酒保出生【之前】设好（2026-11-16 #68 回归实证）：
-        // 酒保出生下一 tick 就会 SCAN 掷骰——若还停在默认 5% 而落空，
-        // "落空也记账"的每日闸门会把本镇当天锁死，之后只能靠别的测试推日
-        // 翻天才翻身，赶不上 6000t 超时就是抖动失败
-        com.bmf.bmfstown.config.Config.NAUSEA_ASK_CHANCE.set(100);
-        com.bmf.bmfstown.config.Config.NAUSEA_BOOK_CAP.set(1000);
+        var ledger = NauseaSecretLedger.get(helper.getLevel())
+                .testOnlyUseLocalRolls(s.town().id(), 0, 100, 1);
         Resident keeper = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 5));
         tavern(s, helper, keeper);
 
         helper.startSequence()
                 .thenWaitUntil(() -> {
-                    // 并行用例竞争防御（#68 抖动再现，2026-11-21）：全服静态 Config
-                    // 的还原窗口（writeChannel 用例还原 cap=2 等）能落在"本用例
-                    // set(100) 之后、酒保首次掷骰之前"，5% 落空即被每日闸门锁死
-                    // 当天 → 超时抖挂。等书期间每 tick 重设概率/上限并清本镇闸门，
-                    // 对冲一切还原窗口；回调逐个顺序执行，不会打断写书用例的
-                    // 原子窗口（#67），闸门按 townId 记账也只影响本镇。
-                    com.bmf.bmfstown.config.Config.NAUSEA_ASK_CHANCE.set(100);
-                    com.bmf.bmfstown.config.Config.NAUSEA_BOOK_CAP.set(1000);
-                    com.bmf.bmfstown.alchemy.NauseaSecretLedger.get(helper.getLevel())
-                            .testOnlyResetTavernGate(s.town().id());
-                    if (findUnlockBook(helper, s,
-                            com.bmf.bmfstown.alchemy.NauseaSecretLedger.NAUSEA_UNLOCK) == null) {
+                    if (findUnlockBook(helper, s, NauseaSecretLedger.NAUSEA_UNLOCK) == null) {
                         throw new GameTestAssertException("等待酒保把反胃秘传放进酒窖");
                     }
                 })
                 .thenExecute(() -> {
-                    if (!com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(
-                            com.bmf.bmfstown.alchemy.NauseaSecretLedger.NAUSEA_UNLOCK)) {
+                    if (ledger.issuedCount() != 1) {
+                        helper.fail("秘传书已入窖，但酒保未在独立账本记账");
+                    }
+                    if (!AlchemyGate.isOpen(helper.getLevel(), s.town().id(), NauseaSecretLedger.NAUSEA_UNLOCK)) {
                         helper.fail("秘传书已入窖但全局酿造门禁没开");
                     }
-                    com.bmf.bmfstown.config.Config.NAUSEA_ASK_CHANCE.set(5);
-                    com.bmf.bmfstown.config.Config.NAUSEA_BOOK_CAP.set(2);
                 })
                 .thenSucceed();
     }
 
-    /**
-     * 写书通道（决策 #64）：概率临时拉满 → 学者本次开写被定死为反胃秘传；
-     * 同镇同日第二次开写必须落空回落闲书（每日闸门）。测完还原配置。
-     * set+掷骰+还原收进同一个回调（原子窗口）：全服静态 Config 被并行用例
-     * 共享，分回调之间有空隙，别的用例中途还原概率/上限会打死本次命中
-     * （#67 实证抖动）。
-     */
-    @GameTest(template = "room11x4x11", timeoutTicks = 2000)
+    /** 写书通道首次必定命中，同镇同日第二次开写应走普通奖池。 */
+    @GameTest(template = "room11x4x11", timeoutTicks = 2000, batch = NAUSEA_SECRET_BATCH)
     public static void writeChannelForcesNauseaDraft(GameTestHelper helper) {
         AlchemyScaffold.Setup s = AlchemyScaffold.prepareTown(
                 helper, new BlockPos(1, 1, 1), new BlockPos(11, 1, 9), 0);
@@ -558,33 +545,31 @@ public class TavernTests {
                 .thenExecute(() -> {
                     var level = helper.getLevel();
                     var townId = s.town().id();
-                    com.bmf.bmfstown.config.Config.NAUSEA_WRITE_CHANCE.set(100);
-                    // 上限一起放大（1000，理由同酒保通道用例）：全服计数跨测试
-                    // 共享，并行推日风暴下默认上限会被静默吃掉本次命中
-                    com.bmf.bmfstown.config.Config.NAUSEA_BOOK_CAP.set(1000);
-                    var ledger = com.bmf.bmfstown.alchemy.NauseaSecretLedger.get(level);
-                    int issuedBefore = ledger.issuedCount();
-                    var d1 = com.bmf.bmfstown.book.BookDrafting.roll(
-                            level, townId, net.minecraft.util.RandomSource.create(), null);
-                    if (!(d1 instanceof com.bmf.bmfstown.book.BookDraft.Unlock u)
-                            || !com.bmf.bmfstown.alchemy.NauseaSecretLedger.NAUSEA_UNLOCK
-                                    .equals(u.unlockId())) {
-                        helper.fail("命中写书通道却没定死反胃秘传（实际 " + d1 + "）");
+                    var worldLedger = NauseaSecretLedger.get(level);
+                    int worldIssued = worldLedger.issuedCount();
+                    // 留足两次发放额度，第二次只由每日闸门拦截。
+                    var ledger = worldLedger.testOnlyUseLocalRolls(townId, 100, 0, 2);
+                    var first = BookDrafting.roll(level, townId, RandomSource.create(), null);
+                    if (!(first instanceof BookDraft.Unlock unlock)
+                            || !NauseaSecretLedger.NAUSEA_UNLOCK.equals(unlock.unlockId())
+                            || ledger.issuedCount() != 1) {
+                        helper.fail("首次开写未由反胃秘传通道成功发放（草稿 " + first + "）");
                     }
-                    var d2 = com.bmf.bmfstown.book.BookDrafting.roll(
-                            level, townId, net.minecraft.util.RandomSource.create(), null);
-                    // 每日闸门的机制精确断言（2026-11-16 修正：旧断言"d2 再出反胃
-                    // 就算闸门失效"是错的——d1 命中后奖池自动补登记反胃，d2 从
-                    // 奖池【正常抽中】反胃是合法抽取，与闸门无关。通道是唯一会动
-                    // 全服 issued 计数的路径：闸门拦住第二次 roll ⟺ issued 不变）
-                    if (com.bmf.bmfstown.alchemy.NauseaSecretLedger.get(level)
-                            .issuedCount() != issuedBefore + 1) {
+                    BookDrafting.roll(level, townId, RandomSource.create(), null);
+                    // 普通奖池也能抽中反胃秘传。只有额外通道才会增加账本计数。
+                    if (ledger.issuedCount() != 1) {
                         helper.fail("同镇同日二次写书仍走到了秘传通道（每日闸门失效）");
                     }
-                    com.bmf.bmfstown.config.Config.NAUSEA_WRITE_CHANCE.set(2);
-                    com.bmf.bmfstown.config.Config.NAUSEA_BOOK_CAP.set(2);
+                    if (worldLedger.issuedCount() != worldIssued) {
+                        helper.fail("测试镇的写书通道改动了世界账本");
+                    }
                 })
                 .thenSucceed();
+    }
+
+    @AfterBatch(batch = NAUSEA_SECRET_BATCH)
+    public static void clearNauseaSecretTestLedgers(ServerLevel level) {
+        NauseaSecretLedger.get(level).testOnlyClearLocalRolls();
     }
 
     /** 酒窖里找 unlockId 匹配的成书；无则 null。 */
@@ -597,7 +582,7 @@ public class TavernTests {
         for (int i = 0; i < chest.getContainerSize(); i++) {
             ItemStack st = chest.getItem(i);
             var content = st.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-            if (content != null && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Unlock u
+            if (content != null && content.draft() instanceof BookDraft.Unlock u
                     && u.unlockId().equals(unlockId)) {
                 return st;
             }

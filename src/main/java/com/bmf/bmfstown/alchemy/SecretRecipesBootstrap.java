@@ -8,10 +8,8 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.brewing.RegisterBrewingRecipesEvent;
 
 /**
- * 秘传 mix 注册（v0.12 炼金，决策 #25 晚间修订口径）：mix **恒注册**进原版
- * 酿造表——解锁后玩家与镇民同表同源（原版酿造台都能酿）；未解锁时由
- * mixin 门禁（{@code PotionBrewingMixin} 拦 {@code hasMix}）全局锁定，
- * 料放进去无反应、不烧燃料。
+ * 秘传混合登记于公共酿造表。酿造台按实际所在镇检查秘方权限，
+ * 订单目录与配方表共用同一条配方定义。
  */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, bus = EventBusSubscriber.Bus.MOD)
 public final class SecretRecipesBootstrap {

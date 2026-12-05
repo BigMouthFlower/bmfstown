@@ -311,7 +311,8 @@ public final class TownProduction extends SavedData {
         lastStock.put(town.id(), Map.copyOf(pass.recipes.totals));
         for (Rule rule : queue.rules.values()) {
             Integer count = pass.recipes.totals.get(rule.product());
-            if (count != null) {
+            if (count != null && (professionFor(rule.product()) != ProfessionType.ALCHEMIST
+                    || com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, town.id(), rule.product()))) {
                 reconcileStockOrder(town.id(), queue, rule, count);
             }
         }

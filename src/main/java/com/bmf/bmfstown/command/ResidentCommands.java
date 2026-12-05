@@ -725,7 +725,10 @@ public final class ResidentCommands {
         int changed = 0;
         for (Entity entity : targets) {
             if (entity instanceof Resident resident
-                    && resident.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
+                    && resident.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST
+                    && resident.level() instanceof net.minecraft.server.level.ServerLevel residentLevel
+                    && com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(
+                            residentLevel, resident.getIdentity().townId(), orderKey)) {
                 resident.getJobState().setOrderItem(orderKey);
                 resident.syncClient();
                 ctx.getSource().sendSuccess(() -> Component.literal(
@@ -755,7 +758,7 @@ public final class ResidentCommands {
                 com.bmf.bmfstown.book.BookBroadcast.discovered(
                         sl, resident.getIdentity().townId(), bookId);
                 com.bmf.bmfstown.book.BookBroadcast.learned(
-                        sl, resident.getName().getString(), bookId);
+                        sl, resident.getIdentity().townId(), resident.getName().getString(), bookId);
             }
             ctx.getSource().sendSuccess(() -> Component.literal(
                     resident.getName().getString() + " 已学会并装备《" + bookId + "》"), false);

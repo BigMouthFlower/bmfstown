@@ -408,7 +408,8 @@ public final class EventSpec {
         // 至少有一个出口（心情/想法/记忆/气泡）——不强制必须有想法：
         // "只开口"（观察类）与"只调心情"都是合法声明，只要不是空声明。
         if (!hasMood() && !hasThought() && this.memoryKind == null && !hasBubble() && !hasBehavior()
-                && this.skillReward == null && this.directBubbleKey == null && !hasPresentation()) {
+                && this.skillReward == null && this.openingBubbleKey == null && this.directBubbleKey == null
+                && !hasPresentation()) {
             throw new IllegalStateException("EventSpec " + this.type + " 没有任何出口");
         }
         if (hasThought() && this.thoughtKey.isBlank()) {

@@ -109,6 +109,7 @@ public final class JobHints {
     /** 感知入口（Status.tickSenses 的 5 秒轮调用）。 */
     public static void sense(Resident resident, ServerLevel level) {
         tryWorkerHint(resident, level);   // 解锁线（一次性，≥3 种元件）
+        com.bmf.bmfstown.material.MasonMaterials.sense(resident, level, HINT_RANGE_SQR);
         tryAmbientHint(resident, level);  // 引导线（可重复，红石块/矿）
         // 簿记员（玩家携带书 → "会写字真好……"）等线索将来加在这里
     }

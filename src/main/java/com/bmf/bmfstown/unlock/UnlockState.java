@@ -1,14 +1,12 @@
 package com.bmf.bmfstown.unlock;
 
 import com.bmf.bmfstown.network.ModNetworking;
-import net.minecraft.ChatFormatting;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -40,14 +38,16 @@ import java.util.UUID;
  * <p><b>武装连锁</b>：每次解锁后扫描登记表，把"前置 ⊆ 已解锁"的定义激活；
  * 状态型当场评估，可能再触发下一轮解锁——沿依赖 DAG 徐徐展开。
  *
- * <p>公告与同步：解锁瞬间全服聊天公告（双色 + 提示音）+ 客户端全量快照
- * 同步（{@link com.bmf.bmfstown.client.ClientUnlockState} 镜像）+ 登录补发。
+ * <p>解锁瞬间向本镇听众发聊天公告与提示音。客户端全量快照同步与登录补发
+ * 使用 {@link com.bmf.bmfstown.client.ClientUnlockState} 镜像，支持跨维度查看镇民面板。
  */
 @EventBusSubscriber
 public final class UnlockState extends SavedData {
 
     /** 城镇 id → (解锁 id → 解锁时刻 dayTime)。 */
     private final Map<UUID, Map<String, Long>> byTown = new HashMap<>();
+
+    private boolean masonMaterialsMigrated;
 
     private static final String DATA_NAME = "bmfstown_unlocks";
 
@@ -109,7 +109,7 @@ public final class UnlockState extends SavedData {
             return false;
         }
         this.setDirty();
-        broadcast(level);
+        broadcast();
         return true;
     }
 
@@ -117,8 +117,8 @@ public final class UnlockState extends SavedData {
     private void record(ServerLevel level, UUID townId, String id) {
         this.byTown.computeIfAbsent(townId, k -> new HashMap<>()).put(id, level.getDayTime());
         this.setDirty();
-        broadcast(level);
-        announce(level, id);
+        broadcast();
+        announce(level, townId, id);
     }
 
     /** 事件型条件投喂：对"已武装 + 未解锁 + 事件型"定义跑谓词（带城镇空间）。 */
@@ -163,36 +163,16 @@ public final class UnlockState extends SavedData {
     //  公告与同步
     // ------------------------------------------------------------
 
-    /**
-     * 解锁公告（用户定稿）：左下角聊天栏，"已发现 + 类型 + 「内容」"——
-     * 类型词青色加粗、内容名金色加粗，配"叮"提示音。
-     * 无展示名的定义静默解锁。⚠ 广播听众目前是维度内全部玩家，
-     * 多人按城镇成员过滤待玩家归属建模后细化。
-     */
-    private void announce(ServerLevel level, String id) {
+    private void announce(ServerLevel level, UUID townId, String id) {
         UnlockDefinition def = UnlockRegistry.byId(id);
-        if (def == null || def.displayNameKey() == null) {
-            return;
-        }
-        var message = Component.translatable("msg.bmfstown.unlock.announce.head") // "已发现 "
-                .append(Component.translatable("msg.bmfstown.unlock.type." + def.category())
-                        .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD)) // 类型：隐藏职业…
-                .append(Component.literal("「").withStyle(ChatFormatting.GOLD))
-                .append(Component.translatable(def.displayNameKey())
-                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)) // 内容名
-                .append(Component.literal("」").withStyle(ChatFormatting.GOLD));
-        for (var player : level.players()) {
-            player.displayClientMessage(message, false); // false = 聊天栏（非 actionbar）
-            // 提示音必须走 playNotifySound（直发连接、与坐标无关）——
-            // Player.playSound 会把玩家自己排除在听众外（实测踩坑）
-            player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP,
-                    net.minecraft.sounds.SoundSource.PLAYERS, 0.8F, 1.0F);
+        if (def != null && def.displayNameKey() != null) {
+            UnlockNotices.gained(level, townId, def.category(), Component.translatable(def.displayNameKey()),
+                    def.category().equals("material"));
         }
     }
 
-    /** 全量快照广播（城镇 → ids；解锁瞬间与登录时发送）。 */
-    private void broadcast(ServerLevel level) {
-        ModNetworking.sendUnlockSync(level, snapshot());
+    private void broadcast() {
+        ModNetworking.sendUnlockSync(snapshot());
     }
 
     public Map<UUID, Set<String>> snapshot() {
@@ -201,11 +181,34 @@ public final class UnlockState extends SavedData {
         return out;
     }
 
+    /** 只在旧世界首次启动时静默保留已存在城镇的石材兑换。 */
+    @SubscribeEvent
+    public static void onServerStarted(net.neoforged.neoforge.event.server.ServerStartedEvent event) {
+        ServerLevel level = event.getServer().overworld();
+        get(level).migrateMasonMaterials(level);
+    }
+
+    void migrateMasonMaterials(ServerLevel level) {
+        if (this.masonMaterialsMigrated) {
+            return;
+        }
+        for (var town : com.bmf.bmfstown.town.TownSaveData.get(level).allTowns()) {
+            Map<String, Long> known = this.byTown.computeIfAbsent(town.id(), id -> new HashMap<>());
+            for (var family : com.bmf.bmfstown.material.MasonMaterials.Family.values()) {
+                if (family.usesCommonStone() && !family.knownByDefault()) {
+                    known.putIfAbsent(family.unlockId(), level.getDayTime());
+                }
+            }
+        }
+        this.masonMaterialsMigrated = true;
+        this.setDirty();
+    }
+
     /** 玩家登录补发全量快照。 */
     @SubscribeEvent
     public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof net.minecraft.server.level.ServerPlayer player) {
-            get(player.serverLevel()).broadcast(player.serverLevel());
+            get(player.serverLevel()).broadcast();
         }
     }
 
@@ -224,11 +227,13 @@ public final class UnlockState extends SavedData {
             list.add(t);
         }));
         tag.put("Entries", list);
+        tag.putBoolean("MasonMaterialsMigrated", this.masonMaterialsMigrated);
         return tag;
     }
 
     private static UnlockState load(CompoundTag tag, HolderLookup.Provider registries) {
         UnlockState state = new UnlockState();
+        state.masonMaterialsMigrated = tag.getBoolean("MasonMaterialsMigrated");
         ListTag list = tag.getList("Entries", Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) {
             CompoundTag t = list.getCompound(i);

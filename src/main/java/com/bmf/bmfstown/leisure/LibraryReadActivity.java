@@ -320,7 +320,7 @@ public class LibraryReadActivity implements LeisureActivity {
                     com.bmf.bmfstown.book.BookBroadcast.discovered(
                             level, resident.getIdentity().townId(), this.skillBookId);
                     com.bmf.bmfstown.book.BookBroadcast.learned(
-                            level, resident.getName().getString(), this.skillBookId);
+                            level, resident.getIdentity().townId(), resident.getName().getString(), this.skillBookId);
                     // 隐藏解锁书：学成即触发该镇解锁广播（与学者写成同一路径）
                     var book = com.bmf.bmfstown.book.SpecialBookRegistry.byId(this.skillBookId);
                     if (book != null && book.draft() instanceof com.bmf.bmfstown.book.BookDraft.Unlock u) {

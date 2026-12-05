@@ -1,8 +1,15 @@
 package com.bmf.bmfstown.mixin;
 
 import com.bmf.bmfstown.alchemy.AlchemyPace;
+import com.bmf.bmfstown.alchemy.AlchemyGate;
+import com.bmf.bmfstown.alchemy.ModPotions;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.NonNullList;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,6 +27,37 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(BrewingStandBlockEntity.class)
 public abstract class BrewingStandBlockEntityMixin {
+
+    @WrapOperation(method = "serverTick", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/world/level/block/entity/BrewingStandBlockEntity;isBrewable(Lnet/minecraft/world/item/alchemy/PotionBrewing;Lnet/minecraft/core/NonNullList;)Z"))
+    private static boolean bmfstown$canBrewAt(PotionBrewing brewing, NonNullList<ItemStack> items,
+            Operation<Boolean> original, Level level, BlockPos pos, BlockState state, BrewingStandBlockEntity stand) {
+        ItemStack reagent = items.get(3);
+        if (!(level instanceof ServerLevel server) || !ModPotions.isSecretCatalyst(reagent.getItem())) {
+            return original.call(brewing, items);
+        }
+        if (!brewing.isIngredient(reagent)) {
+            return false;
+        }
+        for (int slot = 0; slot < 3; slot++) {
+            ItemStack bottle = items.get(slot);
+            if (!bottle.isEmpty() && !AlchemyGate.isLockedCombo(server, pos, bottle, reagent)
+                    && brewing.hasMix(bottle, reagent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @WrapOperation(method = "doBrew", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/world/item/alchemy/PotionBrewing;mix(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/item/ItemStack;"))
+    private static ItemStack bmfstown$mixAt(PotionBrewing brewing, ItemStack reagent, ItemStack bottle,
+            Operation<ItemStack> original, Level level, BlockPos pos, NonNullList<ItemStack> items) {
+        if (level instanceof ServerLevel server && AlchemyGate.isLockedCombo(server, pos, bottle, reagent)) {
+            return bottle;
+        }
+        return original.call(brewing, reagent, bottle);
+    }
 
     /** 起始酿造时间按效率缩放（原版常量 400）。 */
     @ModifyConstant(method = "serverTick", constant = @Constant(intValue = 400))

@@ -82,6 +82,11 @@ public abstract class StonecutterResultSlotMixin extends Slot {
         super(null, 0, 0, 0);
     }
 
+    @Override
+    public boolean mayPickup(Player player) {
+        return ((com.bmf.bmfstown.material.MasonStonecutter) this.this$0).bmfstown$canTakeMaterial();
+    }
+
     @Inject(method = "onTake", at = @At("TAIL"), require = 1)
     private void bmfstown$refillFromTownStock(Player player, ItemStack taken, CallbackInfo ci) {
         if (!(player.level() instanceof ServerLevel level)) {

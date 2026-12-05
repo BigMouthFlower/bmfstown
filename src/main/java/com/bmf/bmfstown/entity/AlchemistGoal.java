@@ -210,7 +210,7 @@ public class AlchemistGoal extends Goal {
                 if (candidate.id().equals(this.shortOrder) && this.resident.tickCount < this.retryShortOrderAt) {
                     return 0;
                 }
-                return AlchemyCatalog.canOrder(level, candidate.product()) ? 4 : 0;
+                return AlchemyCatalog.canOrder(level, this.resident.getIdentity().townId(), candidate.product()) ? 4 : 0;
             })) {
                 return false;
             }
@@ -236,7 +236,7 @@ public class AlchemistGoal extends Goal {
         }
         // 秘传门禁（决策 #25）：配方书未发现 → 不酿
         String secretId = com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(this.finalPotion);
-        if (secretId != null && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(secretId)) {
+        if (secretId != null && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(level, this.resident.getIdentity().townId(), secretId)) {
             this.nextScanAt = this.resident.tickCount + 200;
             return false;
         }
@@ -306,6 +306,12 @@ public class AlchemistGoal extends Goal {
             return false;
         }
         JobState job = this.resident.getJobState();
+        String secretId = this.finalPotion == null ? null
+                : com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(this.finalPotion);
+        if (secretId != null && !this.townOrder.hasCargo()
+                && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(level, this.resident.getIdentity().townId(), secretId)) {
+            return false;
+        }
         if (this.townOrder.active()) {
             return !this.townBatchDone && this.townOrder.canContinue() && townAlive(level)
                     && (this.townOrder.hasCargo() || this.standPos != null && isBrewingStand(level, this.standPos));
@@ -603,7 +609,7 @@ public class AlchemistGoal extends Goal {
         String secretId = finalPotion == null ? null
                 : com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(finalPotion);
         if (recipe == null || (secretId != null
-                && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(secretId))) {
+                && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(level, this.resident.getIdentity().townId(), secretId))) {
             LOGGER.debug("[BmfTown][炼金] {} 订单变更：{} 解析失败（野键/秘传未解锁），待机",
                     this.resident.getName().getString(), this.currentOrderKey);
             releaseClaim();

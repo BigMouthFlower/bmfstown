@@ -15,6 +15,12 @@ import java.util.List;
 public final class UnlockBootstrap {
 
     public static void register() {
+        for (var family : com.bmf.bmfstown.material.MasonMaterials.Family.values()) {
+            if (!family.knownByDefault()) {
+                UnlockRegistry.define(UnlockDefinition.manual(family.unlockId(), "material",
+                        List.of(), family.displayName()));
+            }
+        }
         UnlockRegistry.define(UnlockDefinition.manual("unlock.job.worker", "job",
                 List.of(), "unlock.bmfstown.job.worker.name"));
         UnlockRegistry.define(UnlockDefinition.manual("unlock.job.bookkeeper", "job",
@@ -28,11 +34,9 @@ public final class UnlockBootstrap {
         //      手动型定义（配方书写成时 ScholarGoal 显式 unlockIfNew → 统一公告），
         //      广播类型 = "隐藏配方"（msg.bmfstown.unlock.type.alchemy_recipe）。
         //      定义表当前无 UI 消费者，不会污染解锁树页面。 ----
-        String[] secrets = {"haste", "resistance", "absorption", "health_boost",
-                "luck", "wither", "blindness", "darkness", "nausea", "mining_fatigue"};
-        for (String id : secrets) {
-            UnlockRegistry.define(UnlockDefinition.manual("unlock.alchemy." + id,
-                    "alchemy_recipe", List.of(), "unlock.bmfstown.alchemy." + id + ".name"));
+        for (String id : com.bmf.bmfstown.alchemy.ModPotions.SECRETS.keySet()) {
+            UnlockRegistry.define(UnlockDefinition.manual(id, "alchemy_recipe", List.of(),
+                    "unlock.bmfstown.alchemy." + id.substring("unlock.alchemy.".length()) + ".name"));
         }
     }
 

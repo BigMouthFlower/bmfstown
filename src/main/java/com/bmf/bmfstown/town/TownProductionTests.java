@@ -250,8 +250,8 @@ public final class TownProductionTests {
         Resident alchemist = producer(helper, setup.town(), ProfessionType.ALCHEMIST, new BlockPos(4, 1, 5));
         var production = TownProduction.get(level);
         String key = "alch|minecraft:swiftness|long+splash";
-        helper.assertTrue(com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, key), "延时喷溅应为可合成配方");
-        helper.assertTrue(!com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, "alch|minecraft:swiftness|long+strong"), "不能同时延时和强化");
+        helper.assertTrue(com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, null, key), "延时喷溅应为可合成配方");
+        helper.assertTrue(!com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, null, "alch|minecraft:swiftness|long+strong"), "不能同时延时和强化");
         var order = createSpecialtyOrder(setup.town(), level, key, 4, restock);
         helper.startSequence()
                 .thenWaitUntil(() -> helper.assertTrue(!order.open(), "等炼金术士交付镇级药水单"))

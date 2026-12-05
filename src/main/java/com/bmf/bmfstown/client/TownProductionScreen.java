@@ -129,7 +129,7 @@ public final class TownProductionScreen extends Screen {
         if (!editing && ++ticks % 40 == 0) {
             send("read", "", 0, 0);
         }
-        if (editing && producer == ProfessionType.ALCHEMIST && knownPotions != ClientAlchemyCatalog.entries()) {
+        if (editing && producer == ProfessionType.ALCHEMIST && !knownPotions.equals(alchemyEntries())) {
             filterProducts(search.getValue());
         }
     }
@@ -291,9 +291,13 @@ public final class TownProductionScreen extends Screen {
         rebuild();
     }
 
+    private List<ClientAlchemyCatalog.Entry> alchemyEntries() {
+        return ClientAlchemyCatalog.entries(snapshot.hasUUID("TownId") ? snapshot.getUUID("TownId") : null);
+    }
+
     private void filterProducts(String text) {
         String query = text.strip().toLowerCase(Locale.ROOT);
-        knownPotions = ClientAlchemyCatalog.entries();
+        knownPotions = alchemyEntries();
         var source = producer == ProfessionType.ALCHEMIST
                 ? knownPotions.stream().map(entry -> "alch|" + entry.potionId() + "|none").toList() : products;
         matches = source.stream().filter(key -> key.toLowerCase(Locale.ROOT).contains(query)
@@ -366,7 +370,7 @@ public final class TownProductionScreen extends Screen {
     }
 
     private ClientAlchemyCatalog.Entry selectedPotion() {
-        return ClientAlchemyCatalog.entries().stream()
+        return alchemyEntries().stream()
                 .filter(entry -> pickedProduct.equals("alch|" + entry.potionId() + "|none")).findFirst().orElse(null);
     }
 

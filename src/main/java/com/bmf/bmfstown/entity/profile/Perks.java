@@ -5,8 +5,7 @@ package com.bmf.bmfstown.entity.profile;
  *
  * <h2>结构</h2>
  * 每个职业一棵树，树按段位分三个节点（精通 3 / 大师 6 / 传奇 9，
- * 与 {@link SkillTiers#PERK_TIERS} 同源）。每节点 2 选 1：
- * 一支偏防御、一支偏进攻（用户定稿的方向原则）。
+ * 与 {@link SkillTiers#PERK_TIERS} 同源）。每节点可从该职业定义的分支中选择一项。
  *
  * <h2>为什么用字符串 id 而不是枚举</h2>
  * 节点/分支会随职业增加（农夫、工匠……），字符串
@@ -116,6 +115,42 @@ public final class Perks {
             {"mold_reuse", "echo"},           // 传奇：模具复用 / 回响
     };
 
+    public static final String NODE_SM_ADEPT = "stonemason.adept";
+    public static final String NODE_SM_MASTER = "stonemason.master";
+    public static final String HOMOGENIZATION = "homogenization";
+    public static final String BATCH_PROCESSING = "batch_processing";
+    public static final String METALLURGY = "metallurgy";
+    public static final String CRYSTALLOGRAPHY = "crystallography";
+    public static final String SILICATE_TECHNOLOGY = "silicate_technology";
+
+    private static final String[] STONEMASON_NODES = {NODE_SM_ADEPT, NODE_SM_MASTER};
+    private static final String[][] STONEMASON_BRANCHES = {
+            {HOMOGENIZATION, BATCH_PROCESSING},
+            {METALLURGY, CRYSTALLOGRAPHY, SILICATE_TECHNOLOGY},
+    };
+
+    public static String[] nodesFor(ProfessionType profession) {
+        return switch (profession) {
+            case WORKER -> WORKER_NODES;
+            case SCHOLAR -> SCHOLAR_NODES;
+            case ALCHEMIST -> ALCHEMIST_NODES;
+            case FIREWORKSMAN -> FIREWORKSMAN_NODES;
+            case STONEMASON -> STONEMASON_NODES;
+            case null, default -> NODES;
+        };
+    }
+
+    public static String[][] branchesFor(ProfessionType profession) {
+        return switch (profession) {
+            case WORKER -> WORKER_BRANCHES;
+            case SCHOLAR -> SCHOLAR_BRANCHES;
+            case ALCHEMIST -> ALCHEMIST_BRANCHES;
+            case FIREWORKSMAN -> FIREWORKSMAN_BRANCHES;
+            case STONEMASON -> STONEMASON_BRANCHES;
+            case null, default -> BRANCHES;
+        };
+    }
+
     /** 节点解锁所需段位（与 {@code SkillTiers.PERK_TIERS} 对齐：精通/大师/传奇）。 */
     public static final int[] UNLOCK_TIER = {3, 6, 9};
 
@@ -136,6 +171,9 @@ public final class Perks {
         if (node.startsWith("fireworksman.")) {
             return ProfessionType.FIREWORKSMAN;
         }
+        if (node.startsWith("stonemason.")) {
+            return ProfessionType.STONEMASON;
+        }
         return ProfessionType.WARRIOR;
     }
 
@@ -153,60 +191,28 @@ public final class Perks {
     public static boolean canChoose(com.bmf.bmfstown.entity.domain.Identity identity,
             com.bmf.bmfstown.entity.domain.Growth growth, TraitType trait,
             String node, String branch) {
-        var profession = identity.profession();
-        boolean workerTree = node.startsWith("worker.");
-        boolean scholarTree = node.startsWith("scholar.");
-        boolean alchTree = node.startsWith("alchemist.");
-        boolean fireworksTree = node.startsWith("fireworksman.");
-        // 节点树前缀必须与职业匹配
-        if (workerTree && profession != ProfessionType.WORKER) {
+        ProfessionType profession = identity.profession();
+        if (profession == null || profession != ownerOf(node) || profession.mainSkill() == null) {
             return false;
         }
-        if (scholarTree && profession != ProfessionType.SCHOLAR) {
-            return false;
-        }
-        if (alchTree && profession != ProfessionType.ALCHEMIST) {
-            return false;
-        }
-        if (fireworksTree && profession != ProfessionType.FIREWORKSMAN) {
-            return false;
-        }
-        if (!workerTree && !scholarTree && !alchTree && !fireworksTree
-                && profession != ProfessionType.WARRIOR) {
-            return false;
-        }
-        String[] nodes = workerTree ? WORKER_NODES
-                : scholarTree ? SCHOLAR_NODES
-                : alchTree ? ALCHEMIST_NODES
-                : fireworksTree ? FIREWORKSMAN_NODES : NODES;
-        String[][] branches = workerTree ? WORKER_BRANCHES
-                : scholarTree ? SCHOLAR_BRANCHES
-                : alchTree ? ALCHEMIST_BRANCHES
-                : fireworksTree ? FIREWORKSMAN_BRANCHES : BRANCHES;
+        String[] nodes = nodesFor(profession);
+        String[][] branches = branchesFor(profession);
         for (int n = 0; n < nodes.length; n++) {
             if (!nodes[n].equals(node)) {
                 continue;
             }
-            var skill = profession == null ? null : profession.mainSkill();
-            if (skill == null) {
+            int required = trait == TraitType.FOOL_SAGE ? SkillTiers.MAX_TIER : UNLOCK_TIER[n];
+            if (SkillTiers.tierOf(growth.skillXp(profession.mainSkill())) < required) {
                 return false;
             }
-            // 大智若愚：满级前一个 perk 都解锁不了；满级（传奇）跳过段位门槛全解锁
-            if (trait == TraitType.FOOL_SAGE) {
-                return SkillTiers.tierOf(growth.skillXp(skill)) >= SkillTiers.MAX_TIER;
-            }
-            // 段位必须达标（按当前职业主技能实时推导，不是按存档记录）
-            if (SkillTiers.tierOf(growth.skillXp(skill)) < UNLOCK_TIER[n]) {
-                return false;
-            }
-            for (String b : branches[n]) {
-                if (b.equals(branch)) {
+            for (String option : branches[n]) {
+                if (option.equals(branch)) {
                     return true;
                 }
             }
-            return false; // 节点合法但分支不认识
+            return false;
         }
-        return false; // 节点不认识
+        return false;
     }
 
     private Perks() {

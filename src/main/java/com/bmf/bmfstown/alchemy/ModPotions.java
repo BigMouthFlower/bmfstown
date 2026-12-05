@@ -19,7 +19,7 @@ import java.util.Map;
  * 秘传药水注册（v0.12 炼金，决策 #25/#27）：原版**不存在/不可酿**的 10 种药水。
  * 产物都是单效果基础档；mix 在酿造注册事件里恒挂上（见
  * {@link SecretRecipesBootstrap}），未解锁时由 mixin 门禁拦住
- * （{@code PotionBrewingMixin} 拦 {@code hasMix}——料放进去无反应、不烧燃料）。
+ * （酿造台按所在地城镇的发现记录限制秘传混合）。
  *
  * <p>名字 lang 键 = {@code item.minecraft.potion.effect.<name>}（Potion#getName
  * 用注册时传的名字串拼前缀，原版无同名键，空闲可用）。

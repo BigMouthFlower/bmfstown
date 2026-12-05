@@ -4,11 +4,11 @@
   "compatibilityLevel": "JAVA_21",
   "minVersion": "0.8",
   "mixins": [
-    "PotionBrewingMixin",
     "BrewingStandBlockEntityMixin",
     "BrewingStandBlockEntityAccessor",
     "FireworkRocketEntityMixin",
     "FireworkRocketEntityAccessor",
+    "StonecutterMenuMixin",
     "StonecutterResultSlotMixin"
   ],
   "injectors": {

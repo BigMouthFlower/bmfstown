@@ -1302,6 +1302,7 @@ public class Resident extends PathfinderMob {
     }
 
     private void dropEverythingOnDeath() {
+        this.stonemasonGoal.dropCargo();
         this.townOrderCargo.forEach(this::spawnAtLocation);
         this.townOrderCargo.clear();
         if (this.level() instanceof ServerLevel level) {
@@ -1620,6 +1621,7 @@ public class Resident extends PathfinderMob {
         if (this.followResidentId != null) {
             tag.putUUID("FollowResident", this.followResidentId);
         }
+        this.stonemasonGoal.saveCargo(tag);
         // 工作货列（酒保在途料——搬运窗口撞上存档不再丢料）
         if (!this.workCargo.isEmpty()) {
             net.minecraft.nbt.ListTag cargoList = new net.minecraft.nbt.ListTag();
@@ -1704,6 +1706,7 @@ public class Resident extends PathfinderMob {
                 ? tag.getUUID("FollowResident") : null;
 
         // 工作货列：读档恢复（Goal 侧首轮 SCAN 孤儿回收，交还酒窖）
+        this.stonemasonGoal.loadCargo(tag);
         this.workCargo.clear();
         this.townOrderCargo.clear();
         for (Tag entry : tag.getList("TownOrderCargo", Tag.TAG_COMPOUND)) {
@@ -1783,6 +1786,9 @@ public class Resident extends PathfinderMob {
      */
     @Override
     protected void customServerAiStep() {
+        if (this.level() instanceof ServerLevel level) {
+            this.stonemasonGoal.recoverCargo(level);
+        }
         // ---- 0. 延迟关盖心跳（stop() 理货开盖表演的收尾，见 containerFxOpenThenClose） ----
         if (this.pendingLidCloseTicks > 0 && --this.pendingLidCloseTicks == 0
                 && this.pendingLidClose != null

@@ -46,6 +46,10 @@ public final class NauseaSecretLedger extends SavedData {
     /** 酒保通道：镇 id → 上次掷骰的游戏日。 */
     private final Map<UUID, Long> tavernRolled = new HashMap<>();
 
+    private record TestRolls(NauseaSecretLedger ledger, int writeChance, int tavernChance, int cap) {}
+
+    private final Map<UUID, TestRolls> testRolls = new HashMap<>();
+
     public NauseaSecretLedger() {
     }
 
@@ -67,18 +71,28 @@ public final class NauseaSecretLedger extends SavedData {
 
     /** 写书通道（{@code BookDrafting.roll} 调用）：命中 = 本次开写定死反胃秘传。 */
     public boolean writeRoll(ServerLevel level, UUID townId, RandomSource random) {
+        TestRolls test = this.testRolls.get(townId);
+        if (test != null) {
+            return test.ledger.roll(level, townId, random, test.ledger.writeRolled,
+                    test.writeChance, test.cap);
+        }
         return roll(level, townId, random, this.writeRolled,
-                Config.NAUSEA_WRITE_CHANCE.get());
+                Config.NAUSEA_WRITE_CHANCE.get(), Config.NAUSEA_BOOK_CAP.get());
     }
 
     /** 酒保通道（{@code TavernkeepGoal} 调用）：命中 = 往酒窖放一本秘传成书。 */
     public boolean tavernRoll(ServerLevel level, UUID townId, RandomSource random) {
+        TestRolls test = this.testRolls.get(townId);
+        if (test != null) {
+            return test.ledger.roll(level, townId, random, test.ledger.tavernRolled,
+                    test.tavernChance, test.cap);
+        }
         return roll(level, townId, random, this.tavernRolled,
-                Config.NAUSEA_ASK_CHANCE.get());
+                Config.NAUSEA_ASK_CHANCE.get(), Config.NAUSEA_BOOK_CAP.get());
     }
 
     private boolean roll(ServerLevel level, UUID townId, RandomSource random,
-            Map<UUID, Long> gate, int chancePercent) {
+            Map<UUID, Long> gate, int chancePercent, int cap) {
         if (townId == null) {
             return false;
         }
@@ -92,7 +106,7 @@ public final class NauseaSecretLedger extends SavedData {
         if (chancePercent <= 0 || random.nextInt(100) >= chancePercent) {
             return false;
         }
-        if (this.issued >= Math.max(1, Config.NAUSEA_BOOK_CAP.get())) {
+        if (this.issued >= Math.max(1, cap)) {
             return false; // 全服上限到：静默失效
         }
         this.issued++;
@@ -105,14 +119,15 @@ public final class NauseaSecretLedger extends SavedData {
         return this.issued;
     }
 
-    /**
-     * 仅测试用：清掉某镇本日的酒保通道掷骰闸门。并行 GameTest 共享全服静态
-     * Config，别的用例的还原窗口能把本用例首次掷骰打回 5%——落空即锁死当天
-     * （#68 实证的抖动模式）。测试等书期间每 tick 重设概率+清本镇闸门即可
-     * 对冲；闸门只按 townId 记账，清自己镇的不影响并行用例的镇。
-     */
-    public void testOnlyResetTavernGate(UUID townId) {
-        this.tavernRolled.remove(townId);
+    /** 仅 GameTest 用：该测试镇使用独立的内存账本和掷骰参数，仍执行正式记账逻辑。 */
+    public NauseaSecretLedger testOnlyUseLocalRolls(UUID townId, int writeChance, int tavernChance, int cap) {
+        NauseaSecretLedger ledger = new NauseaSecretLedger();
+        this.testRolls.put(townId, new TestRolls(ledger, writeChance, tavernChance, cap));
+        return ledger;
+    }
+
+    public void testOnlyClearLocalRolls() {
+        this.testRolls.clear();
     }
 
     // ------------------------------------------------------------

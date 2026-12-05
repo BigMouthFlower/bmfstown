@@ -115,7 +115,7 @@ public final class TownProductionNetwork {
             CompoundTag data = new CompoundTag();
             boolean validProduct = switch (message.action()) {
                 case "add", "rule" -> switch (TownProduction.professionFor(message.key())) {
-                    case ALCHEMIST -> com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, message.key());
+                    case ALCHEMIST -> com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, townId, message.key());
                     case FIREWORKSMAN -> com.bmf.bmfstown.fireworks.FireworksCatalog.parse(message.key()) != null;
                     default -> products.contains(message.key());
                 };
@@ -146,6 +146,7 @@ public final class TownProductionNetwork {
                 default -> false;
             };
             data.putString("Town", town.name());
+            data.putUUID("TownId", townId);
             data.putBoolean("Rejected", !applied);
             data.putString("Reply", message.action());
             data.putString("Product", message.key());

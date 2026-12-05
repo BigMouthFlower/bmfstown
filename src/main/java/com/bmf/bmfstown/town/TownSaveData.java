@@ -235,7 +235,18 @@ public class TownSaveData extends SavedData {
                 && min.getZ() <= zone.max().getZ() && max.getZ() >= zone.min().getZ();
     }
 
-    /** 包含此方块（同维度）的城镇——子区域归属校验用；"城镇内"= 完整落在**任一**区块内。 */
+    /** 实际方块坐标所在的城镇，含追加区块。 */
+    public Town townAt(ServerLevel level, BlockPos pos) {
+        String dimension = level.dimension().location().toString();
+        for (Town town : towns.values()) {
+            if (town.dimension().equals(dimension) && town.contains(pos)) {
+                return town;
+            }
+        }
+        return null;
+    }
+
+    /** 整个选区必须落在同维度城镇的任一区块内。 */
     public Town findContaining(String dimension, BlockPos min, BlockPos max) {
         for (Town town : towns.values()) {
             if (!town.dimension().equals(dimension)) {

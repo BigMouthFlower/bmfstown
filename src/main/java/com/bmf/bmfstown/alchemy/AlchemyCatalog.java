@@ -104,7 +104,7 @@ public final class AlchemyCatalog {
         return cache;
     }
 
-    public static boolean canOrder(net.minecraft.world.level.Level level, String key) {
+    public static boolean canOrder(net.minecraft.server.level.ServerLevel level, @Nullable java.util.UUID townId, String key) {
         if (!key.matches("alch\\|[a-z0-9_.:/-]+\\|(?:none|splash|lingering|(?:long|strong)(?:\\+(?:splash|lingering))?)")) {
             return false;
         }
@@ -118,7 +118,7 @@ public final class AlchemyCatalog {
             return false;
         }
         String secret = ModPotions.secretIdOf(potion);
-        return secret == null || AlchemyGate.isOpen(secret);
+        return secret == null || AlchemyGate.isOpen(level, townId, secret);
     }
 
     /** 按订单键解析（找不到/档位不存在 = null）。 */
@@ -131,8 +131,12 @@ public final class AlchemyCatalog {
         if (parts.length != 3) {
             return null;
         }
+        ResourceLocation id = ResourceLocation.tryParse(parts[1]);
+        if (id == null) {
+            return null;
+        }
         Holder<Potion> potion = BuiltInRegistries.POTION
-                .getHolder(ResourceLocation.parse(parts[1]))
+                .getHolder(id)
                 .orElse(null);
         if (potion == null) {
             return null;
@@ -193,9 +197,7 @@ public final class AlchemyCatalog {
             Item ingredient = null;
             Holder<Potion> startPotion = null;
             List<Chain> chains = List.of();
-            // 秘传药水走注册表直查：hasMix 会被门禁 mixin 拦（未解锁=false），
-            // 但目录=配方表本身，应与门禁解耦——权限在接单/开酿时结算，
-            // 否则解锁秘传后目录缓存不会失效，选单里永远看不到新配方。
+            // 秘传药水走注册表直查。目录只负责配方形状，权限由接单和开酿入口按镇检查。
             var secretEntry = com.bmf.bmfstown.alchemy.ModPotions.entryOf(potion);
             if (secretEntry != null) {
                 ingredient = secretEntry.catalyst();

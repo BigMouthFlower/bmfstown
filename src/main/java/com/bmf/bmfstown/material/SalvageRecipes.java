@@ -105,16 +105,8 @@ public final class SalvageRecipes {
             add(Blocks.ANDESITE_SLAB, 2, 1);
             add(Blocks.ANDESITE_STAIRS, 1, 1);
             add(Blocks.ANDESITE_WALL, 1, 1);
-            add(Blocks.BASALT, 1, 1);
-            add(Blocks.BLACKSTONE, 1, 1);
-            add(Blocks.BLACKSTONE_SLAB, 2, 1);
-            add(Blocks.BLACKSTONE_STAIRS, 1, 1);
-            add(Blocks.BLACKSTONE_WALL, 1, 1);
             add(Blocks.CHISELED_DEEPSLATE, 1, 1);
-            add(Blocks.CHISELED_POLISHED_BLACKSTONE, 1, 1);
             add(Blocks.CHISELED_STONE_BRICKS, 1, 1);
-            add(Blocks.CHISELED_TUFF, 1, 1);
-            add(Blocks.CHISELED_TUFF_BRICKS, 1, 1);
             add(Blocks.COBBLED_DEEPSLATE, 1, 1);
             add(Blocks.COBBLED_DEEPSLATE_SLAB, 2, 1);
             add(Blocks.COBBLED_DEEPSLATE_STAIRS, 1, 1);
@@ -151,15 +143,6 @@ public final class SalvageRecipes {
             add(Blocks.POLISHED_ANDESITE, 1, 1);
             add(Blocks.POLISHED_ANDESITE_SLAB, 2, 1);
             add(Blocks.POLISHED_ANDESITE_STAIRS, 1, 1);
-            add(Blocks.POLISHED_BASALT, 1, 1);
-            add(Blocks.POLISHED_BLACKSTONE, 1, 1);
-            add(Blocks.POLISHED_BLACKSTONE_BRICK_SLAB, 2, 1);
-            add(Blocks.POLISHED_BLACKSTONE_BRICK_STAIRS, 1, 1);
-            add(Blocks.POLISHED_BLACKSTONE_BRICK_WALL, 1, 1);
-            add(Blocks.POLISHED_BLACKSTONE_BRICKS, 1, 1);
-            add(Blocks.POLISHED_BLACKSTONE_SLAB, 2, 1);
-            add(Blocks.POLISHED_BLACKSTONE_STAIRS, 1, 1);
-            add(Blocks.POLISHED_BLACKSTONE_WALL, 1, 1);
             add(Blocks.POLISHED_DEEPSLATE, 1, 1);
             add(Blocks.POLISHED_DEEPSLATE_SLAB, 2, 1);
             add(Blocks.POLISHED_DEEPSLATE_STAIRS, 1, 1);
@@ -170,10 +153,6 @@ public final class SalvageRecipes {
             add(Blocks.POLISHED_GRANITE, 1, 1);
             add(Blocks.POLISHED_GRANITE_SLAB, 2, 1);
             add(Blocks.POLISHED_GRANITE_STAIRS, 1, 1);
-            add(Blocks.POLISHED_TUFF, 1, 1);
-            add(Blocks.POLISHED_TUFF_SLAB, 2, 1);
-            add(Blocks.POLISHED_TUFF_STAIRS, 1, 1);
-            add(Blocks.POLISHED_TUFF_WALL, 1, 1);
             add(Blocks.SMOOTH_STONE, 1, 1);
             add(Blocks.SMOOTH_STONE_SLAB, 2, 1);
             add(Blocks.STONE, 1, 1);
@@ -183,14 +162,6 @@ public final class SalvageRecipes {
             add(Blocks.STONE_BRICKS, 1, 1);
             add(Blocks.STONE_SLAB, 2, 1);
             add(Blocks.STONE_STAIRS, 1, 1);
-            add(Blocks.TUFF, 1, 1);
-            add(Blocks.TUFF_BRICK_SLAB, 2, 1);
-            add(Blocks.TUFF_BRICK_STAIRS, 1, 1);
-            add(Blocks.TUFF_BRICK_WALL, 1, 1);
-            add(Blocks.TUFF_BRICKS, 1, 1);
-            add(Blocks.TUFF_SLAB, 2, 1);
-            add(Blocks.TUFF_STAIRS, 1, 1);
-            add(Blocks.TUFF_WALL, 1, 1);
 
             // ---- 墓碑（2026-11-28 决策 #143）：闭环的最后一段 ----
             // 1 碑 = 1 份石材。8 种材质变体共用**同一个 Item**，

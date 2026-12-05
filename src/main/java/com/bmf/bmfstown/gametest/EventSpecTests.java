@@ -111,7 +111,8 @@ public class EventSpecTests {
             // 没有想法的事件可以由气泡、心情结算或显式行为给出反馈。
             if (!spec.hasThought()) {
                 c.isTrue(spec.hasBubble() || spec.hasMood() || spec.hasBehavior()
-                        || spec.directBubbleKey() != null || spec.hasPresentation(), t + " 无想法的事件没有可见出口");
+                        || spec.openingBubbleKey() != null || spec.directBubbleKey() != null
+                        || spec.hasPresentation(), t + " 无想法的事件没有可见出口");
                 if (t == EventType.GEAR_SEEN) {
                     // 两把限流闸门都必须落在声明表里、且真的接到配置（#118 样板）：
                     // 只断言 >0 的话，配置改了而声明没跟上（或写死常量）测不出来。

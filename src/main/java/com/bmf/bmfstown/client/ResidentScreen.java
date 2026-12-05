@@ -1738,40 +1738,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** perk 区可见行数（固定高——分支再多只滚动不撑高，给玩家背包让位）。 */
     private static final int PERK_VISIBLE_ROWS = 3;
 
-    /** 节点/分支定义表（{@link com.bmf.bmfstown.entity.profile.Perks}，下标对齐）。 */
-    /** 当前职业的 perk 节点/分支 id（战士/工人/学者各一棵树）。 */
     private String[] perkNodeIds() {
-        var prof = currentProfession();
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.WORKER) {
-            return com.bmf.bmfstown.entity.profile.Perks.WORKER_NODES;
-        }
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR) {
-            return com.bmf.bmfstown.entity.profile.Perks.SCHOLAR_NODES;
-        }
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
-            return com.bmf.bmfstown.entity.profile.Perks.ALCHEMIST_NODES;
-        }
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
-            return com.bmf.bmfstown.entity.profile.Perks.FIREWORKSMAN_NODES;
-        }
-        return com.bmf.bmfstown.entity.profile.Perks.NODES;
+        return com.bmf.bmfstown.entity.profile.Perks.nodesFor(currentProfession());
     }
 
     private String[][] perkBranchIds() {
-        var prof = currentProfession();
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.WORKER) {
-            return com.bmf.bmfstown.entity.profile.Perks.WORKER_BRANCHES;
-        }
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR) {
-            return com.bmf.bmfstown.entity.profile.Perks.SCHOLAR_BRANCHES;
-        }
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
-            return com.bmf.bmfstown.entity.profile.Perks.ALCHEMIST_BRANCHES;
-        }
-        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
-            return com.bmf.bmfstown.entity.profile.Perks.FIREWORKSMAN_BRANCHES;
-        }
-        return com.bmf.bmfstown.entity.profile.Perks.BRANCHES;
+        return com.bmf.bmfstown.entity.profile.Perks.branchesFor(currentProfession());
     }
 
     /** 分支名/描述的语言键前缀（各职业一套文案）。 */
@@ -1788,6 +1760,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         }
         if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
             return "gui.bmfstown.resident.perk.fwb";
+        }
+        if (prof == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON) {
+            return "gui.bmfstown.resident.perk.msb";
         }
         return "gui.bmfstown.resident.perk.b";
     }
@@ -2400,6 +2375,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     }
 
     /** 当前职业主技能的段位；无职业/无主技能返回 -1（perk 区全锁定）。 */
+    private java.util.List<ClientAlchemyCatalog.Entry> alchemyEntries() {
+        Resident resident = this.menu.getResident();
+        return ClientAlchemyCatalog.entries(resident == null ? null : resident.getArchive().townId());
+    }
+
     private int mainSkillTier() {
         var current = currentProfession();
         var skill = current == null ? null : current.mainSkill();
@@ -3107,7 +3087,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 // 修饰分两组：药水档（延时/强化，互斥可全不选）× 容器档（喷溅/滞留，
                 // 互斥可全不选），组间自由组合（延时+喷溅 = 延时喷溅药）。
                 // 位置 = 背包区（炼金页背包已收起），不与 perk 区重叠（用户 11-06 定稿）。
-                var potions = com.bmf.bmfstown.client.ClientAlchemyCatalog.entries();
+                var potions = alchemyEntries();
                 int cols = 8;
                 int visRows = 2; // 固定显示 2 行，超出滚动（用户 11-06 定稿加滚动条）
                 int arows = (potions.size() + cols - 1) / cols;
@@ -3302,8 +3282,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                         .exists(branchKeyPrefix() + "node." + n)
                         ? branchKeyPrefix() + "node." + n
                         : "gui.bmfstown.resident.perk.node." + n;
-                gfx.drawString(this.font, "◆ " + I18n.get(nodeKey)
-                        + "  " + status, 8, textY, color, false);
+                String label = "◆ " + I18n.get(nodeKey) + "  " + status;
+                if (currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON) {
+                    label = this.font.plainSubstrByWidth(label, this.imageWidth - 22);
+                }
+                gfx.drawString(this.font, label, 8, textY, color, false);
             } else {
                 int b = row.branch();
                 String name = I18n.get(branchKeyPrefix() + "name." + n + "." + b);
@@ -3313,7 +3296,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 int selected = perkSelectedBranch(n);
                 String prefix = selected == b ? "✔ " : "   ";
                 // 选中分支亮白，未选灰白；锁定描述不额外变色（父节点已置灰）
-                gfx.drawString(this.font, prefix + name + " · " + desc,
+                String label = currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
+                        ? prefix + name : prefix + name + " · " + desc;
+                gfx.drawString(this.font, label,
                         8, textY, selected == b ? 0xFFFFFF : 0xC8C8C8, false);
             }
         }
@@ -3328,6 +3313,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * 已知限制，当前按"数值以服务端为准，文案尽力而为"处理。
      */
     private Object[] perkDescArgs(int node, int branch) {
+        if (currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON) {
+            return new Object[0];
+        }
         // 烟火工匠树（v0.13）：数值全部来自 common 配置（文案占位见 lang fwb.desc.*）
         if (currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
             return switch (node) {
@@ -3744,7 +3732,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 int pw = ar[2];
                 int cols = 8;
                 String[] chipMods = {"long", "strong", "splash", "lingering"};
-                var potions = com.bmf.bmfstown.client.ClientAlchemyCatalog.entries();
+                var potions = alchemyEntries();
                 int arows = (potions.size() + cols - 1) / cols;
                 int visRows = 2;
                 boolean insidePopup = relX >= px && relX < px + pw
@@ -4207,7 +4195,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // 悬停在炼金药水弹层上：滚药水列表（固定 2 行 + 滚动条）
             if (this.alchPickerOpen
                     && currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
-                var potions = com.bmf.bmfstown.client.ClientAlchemyCatalog.entries();
+                var potions = alchemyEntries();
                 int arows = (potions.size() + 7) / 8;
                 int maxScroll = Math.max(0, arows - 2);
                 int[] ar = this.alchPickerRect();
@@ -4284,6 +4272,24 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     @Override
     protected void renderTooltip(GuiGraphics gfx, int mouseX, int mouseY) {
         super.renderTooltip(gfx, mouseX, mouseY);
+
+        if (this.page == PAGE_WORK
+                && currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
+                && mouseX >= this.leftPos + 4 && mouseX < scrollbarX()) {
+            int relativeY = mouseY - this.topPos - perkAreaTop();
+            if (relativeY >= 0 && relativeY < PERK_VISIBLE_ROWS * ROW_H) {
+                int index = this.perkScroll + relativeY / ROW_H;
+                var rows = perkLogicalRows();
+                if (index < rows.size()) {
+                    PerkRow row = rows.get(index);
+                    if (row.branch() >= 0) {
+                        gfx.renderTooltip(this.font,
+                                Component.translatable(branchKeyPrefix() + "desc." + row.node() + "." + row.branch()),
+                                mouseX, mouseY);
+                    }
+                }
+            }
+        }
 
         if (this.page != PAGE_INFO) {
             return; // 归属页没有可见槽位，不补提示

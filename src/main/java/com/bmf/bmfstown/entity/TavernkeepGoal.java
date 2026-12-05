@@ -3368,10 +3368,9 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (!stored) {
             JobKit.stowOrDrop(this.resident, book);
         }
-        // 放下即全局解锁（幂等）：镇级解锁广播 + 全服酿造门禁
+        // Unlock the recipe for the town receiving the book.
         com.bmf.bmfstown.unlock.UnlockState.get(level)
                 .unlockIfNew(level, town.id(), unlockId);
-        com.bmf.bmfstown.alchemy.AlchemyGate.open(level.getServer(), unlockId);
         LOGGER.info("[BmfTown][酒保] {} 从酒窖深处翻出一本《反胃秘传》，放进了酒窖",
                 this.resident.getName().getString());
     }

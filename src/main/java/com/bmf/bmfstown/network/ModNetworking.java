@@ -1888,6 +1888,11 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了：静默丢弃
             }
+            if (resident.getIdentity().profession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
+                    && (!(serverPlayer.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu)
+                    || menu.getResident() != resident || !menu.stillValid(serverPlayer))) {
+                return;
+            }
             if (!com.bmf.bmfstown.entity.profile.Perks.canChoose(
                     resident.getIdentity(), resident.getGrowth(),
                     resident.getTraitState().trait(),
@@ -2437,7 +2442,8 @@ public final class ModNetworking {
             String secretId = com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(
                     recipe.finalPotion(modStr));
             if (secretId != null
-                    && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(secretId)) {
+                    && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(serverPlayer.serverLevel(),
+                            resident.getIdentity().townId(), secretId)) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.alchemy.secret_locked"), true);
                 return;
@@ -2800,15 +2806,13 @@ public final class ModNetworking {
                 com.bmf.bmfstown.client.ClientUnlockState.handleSync(payload));
     }
 
-    /** 向整个维度广播解锁状态全量快照（解锁瞬间 / 玩家登录时调）。 */
-    /** 向整个维度广播解锁状态全量快照（按城镇分组；解锁瞬间 / 玩家登录时调）。 */
-    public static void sendUnlockSync(ServerLevel level,
-            java.util.Map<java.util.UUID, java.util.Set<String>> snapshot) {
+    /** The same town knowledge snapshot is available from any dimension. */
+    public static void sendUnlockSync(java.util.Map<java.util.UUID, java.util.Set<String>> snapshot) {
         var towns = snapshot.entrySet().stream()
                 .map(e -> new TownUnlockEntry(
                         e.getKey().toString(), java.util.List.copyOf(e.getValue())))
                 .toList();
-        PacketDistributor.sendToPlayersInDimension(level, new UnlockSyncPayload(towns));
+        PacketDistributor.sendToAllPlayers(new UnlockSyncPayload(towns));
     }
 
     private static void handleTimeSpeedSync(TimeSpeedSyncPayload payload, IPayloadContext ctx) {

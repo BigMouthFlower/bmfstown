@@ -222,6 +222,9 @@ public final class EventSpecs {
         register(new EventSpec(EventType.FOREIGN_VISIT_DEPARTED)
                 .presentation(resident -> com.bmf.bmfstown.town.ForeignVisits.announce(
                         resident, "msg.bmfstown.foreign.departed")));
+        // One discovery per town and family. UnlockState owns that limit, sayDirect owns mouth busy.
+        register(new EventSpec(EventType.MASON_MATERIAL_DISCOVERY)
+                .openingBubble("dialog.bmfstown.mason.material_discovery"));
     }
 
     private static int sparMood(boolean won, int warlike, int courage) {

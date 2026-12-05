@@ -1,10 +1,8 @@
 package com.bmf.bmfstown.book;
 
-import net.minecraft.ChatFormatting;
+import com.bmf.bmfstown.unlock.UnlockNotices;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 
 import java.util.UUID;
 
@@ -38,38 +36,17 @@ public final class BookBroadcast {
         if (!BookPoolState.get(level).markDiscovered(townId, bookId)) {
             return false; // 已发现过：永久闩锁，不重播
         }
-        var message = Component.translatable("msg.bmfstown.unlock.announce.head") // "已发现 "
-                .append(Component.translatable("msg.bmfstown.unlock.type.book")
-                        .withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD))
-                .append(Component.literal("《").withStyle(ChatFormatting.GOLD))
-                .append(Component.translatable(
-                                "book.bmfstown.special." + bookId + ".name")
-                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
-                .append(Component.literal("》").withStyle(ChatFormatting.GOLD));
-        for (var player : level.players()) {
-            player.displayClientMessage(message, false);
-            player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP,
-                    SoundSource.PLAYERS, 0.8F, 1.0F);
-        }
+        UnlockNotices.gained(level, townId, "book",
+                Component.translatable("book.bmfstown.special." + bookId + ".name"), true);
         return true;
     }
 
     /** 学会广播：谁学成都有（无闩锁）。 */
-    public static void learned(ServerLevel level, String learnerName, String bookId) {
+    public static void learned(ServerLevel level, UUID townId, String learnerName, String bookId) {
         if (bookId == null || SpecialBookRegistry.byId(bookId) == null) {
             return;
         }
-        var message = Component.translatable("msg.bmfstown.book.learned", learnerName)
-                .withStyle(ChatFormatting.AQUA)
-                .append(Component.literal("《").withStyle(ChatFormatting.GOLD))
-                .append(Component.translatable(
-                                "book.bmfstown.special." + bookId + ".name")
-                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
-                .append(Component.literal("》").withStyle(ChatFormatting.GOLD));
-        for (var player : level.players()) {
-            player.displayClientMessage(message, false);
-            player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP,
-                    SoundSource.PLAYERS, 0.5F, 1.5F); // 比发现广播轻一号
-        }
+        UnlockNotices.learned(level, townId, learnerName,
+                Component.translatable("book.bmfstown.special." + bookId + ".name"));
     }
 }
