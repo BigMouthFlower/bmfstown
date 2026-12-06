@@ -38,7 +38,7 @@ public class SmokeTests {
         var stick = new ItemStack(Items.STICK);
         var paper = new ItemStack(Items.PAPER);
         checkTownRecipe(helper, ModItems.TOWN_WAND.get(), "town_wand", CraftingInput.of(3, 3, List.of(
-                empty, empty, new ItemStack(Items.EMERALD),
+                empty, empty, new ItemStack(Items.COPPER_INGOT),
                 empty, stick, empty,
                 stick, empty, empty)));
         checkTownRecipe(helper, ModItems.TOWN_HANDBOOK.get(), "town_handbook",
