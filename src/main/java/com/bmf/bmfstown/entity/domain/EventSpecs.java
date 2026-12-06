@@ -225,6 +225,8 @@ public final class EventSpecs {
         // One discovery per town and family. UnlockState owns that limit, sayDirect owns mouth busy.
         register(new EventSpec(EventType.MASON_MATERIAL_DISCOVERY)
                 .openingBubble("dialog.bmfstown.mason.material_discovery"));
+        register(new EventSpec(EventType.MASON_DECORATION_SWING)
+                .presentation(resident -> resident.swing(net.minecraft.world.InteractionHand.MAIN_HAND)));
     }
 
     private static int sparMood(boolean won, int warlike, int courage) {

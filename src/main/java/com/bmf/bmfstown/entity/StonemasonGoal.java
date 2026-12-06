@@ -909,7 +909,7 @@ public class StonemasonGoal extends Goal {
         return false;
     }
 
-    private boolean hasCargo() {
+    boolean hasCargo() {
         return !this.pending.isEmpty();
     }
 

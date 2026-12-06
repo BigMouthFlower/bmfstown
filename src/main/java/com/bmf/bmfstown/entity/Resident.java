@@ -644,6 +644,7 @@ public class Resident extends PathfinderMob {
         // ---- 石匠拆解建材（v0.17：登记容器里的旧建材 → 石材/木材/碎沙，
         //      在**切石机岗位**上工作，见 StonemasonGoal 与 material/SalvageRecipes） ----
         this.stonemasonGoal = new StonemasonGoal(this);
+        this.goalSelector.addGoal(3, new MasonDecorationGoal(this, this.stonemasonGoal));
         this.goalSelector.addGoal(4, this.stonemasonGoal);
         // ---- 收尾归还待办（#72：stop() 理货够不着容器时挂待还任务，
         //      这里走去最近能收的登记容器再还+开箱表演。优先级 3：

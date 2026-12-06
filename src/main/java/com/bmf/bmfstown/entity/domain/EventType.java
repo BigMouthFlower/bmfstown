@@ -97,7 +97,8 @@ public enum EventType implements SpeakTrigger {
     TAVERN_SONG,
     FOREIGN_VISIT_ARRIVED,
     FOREIGN_VISIT_DEPARTED,
-    MASON_MATERIAL_DISCOVERY;
+    MASON_MATERIAL_DISCOVERY,
+    MASON_DECORATION_SWING;
 
     @Override
     public String id() {

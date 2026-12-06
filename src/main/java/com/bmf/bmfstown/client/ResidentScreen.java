@@ -2456,7 +2456,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             int bw = this.imageWidth - 10;
             int followY = y + workButtonsTop();
             int guardY = followY + WORK_BTN_H + WORK_BTN_GAP;
-            if (com.bmf.bmfstown.town.TownProduction.isProducer(current)) {
+            if (current == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON) {
+                drawWorkButton(gfx, bx, bw, guardY, false, mouseX, mouseY);
+            } else if (com.bmf.bmfstown.town.TownProduction.isProducer(current)) {
                 int half = (bw - WORK_BTN_GAP) / 2;
                 drawWorkButton(gfx, bx, half, followY, false, mouseX, mouseY);
                 drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, followY,
@@ -2470,7 +2472,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 int halfW = (bw - WORK_BTN_GAP) / 2;
                 drawWorkButton(gfx, bx, halfW, guardY, workMode == 2, mouseX, mouseY);
                 drawWorkButton(gfx, bx + halfW + WORK_BTN_GAP, halfW, guardY, false, mouseX, mouseY);
-            } else {
+            } else if (current != com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON) {
                 drawWorkButton(gfx, bx, bw, guardY, workMode == 2, mouseX, mouseY);
             }
         }
@@ -2740,6 +2742,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // ws_unbound（"还没找到空闲岗位"），信息不丢但不占两行。
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.stone_salvage_label"),
                     5, bw, followY + 3, 0xE0E0E0);
+            drawCenteredInPanel(gfx, I18n.get("mason.bmfstown.decoration.title"),
+                    5, bw, guardY + 3, 0xE0E0E0);
             int stonePhase = resident.workerPhaseSynced();
             String stoneLine = resident.workerClaimedSynced()
                     ? I18n.get("gui.bmfstown.resident.work.ws_bound")
@@ -3822,6 +3826,15 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             // 这块区域按职业动态分配，不属于战士专属。
             int followY = this.topPos + workButtonsTop();
             int guardY = followY + WORK_BTN_H + WORK_BTN_GAP;
+            if (clickedProf == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
+                    && mouseX >= listX && mouseX < listX + listW
+                    && mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+                Resident r = this.menu.getResident();
+                if (r != null) {
+                    MasonDecorationScreen.open(r.getId());
+                }
+                return true;
+            }
             // ---- 工人：设置工坊（三步绑定）+ 切换产物 ----
             //      只吞两个按钮带；按钮区以外的点击（perk 区等）必须放行，
             //      否则 perk 区点击会被这里吞掉（v0.8.1 踩过：工人 perk 点不动）。

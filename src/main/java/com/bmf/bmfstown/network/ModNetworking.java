@@ -3449,6 +3449,7 @@ public final class ModNetworking {
         // "1" 是协议版本号；客户端与服务端不一致时拒绝连接，防串版本。
         PayloadRegistrar registrar = event.registrar("1");
         TownProductionNetwork.register(registrar);
+        MasonDecorationNetwork.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);
         registrar.playToServer(WandPointPayload.TYPE, WandPointPayload.STREAM_CODEC,

@@ -1,0 +1,98 @@
+package com.bmf.bmfstown.entity;
+
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.domain.EventType;
+import com.bmf.bmfstown.entity.domain.Events;
+import com.bmf.bmfstown.material.MasonDecorationJobs;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.ai.goal.Goal;
+
+import java.util.EnumSet;
+
+/** Applies confirmed surface edits one at a time, from an actual working position. */
+final class MasonDecorationGoal extends Goal {
+    private static final double REACH = 3.0;
+    private static final int WORK_TICKS = 16;
+    private static final int APPROACH_LIMIT = 160;
+    private final Resident resident;
+    private final StonemasonGoal salvage;
+    private final WorkstationApproach approach = new WorkstationApproach();
+    private MasonDecorationJobs.Job job;
+    private BlockPos target;
+    private int approached;
+    private int working;
+
+    MasonDecorationGoal(Resident resident, StonemasonGoal salvage) {
+        this.resident = resident;
+        this.salvage = salvage;
+        setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
+    }
+
+    @Override
+    public boolean canUse() {
+        if (!(resident.level() instanceof ServerLevel level)
+                || resident.getProfession() != ProfessionType.STONEMASON || resident.isSleeping()
+                || resident.getTarget() != null || salvage.hasCargo()) {
+            return false;
+        }
+        job = MasonDecorationJobs.get(level.getServer()).job(resident.getUUID());
+        return job != null && job.next(level) != null;
+    }
+
+    @Override
+    public boolean canContinueToUse() {
+        return job != null && job.canWork() && resident.getProfession() == ProfessionType.STONEMASON
+                && !resident.isSleeping() && resident.getTarget() == null
+                && resident.level() instanceof ServerLevel level
+                && MasonDecorationJobs.get(level.getServer()).available() && job.next(level) != null;
+    }
+
+    @Override
+    public boolean requiresUpdateEveryTick() {
+        return true;
+    }
+
+    @Override
+    public void tick() {
+        if (!(resident.level() instanceof ServerLevel level) || job == null
+                || !MasonDecorationJobs.get(level.getServer()).available()) {
+            return;
+        }
+        BlockPos next = job.next(level);
+        if (next == null) {
+            return;
+        }
+        if (!next.equals(target)) {
+            target = next;
+            approach.reset();
+            approached = 0;
+            working = 0;
+        }
+        if (!NavOps.canInteract(resident, target, REACH)) {
+            working = 0;
+            if (++approached > APPROACH_LIMIT
+                    || approach.approach(resident, target, REACH, Config.STROLL_SPEED.get()) == NavOps.Nav.STUCK) {
+                job.work(level, false);
+            }
+            return;
+        }
+        resident.getNavigation().stop();
+        resident.getLookControl().setLookAt(target.getX() + .5, target.getY() + .5, target.getZ() + .5);
+        if (++working == 1) {
+            Events.happen(resident, level, EventType.MASON_DECORATION_SWING);
+        }
+        if (working >= WORK_TICKS) {
+            job.work(level, true);
+        }
+    }
+
+    @Override
+    public void stop() {
+        resident.getNavigation().stop();
+        approach.reset();
+        target = null;
+        job = null;
+    }
+}

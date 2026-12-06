@@ -99,9 +99,16 @@ public final class ZoneSelectEvents {
      * @return true = 这一次点击被选区吃掉了（调用方应取消原版交互）
      */
     public static boolean handlePoint(ServerPlayer player, BlockPos pos) {
+        return handlePoint(player, pos, null);
+    }
+
+    private static boolean handlePoint(ServerPlayer player, BlockPos pos, net.minecraft.core.Direction clickedFace) {
         UUID playerId = player.getUUID();
         if (!ZoneSelectSessions.active(playerId)) {
             return false;
+        }
+        if (com.bmf.bmfstown.network.MasonDecorationNetwork.isSelecting(player)) {
+            return com.bmf.bmfstown.network.MasonDecorationNetwork.pick(player, pos, clickedFace);
         }
         ZoneSelectSessions.Session session = ZoneSelectSessions.pick(playerId, pos);
         if (session == null) {
@@ -153,7 +160,7 @@ public final class ZoneSelectEvents {
         // 会话激活：这一下右键只属于选区（拦截后手册不会打开屏幕、魔杖不会选点）
         event.setCanceled(true);
         if (player instanceof ServerPlayer serverPlayer) {
-            handlePoint(serverPlayer, event.getPos());
+            handlePoint(serverPlayer, event.getPos(), event.getFace());
         }
     }
 
