@@ -2,11 +2,18 @@ package com.bmf.bmfstown.gametest;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModDataComponents;
+import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.entity.PracticeObserver;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.ScholarGoal;
+import com.bmf.bmfstown.entity.WorkMode;
+import com.bmf.bmfstown.entity.domain.ResidentLedger;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.SkillTiers;
+import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.leisure.LibraryReadActivity;
 import com.bmf.bmfstown.town.TownZone;
 import com.bmf.bmfstown.town.TownWandMode;
@@ -15,6 +22,8 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -31,6 +40,7 @@ import java.util.UUID;
 public class LibraryPracticeTests {
 
     private static final BlockPos SHELF_REL = new BlockPos(5, 1, 5);
+    private static final BlockPos LECTERN_REL = new BlockPos(3, 1, 3);
 
     /** 场景：镇 + 工作区（含雕纹书架）+ 一个镇民。 */
     private record Scene(Resident resident, ChiseledBookShelfBlockEntity shelf) {
@@ -45,6 +55,7 @@ public class LibraryPracticeTests {
             s.town().zonesForWrite(TownWandMode.WORK).add(new TownZone(UUID.randomUUID(), "图书馆",
                     helper.absolutePos(new BlockPos(3, 0, 3)),
                     helper.absolutePos(new BlockPos(7, 3, 7))));
+            helper.setBlock(LECTERN_REL, Blocks.LECTERN);
             shelf = (ChiseledBookShelfBlockEntity) helper.getLevel()
                     .getBlockEntity(helper.absolutePos(SHELF_REL));
         }
@@ -132,8 +143,13 @@ public class LibraryPracticeTests {
             return;
         }
 
-        for (int i = 0; i < 3; i++) {
+        for (int i = 1; i <= 3; i++) {
             PracticeObserver.observe(helper.getLevel(), worker, ProfessionType.ALCHEMIST);
+            var current = scholar.getWritingBook().get(ModDataComponents.BOOK_CONTENT.get());
+            helper.assertTrue(((BookDraft.Perk) current.draft()).practiceCount() == i,
+                    "每次职业行为只增加一次计数");
+            helper.assertTrue((scholar.getFollowResidentId() == null) == (i == 3),
+                    "达到目标当次结束跟随");
         }
         var after = scholar.getWritingBook().get(ModDataComponents.BOOK_CONTENT.get());
         if (!(after.draft() instanceof BookDraft.Perk perk)) {
@@ -153,6 +169,95 @@ public class LibraryPracticeTests {
             return;
         }
         helper.succeed();
+    }
+
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void scholarUsesRetainedCombatExperienceAndShelvesBook(GameTestHelper helper) {
+        Scene sc = scene(helper, true);
+        Resident scholar = prepareTestManuscript(sc.resident());
+        int threshold = SkillTiers.floorXp(SkillTiers.PERK_TIERS[2]);
+        scholar.getGrowth().setSkillXp(SkillType.COMBAT, threshold - 1);
+        ScholarGoal goal = new ScholarGoal(scholar);
+        goal.start();
+        for (int i = 0; i < 25; i++) {
+            goal.tick();
+        }
+        helper.assertTrue(scholar.getWritingBook().get(ModDataComponents.BOOK_CONTENT.get()).progress() == 12,
+                "资历差一点仍停在 50%");
+
+        scholar.getGrowth().setSkillXp(SkillType.COMBAT, threshold);
+        advanceToPublication(goal, scholar);
+        ItemStack result = sc.shelf().getItem(0);
+        assertFinishedTestBook(helper, result);
+        helper.assertTrue(scholar.getLedger().get(ResidentLedger.Keys.BOOKS_WRITTEN) == 1,
+                "成书入架只结算一本");
+        helper.succeed();
+    }
+
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void warriorMentorThirtyKillsResumeScholarAndDeliverWithFullBag(GameTestHelper helper) {
+        Scene sc = scene(helper, true);
+        Resident scholar = prepareTestManuscript(sc.resident());
+        var warrior = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 4));
+        warrior.getIdentity().setProfession(ProfessionType.WARRIOR);
+        warrior.syncClient();
+        helper.assertTrue(!PracticeObserver.assignMentor(scholar, warrior), "异镇导师不可指定");
+        warrior.getIdentity().setTownId(scholar.getIdentity().townId());
+        helper.assertTrue(PracticeObserver.assignMentor(scholar, warrior), "可指定对口的同镇导师");
+
+        for (int attempt = 1; attempt <= 30; attempt++) {
+            var zombie = helper.spawn(EntityType.ZOMBIE, new BlockPos(3, 1, 5));
+            zombie.hurt(helper.getLevel().damageSources().mobAttack(warrior), 100.0F);
+            zombie.discard();
+            BookContent manuscript = scholar.getWritingBook().get(ModDataComponents.BOOK_CONTENT.get());
+            helper.assertTrue(((BookDraft.Perk) manuscript.draft()).practiceCount() == attempt,
+                    "击杀一次应增加一次见习，当前第 " + attempt + " 次");
+            helper.assertTrue(manuscript.checkpointPassed() == (attempt == 30)
+                            && (scholar.getFollowResidentId() == null) == (attempt == 30),
+                    "第 30 次击杀必须同步解除卡点和跟随");
+        }
+
+        helper.setBlock(SHELF_REL, Blocks.AIR);
+        for (int slot = 0; slot < scholar.getInventory().getContainerSize(); slot++) {
+            scholar.getInventory().setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        }
+        ScholarGoal goal = new ScholarGoal(scholar);
+        goal.start();
+        advanceToPublication(goal, scholar);
+        var delivered = helper.getLevel().getEntitiesOfClass(ItemEntity.class, scholar.getBoundingBox().inflate(2),
+                item -> item.getItem().is(ModItems.FINISHED_BOOK.get()));
+        helper.assertTrue(delivered.size() == 1, "书架不可用且背包满时，应在学者脚边交付一本书");
+        assertFinishedTestBook(helper, delivered.getFirst().getItem());
+        helper.assertTrue(scholar.getLedger().get(ResidentLedger.Keys.BOOKS_WRITTEN) == 1,
+                "兜底交付同样只结算一本");
+        helper.succeed();
+    }
+
+    private static Resident prepareTestManuscript(Resident scholar) {
+        scholar.getIdentity().setProfession(ProfessionType.SCHOLAR);
+        scholar.setWorkMode(WorkMode.WRITE, null, null);
+        scholar.syncClient();
+        ItemStack manuscript = new ItemStack(ModItems.WRITING_BOOK.get());
+        manuscript.set(ModDataComponents.BOOK_CONTENT.get(), BookContent.startWriting(
+                scholar.getIdentity().townId(), scholar.getName().getString(),
+                new BookDraft.Perk("test_warrior", "warrior", 0, 30), 24).withProgressAdded(12));
+        scholar.setWritingBook(manuscript);
+        return scholar;
+    }
+
+    private static void advanceToPublication(ScholarGoal goal, Resident scholar) {
+        for (int i = 0; i < 120 && !scholar.getWritingBook().isEmpty(); i++) {
+            goal.tick();
+        }
+    }
+
+    private static void assertFinishedTestBook(GameTestHelper helper, ItemStack stack) {
+        BookContent content = stack.get(ModDataComponents.BOOK_CONTENT.get());
+        helper.assertTrue(stack.is(ModItems.FINISHED_BOOK.get()) && stack.getCount() == 1
+                        && content != null
+                        && content.isFinished() && content.draft() instanceof BookDraft.Perk perk
+                        && perk.perkId().equals("test_warrior"),
+                "应交付完整的一本试炼之卷");
     }
 
     /** 领域不对口：炼金工人的行为不会给"战士书"计数。 */

@@ -13,10 +13,13 @@ import net.minecraft.client.renderer.entity.layers.CustomHeadLayer;
 import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.HumanoidArm;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.neoforge.common.ItemAbilities;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 
 /**
@@ -117,6 +120,17 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
                        PoseStack poseStack, MultiBufferSource buffer, int packedLight) {
         // 本体模型按皮肤 slim 标志切换：动画/手持/头部装饰全跟父渲染链走
         this.model = ClientSkinCatalog.isSlim(entity.getSkinId()) ? this.slimModel : this.classicModel;
+        this.model.leftArmPose = HumanoidModel.ArmPose.EMPTY;
+        this.model.rightArmPose = HumanoidModel.ArmPose.EMPTY;
+        if (entity.isUsingItem() && entity.getUseItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+            HumanoidArm shieldArm = entity.getUsedItemHand() == InteractionHand.MAIN_HAND
+                    ? entity.getMainArm() : entity.getMainArm().getOpposite();
+            if (shieldArm == HumanoidArm.LEFT) {
+                this.model.leftArmPose = HumanoidModel.ArmPose.BLOCK;
+            } else {
+                this.model.rightArmPose = HumanoidModel.ArmPose.BLOCK;
+            }
+        }
         super.render(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
     }
 

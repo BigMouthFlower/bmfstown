@@ -37,6 +37,7 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.SpawnGroupData;
@@ -55,6 +56,7 @@ import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.common.ItemAbilities;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -1850,6 +1852,7 @@ public class Resident extends PathfinderMob {
         // ---- 2.2 手装导演（决策 #49）：目标变化/主手空档时决定主手拿什么 ----
         // 放在进食之后：进食收尾清空的主手，若此刻带着战斗目标，下一刻就补装武器
         this.handDirector.tick();
+        this.tickCombatShield();
 
         // ---- 2.5 交互互斥兜底（占用者下线/死亡/换容器就释放） ----
         this.tickInteractionMutex();
@@ -3938,10 +3941,9 @@ public class Resident extends PathfinderMob {
             }
         }
 
-        // ---- 嘲讽：敌对生物强制攻击自己（传奇防御分支，默认 5 格 / 10 秒） ----
+        // ---- 嘲讽：敌对生物强制攻击自己（传奇防御分支） ----
         if (hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_LEGENDARY, "taunt")
                 && this.tauntCooldown <= 0) {
-            this.tauntCooldown = activePerkCooldown();
             int count = 0;
             for (net.minecraft.world.entity.monster.Monster enemy : this.level()
                     .getEntitiesOfClass(net.minecraft.world.entity.monster.Monster.class,
@@ -3951,6 +3953,7 @@ public class Resident extends PathfinderMob {
                 }
             }
             if (count > 0) {
+                this.tauntCooldown = activePerkCooldown();
                 this.playSound(com.bmf.bmfstown.ModSounds.TAUNT_IMPACT.get(), 1.2F, 0.9F);
                 LOGGER.debug("[BmfTown][perk] {} 施放嘲讽：{} 个敌人被强制攻击自己（{} 秒）",
                         this.getName().getString(), count, Config.PERK_TAUNT_DURATION_SECONDS.get());
@@ -4418,6 +4421,55 @@ public class Resident extends PathfinderMob {
         return result;
     }
 
+    @Override
+    protected void hurtArmor(DamageSource source, float amount) {
+        this.doHurtEquipment(source, amount, EquipmentSlot.FEET, EquipmentSlot.LEGS,
+                EquipmentSlot.CHEST, EquipmentSlot.HEAD);
+    }
+
+    @Override
+    protected void hurtHelmet(DamageSource source, float amount) {
+        this.doHurtEquipment(source, amount, EquipmentSlot.HEAD);
+    }
+
+    @Override
+    protected void hurtCurrentlyUsedShield(float amount) {
+        ItemStack shield = this.getUseItem();
+        if (amount < 3.0F || !shield.canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+            return;
+        }
+        InteractionHand hand = this.getUsedItemHand();
+        shield.hurtAndBreak(1 + Mth.floor(amount), this, getSlotForHand(hand));
+        if (shield.isEmpty()) {
+            if (this.getItemInHand(hand) == shield) {
+                this.setItemInHand(hand, ItemStack.EMPTY);
+            }
+            this.stopUsingItem();
+            this.level().broadcastEntityEvent(this, (byte) 30); // 原版盾牌破裂音效
+        }
+    }
+
+    /** 借用原版举盾状态，在敌人以自己为目标时格挡；挥武器时放下盾。 */
+    private void tickCombatShield() {
+        boolean underAttack = !this.isSleeping() && this.eatingSlot < 0
+                && this.getTarget() instanceof Mob enemy && enemy.isAlive() && enemy.getTarget() == this;
+        if (this.isUsingItem()) {
+            if (!underAttack && this.isUsingShield()) {
+                this.stopUsingItem();
+            }
+        } else if (underAttack) {
+            if (this.getOffhandItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+                this.startUsingItem(InteractionHand.OFF_HAND);
+            } else if (this.getMainHandItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+                this.startUsingItem(InteractionHand.MAIN_HAND);
+            }
+        }
+    }
+
+    private boolean isUsingShield() {
+        return this.getUseItem().canPerformAction(ItemAbilities.SHIELD_BLOCK);
+    }
+
     /**
      * 近战出手判定盒——决定"隔多远能打到人"。
      *
@@ -4497,6 +4549,10 @@ public class Resident extends PathfinderMob {
      */
     @Override
     public boolean doHurtTarget(net.minecraft.world.entity.Entity target) {
+        if (this.isUsingShield()) {
+            this.stopUsingItem();
+        }
+        ItemStack weapon = this.getMainHandItem();
         float before = target instanceof net.minecraft.world.entity.LivingEntity living
                 ? living.getHealth() : -1.0F;
 
@@ -4523,6 +4579,7 @@ public class Resident extends PathfinderMob {
             // 好战性格：击杀记心情（每天 2 次上限，见 MoodState.noteKill）
             if (killed && this.level() instanceof net.minecraft.server.level.ServerLevel killLevel) {
                 this.status.noteKill(this, killLevel);
+                this.wearWeapon(weapon, living);
             }
             return killed;
         }
@@ -4568,7 +4625,10 @@ public class Resident extends PathfinderMob {
                         String.format("%.0f", efficiency * 100),
                         String.format("%.1f", (attackAttr == null ? 0.0 : attackAttr.getValue() / efficiency) * efficiency),
                         String.format("%.1f", before), String.format("%.1f", living.getHealth()),
-                        this.getMainHandItem().isEmpty() ? "空手" : this.getMainHandItem().getItem().toString());
+                        weapon.isEmpty() ? "空手" : weapon.getItem().toString());
+                if (hit && this.level() instanceof ServerLevel) {
+                    this.wearWeapon(weapon, living);
+                }
             }
             return hit;
         } finally {
@@ -4579,6 +4639,18 @@ public class Resident extends PathfinderMob {
             if (courageBoosted && attackAttr != null) {
                 attackAttr.removeModifier(courageModId);
             }
+        }
+    }
+
+    private void wearWeapon(ItemStack weapon, LivingEntity target) {
+        if (weapon.isEmpty()) {
+            return;
+        }
+        if (weapon.getItem().hurtEnemy(weapon, target, this)) {
+            weapon.getItem().postHurtEnemy(weapon, target, this);
+        }
+        if (weapon.isEmpty() && this.getMainHandItem() == weapon) {
+            this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
         }
     }
 }

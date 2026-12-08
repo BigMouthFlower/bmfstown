@@ -53,6 +53,7 @@ public class PracticeSelectScreen extends Screen {
     @Override
     protected void init() {
         this.listY = (this.height - totalH()) / 2 + 20;
+        ModNetworking.sendToServer(new ModNetworking.HandbookRequestPayload());
     }
 
     private int totalH() {

@@ -42,8 +42,8 @@ public class ScholarFollowGoal extends Goal {
             return;
         }
         var target = findTarget(level, targetId);
-        if (target == null || !target.isAlive()) {
-            this.resident.setFollowResidentId(null); // 目标没了：结束跟随
+        if (target == null || !PracticeObserver.isEligibleMentor(this.resident, target)) {
+            this.resident.setFollowResidentId(null);
             return;
         }
         double dist = this.resident.distanceToSqr(target);

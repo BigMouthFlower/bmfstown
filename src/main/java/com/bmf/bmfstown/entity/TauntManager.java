@@ -49,29 +49,40 @@ public final class TauntManager {
     /**
      * 施放嘲讽：把 {@code target} 的仇恨钉在 {@code taunter} 身上。
      *
-     * @return 是否成功登记（怪已死/不在服务端返回 false）
+     * @return 是否确实锁定施放者
      */
     public static boolean taunt(Monster target, LivingEntity taunter, int durationTicks) {
-        if (target.level() instanceof ServerLevel level && taunter.level() == target.level()) {
-            long until = level.getGameTime() + durationTicks;
-            TAUNTED.put(target.getUUID(), new Taunt(taunter.getUUID(), until));
-            target.setTarget(taunter);
-            // 同步给附近客户端：渲染层据此给怪罩红
-            var payload = new com.bmf.bmfstown.network.ModNetworking.TauntSyncPayload(
-                    target.getUUID().toString(), until);
-            int sent = 0;
-            for (net.minecraft.server.level.ServerPlayer sp : level.players()) {
-                if (sp.distanceToSqr(target) < 64 * 64) {
-                    net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(sp, payload);
-                    sent++;
-                }
-            }
-            com.bmf.bmfstown.BmfTown.LOGGER.debug(
-                    "[BmfTown][perk] 嘲讽红罩同步：已发给 {} 名玩家（{} 直至 {}）",
-                    sent, target.getType().toShortString(), until);
-            return true;
+        if (!(target.level() instanceof ServerLevel level) || taunter.level() != level
+                || !target.isAlive() || !target.canAttack(taunter)
+                || !target.canAttackType(taunter.getType()) || target.isAlliedTo(taunter)) {
+            return false;
         }
-        return false;
+        long until = level.getGameTime() + durationTicks;
+        UUID targetId = target.getUUID();
+        // 目标事件需要看见新的锁定者，才能允许覆盖先前的嘲讽。
+        Taunt previous = TAUNTED.put(targetId, new Taunt(taunter.getUUID(), until));
+        target.setTarget(taunter);
+        if (target.getTarget() != taunter) {
+            if (previous == null) {
+                TAUNTED.remove(targetId);
+            } else {
+                TAUNTED.put(targetId, previous);
+            }
+            return false;
+        }
+        // 同步给附近客户端：渲染层据此给怪罩红
+        var payload = new com.bmf.bmfstown.network.ModNetworking.TauntSyncPayload(targetId.toString(), until);
+        int sent = 0;
+        for (net.minecraft.server.level.ServerPlayer sp : level.players()) {
+            if (sp.distanceToSqr(target) < 64 * 64) {
+                net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(sp, payload);
+                sent++;
+            }
+        }
+        com.bmf.bmfstown.BmfTown.LOGGER.debug(
+                "[BmfTown][perk] 嘲讽红罩同步：已发给 {} 名玩家（{} 直至 {}）",
+                sent, target.getType().toShortString(), until);
+        return true;
     }
 
     /** 查询：这只怪当前是否被嘲讽着。 */

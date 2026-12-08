@@ -2449,7 +2449,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             drawWorkButton(gfx, x + 80, this.imageWidth - 90, y + workButtonsTop(),
                     copyMode, mouseX, mouseY);
             int barY = y + workButtonsTop() + WORK_BTN_H + WORK_BTN_GAP;
-            gfx.fill(x + 5, barY, x + 5 + (this.imageWidth - 10), barY + WORK_BTN_H, 0xFF2E2E2E);
+            int barRight = this.imageWidth - 5;
+            if (stalledPracticeBook() != null) {
+                drawWorkButton(gfx, x + practiceButtonX(), barRight - practiceButtonX(), barY,
+                        false, mouseX, mouseY);
+                barRight = practiceButtonX() - WORK_BTN_GAP;
+            }
+            gfx.fill(x + 5, barY, x + barRight, barY + WORK_BTN_H, 0xFF2E2E2E);
         } else if (workControlsVisible()) {
             int workMode = currentWorkMode();
             int bx = x + 5;
@@ -2607,7 +2613,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     workButtonsTop() + 3, copyMode ? 0xA8FFA8 : 0xE0E0E0);
             // 进度条：深槽 + 亮绿填充；槽内居中"研究/抄写进度 · N%"（白字带影）
             int barX = 5;
-            int barW = bw - 4;
+            boolean showPractice = stalledPracticeBook() != null;
+            int barW = showPractice ? practiceButtonX() - WORK_BTN_GAP - barX : bw - 4;
             int barY = guardY + (WORK_BTN_H - 6) / 2;
             gfx.fill(barX, barY, barX + barW, barY + 6, 0xFF1E1E1E);
             if (hasWip && activePercent > 0) {
@@ -2621,6 +2628,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     : I18n.get(copyMode
                             ? "gui.bmfstown.resident.work.scholar_copy_label"
                             : "gui.bmfstown.resident.work.scholar_label");
+            if (showPractice) {
+                drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.practice_btn"),
+                        practiceButtonX(), this.imageWidth - 5 - practiceButtonX(), guardY + 3, 0xE0E0E0);
+                if (this.font.width(researchLabel) > barW - 4) {
+                    researchLabel = activePercent + "%";
+                }
+            }
             gfx.drawString(this.font, researchLabel,
                     barX + (barW - this.font.width(researchLabel)) / 2,
                     barY - 2, 0xFFFFFF, true);
@@ -3212,8 +3226,21 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** 爱好页 GATTACA"伪装"按钮热区（渲染时更新；null = 本帧无/不可用）。 */
     private int[] gattacaBtnRel;
 
-    /** 工作页"跟随见习"按钮（perk 书卡点时出现；rel 坐标，非空 = 可点）。 */
-    private int[] practiceBtnRel;
+    private int practiceButtonX() {
+        return this.imageWidth - 13 - this.font.width(I18n.get("gui.bmfstown.resident.practice_btn"));
+    }
+
+    @Nullable
+    private com.bmf.bmfstown.book.BookDraft.Perk stalledPracticeBook() {
+        if (currentProfession() != com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR
+                || currentWorkMode() != com.bmf.bmfstown.entity.WorkMode.WRITE.ordinal()) {
+            return null;
+        }
+        var content = this.menu.getSlot(ResidentMenu.WIP_SLOT_INDEX).getItem()
+                .get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+        return content != null && content.isStuck()
+                && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk perk ? perk : null;
+    }
 
     /** 关闭回跳目标：0=游戏 1=城镇手册 2=GATTACA 选择列表 3=回观察者自己的 UI。 */
     public static int REOPEN_TARGET = 0;
@@ -3955,20 +3982,15 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 }
             }
             // ---- 学者：跟随见习按钮（perk 书卡点时出现）→ 打开对口选人列表 ----
-            if (this.practiceBtnRel != null) {
-                int[] pb = this.practiceBtnRel;
-                if (mouseX >= this.leftPos + pb[0] && mouseX < this.leftPos + pb[0] + pb[2]
-                        && mouseY >= this.topPos + pb[1] && mouseY < this.topPos + pb[1] + pb[3]) {
-                    Resident r = this.menu.getResident();
-                    var wipContent = this.menu.getSlot(ResidentMenu.WIP_SLOT_INDEX).getItem()
-                            .get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-                    if (r != null && this.minecraft != null && wipContent != null
-                            && wipContent.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk p) {
-                        closeContainerBeforeSwitch();
-                        this.minecraft.setScreen(PracticeSelectScreen.open(r.getId(), p.professionId()));
-                    }
-                    return true;
+            var practiceBook = stalledPracticeBook();
+            if (practiceBook != null && mouseX >= this.leftPos + practiceButtonX() && mouseX < listX + listW
+                    && mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+                Resident r = this.menu.getResident();
+                if (r != null && this.minecraft != null) {
+                    closeContainerBeforeSwitch();
+                    this.minecraft.setScreen(PracticeSelectScreen.open(r.getId(), practiceBook.professionId()));
                 }
+                return true;
             }
             // ---- 学者的书稿交互已升级为真槽位（ResidentMenu.WipSlot）：
             //      光标拿起/放回/Shift 搬运全走 vanilla，这里不再拦截 ----

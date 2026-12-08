@@ -91,7 +91,7 @@ public record BookContent(UUID townId, List<String> authors, BookDraft draft,
      * practiceGoal = 0 的书（无观察挂点的学科）不吃卡点——否则永远写不完。
      */
     public boolean isStuck() {
-        return this.progress >= this.target / 2 && !this.checkpointPassed
+        return !this.isFinished() && this.progress >= this.target / 2 && !this.checkpointPassed
                 && this.draft instanceof BookDraft.Perk perk
                 && perk.practiceGoal() > 0;
     }

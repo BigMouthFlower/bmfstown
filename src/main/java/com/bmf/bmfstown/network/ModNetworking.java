@@ -2091,22 +2091,9 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident target)) {
                 return;
             }
-            if (scholar.getProfession() != com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR) {
+            if (!com.bmf.bmfstown.entity.PracticeObserver.assignMentor(scholar, target)) {
                 return;
             }
-            var content = scholar.getWritingBook()
-                    .get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-            if (!(content != null
-                    && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk perk
-                    && content.isStuck())) {
-                return; // 没有卡点的 perk 书：拒绝（客户端按钮应不可用）
-            }
-            if (target.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.NONE
-                    || !perk.professionId().equals(
-                            target.getProfession().getSerializedName())) {
-                return; // 领域不对口：拒绝（客户端清单已过滤，这里双保险）
-            }
-            scholar.setFollowResidentId(target.getUUID());
             scholar.syncClient();
             serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                     "msg.bmfstown.practice.follow",

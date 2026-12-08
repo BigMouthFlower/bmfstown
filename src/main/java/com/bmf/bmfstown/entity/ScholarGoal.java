@@ -5,6 +5,8 @@ import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.BookDrafting;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.domain.JobState;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.SkillTiers;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
 import com.bmf.bmfstown.town.TownZone;
@@ -418,7 +420,7 @@ public class ScholarGoal extends Goal {
             this.shelfPos = findShelfWithSpace(level);
             if (this.shelfPos == null) {
                 // 没有空书架：成书进背包，继续写下一本
-                storeToInventory(level);
+                publish(level, null);
                 this.phase = Phase.GO_INPUT;
                 return;
             }
@@ -427,7 +429,7 @@ public class ScholarGoal extends Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 书架到不了：成书进背包继续写下一本（架已拉黑，下轮换架）
-                storeToInventory(level);
+                publish(level, null);
                 this.phase = Phase.GO_INPUT;
                 return;
             }
@@ -446,29 +448,7 @@ public class ScholarGoal extends Goal {
             this.phase = Phase.STORE_GO;
             return;
         }
-        ItemStack wip = activeWip();
-        BookContent content = wip.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-        // 清的必须是"当前模式的 WIP"——曾写死 setWritingBook 导致抄本
-        // 永远清不掉：100% 成品每两 tick 被再完成一次 = 无限塞书架不耗料
-        setActiveWip(ItemStack.EMPTY);
-        this.resident.setScholarVisual(false);
-        if (content != null) {
-            ItemStack finished = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
-            finished.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
-            if (this.shelfPos != null && insertShelf(level, this.shelfPos, finished)) {
-                LOGGER.info("[BmfTown][学者] {} 成书入架 @{}",
-                        this.resident.getName().getString(), this.shelfPos);
-            } else {
-                this.resident.getInventory().addItem(finished);
-                LOGGER.info("[BmfTown][学者] {} 书架满/失效，成书进背包",
-                        this.resident.getName().getString());
-            }
-            grantCompletionXp(content, level);
-            // 终身统计（2026-11-28）：写成一本算一本（抄本也算——抄完的也是他的活）
-            this.resident.getLedger().add(
-                    com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.BOOKS_WRITTEN, 1);
-            this.resident.syncClient();
-        }
+        publish(level, this.shelfPos);
         this.phase = Phase.GO_INPUT;
     }
 
@@ -542,16 +522,22 @@ public class ScholarGoal extends Goal {
         return false;
     }
 
-    private void storeToInventory(ServerLevel level) {
+    private void publish(ServerLevel level, BlockPos shelf) {
         ItemStack wip = activeWip();
         BookContent content = wip.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-        setActiveWip(ItemStack.EMPTY);
-        if (content != null) {
-            ItemStack finished = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
-            finished.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
-            this.resident.getInventory().addItem(finished);
-            grantCompletionXp(content, level);
+        if (content == null || !content.isFinished()) {
+            return;
         }
+        ItemStack finished = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
+        finished.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
+        if (shelf == null || !insertShelf(level, shelf, finished)) {
+            JobKit.stowOrDrop(this.resident, finished);
+        }
+        setActiveWip(ItemStack.EMPTY);
+        this.resident.setScholarVisual(false);
+        grantCompletionXp(content, level);
+        this.resident.getLedger().add(
+                com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.BOOKS_WRITTEN, 1);
         this.resident.syncClient();
     }
 
@@ -676,31 +662,29 @@ public class ScholarGoal extends Goal {
         return false;
     }
 
-    /** 卡点解除判定：自己该职业传奇，或附近有同镇该职业传奇在场。 */
+    /** 卡点解除判定：自己有对口传奇资历，或附近有同镇对口传奇在场。 */
     private boolean legendPresent(ServerLevel level, BookContent content) {
-        if (content.checkpointPassed()) {
-            return true;
-        }
         if (!(content.draft() instanceof BookDraft.Perk perk)) {
             return true;
         }
-        var profession = com.bmf.bmfstown.entity.profile.ProfessionType.byName(perk.professionId());
+        var profession = ProfessionType.byName(perk.professionId());
         UUID townId = this.resident.getIdentity().townId();
         var skill = profession.mainSkill();
-        if (this.resident.getProfession() == profession
-                && skill != null
-                && this.resident.getGrowth().skillXp(skill) >= 7500) {
+        if (skill == null) {
+            return false;
+        }
+        if (this.resident.getGrowth().skillTier(skill) >= SkillTiers.PERK_TIERS[2]) {
             return true;
         }
         for (var other : level.getEntitiesOfClass(Resident.class,
                 this.resident.getBoundingBox().inflate(16.0D))) {
-            if (other == this.resident || other.getProfession() != profession) {
+            if (other == this.resident || !other.isAlive() || other.getProfession() != profession) {
                 continue;
             }
             if (townId != null && !townId.equals(other.getIdentity().townId())) {
                 continue;
             }
-            if (skill != null && other.getGrowth().skillXp(skill) >= 7500) {
+            if (other.getGrowth().skillTier(skill) >= SkillTiers.PERK_TIERS[2]) {
                 return true; // 传奇在场口述，学者代笔
             }
         }
@@ -713,21 +697,16 @@ public class ScholarGoal extends Goal {
                 || !(content.draft() instanceof BookDraft.Perk perk)) {
             return;
         }
-        var profession = com.bmf.bmfstown.entity.profile.ProfessionType.byName(perk.professionId());
-        UUID townId = this.resident.getIdentity().townId();
+        var skill = ProfessionType.byName(perk.professionId()).mainSkill();
         Resident legend = null;
         Resident anyone = null;
         for (var other : level.getEntitiesOfClass(Resident.class,
                 this.resident.getBoundingBox().inflate(48.0D))) {
-            if (other == this.resident || other.getProfession() != profession) {
+            if (!PracticeObserver.isEligibleMentor(this.resident, other)) {
                 continue;
             }
-            if (townId != null && !townId.equals(other.getIdentity().townId())) {
-                continue;
-            }
-            var skill = profession.mainSkill();
             if (legend == null && skill != null
-                    && other.getGrowth().skillXp(skill) >= 7500) {
+                    && other.getGrowth().skillTier(skill) >= SkillTiers.PERK_TIERS[2]) {
                 legend = other;
             }
             if (anyone == null) {

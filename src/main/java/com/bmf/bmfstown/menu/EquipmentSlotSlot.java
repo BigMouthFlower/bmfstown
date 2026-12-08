@@ -2,9 +2,9 @@ package com.bmf.bmfstown.menu;
 
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.Equipable;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
@@ -28,23 +28,9 @@ import org.jetbrains.annotations.Nullable;
  *   <li><b>手部槽（主手/副手）</b>：什么都能放。卫士可能拿火把、拿面包、拿块石头，
  *       不该限制。判断方式是 {@code !equipmentSlot.isArmor()}
  *       ——1.21.1 的 {@code EquipmentSlot} <b>没有</b> {@code isHand()} 这个方法。</li>
- *   <li><b>护甲槽（头/胸/腿/脚）</b>：只收"认领这个槽"的物品。判断方式是
- *       {@code Equipable.get(stack).getEquipmentSlot() == 本槽}。
- *       这样自动兼容所有实现了 {@code Equipable} 的东西，不用维护白名单：
- *       <ul>
- *         <li>{@code ArmorItem}（各类头盔 / 胸甲 / 护腿 / 靴子）</li>
- *         <li>{@code ElytraItem}（鞘翅 → 胸）</li>
- *         <li>{@code SkullBlock} / {@code PlayerHeadBlock}（头颅 → 头）</li>
- *         <li>{@code EquipableCarvedPumpkinBlock}（南瓜头 → 头）</li>
- *         <li>{@code WoolCarpetBlock}（地毯 → 马身上，对镇民无效但不会误判）</li>
- *       </ul>
- *   </li>
+ *   <li><b>护甲槽（头/胸/腿/脚）</b>：沿用原版玩家装备槽的 {@code ItemStack.canEquip}，
+ *       由物品判断佩戴者及适用的槽位。</li>
  * </ol>
- *
- * <p><b>踩过的坑</b>：这里最初写的是 {@code equipmentSlot.isHand()} 和
- * {@code LivingEntity.getEquipmentSlotForItem(stack)}，两个都不成立——
- * 前者在 1.21.1 不存在；后者是<b>实例方法</b>不是静态方法，而且它内部做的
- * 正是"查 {@code Equipable.getEquipmentSlot()}"，绕一圈还不如直接查。
  *
  * <h2>关于 {@code mayPickup}</h2>
  * 这里<b>没有</b>覆盖 {@code Slot.mayPickup}。{@code Slot} 的默认实现就是
@@ -55,12 +41,14 @@ import org.jetbrains.annotations.Nullable;
 public class EquipmentSlotSlot extends Slot {
 
     private final EquipmentSlot equipmentSlot;
+    private final LivingEntity wearer;
 
     public EquipmentSlotSlot(@Nullable Container container, int index, int x, int y,
-                             EquipmentSlot equipmentSlot) {
+                             EquipmentSlot equipmentSlot, LivingEntity wearer) {
         // container 在客户端可能是 null（见 ResidentMenu 的说明），给个空壳避免 NPE
         super(container != null ? container : FALLBACK, index, x, y);
         this.equipmentSlot = equipmentSlot;
+        this.wearer = wearer;
     }
 
     /** 这个格子绑定的装备位。Screen 画空槽提示文字时要用。 */
@@ -77,21 +65,7 @@ public class EquipmentSlotSlot extends Slot {
      */
     @Override
     public boolean mayPlace(ItemStack stack) {
-        if (stack.isEmpty()) {
-            return false;
-        }
-        // ---- 手部槽：不限 ----
-        // EquipmentSlot 一共 7 个常量，isArmor() 为 true 的只有 HEAD/CHEST/LEGS/FEET，
-        // 剩下的 MAINHAND/OFFHAND/BODY 全归"非护甲"，正好都该放行。
-        if (!this.equipmentSlot.isArmor()) {
-            return true;
-        }
-        // ---- 护甲槽：谁认领这个槽就归谁 ----
-        // Equipable.get(ItemStack) 是静态工具方法，等价于
-        // `stack.getItem() instanceof Equipable eq ? eq : null`，
-        // 用它比自己写 instanceof 更省事，也自动覆盖所有原版 + 模组的可穿戴物。
-        Equipable equipable = Equipable.get(stack);
-        return equipable != null && equipable.getEquipmentSlot() == this.equipmentSlot;
+        return !stack.isEmpty() && (!this.equipmentSlot.isArmor() || stack.canEquip(this.equipmentSlot, this.wearer));
     }
 
     /** 装备槽不允许堆叠，永远只放 1 个。 */

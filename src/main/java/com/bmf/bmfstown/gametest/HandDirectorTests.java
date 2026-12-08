@@ -4,19 +4,27 @@ import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.entity.HandDirector;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.TauntManager;
 import com.bmf.bmfstown.entity.WeaponPref;
 import com.bmf.bmfstown.entity.domain.JobState;
+import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.menu.ResidentMenu;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.component.Unbreakable;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -29,6 +37,153 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 @GameTestHolder(BmfTown.MOD_ID)
 @PrefixGameTestTemplate(false) // 复用现有结构文件（不带小写类名前缀）
 public class HandDirectorTests {
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void residentCombatWearsWeaponsAndArmor(GameTestHelper helper) {
+        Resident attacker = spawnResident(helper, new BlockPos(3, 1, 3));
+        Resident defender = spawnResident(helper, new BlockPos(3, 1, 5));
+        ItemStack sword = new ItemStack(Items.IRON_SWORD);
+        sword.setDamageValue(sword.getMaxDamage() - 2);
+        attacker.setItemSlot(EquipmentSlot.MAINHAND, sword);
+        ItemStack helmet = new ItemStack(Items.IRON_HELMET);
+        helmet.setDamageValue(helmet.getMaxDamage() - 1);
+        defender.setItemSlot(EquipmentSlot.HEAD, helmet);
+        ItemStack armor = new ItemStack(Items.IRON_CHESTPLATE);
+        armor.set(DataComponents.UNBREAKABLE, new Unbreakable(true));
+        defender.setItemSlot(EquipmentSlot.CHEST, armor);
+        ItemStack boots = new ItemStack(Items.IRON_BOOTS);
+        defender.setItemSlot(EquipmentSlot.FEET, boots);
+
+        defender.setInvulnerable(true);
+        helper.assertTrue(!attacker.doHurtTarget(defender) && sword.getDamageValue() == sword.getMaxDamage() - 2,
+                "无效攻击不消耗武器耐久");
+        defender.setInvulnerable(false);
+        helper.assertTrue(attacker.doHurtTarget(defender), "首次攻击应该命中");
+        helper.assertTrue(sword.getDamageValue() == sword.getMaxDamage() - 1, "剑命中消耗一点");
+        helper.assertTrue(defender.getItemBySlot(EquipmentSlot.HEAD).isEmpty(), "最后一点耐久耗尽时头盔破坏");
+        helper.assertTrue(boots.getDamageValue() == 1 && armor.getDamageValue() == 0,
+                "承伤磨损普通防具并保留不可破坏防具");
+        defender.invulnerableTime = 0;
+        helper.assertTrue(attacker.doHurtTarget(defender) && attacker.getMainHandItem().isEmpty(),
+                "武器用尽时从实际手槽移除");
+
+        var target = helper.spawn(EntityType.PIG, new BlockPos(4, 1, 3));
+        target.setNoAi(true);
+        ItemStack axe = new ItemStack(Items.IRON_AXE);
+        attacker.setItemSlot(EquipmentSlot.MAINHAND, axe);
+        helper.assertTrue(attacker.doHurtTarget(target) && axe.getDamageValue() == 2,
+                "斧伤害沿用原版物品的两点消耗");
+
+        ItemStack enchanted = new ItemStack(Items.IRON_SWORD);
+        enchanted.enchant(helper.getLevel().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                .getOrThrow(Enchantments.UNBREAKING), 10);
+        attacker.setItemSlot(EquipmentSlot.MAINHAND, enchanted);
+        for (int i = 0; i < 12; i++) {
+            target.invulnerableTime = 0;
+            target.setHealth(target.getMaxHealth());
+            helper.assertTrue(attacker.doHurtTarget(target), "附魔武器应正常命中");
+        }
+        helper.assertTrue(enchanted.getDamageValue() < 12, "耐久附魔应抵消部分消耗");
+        helper.succeed();
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void residentBlocksAndBreaksShield(GameTestHelper helper) {
+        Resident resident = spawnResident(helper, new BlockPos(4, 1, 5));
+        var front = helper.spawn(EntityType.ZOMBIE, new BlockPos(4, 1, 7));
+        var rear = helper.spawn(EntityType.ZOMBIE, new BlockPos(4, 1, 3));
+        front.setNoAi(true);
+        rear.setNoAi(true);
+        resident.setYRot(0);
+        resident.setYHeadRot(0);
+        resident.setXRot(0);
+        ItemStack shield = new ItemStack(Items.SHIELD);
+        resident.setItemSlot(EquipmentSlot.OFFHAND, shield);
+        resident.setTarget(front);
+        front.setTarget(resident);
+        tickCombatMethod(resident, "tickCombatShield");
+        helper.runAfterDelay(7, () -> {
+            resident.setYRot(0);
+            resident.setYHeadRot(0);
+            helper.assertTrue(resident.isBlocking(), "敌人索敌后副手应进入原版格挡状态");
+            float health = resident.getHealth();
+            resident.hurt(resident.damageSources().mobAttack(front), 2.0F);
+            helper.assertTrue(shield.getDamageValue() == 0 && resident.getHealth() == health,
+                    "轻击可格挡且不磨损盾牌");
+            resident.invulnerableTime = 0;
+            resident.hurt(resident.damageSources().mobAttack(rear), 5.0F);
+            helper.assertTrue(shield.getDamageValue() == 0 && resident.getHealth() < health,
+                    "背后来袭不会计入盾牌格挡");
+            resident.invulnerableTime = 0;
+            resident.hurt(resident.damageSources().mobAttack(front), 5.0F);
+            helper.assertTrue(shield.getDamageValue() == 6, "格挡五点伤害消耗六点耐久");
+            shield.setDamageValue(shield.getMaxDamage() - 1);
+            resident.invulnerableTime = 0;
+            resident.hurt(resident.damageSources().mobAttack(front), 5.0F);
+            helper.assertTrue(resident.getOffhandItem().isEmpty() && !resident.isUsingItem(),
+                    "盾牌破坏应清空副手并立即结束使用状态");
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = "smoketests.empty3x3x3")
+    public static void shiftClickRoutesEquipmentToOnePreferredSlot(GameTestHelper helper) {
+        Resident resident = spawnResident(helper, new BlockPos(2, 1, 2));
+        var player = helper.makeMockPlayer(GameType.SURVIVAL);
+        var menu = new ResidentMenu(1, player.getInventory(), resident);
+        for (Item item : new Item[]{Items.CHAINMAIL_HELMET, Items.ELYTRA, Items.SHIELD, Items.MACE,
+                Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_AXE, Items.PAPER}) {
+            int from = ResidentMenu.PLAYER_INV_START;
+            menu.getSlot(from).set(new ItemStack(item));
+            helper.assertTrue(!menu.quickMoveStack(player, from).isEmpty() && !menu.getSlot(from).hasItem(),
+                    "快捷转移应从玩家背包取走 " + item);
+        }
+        helper.assertTrue(resident.getItemBySlot(EquipmentSlot.HEAD).is(Items.CHAINMAIL_HELMET)
+                        && resident.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)
+                        && resident.getOffhandItem().is(Items.SHIELD) && resident.getMainHandItem().is(Items.MACE),
+                "当前装备留在对应的槽位");
+        helper.assertTrue(resident.getItemBySlot(EquipmentSlot.LEGS).isEmpty()
+                        && resident.getItemBySlot(EquipmentSlot.FEET).isEmpty(),
+                "装备不应溢到其他空装备槽");
+        for (Item item : new Item[]{Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_AXE, Items.PAPER}) {
+            helper.assertTrue(resident.getInventory().hasAnyOf(java.util.Set.of(item)),
+                    "对应槽已占或是普通物品，应放入镇民背包 " + item);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void tauntWaitsForValidEnemyInRange(GameTestHelper helper) {
+        Resident resident = spawnResident(helper, new BlockPos(1, 1, 1));
+        resident.getGrowth().setPerkChoice(ProfessionType.WARRIOR, Perks.NODE_LEGENDARY, "taunt");
+        var distant = helper.spawn(EntityType.ZOMBIE, new BlockPos(12, 1, 9));
+        distant.setNoAi(true);
+        var dead = helper.spawn(EntityType.ZOMBIE, new BlockPos(2, 1, 1));
+        dead.hurt(helper.getLevel().damageSources().generic(), 100);
+        helper.assertTrue(!dead.isAlive(), "测试场景必须包含躺在范围内的死怪");
+        resident.setTarget(distant);
+        tickCombatMethod(resident, "tickActivePerks");
+        helper.assertTrue(!TauntManager.isTaunted(distant), "范围外的敌人不能触发嘲讽");
+        helper.assertTrue(!TauntManager.isTaunted(dead), "范围内的死怪不能触发嘲讽");
+        distant.setPos(Vec3.atBottomCenterOf(helper.absolutePos(new BlockPos(3, 1, 1))));
+        tickCombatMethod(resident, "tickActivePerks");
+        helper.assertTrue(TauntManager.isTaunted(distant) && distant.getTarget() == resident,
+                "敌人入范围后应当立刻触发嘲讽");
+        var next = helper.spawn(EntityType.ZOMBIE, new BlockPos(3, 1, 2));
+        tickCombatMethod(resident, "tickActivePerks");
+        helper.assertTrue(!TauntManager.isTaunted(next), "成功施放后仍应保留原冷却");
+        helper.succeed();
+    }
+
+    private static void tickCombatMethod(Resident resident, String methodName) {
+        try {
+            var method = Resident.class.getDeclaredMethod(methodName);
+            method.setAccessible(true);
+            method.invoke(resident);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("无法推进战斗状态 " + methodName, e);
+        }
+    }
 
     private static Resident spawnResident(GameTestHelper helper, BlockPos rel) {
         Resident r = helper.spawn(ModEntities.RESIDENT.get(), rel);

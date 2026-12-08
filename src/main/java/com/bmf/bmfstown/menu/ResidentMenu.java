@@ -5,9 +5,11 @@ import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.ResidentInventory;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -16,6 +18,8 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ProjectileWeaponItem;
+import net.neoforged.neoforge.common.ItemAbilities;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -792,7 +796,8 @@ public class ResidentMenu extends AbstractContainerMenu {
             EquipmentSlot type = EQUIP_ORDER[i];
             int x = PANEL_X + i * SLOT_SIZE;
             int y = PANEL_Y;
-            this.addSlot(new EquipmentSlotSlot(this.equipmentContainer, i, x, y, type));
+            this.addSlot(new EquipmentSlotSlot(this.equipmentContainer, i, x, y, type,
+                    equipmentWearer(playerInventory.player)));
         }
 
         // ---- 镇民背包：3 行 × 9 列（ResidentBagSlot：归属页整体失活） ----
@@ -940,7 +945,7 @@ public class ResidentMenu extends AbstractContainerMenu {
      *       如果那件东西是装备，优先放进对应装备槽</li>
      * </ul>
      *
-     * <p>返回 {@link ItemStack#EMPTY} 表示"全部搬完了"。
+     * <p>没有移动任何物品时返回 {@link ItemStack#EMPTY}。
      */
     @Override
     public ItemStack quickMoveStack(Player player, int index) {
@@ -955,7 +960,7 @@ public class ResidentMenu extends AbstractContainerMenu {
 
         if (inResidentArea || index == WIP_SLOT_INDEX || index == COPY_SLOT_INDEX) {
             // 镇民区域 / 书稿槽 → 玩家背包（从玩家背包第一格开始找位置）
-            if (!this.moveItemStackTo(original, PLAYER_INV_START, this.slots.size(), true)) {
+            if (!this.moveItemStackTo(original, PLAYER_INV_START, WIP_SLOT_INDEX, true)) {
                 return ItemStack.EMPTY;
             }
         } else {
@@ -966,8 +971,15 @@ public class ResidentMenu extends AbstractContainerMenu {
                 // 先试写作槽、再试抄写槽（空槽才收）
                 moved = this.moveItemStackTo(original, WIP_SLOT_INDEX, COPY_SLOT_INDEX + 1, false);
             }
-            if (!moved && this.isEquipment(original)) {
-                moved = this.moveItemStackTo(original, EQUIP_START, EQUIP_START + EQUIP_ORDER.length, false);
+            if (!moved) {
+                EquipmentSlot preferred = preferredEquipmentSlot(original, this.equipmentWearer(player));
+                for (int i = 0; i < EQUIP_ORDER.length; i++) {
+                    int menuSlot = EQUIP_START + i;
+                    if (EQUIP_ORDER[i] == preferred && !this.slots.get(menuSlot).hasItem()) {
+                        moved = this.moveItemStackTo(original, menuSlot, menuSlot + 1, false);
+                        break;
+                    }
+                }
             }
             if (!moved) {
                 moved = this.moveItemStackTo(original, BAG_START, PLAYER_INV_START, false);
@@ -985,45 +997,28 @@ public class ResidentMenu extends AbstractContainerMenu {
         return copy;
     }
 
-    /** 粗略判断"这是不是装备"。真正的槽位过滤在 {@link EquipmentSlotSlot} 里。 */
-    private boolean isEquipment(ItemStack stack) {
-        return stack.is(Items.LEATHER_HELMET)
-                || stack.is(Items.IRON_HELMET)
-                || stack.is(Items.GOLDEN_HELMET)
-                || stack.is(Items.DIAMOND_HELMET)
-                || stack.is(Items.NETHERITE_HELMET)
-                || stack.is(Items.TURTLE_HELMET)
-                || stack.is(Items.LEATHER_CHESTPLATE)
-                || stack.is(Items.IRON_CHESTPLATE)
-                || stack.is(Items.GOLDEN_CHESTPLATE)
-                || stack.is(Items.DIAMOND_CHESTPLATE)
-                || stack.is(Items.NETHERITE_CHESTPLATE)
-                || stack.is(Items.LEATHER_LEGGINGS)
-                || stack.is(Items.IRON_LEGGINGS)
-                || stack.is(Items.GOLDEN_LEGGINGS)
-                || stack.is(Items.DIAMOND_LEGGINGS)
-                || stack.is(Items.NETHERITE_LEGGINGS)
-                || stack.is(Items.LEATHER_BOOTS)
-                || stack.is(Items.IRON_BOOTS)
-                || stack.is(Items.GOLDEN_BOOTS)
-                || stack.is(Items.DIAMOND_BOOTS)
-                || stack.is(Items.NETHERITE_BOOTS)
-                || stack.is(Items.WOODEN_SWORD)
-                || stack.is(Items.STONE_SWORD)
-                || stack.is(Items.IRON_SWORD)
-                || stack.is(Items.GOLDEN_SWORD)
-                || stack.is(Items.DIAMOND_SWORD)
-                || stack.is(Items.NETHERITE_SWORD)
-                || stack.is(Items.WOODEN_AXE)
-                || stack.is(Items.STONE_AXE)
-                || stack.is(Items.IRON_AXE)
-                || stack.is(Items.GOLDEN_AXE)
-                || stack.is(Items.DIAMOND_AXE)
-                || stack.is(Items.NETHERITE_AXE)
-                || stack.is(Items.BOW)
-                || stack.is(Items.CROSSBOW)
-                || stack.is(Items.TRIDENT)
-                || stack.is(Items.SHIELD);
+    private LivingEntity equipmentWearer(Player player) {
+        return this.resident != null ? this.resident : player;
+    }
+
+    @Nullable
+    private static EquipmentSlot preferredEquipmentSlot(ItemStack stack, LivingEntity wearer) {
+        EquipmentSlot slot = wearer.getEquipmentSlotForItem(stack);
+        if (slot != EquipmentSlot.MAINHAND) {
+            return slot;
+        }
+        if (stack.canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+            return EquipmentSlot.OFFHAND;
+        }
+        // Vanilla falls back to MAINHAND for ordinary items as well.
+        if (stack.getEquipmentSlot() == EquipmentSlot.MAINHAND
+                || stack.is(ItemTags.SWORDS) || stack.is(ItemTags.AXES)
+                || stack.canPerformAction(ItemAbilities.SWORD_DIG) || stack.canPerformAction(ItemAbilities.AXE_DIG)
+                || stack.canPerformAction(ItemAbilities.TRIDENT_THROW)
+                || stack.getItem() instanceof ProjectileWeaponItem || stack.is(Items.MACE)) {
+            return EquipmentSlot.MAINHAND;
+        }
+        return null;
     }
 
     /**
