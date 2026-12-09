@@ -8,17 +8,18 @@ import java.util.LinkedHashMap;
  * 特殊书登记表（v0.11）：世界上有哪些特殊书，登记了才算存在——
  * 没登记的内容对抽奖系统来说不存在（与解锁登记表同一纪律）。
  *
- * <p><b>当前只有一本测试书 + 三本战士盾牌知识书</b>（后者暂为调试习得，
- * 正文和正式研读时长未定稿，不进出版池）。空出版池 = 回退闲书（与“抽光”
- * 同一效果）。正式书单定稿后往 {@link #bootstrap} 里追加即可，机制零改动，
- * 老城镇自动入池（奖池补登记机制）。
+ * <p>当前可出版的技能书包含试炼之卷及三本战士盾牌知识书。空出版池回退闲书
+ * （与抽光同一效果）。在 {@link #bootstrap} 登记的可出版书目也会自动补进老城镇的奖池。
  *
  * <p>每条登记 = 一本特殊书的全部定义：id（奖池键）、内容单、
  * 习得时长（极乐迪斯科式“不同书不同长度”）、习得效果表。
  */
 public final class SpecialBookRegistry {
 
-    // ---- 战士盾牌知识书 id（2026-12-09 第二批；正文与正式研读时长待定稿）----
+    // 沿用试炼之卷的普通技能书研读时长（不适用于隐藏解锁书）。
+    private static final long STANDARD_SKILL_BOOK_LEARN_TICKS = 6000L;
+
+    // ---- 战士盾牌知识书 id ----
     /** 《御矢术》：远程威胁预警与举盾。 */
     public static final String SHIELD_MISSILE_GUARD_ID = "warrior_missile_guard";
     /** 《剑盾术》：观测近战节奏，攻击窗口放盾反击。 */
@@ -89,44 +90,20 @@ public final class SpecialBookRegistry {
         return Collections.unmodifiableMap(BOOKS);
     }
 
-    /**
-     * 书目登记点（启动时调用一次）。正式书单<b>用户还没定稿</b>——
-     * 目前只有一本 ⚠ <b>测试书</b>（用户认可：用于打通学者线实测，
-     * 书单定稿后删除）。空池 = 回退闲书（与"抽光"同一效果）。
-     * 效果框架（{@link SpecialBookEffect}）与研读/单选链路已就绪，
-     * 正式书目在这里 define 即生效。
-     */
+    /** 书目登记点（启动时调用一次）。 */
     public static void bootstrap() {
-        // ---- ⚠ 测试书（测完即删）：战士书，有观察挂点，全链路可测 ----
-        // 覆盖：写书抽取 → 50% 卡点 → 跟随见习 → 观战计数解除 → 写完
-        //       → 架上阅读学成 → 效果单选生效 → 近战伤害 +15% 验数
-        define(new SpecialBook("test_warrior",
-                new BookDraft.Perk("test_warrior", "warrior", 0, 30),
-                6000L, // 研读 6000t（游戏 6 小时 = 现实 5 分钟），几个休闲段可学完
-                java.util.List.of(new SpecialBookEffect(
-                        SpecialBookEffect.Type.MELEE_DAMAGE, 15))));
+        // 保留试炼之卷用于既有学者机制的验收。
+        define(warriorSkillBook("test_warrior", SpecialBookEffect.Type.MELEE_DAMAGE, 15));
 
-        // ---- 战士盾牌知识书（第二批，2026-12-09 用户定稿三条机制）----
-        // 正文与正式研读时长尚未定稿，因此只登记为调试/效果书：
-        //   /bmfstown booklearn <目标> warrior_missile_guard
-        // 不进入学者写书奖池，避免未定稿书目提前流出（出版池保持原样）。
-        // 研读时长暂沿用 test_warrior 的 6000t / 战士 0→30 实践基线，
-        // 仅作为可复用占位，不是正式数值；正式定稿后改 define() 入池。
-        defineDebugOnly(new SpecialBook(SHIELD_MISSILE_GUARD_ID,
-                new BookDraft.Perk(SHIELD_MISSILE_GUARD_ID, "warrior", 0, 30),
-                6000L,
-                java.util.List.of(new SpecialBookEffect(
-                        SpecialBookEffect.Type.SHIELD_MISSILE_GUARD, 0))));
-        defineDebugOnly(new SpecialBook(SHIELD_SWORD_AND_SHIELD_ID,
-                new BookDraft.Perk(SHIELD_SWORD_AND_SHIELD_ID, "warrior", 0, 30),
-                6000L,
-                java.util.List.of(new SpecialBookEffect(
-                        SpecialBookEffect.Type.SHIELD_SWORD_AND_SHIELD, 0))));
-        defineDebugOnly(new SpecialBook(SHIELD_FORMATION_ID,
-                new BookDraft.Perk(SHIELD_FORMATION_ID, "warrior", 0, 30),
-                6000L,
-                java.util.List.of(new SpecialBookEffect(
-                        SpecialBookEffect.Type.SHIELD_FORMATION, 0))));
+        // 正常出版：三本盾牌书复用试炼之卷的写作见习及普通技能书研读规则。
+        define(warriorSkillBook(SHIELD_MISSILE_GUARD_ID, SpecialBookEffect.Type.SHIELD_MISSILE_GUARD, 0));
+        define(warriorSkillBook(SHIELD_SWORD_AND_SHIELD_ID, SpecialBookEffect.Type.SHIELD_SWORD_AND_SHIELD, 0));
+        define(warriorSkillBook(SHIELD_FORMATION_ID, SpecialBookEffect.Type.SHIELD_FORMATION, 0));
+    }
+
+    private static SpecialBook warriorSkillBook(String id, SpecialBookEffect.Type effect, int value) {
+        return new SpecialBook(id, new BookDraft.Perk(id, "warrior", 0, 30),
+                STANDARD_SKILL_BOOK_LEARN_TICKS, java.util.List.of(new SpecialBookEffect(effect, value)));
     }
 
     static {
