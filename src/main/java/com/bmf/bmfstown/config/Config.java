@@ -544,6 +544,12 @@ public final class Config {
                     "Warrior attack reach in blocks, measured from its own hitbox edge")
             .defineInRange("warrior.attackReach", 2.5D, 1.0D, 6.0D);
 
+    /** 《盾阵战术》的保护/拦截半径（格）：默认保护 5 格内友方。 */
+    public static final ModConfigSpec.DoubleValue WARRIOR_SHIELD_FORMATION_RADIUS = BUILDER
+            .comment("盾阵战术：保护友方并拦截敌对箭矢的作用半径（格）",
+                    "Shield Formation: ally protection and hostile-arrow interception radius in blocks")
+            .defineInRange("warrior.shieldFormationRadius", 5.0D, 1.0D, 32.0D);
+
     // 经验口径（定稿）：经验只来自工作成功的过程（如击杀 +30 格斗），
     // 不做"在岗时间挂机涨经验"——该设定已移除。
 

@@ -99,6 +99,12 @@ public class HandDirectorTests {
         resident.setXRot(0);
         ItemStack shield = new ItemStack(Items.SHIELD);
         resident.setItemSlot(EquipmentSlot.OFFHAND, shield);
+        // 第二批起举盾由战士盾牌知识书驱动；用盾阵战术保证战斗中持续举盾，
+        // 从而沿用原版格挡与耐久路径（剑盾术在没有观测时按自身节奏出刀）。
+        resident.getIdentity().setProfession(ProfessionType.WARRIOR);
+        resident.syncClient();
+        resident.getKnowledge().forceLearn(
+                com.bmf.bmfstown.book.SpecialBookRegistry.SHIELD_FORMATION_ID);
         resident.setTarget(front);
         front.setTarget(resident);
         tickCombatMethod(resident, "tickCombatShield");

@@ -47,7 +47,6 @@ import com.bmf.bmfstown.entity.profile.SkillType;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
-import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.OpenDoorGoal;
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
@@ -458,6 +457,24 @@ public class Resident extends PathfinderMob {
      */
     private int eatingSlot = -1;
 
+    /**
+     * 战士盾牌知识书的运行时观测（不落档）：换书/死亡/卸载即清空。
+     * 只存剑盾术需要的短时近战出手间隔，以及当前生效书的快照。
+     *
+     * <p>惰性创建而不是字段初始化：原版 {@code Mob} 构造器会先调用
+     * {@code registerGoals}，此时子类字段初始化还没执行；近战 Goal 在构造时
+     * 就要登记自己供状态机读取剩余冷却，必须能安全拿到 State。
+     */
+    private WarriorShieldCombat.State shieldCombatState;
+
+    /** 盾牌战斗状态的同包访问器（服务端 AI 与 GameTest 共用）。 */
+    WarriorShieldCombat.State shieldCombatState() {
+        if (this.shieldCombatState == null) {
+            this.shieldCombatState = new WarriorShieldCombat.State();
+        }
+        return this.shieldCombatState;
+    }
+
     /** 饱食度归零的起始时刻（gameTime；MIN = 当前不饿）——真·挨饿宽限计时用。 */
     private long hungerZeroSince = Long.MIN_VALUE;
 
@@ -619,7 +636,7 @@ public class Resident extends PathfinderMob {
         // 跟随/站岗两个移动 Goal 优先级 4，由 workMode 互斥，同时只活一个。
         // 追击敌对生物：目标是动的，跟"跟随"同一档（1.3）。
         // 改前这里裸写 1.0，比目标的移动还慢，容易永远追不上。
-        this.goalSelector.addGoal(3, new MeleeAttackGoal(this,
+        this.goalSelector.addGoal(3, new WarriorShieldCombat.ShieldAwareMeleeAttackGoal(this,
                 com.bmf.bmfstown.config.Speeds.follow(), true));
         this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this));
         this.goalSelector.addGoal(4, new WarriorGoals.GuardPostGoal(this));
@@ -1299,6 +1316,8 @@ public class Resident extends PathfinderMob {
     @Override
     public void die(net.minecraft.world.damagesource.DamageSource source) {
         if (!this.level().isClientSide) {
+            // 盾牌知识：死亡立即结束举盾并清空观测，避免尸体残留使用状态。
+            WarriorShieldCombat.clear(this);
             this.dropEverythingOnDeath();
         }
         super.die(source);
@@ -4414,6 +4433,11 @@ public class Resident extends PathfinderMob {
             return false;
         }
         boolean result = super.hurt(source, amount);
+        if (result && !this.level().isClientSide
+                && source.getDirectEntity() instanceof LivingEntity attacker) {
+            // 剑盾术：未格挡/已格挡的真实近战接触都计入出手节奏观测。
+            WarriorShieldCombat.onEnemyMeleeContact(this, attacker);
+        }
         if (!this.level().isClientSide && this.isAlive()
                 && this.sleepState == SleepState.SLEEPING) {
             this.wakeFromBed(false);
@@ -4430,6 +4454,16 @@ public class Resident extends PathfinderMob {
     @Override
     protected void hurtHelmet(DamageSource source, float amount) {
         this.doHurtEquipment(source, amount, EquipmentSlot.HEAD);
+    }
+
+    /**
+     * 原版完整格挡回调：先让原版结算 0.5 击退，再交给盾牌知识策略。
+     * 剑盾术借此记录敌人这次真实出手；盾阵战术额外施加击退 I 等效强度。
+     */
+    @Override
+    protected void blockUsingShield(LivingEntity attacker) {
+        super.blockUsingShield(attacker);
+        WarriorShieldCombat.onBlock(this, attacker);
     }
 
     @Override
@@ -4449,21 +4483,13 @@ public class Resident extends PathfinderMob {
         }
     }
 
-    /** 借用原版举盾状态，在敌人以自己为目标时格挡；挥武器时放下盾。 */
+    /**
+     * 战士盾牌知识书驱动举盾（第二批）：无书不举盾；具体策略、威胁判定
+     * 与清理都交给 {@link WarriorShieldCombat}。保留本方法名是因为原版
+     * 服务端 tick 顺序和既有 GameTest 都以它为入口。
+     */
     private void tickCombatShield() {
-        boolean underAttack = !this.isSleeping() && this.eatingSlot < 0
-                && this.getTarget() instanceof Mob enemy && enemy.isAlive() && enemy.getTarget() == this;
-        if (this.isUsingItem()) {
-            if (!underAttack && this.isUsingShield()) {
-                this.stopUsingItem();
-            }
-        } else if (underAttack) {
-            if (this.getOffhandItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
-                this.startUsingItem(InteractionHand.OFF_HAND);
-            } else if (this.getMainHandItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
-                this.startUsingItem(InteractionHand.MAIN_HAND);
-            }
-        }
+        WarriorShieldCombat.tick(this);
     }
 
     private boolean isUsingShield() {
@@ -4549,6 +4575,12 @@ public class Resident extends PathfinderMob {
      */
     @Override
     public boolean doHurtTarget(net.minecraft.world.entity.Entity target) {
+        // 与近战 Goal 共用的策略门禁；Goal 已批准的出手会消费一次令牌，
+        // 直接调用则按同一套书/盾/节奏判定，避免出现第二个矛盾的就绪状态。
+        if (target instanceof LivingEntity livingTarget
+                && WarriorShieldCombat.suppressesDirectAttack(this, livingTarget)) {
+            return false;
+        }
         if (this.isUsingShield()) {
             this.stopUsingItem();
         }

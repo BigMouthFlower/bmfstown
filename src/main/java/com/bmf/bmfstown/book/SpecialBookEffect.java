@@ -15,6 +15,21 @@ public record SpecialBookEffect(Type type, int amount) {
         /** 写书速度 +%（学者书）。挂在 {@code ScholarGoal.efficiency} 的乘区。 */
         WRITE_SPEED,
         /** 全技能经验获取 +%（通用）。挂在 {@code Resident.addSkillXp}。 */
-        XP_BONUS
+        XP_BONUS,
+        /**
+         * 御矢术（战士盾牌知识书）：标记效果，无等差数值。举盾策略由
+         * {@code entity.WarriorShieldCombat} 读取本标记后执行。
+         */
+        SHIELD_MISSILE_GUARD,
+        /**
+         * 剑盾术（战士盾牌知识书）：标记效果，无等差数值。近战节奏与
+         * 攻击窗口由 {@code entity.WarriorShieldCombat} 读取本标记后执行。
+         */
+        SHIELD_SWORD_AND_SHIELD,
+        /**
+         * 盾阵战术（战士盾牌知识书）：标记效果，无等差数值。持续举盾、
+         * 放弃攻击与格挡击退由 {@code entity.WarriorShieldCombat} 读取本标记后执行。
+         */
+        SHIELD_FORMATION
     }
 }
