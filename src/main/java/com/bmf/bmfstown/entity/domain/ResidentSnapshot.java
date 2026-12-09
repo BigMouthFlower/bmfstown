@@ -180,8 +180,16 @@ public final class ResidentSnapshot {
     public static ResidentSnapshot of(Identity identity, Growth growth,
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears,
+                daysInTown, foreignOrigin, takesTownOrders, status.mood());
+    }
+
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
+            int effectiveMood) {
         return new ResidentSnapshot(
-                status.hunger(), status.mood(),
+                status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
                 identity.housingZoneId(), identity.housingAssignedAt(),
                 growth.skillsView(), growth.perksView(),

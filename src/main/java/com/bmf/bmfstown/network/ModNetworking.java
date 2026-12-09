@@ -3433,8 +3433,9 @@ public final class ModNetworking {
     // ==========================================================
 
     private static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        // "1" 是协议版本号；客户端与服务端不一致时拒绝连接，防串版本。
-        PayloadRegistrar registrar = event.registrar("1");
+        // v0.18.1 adds a required efficiency snapshot; reject mixed protocols rather than displaying a guessed value.
+        PayloadRegistrar registrar = event.registrar("2");
+        EfficiencyPayload.register(registrar);
         TownProductionNetwork.register(registrar);
         MasonDecorationNetwork.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,

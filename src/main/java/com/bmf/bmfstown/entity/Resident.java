@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.domain.Growth;
 import com.bmf.bmfstown.entity.domain.Identity;
@@ -740,7 +742,7 @@ public class Resident extends PathfinderMob {
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
-                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders()));
+                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood()));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -984,8 +986,21 @@ public class Resident extends PathfinderMob {
         return this.getArchive().hunger();
     }
 
+    /** Live mood for decisions and UI; Status retains the unmodified, persistent event baseline. */
     public int getMood() {
-        return this.getArchive().mood();
+        return this.level().isClientSide() ? this.getArchive().mood()
+                : com.bmf.bmfstown.entity.domain.Wanderlust.of(this).effectiveMood(this.status.mood());
+    }
+
+    @Override
+    public void aiStep() {
+        super.aiStep();
+        // Boundary edits and movement (including NoAI/teleport) do not fire mood events.
+        // Sample staggered; rebuild a network snapshot only when the derived value actually changed.
+        if (!this.level().isClientSide() && (this.tickCount + this.getId()) % 10 == 0
+                && this.getArchive().mood() != this.getMood()) {
+            this.syncClient();
+        }
     }
 
     /**
@@ -1000,7 +1015,7 @@ public class Resident extends PathfinderMob {
     public boolean onStrike() {
         int threshold = com.bmf.bmfstown.entity.profile.PersonalityFormulas.strikeThreshold(
                 this.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT));
-        return threshold > 0 && this.getArchive().mood() < threshold;
+        return threshold > 0 && this.getMood() < threshold;
     }
 
     // ==========================================================
@@ -4597,12 +4612,7 @@ public class Resident extends PathfinderMob {
      * 效率（另一维度），格斗倍率暂无面板展示（登记待补）。
      */
     public double combatEfficiency() {
-        return com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                this.growth.skillXp(com.bmf.bmfstown.entity.profile.SkillType.COMBAT),
-                this.status.mood(),
-                hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_ADEPT, "strong"),
-                this.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                this.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
+        return ResidentEfficiency.combat(this);
     }
 
     /**
@@ -4673,8 +4683,7 @@ public class Resident extends PathfinderMob {
 
         double efficiency = combatEfficiency();
         // 《五轮书》《孙子兵法》（MELEE_DAMAGE）：装备已学特殊书的近战伤害加成
-        efficiency *= 1.0 + learnedEffectBonus(
-                com.bmf.bmfstown.book.SpecialBookEffect.Type.MELEE_DAMAGE) / 100.0;
+        efficiency *= ResidentEfficiency.meleeBookMultiplier(this);
         var attackAttr = this.getAttribute(Attributes.ATTACK_DAMAGE);
         var modId = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("bmfstown", "profession_efficiency");
         boolean boosted = false;
@@ -4685,8 +4694,7 @@ public class Resident extends PathfinderMob {
             boosted = true;
         }
         // 勇气轴（v0.14）：胆小端攻击打折（最多 −30%，中位以上不增伤——用户定稿）
-        double attackMult = com.bmf.bmfstown.entity.profile.PersonalityFormulas.attackMultiplier(
-                this.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.COURAGE));
+        double attackMult = ResidentEfficiency.courageMultiplier(this);
         var courageModId = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("bmfstown", "courage_attack");
         boolean courageBoosted = false;
         if (attackAttr != null && attackMult < 1.0D - 1.0E-4) {

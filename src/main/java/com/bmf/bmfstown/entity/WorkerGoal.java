@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.domain.JobState;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
@@ -963,23 +965,7 @@ public class WorkerGoal extends Goal {
     }
 
     private int craftTicks() {
-        var skill = this.resident.getProfession().mainSkill();
-        double efficiency = com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                this.resident.getGrowth().skillXp(skill),
-                this.resident.getStatus().mood(), false,
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        efficiency *= com.bmf.bmfstown.entity.profile.EfficiencyMath.workerSpeedMultiplier(
-                this.resident.getGrowth().perkChoice(ProfessionType.WORKER,
-                        com.bmf.bmfstown.entity.profile.Perks.NODE_W_ADEPT));
-        // 《天工开物》《考工记》（CRAFT_SPEED）：装备已学特殊书的合成速度加成
-        efficiency *= 1.0 + this.resident.learnedEffectBonus(
-                com.bmf.bmfstown.book.SpecialBookEffect.Type.CRAFT_SPEED) / 100.0;
-        if (efficiency < 0.1D) {
-            efficiency = 0.1D;
-        }
-        return Math.max(1, (int) Math.round(
-                Config.CRAFT_TICKS_PER_ITEM.get() / efficiency));
+        return ResidentEfficiency.timed(Config.CRAFT_TICKS_PER_ITEM.get(), ResidentEfficiency.work(this.resident, ProfessionType.WORKER));
     }
 
     /** 回岗合成：按"背包实际套数"封顶（池子中途被抽干时宁可少做不做空账）。

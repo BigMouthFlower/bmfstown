@@ -70,12 +70,16 @@ public final class EfficiencyMath {
      * 专注段：{@code PersonalityFormulas.focusMultiplier(focus)}，v=50 时 ×1.0。
      */
     public static double total(int xp, double mood, boolean strongPerk, int grit, int focus) {
-        double eff = baseOf(xp);
-        if (strongPerk) {
-            eff *= strongMultiplier();
-        }
-        eff *= moodMultiplier(mood, grit);
-        eff *= PersonalityFormulas.focusMultiplier(focus);
-        return eff;
+        var c = new EfficiencyResult.Calculation(false);
+        applyBase(c, xp, mood, strongPerk, grit, focus);
+        return c.value();
+    }
+
+    /** The same ordered primitives drive both a plain numeric result and an explainable record. */
+    static void applyBase(EfficiencyResult.Calculation c, int xp, double mood, boolean strong, int grit, int focus) {
+        c.apply(EfficiencyResult.Op.BASE, "eff.bmfstown.base", "", baseOf(xp));
+        if (strong) c.apply(EfficiencyResult.Op.MULTIPLY, "eff.bmfstown.strong", "", strongMultiplier());
+        c.apply(EfficiencyResult.Op.MULTIPLY, "eff.bmfstown.mood", "", moodMultiplier(mood, grit));
+        c.apply(EfficiencyResult.Op.MULTIPLY, "eff.bmfstown.focus", "", PersonalityFormulas.focusMultiplier(focus));
     }
 }

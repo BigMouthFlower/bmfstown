@@ -276,7 +276,7 @@ public final class CampfireRestActivity implements LeisureActivity {
     private void trace(Resident resident, String phase) {
         if (this.test) {
             BmfTown.LOGGER.info("[围火测试] {} {}，心情 {}，镇民 {}，营火 {}，座位 {}",
-                    resident.getName().getString(), phase, resident.getStatus().mood(),
+                    resident.getName().getString(), phase, resident.getMood(),
                     resident.position(), this.fire, this.spot);
         }
     }

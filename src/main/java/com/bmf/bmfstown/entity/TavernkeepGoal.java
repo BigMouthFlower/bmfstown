@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.profile.EfficiencyMath;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
@@ -87,11 +89,11 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private static final int LID_TICKS = 10;
     /** 投桶表演节奏：每份基液（一瓶/一桶）间隔（2026-11-17 用户点名：
      *  容器交互要有音效和动画——一 tick 连倒 4 瓶听起来就是"倒了一次"）。 */
-    private static final int POUR_STEP_TICKS = 12;
+    public static final int POUR_STEP_TICKS = 12;
     /** BAC 常温档（getTemperature 字节码： chilly~warm 阈值之间=档3）。 */
     private static final int NORMAL_TEMP = 3;
     /** 投桶表演节奏：每件配料间隔。 */
-    private static final int INSERT_STEP_TICKS = 8;
+    public static final int INSERT_STEP_TICKS = 8;
     /** 反胃药水的盘点样本（isSameItemSameComponents 口径）。 */
     private static final ItemStack NAUSEA_SAMPLE = net.minecraft.world.item.alchemy.PotionContents
             .createItemStack(Items.POTION, com.bmf.bmfstown.alchemy.ModPotions.NAUSEA);
@@ -2940,19 +2942,12 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     public static int brewStepTicks(int xp, double mood, int grit, int focus,
             int base, int floor) {
         double eff = EfficiencyMath.total(xp, mood, false, grit, focus);
-        if (eff <= 1.0001D) {
-            return base;
-        }
-        return Math.max(floor, (int) Math.round(base / eff));
+        return ResidentEfficiency.acceleratedTicks(base, floor, eff);
     }
 
     /** 烹调线效率乘区（酒保劳动节奏与发酵提速共用一个口径，#112 终版）。 */
     private static double cookEfficiencyOf(Resident r) {
-        return EfficiencyMath.total(
-                r.getGrowth().skillXp(SkillType.COOKING),
-                r.getStatus().mood(), false,
-                r.axisValue(PersonalityAxis.GRIT),
-                r.axisValue(PersonalityAxis.FOCUS));
+        return ResidentEfficiency.work(r, ProfessionType.TAVERNKEEP);
     }
 
     /**
@@ -2999,12 +2994,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     /** 实例包装：取本酒保的烹调线效率（步进=劳动节奏）。 */
     private int brewStepTicks(int base, int floor) {
-        return brewStepTicks(
-                this.resident.getGrowth().skillXp(SkillType.COOKING),
-                this.resident.getStatus().mood(),
-                this.resident.axisValue(PersonalityAxis.GRIT),
-                this.resident.axisValue(PersonalityAxis.FOCUS),
-                base, floor);
+        return ResidentEfficiency.acceleratedTicks(base, floor, cookEfficiencyOf(this.resident));
     }
 
     /**

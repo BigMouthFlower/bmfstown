@@ -205,6 +205,11 @@ public class TownSaveData extends SavedData {
         return towns.size();
     }
 
+    /** Resolve an already typed membership ID without a string round trip. */
+    public Town findTown(UUID id) {
+        return towns.get(id);
+    }
+
     /** 按 UUID 字符串找城镇；格式不对或不存在返回 null。 */
     public Town findTown(String idText) {
         try {

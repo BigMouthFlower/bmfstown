@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.alchemy;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.book.SpecialBookEffect;
 import com.bmf.bmfstown.entity.AlchemistGoal;
 import com.bmf.bmfstown.entity.profile.EfficiencyMath;
@@ -34,10 +36,7 @@ public final class AlchemyPace {
     public static int brewStartTicks(int original, net.minecraft.world.level.Level level,
             net.minecraft.core.BlockPos pos, BrewingStandBlockEntity stand) {
         double factor = speedFactor(stand);
-        if (factor <= 1.0001D) {
-            return original; // 玩家/未认领：原版常量原样返回
-        }
-        return Math.max(100, (int) Math.round(original / factor));
+        return ResidentEfficiency.acceleratedTicks(original, 100, factor);
     }
 
     /** 效率乘区：合成技能等级 × 心情 × 急火 ×1.3 / 低温 ×0.7 × CRAFT_SPEED 特殊书。 */
@@ -46,17 +45,6 @@ public final class AlchemyPace {
         if (r == null || r.getProfession() != ProfessionType.ALCHEMIST) {
             return 1.0D;
         }
-        double eff = EfficiencyMath.total(
-                r.getGrowth().skillXp(SkillType.CRAFTING), r.getStatus().mood(), false,
-                r.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                r.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        eff *= 1.0D + r.learnedEffectBonus(SpecialBookEffect.Type.CRAFT_SPEED) / 100.0D;
-        if (r.hasPerk(Perks.NODE_AL_ADEPT, "quickfire")) {
-            eff *= 1.3D;
-        }
-        if (r.hasPerk(Perks.NODE_AL_ADEPT, "cold_brew")) {
-            eff *= 0.7D;
-        }
-        return Math.max(0.1D, eff);
+        return ResidentEfficiency.work(r, ProfessionType.ALCHEMIST);
     }
 }

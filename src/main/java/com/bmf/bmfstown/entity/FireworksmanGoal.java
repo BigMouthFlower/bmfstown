@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.domain.JobState;
@@ -1248,21 +1250,7 @@ public class FireworksmanGoal extends Goal {
     }
 
     private int craftTicks() {
-        var skill = this.resident.getProfession().mainSkill();
-        // 效率公式（设计稿 §6.2）：段位段 × 特殊书段；perk 段占位 1.0；
-        // 心情不进乘区（炼金"只看等级"悬案未决，烟火不踩一遍）
-        double efficiency = com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                this.resident.getGrowth().skillXp(skill),
-                this.resident.getStatus().mood(), false,
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        efficiency *= 1.0 + this.resident.learnedEffectBonus(
-                com.bmf.bmfstown.book.SpecialBookEffect.Type.CRAFT_SPEED) / 100.0;
-        if (efficiency < 0.1D) {
-            efficiency = 0.1D;
-        }
-        return Math.max(1, (int) Math.round(
-                Config.FIREWORK_TICKS_PER_ITEM.get() / efficiency));
+        return ResidentEfficiency.timed(Config.FIREWORK_TICKS_PER_ITEM.get(), ResidentEfficiency.work(this.resident, ProfessionType.FIREWORKSMAN));
     }
 
     private void beginCraft() {

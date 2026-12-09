@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.BookDrafting;
@@ -394,11 +396,7 @@ public class ScholarGoal extends Goal {
         }
 
         // ---- 在岗 tick 累计（效率乘数，小数桶积少成多）----
-        double tickEfficiency = efficiency(content);
-        if (copying() && this.resident.hasPerk(
-                com.bmf.bmfstown.entity.profile.Perks.NODE_S_LEGEND, "movabletype")) {
-            tickEfficiency *= 1.5D; // 活字印刷术：抄书效率 +50%
-        }
+        double tickEfficiency = ResidentEfficiency.scholarship(this.resident, content, copying());
         this.fraction += tickEfficiency;
         long amount = (long) this.fraction;
         if (amount > 0) {
@@ -730,47 +728,7 @@ public class ScholarGoal extends Goal {
                         "dialog.bmfstown.scholar.stuck").getString());
     }
 
-    /**
-     * 写作效率：与工人同口径（段位效率 × 心情）+ 学者 perk 修正链，下限 0.1。
-     * <ul>
-     *   <li><b>辩证法</b>：写 perk 书时额外 × 该书对应学科的镇民自身效率
-     *       （传奇战士写战士书 = 写书效率 ×1.5）；</li>
-     *   <li><b>分工</b>：写书效率 +20%（代价是非学者经验锁涨，挂
-     *       {@code Resident.addSkillXp}）；</li>
-     *   <li><b>过拟合</b>：每掌握一门知识 +10%，加算叠加后整体乘进。</li>
-     * </ul>
-     */
-    private double efficiency(BookContent content) {
-        var skill = this.resident.getProfession().mainSkill();
-        double efficiency = com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                this.resident.getGrowth().skillXp(skill),
-                this.resident.getStatus().mood(), false,
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        if (content != null && content.draft() instanceof BookDraft.Perk p
-                && this.resident.hasPerk(
-                        com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "dialectics")) {
-            var prof = com.bmf.bmfstown.entity.profile.ProfessionType.byName(p.professionId());
-            if (prof.isReal() && prof.mainSkill() != null) {
-                efficiency *= com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                        this.resident.getGrowth().skillXp(prof.mainSkill()),
-                        this.resident.getStatus().mood(), false,
-                        this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                        this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-            }
-        }
-        if (this.resident.hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "division")) {
-            efficiency *= 1.0 + Config.SCHOLAR_DIVISION_BONUS.get() / 100.0;
-        }
-        if (this.resident.hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_S_MASTER, "overfit")) {
-            efficiency *= 1.0 + this.resident.getKnowledge().learnedBooks().size()
-                    * Config.SCHOLAR_OVERFIT_BONUS.get() / 100.0;
-        }
-        // 《梦溪笔谈》（WRITE_SPEED）：装备已学特殊书的写书速度加成
-        efficiency *= 1.0 + this.resident.learnedEffectBonus(
-                com.bmf.bmfstown.book.SpecialBookEffect.Type.WRITE_SPEED) / 100.0;
-        return Math.max(0.1D, efficiency);
-    }
+
 
     /**
      * 成书经验结算（决策 #40 提配置）：闲书 = scholar.xpPerIdleBook（默认 100）、

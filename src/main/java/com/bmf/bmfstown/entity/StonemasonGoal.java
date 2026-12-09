@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillType;
@@ -763,19 +765,7 @@ public class StonemasonGoal extends Goal {
      * 所以工人练出来的合成熟练度可以直接用来拆——同一只手艺。
      */
     private int salvageTicks() {
-        double efficiency = com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                this.resident.getGrowth().skillXp(SkillType.CRAFTING),
-                this.resident.getStatus().mood(), false,
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT),
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        // 特殊书合成速度加成（与工人/烟火同一乘区）
-        efficiency *= 1.0 + this.resident.learnedEffectBonus(
-                com.bmf.bmfstown.book.SpecialBookEffect.Type.CRAFT_SPEED) / 100.0;
-        if (efficiency < 0.1D) {
-            efficiency = 0.1D;
-        }
-        return Math.max(1, (int) Math.round(
-                Config.SALVAGE_TICKS_PER_BATCH.get() / efficiency));
+        return ResidentEfficiency.timed(Config.SALVAGE_TICKS_PER_BATCH.get(), ResidentEfficiency.work(this.resident, ProfessionType.STONEMASON));
     }
 
     private void returnHeldInput(@Nullable ServerLevel level) {

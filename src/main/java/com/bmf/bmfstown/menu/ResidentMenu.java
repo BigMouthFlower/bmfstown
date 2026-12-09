@@ -1,8 +1,11 @@
 package com.bmf.bmfstown.menu;
 
+import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
+
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.network.ModNetworking;
+import com.bmf.bmfstown.network.EfficiencyPayload;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.ResidentInventory;
 import net.minecraft.tags.ItemTags;
@@ -732,6 +735,11 @@ public class ResidentMenu extends AbstractContainerMenu {
      */
     /** 手册居民列表打开的面板：免距离关闭（用户定稿：远距离也保持打开）。 */
     private final boolean fromHandbook;
+    private final Player viewer;
+    private EfficiencyPayload lastEfficiency;
+    private long nextEfficiencyTick;
+    public EfficiencyPayload efficiencySnapshot() { return lastEfficiency; }
+    public void acceptEfficiency(EfficiencyPayload snapshot) { lastEfficiency = snapshot; }
 
     public ResidentMenu(int containerId, Inventory playerInventory, Resident resident) {
         this(containerId, playerInventory, resident, false);
@@ -740,6 +748,7 @@ public class ResidentMenu extends AbstractContainerMenu {
     public ResidentMenu(int containerId, Inventory playerInventory, Resident resident,
                         boolean fromHandbook) {
         super(ModMenus.RESIDENT.get(), containerId);
+        this.viewer = playerInventory.player;
         this.fromHandbook = fromHandbook;
         this.resident = resident;
         this.equipmentContainer = new EquipmentContainer(resident);
@@ -750,7 +759,7 @@ public class ResidentMenu extends AbstractContainerMenu {
                 return switch (index) {
                     case DATA_HEALTH -> Mth.floor(resident.getHealth() * 2.0F);
                     case DATA_HUNGER -> resident.getStatus().hunger();
-                    case DATA_MOOD -> resident.getStatus().mood();
+                    case DATA_MOOD -> resident.getMood();
                     case DATA_WORKMODE -> resident.getWorkMode().ordinal();
                     case DATA_WEAPONPREF -> resident.getJobState().weaponPref().ordinal();
                     default -> 0;
@@ -779,6 +788,7 @@ public class ResidentMenu extends AbstractContainerMenu {
      */
     public ResidentMenu(int containerId, Inventory playerInventory) {
         super(ModMenus.RESIDENT.get(), containerId);
+        this.viewer = playerInventory.player;
         this.fromHandbook = false;
         this.resident = null;
         this.equipmentContainer = null;
@@ -884,6 +894,16 @@ public class ResidentMenu extends AbstractContainerMenu {
     @Override
     public void broadcastChanges() {
         super.broadcastChanges();
+        if (resident == null || !(viewer instanceof net.minecraft.server.level.ServerPlayer player)
+                || player.containerMenu != this) return;
+        long tick = resident.level().getGameTime();
+        if (tick < nextEfficiencyTick) return;
+        nextEfficiencyTick = tick + 10;
+        var snapshot = new EfficiencyPayload(containerId, resident.getProfession().getSerializedName(), ResidentEfficiency.describe(resident));
+        if (!snapshot.equals(lastEfficiency)) {
+            net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, snapshot);
+            lastEfficiency = snapshot;
+        }
     }
 
     /**

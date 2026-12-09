@@ -1512,13 +1512,6 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return x + this.font.width(text);
     }
 
-    /** 效率公式的一个可悬停片段：热区（x 范围）+ 悬停理由（多行）。 */
-    private record EffPart(int xStart, int xEnd, List<Component> tooltip) {
-    }
-
-    /** 效率公式片段的悬停热区（每帧渲染时重建）。 */
-    private final List<EffPart> effParts = new ArrayList<>();
-
     /** 工人产物选择弹层是否打开（点产物格开，选完/点外面收）。 */
     private boolean orderPickerOpen;
     /** 炼金药水选择弹层（v0.12 炼金）：文字行列表 + 延时/强化互斥芯片。 */
@@ -1625,12 +1618,52 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         }
     }
 
-    /** 画一段效率公式并登记悬停热区。返回结束 x。 */
-    private int addEffPart(GuiGraphics gfx, int x, int y, String text, int color,
-                           List<Component> tooltip) {
-        int end = drawSegment(gfx, x, y, text, color);
-        this.effParts.add(new EffPart(x, end, tooltip));
-        return end;
+    /** The client lays out the ordered server trace; it never recomputes a factor or reads server configs. */
+    private void renderEfficiency(GuiGraphics gfx, com.bmf.bmfstown.entity.profile.ProfessionType job,
+                                  int y, int mouseX, int mouseY) {
+        var snap = this.menu.efficiencySnapshot();
+        int left = 8;
+        String label = I18n.get(job == com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR
+                ? "eff.bmfstown.combat" : "gui.bmfstown.resident.work.efficiency_label");
+        if (snap == null || !job.getSerializedName().equals(snap.profession())) {
+            drawSegment(gfx, left, y, label + ": …", 0x555555);
+            return;
+        }
+        var result = snap.result();
+        if (result.rows().isEmpty()) {
+            drawSegment(gfx, left, y, I18n.get("eff.bmfstown.not_timed"), 0x555555);
+            return;
+        }
+        String percent = fmtFactor(result.total()*100) + "%";
+        StringBuilder formula = new StringBuilder();
+        for (var row : result.rows()) {
+            switch (row.op()) {
+                case BASE -> formula.append(fmtFactor(row.value()*100)).append("%");
+                case MULTIPLY -> formula.append(" ×").append(fmtFactor(row.value()));
+                case MINIMUM, MAXIMUM, SET -> formula.append(" →").append(fmtFactor(row.value()*100)).append("%");
+                default -> {}
+            }
+        }
+        String formulaText = label + ": " + formula + " = " + percent;
+        String text = result.rows().size() > 1 && this.font.width(formulaText) < this.imageWidth - 2*left
+                ? formulaText : label + ": " + percent;
+        int right = drawSegment(gfx, left, y, text, result.total() < 1 ? 0xB02020 : 0x2E7D2E);
+        int x = mouseX - this.leftPos, my = mouseY - this.topPos;
+        if (x < left || x >= right || my < y || my >= y + 10) return;
+        List<Component> tips = new ArrayList<>();
+        for (var row : result.rows()) {
+            var name = Component.translatable(row.name());
+            if (!row.detail().isEmpty()) name.append(" · ").append(Component.translatable(row.detail()));
+            String val = switch (row.op()) {
+                case BASE, SET, MINIMUM, MAXIMUM -> fmtFactor(row.value()*100) + "%";
+                case MULTIPLY, INFO -> "×" + fmtFactor(row.value()) + " ("
+                        + (row.value() >= 1 ? "+" : "") + fmtFactor((row.value()-1)*100) + "%)";
+                case TICKS -> fmtFactor(row.value()) + " t";
+            };
+            tips.add(name.append(": " + val));
+        }
+        tips.add(Component.translatable("eff.bmfstown.total", percent));
+        renderScreenTooltip(gfx, tips, mouseX, mouseY + 12);
     }
 
     // ==========================================================
@@ -2374,6 +2407,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return perkAreaTop() + PERK_VISIBLE_ROWS * ROW_H + 4;
     }
 
+    /** 天赋列表结束后留 2px；九像素字高在玩家背包上沿之前结束。 */
+    private int productionStatusY() {
+        return perkAreaBottom() + 2;
+    }
+
     /** 当前职业主技能的段位；无职业/无主技能返回 -1（perk 区全锁定）。 */
     private java.util.List<ClientAlchemyCatalog.Entry> alchemyEntries() {
         Resident resident = this.menu.getResident();
@@ -2720,8 +2758,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             if (phase >= 0) {
                 line += " · " + I18n.get("gui.bmfstown.resident.work.wphase." + phase);
             }
-            // perk 区下方现在是玩家背包（v0.11），状态行改画在 perk 区上方空档
-            drawCenteredInPanel(gfx, line, 5, bw, perkAreaTop() - 10, 0x9E9E9E);
+            // 状态行使用天赋列表与玩家背包之间的独立空档。
+            drawCenteredInPanel(gfx, line, 5, bw, productionStatusY(), 0x555555);
         } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
             boolean enabled = resident.workerEnabledSynced();
             boolean townOrders = resident.getArchive().takesTownOrders();
@@ -2736,7 +2774,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             drawCenteredInPanel(gfx, I18n.get(townOrders
                             ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.alch_potion_label"),
                     5, bw, guardY + 3, 0xE0E0E0);
-            // ---- 当前订单预览（工人同款：右上物品槽 + perk 区上方状态行）----
+            // ---- 当前订单预览（工人同款：右上物品槽 + 独立状态行）----
             String alchOrderKey = com.bmf.bmfstown.client.ClientMoodState.workerOrderOf(
                     resident.getUUID());
             var alchOrderStack = com.bmf.bmfstown.client.ClientAlchemyCatalog
@@ -2747,7 +2785,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     : alchOrderStack.getHoverName().getString();
             drawCenteredInPanel(gfx,
                     I18n.get("gui.bmfstown.resident.work.alch_order_line", alchOrderTxt),
-                    5, bw, perkAreaTop() - 10, 0x9E9E9E);
+                    5, bw, productionStatusY(), 0x555555);
         } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON) {
             // 石匠（v0.17）：岗位=切石机（手册登记），无需订单——见什么拆什么。
             // 2026-11-25 用户点名："这句话删掉就行"——岗位那一行提示（没有空闲
@@ -2765,7 +2803,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             if (stonePhase >= 0) {
                 stoneLine += " · " + I18n.get("gui.bmfstown.resident.work.wsphase." + stonePhase);
             }
-            drawCenteredInPanel(gfx, stoneLine, 5, bw, perkAreaTop() - 10, 0x9E9E9E);
+            drawCenteredInPanel(gfx, stoneLine, 5, bw, productionStatusY(), 0x555555);
         } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
             boolean enabled = resident.workerEnabledSynced();
             boolean townOrders = resident.getArchive().takesTownOrders();
@@ -2791,7 +2829,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     : fwOrderStack.getHoverName().getString();
             drawCenteredInPanel(gfx,
                     I18n.get("gui.bmfstown.resident.work.fw_order_line", fwOrderTxt),
-                    5, bw, perkAreaTop() - 10, 0x9E9E9E);
+                    5, bw, productionStatusY(), 0x555555);
         }
 
         // ---- 经验条（原版风格：灰底空槽 + 原版经验绿的进度，黑色外框）----
@@ -2834,207 +2872,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 gfx.fill(barX, barY, barX + filled, barY + barH, 0xFF7EFC20);
             }
 
-            // ---- 效率行（v0.8.1 建立，v0.10.4 全因素化）：实时公式逐段连乘，
-            //      每段可悬停看"这一段为什么是这个数"。算式与服务端
-            //      （ScholarGoal.efficiency / WorkerGoal.craftTicks /
-            //      tick 层活字印刷）逐段对齐——
-            //      面板展示的就是实际生效的数值，没生效的因素不显示。
-            //      （2026-11-21 起：战斗伤害倍率与职业脱钩，全员按格斗线
-            //      Resident.combatEfficiency 结算——战士页展示的公式与之一致，
-            //      非战士页展示的是各自工作效率，格斗倍率暂无面板展示）
-            this.effParts.clear();
-            var profile = resident.getArchive();
-            int effY = textY + 20;
-            int ex = 8;
-            ex = drawSegment(gfx, ex, effY, I18n.get("gui.bmfstown.resident.work.efficiency_label"), 0x555555);
-            ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-
-            double base = com.bmf.bmfstown.entity.profile.EfficiencyMath.baseOf(xp);
-            int basePct = (int) Math.round(base * 100);
-            // 基础段染段位稀有度色，与上方 Lv/段位名一致
-            ex = addEffPart(gfx, ex, effY, basePct + "%", tierColor(tier),
-                    List.of(Component.translatable("gui.bmfstown.resident.work.eff_base",
-                            lv, I18n.get("gui.bmfstown.resident.tier." + tier), basePct)));
-            double eff = base;
-
-            double mood = profile.mood();
-            if (hasPerk(profile, com.bmf.bmfstown.entity.profile.Perks.NODE_ADEPT, "strong")) {
-                double sm = com.bmf.bmfstown.entity.profile.EfficiencyMath.strongMultiplier();
-                int strongPct = (int) Math.round((sm - 1.0) * 100);
-                ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                ex = addEffPart(gfx, ex, effY, "× " + sm, 0x2E7D2E,
-                        List.of(Component.translatable("gui.bmfstown.resident.work.eff_strong", strongPct)));
-                eff *= sm;
-            }
-
-            // v0.14 性格轴（坚韧阈值位移 + 专注段）：轴值走快照，与服务端同源
-            int[] axes = profile.axes();
-            int gritAxis = axes != null ? axes[com.bmf.bmfstown.entity.profile.PersonalityAxis.GRIT.ordinal()]
-                    : com.bmf.bmfstown.entity.profile.PersonalityAxis.NEUTRAL;
-            int focusAxis = axes != null ? axes[com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS.ordinal()]
-                    : com.bmf.bmfstown.entity.profile.PersonalityAxis.NEUTRAL;
-
-            double mm = com.bmf.bmfstown.entity.profile.EfficiencyMath.moodMultiplier(mood, gritAxis);
-            if (mm < 1.0) {
-                int mmPct = (int) Math.round(mm * 100);
-                int threshold = com.bmf.bmfstown.entity.profile.PersonalityFormulas.slowThreshold(gritAxis);
-                ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                ex = addEffPart(gfx, ex, effY, "× " + mm, 0xB02020,
-                        List.of(Component.translatable("gui.bmfstown.resident.work.eff_mood", threshold, mmPct)));
-                eff *= mm;
-            }
-
-            // 专注段（v0.14，±5% 默认）：≠1 才显示（显示==生效）
-            double focusM = com.bmf.bmfstown.entity.profile.PersonalityFormulas.focusMultiplier(focusAxis);
-            if (Math.abs(focusM - 1.0) > 1.0E-4) {
-                int focusPct = (int) Math.round((focusM - 1.0) * 100);
-                ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(focusM), focusM > 1.0 ? 0x2E7D2E : 0xB02020,
-                        List.of(Component.translatable("gui.bmfstown.resident.work.eff_focus", focusPct)));
-                eff *= focusM;
-            }
-
-            double ws = 1.0;
-            if (current == com.bmf.bmfstown.entity.profile.ProfessionType.WORKER) {
-                // 工人精通分支：效率（速度 +20%）/ 节能（速度 -20%）→ 公式可见
-                ws = com.bmf.bmfstown.entity.profile.EfficiencyMath.workerSpeedMultiplier(
-                        resident.getArchive().perkChoice(
-                                com.bmf.bmfstown.entity.profile.ProfessionType.WORKER,
-                                com.bmf.bmfstown.entity.profile.Perks.NODE_W_ADEPT));
-                if (ws != 1.0) {
-                    int wsPct = (int) Math.round(ws * 100);
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× " + ws, ws > 1.0 ? 0x2E7D2E : 0xB02020,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_wspeed", wsPct)));
-                    eff *= ws;
-                }
-                // 特殊书研读增益（天工开物/考工记：合成速度）
-                int craftBonus = equippedLearnedBonus(profile,
-                        com.bmf.bmfstown.book.SpecialBookEffect.Type.CRAFT_SPEED);
-                if (craftBonus != 0) {
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(1 + craftBonus / 100.0),
-                            0x2E7D2E,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_craftspeed",
-                                    specialBookName(profile.equippedBookId()), craftBonus)));
-                    eff *= 1 + craftBonus / 100.0;
-                }
-            } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
-                // 烟火工匠（v0.13，效率公式 §6.2）：无速度类 perk（装饰向=随机馈赠），
-                // 段位段 × 特殊书 CRAFT_SPEED 段——与 FireworksmanGoal.craftTicks 对齐
-                int craftBonus = equippedLearnedBonus(profile,
-                        com.bmf.bmfstown.book.SpecialBookEffect.Type.CRAFT_SPEED);
-                if (craftBonus != 0) {
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(1 + craftBonus / 100.0),
-                            0x2E7D2E,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_craftspeed",
-                                    specialBookName(profile.equippedBookId()), craftBonus)));
-                    eff *= 1 + craftBonus / 100.0;
-                }
-            } else if (current == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR) {
-                // ---- 学者全因素（v0.10.4）：与服务端 ScholarGoal.efficiency
-                //      + tick 层活字印刷逐段对齐 ----
-                var wipContent = activeWipContent();
-                // 辩证法：写强化书时对应学科的效率二次乘入（含该学科自身心情系数）
-                if (hasPerk(profile, com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "dialectics")
-                        && wipContent != null
-                        && wipContent.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk p) {
-                    var prof = com.bmf.bmfstown.entity.profile.ProfessionType.byName(p.professionId());
-                    if (prof.isReal() && prof.mainSkill() != null) {
-                        double discipline = com.bmf.bmfstown.entity.profile.EfficiencyMath.total(
-                                profile.skillXp(prof.mainSkill()), mood, false, gritAxis, focusAxis);
-                        eff *= discipline;
-                        ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                        ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(discipline),
-                                discipline >= 1.0 ? 0x2E7D2E : 0xB02020,
-                                List.of(Component.translatable(
-                                        "gui.bmfstown.resident.work.eff_dialectics",
-                                        I18n.get("profession.bmfstown." + prof.getSerializedName()),
-                                        (int) Math.round(discipline * 100))));
-                    }
-                }
-                // 分工：写书效率 +20%（可配）
-                if (hasPerk(profile, com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "division")) {
-                    double dv = 1.0 + com.bmf.bmfstown.config.Config.SCHOLAR_DIVISION_BONUS.get() / 100.0;
-                    eff *= dv;
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(dv), 0x2E7D2E,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_division",
-                                    com.bmf.bmfstown.config.Config.SCHOLAR_DIVISION_BONUS.get())));
-                }
-                // 过拟合：每门已学知识 +10%（可配）
-                if (hasPerk(profile, com.bmf.bmfstown.entity.profile.Perks.NODE_S_MASTER, "overfit")) {
-                    int learnedCount = profile.learnedBooks().size();
-                    double ov = 1.0 + learnedCount
-                            * com.bmf.bmfstown.config.Config.SCHOLAR_OVERFIT_BONUS.get() / 100.0;
-                    eff *= ov;
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(ov), 0x2E7D2E,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_overfit", learnedCount,
-                                    com.bmf.bmfstown.config.Config.SCHOLAR_OVERFIT_BONUS.get())));
-                }
-                // 特殊书研读增益（梦溪笔谈：写书速度）
-                int writeBonus = equippedLearnedBonus(profile,
-                        com.bmf.bmfstown.book.SpecialBookEffect.Type.WRITE_SPEED);
-                if (writeBonus != 0) {
-                    eff *= 1 + writeBonus / 100.0;
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× " + fmtFactor(1 + writeBonus / 100.0),
-                            0x2E7D2E,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_writespeed",
-                                    specialBookName(profile.equippedBookId()), writeBonus)));
-                }
-                // 活字印刷术：抄书效率 +50%（tick 层乘区，仅抄书模式）
-                if (resident.getWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY
-                        && hasPerk(profile,
-                                com.bmf.bmfstown.entity.profile.Perks.NODE_S_LEGEND, "movabletype")) {
-                    eff *= 1.5;
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    ex = addEffPart(gfx, ex, effY, "× 1.5", 0x2E7D2E,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_movabletype")));
-                }
-            }
-
-            eff = Math.max(0.1, eff); // 与服务端同一下限
-            int effPct = (int) Math.round(eff * 100);
-            int effColor = eff >= 1.0 ? 0x2E7D2E : 0xB02020;   // 回本点 Lv.5=100%
-            ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-            ex = addEffPart(gfx, ex, effY, "= " + effPct + "%", effColor,
-                    List.of(Component.translatable("gui.bmfstown.resident.work.eff_total", effPct)));
-            // 信息段（**不乘进工作效率**）：战士的特殊书近战伤害作用于攻击力，
-            // 与"工作效率"是两个维度——只展示，不参与连乘（用户 21:14 要求可见）
-            if (current == com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR) {
-                int melee = equippedLearnedBonus(profile,
-                        com.bmf.bmfstown.book.SpecialBookEffect.Type.MELEE_DAMAGE);
-                if (melee != 0) {
-                    ex = drawSegment(gfx, ex, effY, " ", 0x555555);
-                    addEffPart(gfx, ex, effY, "⚔+" + melee + "%", 0xC08040,
-                            List.of(Component.translatable(
-                                    "gui.bmfstown.resident.work.eff_melee_info",
-                                    specialBookName(profile.equippedBookId()), melee)));
-                }
-            }
-
-            // 悬停提示：鼠标落在哪段公式上，就显示"这一段为什么是这个数"。
-            // 判定用相对坐标（画笔已平移）；tooltip 走 renderScreenTooltip
-            //（屏幕绝对坐标 + 正确的右缘保护，不随画笔偏移）。
-            int relX = mouseX - this.leftPos;
-            int relY = mouseY - this.topPos;
-            for (EffPart part : this.effParts) {
-                if (relX >= part.xStart() && relX < part.xEnd()
-                        && relY >= effY && relY < effY + 10) {
-                    renderScreenTooltip(gfx, part.tooltip(), mouseX, mouseY + 12);
-                    break;
-                }
-            }
+            renderEfficiency(gfx, current, textY + 20, mouseX, mouseY);
 
             // ---- perk 节点区：按职业动态渲染（簿记员暂无天赋） ----
             if (current != com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER) {
@@ -4459,64 +4297,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return text.equals(key) ? id : text;
     }
 
-    /**
-     * 客户端 perk 判别——<b>必须走快照</b>：{@code resident.hasPerk} 读
-     * {@code growth}（服务端域对象，客户端恒空），用它判别在客户端
-     * 永远 false（效率行"强壮/学者天赋"段消失的根因）。
-     */
-    private static boolean hasPerk(com.bmf.bmfstown.entity.domain.ResidentSnapshot snapshot,
-            String node, String branch) {
-        String choice = snapshot.perkChoice(
-                com.bmf.bmfstown.entity.profile.Perks.ownerOf(node), node);
-        return branch.equals(choice);
-    }
-
-    /**
-     * 当前生效的已学书提供的某类效果加成（%）——客户端镜像
-     * {@code Resident.learnedEffectBonus}：单选槽（生效中的那本已学书）。
-     * 登记表在 mod 构造时双侧填充，客户端可直接读。
-     */
-    private static int equippedLearnedBonus(com.bmf.bmfstown.entity.domain.ResidentSnapshot snapshot,
-            com.bmf.bmfstown.book.SpecialBookEffect.Type type) {
-        String id = snapshot.equippedBookId();
-        if (id.isEmpty() || !snapshot.learnedBooks().contains(id)) {
-            return 0;
-        }
-        var book = com.bmf.bmfstown.book.SpecialBookRegistry.byId(id);
-        if (book == null) {
-            return 0;
-        }
-        int sum = 0;
-        for (var effect : book.effects()) {
-            if (effect.type() == type) {
-                sum += effect.amount();
-            }
-        }
-        return sum;
-    }
-
-    /**
-     * 当前模式的 WIP 书内容（镜像服务端 bookprogress 命令的取槽口径）：
-     * 抄书模式看抄写槽、写书模式看写作槽；当前槽空则看另一个槽。
-     */
-    private com.bmf.bmfstown.book.BookContent activeWipContent() {
-        if (this.menu.getResident() == null) {
-            return null;
-        }
-        boolean copying = this.menu.getResident().getWorkMode()
-                == com.bmf.bmfstown.entity.WorkMode.COPY;
-        var wip = this.menu.getSlot(copying
-                ? ResidentMenu.COPY_SLOT_INDEX : ResidentMenu.WIP_SLOT_INDEX).getItem();
-        if (wip.isEmpty()) {
-            wip = this.menu.getSlot(copying
-                    ? ResidentMenu.WIP_SLOT_INDEX : ResidentMenu.COPY_SLOT_INDEX).getItem();
-        }
-        return wip.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-    }
-
     /** 乘数显示格式：1.5 → "1.5"，1.25 → "1.25"，1.0 → "1"（不出 1.2500000001）。 */
     private static String fmtFactor(double factor) {
-        double rounded = Math.round(factor * 100.0) / 100.0;
+        double rounded = Math.round(factor * 1000.0) / 1000.0;
         if (rounded == Math.floor(rounded)) {
             return String.valueOf((long) rounded);
         }
