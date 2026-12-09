@@ -128,7 +128,7 @@ public final class ShieldFormationInterception {
      *
      * <p>这里的玩家关系读城镇档案而不是当前位置——关系是档案属性，不随维度变化。
      */
-    private static boolean isValidAlly(Resident warrior, LivingEntity ally) {
+    static boolean isValidAlly(Resident warrior, LivingEntity ally) {
         if (warrior.isAlliedTo(ally)) {
             return true;
         }

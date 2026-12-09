@@ -15,12 +15,15 @@ import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TridentItem;
+import net.minecraft.world.item.ProjectileWeaponItem;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.UseAnim;
+import com.bmf.bmfstown.config.Config;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.ItemAbilities;
 
-import java.util.HashMap;
-import java.util.Map;
+
 
 /**
  * 战士盾牌知识书的主动战斗行为（第二批，2026-12-09）。
@@ -55,121 +58,37 @@ final class WarriorShieldCombat {
     private static final double RANGED_SCAN_RADIUS =
             Math.max(BowItem.DEFAULT_RANGE, CrossbowItem.DEFAULT_RANGE) + 1.0D;
 
-    /** 在途弹射物最多向前看 1 秒（20 tick）；超过这个时间的不算当前威胁。 */
-    private static final int PROJECTILE_LOOKAHEAD_TICKS = 20;
-
-    /** 瞄准判定：视线方向与目标方向的点积下限（约 32° 锥角）。 */
     private static final double AIM_CONE = 0.85D;
-
-    /**
-     * 原版盾牌从开始使用到真正格挡需要 5 tick（{@code LivingEntity.isBlocking}
-     * 的 {@code useDuration - remaining >= 5}）。剑盾术把盾放下反击后，
-     * 至少需要这么久才能重新挡下下一击；据此留 1 tick 余量作为「不能出手」窗口。
-     */
     private static final int SHIELD_ACTIVE_DELAY_TICKS = 5;
-    private static final int SWORD_SHIELD_HOLD_MARGIN_TICKS = SHIELD_ACTIVE_DELAY_TICKS + 1;
-
-    /** 至少观测到两次间隔才允许预测（用户口径：只有重复间隔支持预测才用估计）。 */
-    private static final int MIN_CADENCE_INTERVALS = 2;
-
-    /** 间隔一致性容差：两次间隔都需落在均值 ±25% 内，否则视为不可靠。 */
-    private static final double CADENCE_TOLERANCE = 0.25D;
-
-    /** 单个战士最多同时跟踪的近战攻击者数量（超出时清空重来，防止长期累积）。 */
-    private static final int MAX_TRACKED_ATTACKERS = 8;
-
-    /** 过期的观测：超过 2 个平均间隔 + 10 tick 未再出手，就不再据此预测。 */
-    private static final int CADENCE_STALE_GRACE_TICKS = 10;
-
-    /**
-     * 预测出手时刻已经过去多久仍允许持盾。敌人若漏掉一次出手，不能让
-     * 「下一击」预测无限期地把盾举在手上；超过这点误差就放盾反击，
-     * 等下一次真实接触重新校准节奏。
-     */
-    private static final int CADENCE_MISS_GRACE_TICKS = 2;
-
-    /** 原版玩家被斧破盾的冷却时间（{@code Player#disableShield} = 100 tick）。 */
+    // 留 2 刻给双方实体 tick 顺序、碰撞箱移动和采样误差；不扩大感知半径。
+    private static final int PROJECTILE_GUARD_LEAD = SHIELD_ACTIVE_DELAY_TICKS + 2;
+    private static final int AIM_GRACE_TICKS = 10;
     private static final int AXE_DISABLE_TICKS = 100;
 
-    /** 运行时观测状态（不落档；换书/死亡/卸载时清空）。 */
+    /** 仅本实体生命周期内使用；缓存包含未命中，不在存档中保存实体引用。 */
     static final class State {
-        private final Map<Integer, Cadence> cadence = new HashMap<>();
         private int book = -1;
-        private long shieldDisabledUntil = 0L;
+        private long shieldDisabledUntil;
         private long approvedAttackTick = Long.MIN_VALUE;
         private ShieldAwareMeleeAttackGoal meleeGoal;
-
-        void resetCadence() {
-            this.cadence.clear();
-        }
+        private long scanTick = Long.MIN_VALUE;
+        private Entity activeRanged;
+        private Mob lastShooter;
+        private long lastSeenTick;
+        private Entity facing;
 
         void reset() {
-            this.cadence.clear();
             this.book = -1;
             this.shieldDisabledUntil = 0L;
             this.approvedAttackTick = Long.MIN_VALUE;
-        }
-    }
-
-    /**
-     * 单个攻击者的短时出手观测：只保留最近两次间隔，内存与预测都保持有界。
-     */
-    private static final class Cadence {
-        private long lastTick = Long.MIN_VALUE;
-        private long lastInterval = -1L;
-        private long previousInterval = -1L;
-        private int intervals;
-
-        void observe(long now) {
-            if (this.lastTick == Long.MIN_VALUE) {
-                this.lastTick = now;
-                return;
-            }
-            long interval = now - this.lastTick;
-            if (interval <= 0L) {
-                return; // 同一 tick 的重复记录（格挡回调 + hurt 回调）只算一次
-            }
-            if (interval < 4L) {
-                this.lastTick = now;
-                return; // 原版近战不可能 4 tick 内连续两次；视为异常重复
-            }
-            this.previousInterval = this.lastInterval;
-            this.lastInterval = interval;
-            if (this.intervals < MIN_CADENCE_INTERVALS) {
-                this.intervals++;
-            }
-            this.lastTick = now;
+            clearThreats();
         }
 
-        boolean reliable() {
-            if (this.intervals < MIN_CADENCE_INTERVALS || this.lastInterval <= 0L) {
-                return false;
-            }
-            double average = this.average();
-            return withinTolerance(this.lastInterval, average)
-                    && (this.previousInterval <= 0L || withinTolerance(this.previousInterval, average));
-        }
-
-        double average() {
-            if (this.lastInterval <= 0L) {
-                return 0.0D;
-            }
-            return this.previousInterval <= 0L
-                    ? this.lastInterval
-                    : (this.lastInterval + this.previousInterval) / 2.0D;
-        }
-
-        boolean fresh(long now) {
-            return this.lastTick != Long.MIN_VALUE
-                    && now - this.lastTick <= (long) (this.average() * 2.0D) + CADENCE_STALE_GRACE_TICKS;
-        }
-
-        long predictedNext() {
-            return this.lastTick + Math.round(this.average());
-        }
-
-        private static boolean withinTolerance(long interval, double average) {
-            return Math.abs(interval - average) <= average * CADENCE_TOLERANCE;
+        void clearThreats() {
+            this.activeRanged = null;
+            this.lastShooter = null;
+            this.facing = null;
+            this.scanTick = Long.MIN_VALUE;
         }
     }
 
@@ -192,11 +111,13 @@ final class WarriorShieldCombat {
         if (state.book != ordinal) {
             // 换书时先把旧书的使用状态彻底收掉，再由新书在同一 tick 重新决定。
             state.book = ordinal;
-            state.resetCadence();
+            if (book != ShieldBook.MISSILE_GUARD) state.clearThreats();
             stopShieldUse(resident);
         }
 
+        state.facing = null;
         if (book == ShieldBook.NONE || !resident.isAlive() || resident.isSleeping()) {
+            if (state.lastShooter != null || state.activeRanged != null) state.clearThreats();
             stopShieldUse(resident);
             return;
         }
@@ -209,17 +130,18 @@ final class WarriorShieldCombat {
         long now = resident.level().getGameTime();
 
         if (book == ShieldBook.MISSILE_GUARD) {
+            if (!hasUsableShield(resident, now)) {
+                state.clearThreats();
+                stopShieldUse(resident);
+                return;
+            }
             Entity threat = rangedThreat(resident);
             if (threat == null) {
                 stopShieldUse(resident);
                 return;
             }
-            face(resident, threat);
-            if (!hasUsableShield(resident, now)) {
-                stopShieldUse(resident);
-                return;
-            }
             beginShieldUse(resident);
+            face(resident, threat);
             return;
         }
 
@@ -228,8 +150,6 @@ final class WarriorShieldCombat {
             stopShieldUse(resident);
             return;
         }
-        face(resident, threat);
-
         if (book == ShieldBook.FORMATION) {
             // 盾阵：只要还有实际敌对目标就举盾，不因盾牌不可用而改为主动攻击。
             if (!hasUsableShield(resident, now)) {
@@ -237,22 +157,22 @@ final class WarriorShieldCombat {
                 return;
             }
             beginShieldUse(resident);
+            face(resident, threat);
             return;
         }
 
-        // 剑盾：只在近战距离内按「自身冷却 → 敌方节奏」决定是否举盾。
+        // 剑盾：就绪时优先攻击，只有自身攻击冷却中的有效近战威胁才举盾。
         if (!(threat instanceof LivingEntity melee) || !hasUsableShield(resident, now)
                 || !resident.isWithinMeleeAttackRange(melee)) {
             stopShieldUse(resident);
             return;
         }
-        boolean hold = meleeCooldown(resident) > 0
-                || shouldHoldSwordShield(resident, melee, now);
-        if (!hold) {
+        if (meleeCooldown(resident) <= 0 || !resident.getSensing().hasLineOfSight(melee)) {
             stopShieldUse(resident);
             return;
         }
         beginShieldUse(resident);
+        face(resident, melee);
     }
 
     /**
@@ -265,19 +185,18 @@ final class WarriorShieldCombat {
 
     private static boolean suppressesAttack(Resident resident, LivingEntity target, long now) {
         ShieldBook book = activeBook(resident);
-        if (book == ShieldBook.NONE || target == null || !target.isAlive() || !isHostile(target)) {
-            return false;
-        }
+        if (book == ShieldBook.NONE || target == null || !target.isAlive()) return false;
+        // 盾阵不以攻击者是否实现 Enemy 接口为例外（含中立生物被激怒的情况）。
+        if (book != ShieldBook.FORMATION && !isHostile(target)) return false;
         return switch (book) {
             // 盾阵：战斗中放弃主动攻击；盾牌不可用也不改成主动攻击。
             case FORMATION -> true;
             // 御矢：有实际威胁且盾牌可用时才压制近战；无盾保持普通攻击。
             case MISSILE_GUARD -> hasUsableShield(resident, now) && rangedThreat(resident) != null;
-            // 剑盾：自身冷却中在近战距离内举盾；就绪时只在敌方下一击迫近时举盾。
+            // 剑盾：不覆盖原版就绪的攻击，不设置额外收盾冷却。
             case SWORD_AND_SHIELD -> hasUsableShield(resident, now)
                     && resident.isWithinMeleeAttackRange(target)
-                    && (meleeCooldown(resident) > 0
-                        || shouldHoldSwordShield(resident, target, now));
+                    && meleeCooldown(resident) > 0;
             case NONE -> false;
         };
     }
@@ -312,13 +231,12 @@ final class WarriorShieldCombat {
     /**
      * 原版完整格挡回调（近战直接命中且被盾挡下）。
      *
-     * <p>剑盾术把这次格挡也算作一次「敌人出手」观测；盾阵战术在
+     * <p>盾阵战术在
      * 原版 {@code blockedByShield} 的 0.5 击退之后，额外施加原版
      * 击退 I 等效强度 0.5。
      */
     static void onBlock(Resident resident, LivingEntity attacker) {
         long now = resident.level().getGameTime();
-        observeEnemyAttack(resident, attacker, now);
 
         if (activeBook(resident) == ShieldBook.FORMATION) {
             double dx = resident.getX() - attacker.getX();
@@ -335,15 +253,6 @@ final class WarriorShieldCombat {
             resident.stopUsingItem();
             resident.level().broadcastEntityEvent(resident, (byte) 30);
         }
-    }
-
-    /**
-     * 未格挡的近战接触也计入出手观测——剑盾术需要知道敌人的真实攻击间隔，
-     * 不能只在成功格挡时才学习节奏。与 {@link #onBlock} 同 tick 的重复调用由
-     * {@link Cadence#observe(long)} 去重。
-     */
-    static void onEnemyMeleeContact(Resident resident, LivingEntity attacker) {
-        observeEnemyAttack(resident, attacker, resident.level().getGameTime());
     }
 
     /** 死亡/卸载时立即结束盾牌使用，避免尸体或实体移除后残留格挡状态。 */
@@ -481,41 +390,6 @@ final class WarriorShieldCombat {
         return null;
     }
 
-    /**
-     * 剑盾术的持盾判定。
-     *
-     * <p>没有可靠观测时返回 false，让原版 Goal 按自身攻击冷却出手
-     * （这就是「无法可靠估计节奏时以自身攻击间隔为准」的回退分支）。
-     * 有可靠观测时，只在预测的下一击落在「放下盾后已来不及重新生效」
-     * 的窗口内才持盾；否则放盾反击。
-     */
-    static boolean shouldHoldSwordShield(Resident resident, LivingEntity target, long now) {
-        State state = resident.shieldCombatState();
-        Cadence cadence = state.cadence.get(target.getId());
-        if (cadence == null || !cadence.reliable() || !cadence.fresh(now)) {
-            return false;
-        }
-        long delta = cadence.predictedNext() - now;
-        // 只覆盖「下一击迫近」与极短的迟到容差；预测已经过期就放盾反击。
-        return delta <= SWORD_SHIELD_HOLD_MARGIN_TICKS
-                && delta >= -CADENCE_MISS_GRACE_TICKS;
-    }
-
-    /** 测试与生产共用：在指定游戏刻记录一次敌人近战出手。 */
-    static void observeEnemyAttack(Resident resident, LivingEntity attacker, long now) {
-        if (activeBook(resident) != ShieldBook.SWORD_AND_SHIELD) {
-            return;
-        }
-        if (attacker == resident || !attacker.isAlive()) {
-            return;
-        }
-        State state = resident.shieldCombatState();
-        if (state.cadence.size() >= MAX_TRACKED_ATTACKERS && !state.cadence.containsKey(attacker.getId())) {
-            state.resetCadence();
-        }
-        state.cadence.computeIfAbsent(attacker.getId(), id -> new Cadence()).observe(now);
-    }
-
     // ==========================================================
     //  御矢术：目标锁定 / 瞄准 / 蓄力 + 在途弹射物
     // ==========================================================
@@ -526,96 +400,103 @@ final class WarriorShieldCombat {
      * 敌对生物；同级按实体 ID 稳定择一。
      */
     private static Entity rangedThreat(Resident resident) {
-        Projectile bestProjectile = null;
-        double bestImpact = Double.MAX_VALUE;
+        State state = resident.shieldCombatState();
+        long now = resident.level().getGameTime();
+        if (state.scanTick == now) {
+            // 同一刻内死亡/移除/撤销目标：可清掉结果，但不要再次扫描。
+            if (state.activeRanged != null && !stillThreat(resident, state.activeRanged)) {
+                if (state.activeRanged == state.lastShooter) state.lastShooter = null;
+                state.activeRanged = null;
+            }
+            return state.activeRanged;
+        }
+        state.scanTick = now;
+        Projectile projectileThreat = null;
+        Mob shooter = null;
+        double bestImpact = Double.POSITIVE_INFINITY, bestDistance = Double.POSITIVE_INFINITY;
+        AABB box = resident.getBoundingBox().inflate(0.3D);
+        // 一次世界空间查询，同时收集在途威胁和主动瞄准者。
+        for (Entity entity : resident.level().getEntities(resident,
+                resident.getBoundingBox().inflate(RANGED_SCAN_RADIUS),
+                e -> e instanceof Projectile || (e instanceof Mob && e instanceof Enemy))) {
+            if (entity instanceof Projectile p) {
+                if (!stillThreat(resident, p)) continue;
+                double t = timeToImpact(p.position(), p.getDeltaMovement(), box);
+                if (t < 0 || t > PROJECTILE_GUARD_LEAD) continue;
+                if (t < bestImpact || (t == bestImpact && p.getId() < projectileThreat.getId())) {
+                    bestImpact = t;
+                    projectileThreat = p;
+                }
+            } else if (entity instanceof Mob m && stillThreat(resident, m)
+                    && readyToThreaten(m) && isAimingAt(m, resident)
+                    && m.getSensing().hasLineOfSight(resident)) {
+                double d = m.distanceToSqr(resident);
+                if (d < bestDistance || (d == bestDistance && m.getId() < shooter.getId())) {
+                    bestDistance = d;
+                    shooter = m;
+                }
+            }
+        }
+        if (shooter != null) {
+            state.lastShooter = shooter;
+            state.lastSeenTick = now;
+        } else if (state.lastShooter != null && (now - state.lastSeenTick > AIM_GRACE_TICKS
+                || !stillThreat(resident, state.lastShooter))) {
+            state.lastShooter = null;
+        }
+        state.activeRanged = projectileThreat != null ? projectileThreat : state.lastShooter;
+        return state.activeRanged;
+    }
 
-        AABB scan = resident.getBoundingBox().inflate(RANGED_SCAN_RADIUS);
-        for (Projectile projectile : resident.level().getEntitiesOfClass(Projectile.class, scan)) {
-            if (projectile.isRemoved()) {
-                continue;
-            }
-            Entity owner = projectile.getOwner();
-            if (!(owner instanceof Enemy) || owner == resident) {
-                continue;
-            }
-            Vec3 velocity = projectile.getDeltaMovement();
-            if (velocity.lengthSqr() < 1.0E-4D) {
-                continue;
-            }
-            double impact = timeToImpact(projectile.position(), velocity,
-                    resident.getBoundingBox().inflate(0.3D));
-            if (impact < 0.0D || impact > PROJECTILE_LOOKAHEAD_TICKS) {
-                continue;
-            }
-            if (impact < bestImpact
-                    || (impact == bestImpact && bestProjectile != null
-                        && projectile.getId() < bestProjectile.getId())) {
-                bestImpact = impact;
-                bestProjectile = projectile;
-            }
+    private static boolean stillThreat(Resident resident, Entity e) {
+        if (!e.isAlive() || e.level() != resident.level()) return false;
+        if (e instanceof Projectile p) {
+            return p.getOwner() instanceof Enemy && !p.getOwner().isAlliedTo(resident)
+                    && p.getDeltaMovement().lengthSqr() > 1.0E-4D;
         }
-        if (bestProjectile != null) {
-            return bestProjectile;
-        }
-
-        Mob bestShooter = null;
-        double bestDistance = Double.MAX_VALUE;
-        for (Mob mob : resident.level().getEntitiesOfClass(Mob.class, scan)) {
-            if (!(mob instanceof Enemy) || !mob.isAlive() || mob.isAlliedTo(resident)) {
-                continue;
-            }
-            if (mob.getTarget() != resident) {
-                continue;
-            }
-            if (!mob.getSensing().hasLineOfSight(resident)) {
-                continue;
-            }
-            // 必须真的在用（拉弓/弩蓄力）或持有已装填的弩，而不是单纯拿着远程武器。
-            if (!usingRangedWeapon(mob) || !isAimingAt(mob, resident)) {
-                continue;
-            }
-            double distance = mob.distanceToSqr(resident);
-            if (distance < bestDistance
-                    || (distance == bestDistance && bestShooter != null
-                        && mob.getId() < bestShooter.getId())) {
-                bestDistance = distance;
-                bestShooter = mob;
-            }
-        }
-        return bestShooter;
+        return e instanceof Mob mob && mob.getTarget() == resident && !mob.isAlliedTo(resident)
+                && mob.distanceToSqr(resident) <= RANGED_SCAN_RADIUS * RANGED_SCAN_RADIUS
+                && (isRangedWeapon(mob.getMainHandItem()) || isRangedWeapon(mob.getOffhandItem()));
     }
 
     /** 御矢压制期间给 Goal 的朝向目标：优先继续面向远程威胁而非无关近战目标。 */
     static Entity suppressionLookTarget(Resident resident) {
-        return activeBook(resident) == ShieldBook.MISSILE_GUARD ? rangedThreat(resident) : null;
+        return activeBook(resident) == ShieldBook.MISSILE_GUARD
+                && hasUsableShield(resident, resident.level().getGameTime()) ? rangedThreat(resident) : null;
     }
 
-    private static boolean usingRangedWeapon(Mob mob) {
-        if (mob.isUsingItem() && isRangedWeapon(mob.getUseItem())) {
-            return true;
+    private static boolean readyToThreaten(Mob mob) {
+        if (isChargedCrossbow(mob.getMainHandItem()) || isChargedCrossbow(mob.getOffhandItem())) return true;
+        if (!mob.isUsingItem()) return false;
+        ItemStack stack = mob.getUseItem();
+        if (stack.is(Items.BOW)) return mob.getTicksUsingItem() >= 10;
+        if (stack.is(Items.CROSSBOW)) {
+            // 未附魔 25 刻：第 15 刻；快速装填/组件修改后至少留下 5 刻 + 1 刻余量。
+            int charge = CrossbowItem.getChargeDuration(stack, mob);
+            return mob.getTicksUsingItem() >= Math.max(0, Math.min(15, charge - SHIELD_ACTIVE_DELAY_TICKS - 1));
         }
-        return isChargedCrossbow(mob.getMainHandItem()) || isChargedCrossbow(mob.getOffhandItem());
+        return isRangedWeapon(stack);
     }
 
     private static boolean isRangedWeapon(ItemStack stack) {
-        return stack.getItem() instanceof BowItem
-                || stack.getItem() instanceof CrossbowItem
-                || stack.getItem() instanceof TridentItem;
+        return stack.getItem() instanceof ProjectileWeaponItem
+                || stack.getItem() instanceof TridentItem
+                || stack.getUseAnimation() == UseAnim.BOW || stack.getUseAnimation() == UseAnim.CROSSBOW
+                || stack.getUseAnimation() == UseAnim.SPEAR;
     }
 
     private static boolean isChargedCrossbow(ItemStack stack) {
         return stack.getItem() instanceof CrossbowItem && CrossbowItem.isCharged(stack);
     }
 
-    /** 眼睛朝向与「指向战士胸口」的方向一致，才算实际瞄准。 */
+    /** 用实际头部瞄准方向检查目标；原版 LookControl#setLookAt(LivingEntity) 指向眼睛。 */
     private static boolean isAimingAt(Mob mob, Resident resident) {
-        Vec3 toTarget = resident.position()
-                .add(0.0D, resident.getBbHeight() * 0.5D, 0.0D)
-                .subtract(mob.getEyePosition());
+        Vec3 toTarget = resident.getEyePosition().subtract(mob.getEyePosition());
         if (toTarget.lengthSqr() < 1.0E-6D) {
             return true;
         }
-        return mob.getLookAngle().normalize().dot(toTarget.normalize()) >= AIM_CONE;
+        // 弓/弩 Goal 的 LookControl 更新头部；getLookAngle() 取行走 YRot，会漏掉转头瞄准者。
+        return mob.getViewVector(1.0F).dot(toTarget.normalize()) >= AIM_CONE;
     }
 
     /**
@@ -653,6 +534,7 @@ final class WarriorShieldCombat {
     }
 
     private static void face(Resident resident, Entity threat) {
+        resident.shieldCombatState().facing = threat;
         Vec3 target = threat.position().add(0.0D, threat.getBbHeight() * 0.5D, 0.0D);
         double dx = target.x - resident.getX();
         double dz = target.z - resident.getZ();
@@ -660,12 +542,21 @@ final class WarriorShieldCombat {
             return;
         }
         float yaw = (float) (Mth.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
-        resident.setYRot(yaw);
+        // 走路时 YRot 必须留给 MoveControl，否则会偏离导航。原版盾牌读 YHeadRot。
+        if (resident.getNavigation().isDone()) resident.setYRot(yaw);
         resident.setYHeadRot(yaw);
         resident.setYBodyRot(yaw);
         double horizontal = Math.sqrt(dx * dx + dz * dz);
         double dy = target.y - resident.getEyeY();
         resident.setXRot((float) (-(Mth.atan2(dy, horizontal) * (180.0D / Math.PI))));
+    }
+
+    /** 原版 MoveControl、LookControl、BodyRotationControl 全部运行后，仅为真实举盾恢复头/身朝向。 */
+    static void finishFacing(Resident resident, State state) {
+        if (state != null && state.facing != null && state.facing.isAlive()
+                && resident.isUsingItem() && isShield(resident.getUseItem())) {
+            face(resident, state.facing);
+        }
     }
 
     // ==========================================================
@@ -680,22 +571,63 @@ final class WarriorShieldCombat {
      */
     static final class ShieldAwareMeleeAttackGoal extends MeleeAttackGoal {
 
+        private final double guardSpeed;
+        private LivingEntity ward;
+        private long nextWardSearch;
+        private long nextEscortPath;
+
         ShieldAwareMeleeAttackGoal(Resident resident, double speedModifier,
                 boolean followingTargetEvenIfNotSeen) {
             super(resident, speedModifier, followingTargetEvenIfNotSeen);
+            this.guardSpeed = speedModifier;
             // 记录下来供盾牌状态机读取真实 Goal 的剩余攻击冷却。
             resident.shieldCombatState().meleeGoal = this;
         }
 
         @Override
         public void tick() {
-            super.tick();
-            // 御矢压制时不要把视线拉回无关的近战目标。
-            Entity threat = WarriorShieldCombat.suppressionLookTarget((Resident) this.mob);
-            if (threat != null) {
-                this.mob.getLookControl().setLookAt(
-                        threat.getX(), threat.getEyeY(), threat.getZ(), 30.0F, 30.0F);
+            Resident resident = (Resident) this.mob;
+            if (activeBook(resident) == ShieldBook.FORMATION && guardAlly(resident)) {
+                return; // 不是原地禁行：同伴走远即跟回保护圈；不追敌离开同伴。
             }
+            super.tick();
+        }
+
+        private boolean guardAlly(Resident r) {
+            long now = r.level().getGameTime();
+            double radius = Config.WARRIOR_SHIELD_FORMATION_RADIUS.get();
+            if (ward != null && (!ward.isAlive() || ward.level() != r.level()
+                    || !ShieldFormationInterception.isValidAlly(r, ward)
+                    || r.distanceToSqr(ward) > 4 * radius * radius)) ward = null;
+            if (ward == null && now >= nextWardSearch) {
+                nextWardSearch = now + 10;
+                double best = radius * radius;
+                for (LivingEntity a : r.level().getEntitiesOfClass(LivingEntity.class,
+                        r.getBoundingBox().inflate(radius),
+                        a -> a != r && a.isAlive() && ShieldFormationInterception.isValidAlly(r, a))) {
+                    double d = r.distanceToSqr(a);
+                    if (d <= best && (d < best || ward == null || a.getId() < ward.getId())) {
+                        ward = a;
+                        best = d;
+                    }
+                }
+            }
+            if (ward == null) return false;
+            double inner = Math.max(1.0, radius * 0.6);
+            if (r.distanceToSqr(ward) <= inner * inner) {
+                if (!r.getNavigation().isDone()) r.getNavigation().stop();
+            } else if (now >= nextEscortPath) {
+                nextEscortPath = now + 10;
+                r.getNavigation().moveTo(ward, guardSpeed);
+            }
+            return true;
+        }
+
+        @Override
+        public void stop() {
+            super.stop();
+            ward = null;
+            nextWardSearch = nextEscortPath = 0;
         }
 
         @Override

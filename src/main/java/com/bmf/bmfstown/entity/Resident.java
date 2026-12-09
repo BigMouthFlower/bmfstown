@@ -640,7 +640,9 @@ public class Resident extends PathfinderMob {
         // 改前这里裸写 1.0，比目标的移动还慢，容易永远追不上。
         this.goalSelector.addGoal(3, new WarriorShieldCombat.ShieldAwareMeleeAttackGoal(this,
                 com.bmf.bmfstown.config.Speeds.follow(), true));
-        this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this));
+        // 只有玩家确实远离战场时才能抢占近战；普通随行仍让位给近战与盾牌。
+        this.goalSelector.addGoal(2, new WarriorGoals.FollowPlayerGoal(this, true));
+        this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this, false));
         this.goalSelector.addGoal(4, new WarriorGoals.GuardPostGoal(this));
         // ---- 工人工作（只在职业=工人且白天激活，见 WorkerGoal） ----
         // 与战士工作 Goal 靠职业天然互斥（一个镇民只有一个职业）
@@ -4484,11 +4486,6 @@ public class Resident extends PathfinderMob {
             // 兼顾 NeoForge 伤害监听器中发起嵌套 hurt 的情况。
             this.fullyBlockedFeedback = previousBlock;
         }
-        if (result && !this.level().isClientSide
-                && source.getDirectEntity() instanceof LivingEntity attacker) {
-            // 剑盾术：未格挡/已格挡的真实近战接触都计入出手节奏观测。
-            WarriorShieldCombat.onEnemyMeleeContact(this, attacker);
-        }
         if (!this.level().isClientSide && this.isAlive()
                 && this.sleepState == SleepState.SLEEPING) {
             this.wakeFromBed(false);
@@ -4509,7 +4506,7 @@ public class Resident extends PathfinderMob {
 
     /**
      * 原版完整格挡回调：先让原版结算 0.5 击退，再交给盾牌知识策略。
-     * 剑盾术借此记录敌人这次真实出手；盾阵战术额外施加击退 I 等效强度。
+     * 盾阵战术额外施加击退 I 等效强度。
      */
     @Override
     protected void blockUsingShield(LivingEntity attacker) {
@@ -4541,6 +4538,13 @@ public class Resident extends PathfinderMob {
      */
     private void tickCombatShield() {
         WarriorShieldCombat.tick(this);
+    }
+
+    @Override
+    protected float tickHeadTurn(float yaw, float animation) {
+        float result = super.tickHeadTurn(yaw, animation);
+        if (!this.level().isClientSide) WarriorShieldCombat.finishFacing(this, this.shieldCombatState);
+        return result;
     }
 
     private boolean isUsingShield() {

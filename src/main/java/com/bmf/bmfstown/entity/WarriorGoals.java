@@ -2,6 +2,11 @@ package com.bmf.bmfstown.entity;
 
 import com.bmf.bmfstown.config.Config;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.level.pathfinder.PathType;
+import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
@@ -14,6 +19,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * 战士工作模式的三个 AI 目标。
@@ -84,37 +91,71 @@ public final class WarriorGoals {
     //  跟随玩家
     // ==========================================================
 
+    /** 高优先级仅处理超距归队；常规随行在战斗时让出移动权。状态不写入存档。 */
     static class FollowPlayerGoal extends Goal {
-
+        static final int REPATH_TICKS = 10;
         private final Resident resident;
+        private final boolean emergency;
+        private boolean moving;
+        private int nextPlan;
+        private BlockPos destination;
+        private BlockPos plannedOwner;
 
-        FollowPlayerGoal(Resident resident) {
+        FollowPlayerGoal(Resident resident, boolean emergency) {
             this.resident = resident;
-            this.setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
+            this.emergency = emergency;
+            this.setFlags(EnumSet.of(Goal.Flag.MOVE));
+        }
+
+        private static int startRadius() {
+            // 老服自定义传送半径可能很小；有效半径仍需保持 stop < start < teleport。
+            return Math.min(Config.WARRIOR_FOLLOW_START.get(), Config.WARRIOR_TELEPORT_DIST.get() - 1);
+        }
+
+        private static int stopRadius() {
+            return Math.min(Config.WARRIOR_FOLLOW_STOP.get(), startRadius() - 1);
+        }
+
+        static boolean shouldMove(boolean moving, double distanceSqr) {
+            int threshold = moving ? stopRadius() : startRadius();
+            return distanceSqr > (double)threshold * threshold;
+        }
+
+        private static boolean far(Resident resident, Player player) {
+            int radius = Config.WARRIOR_TELEPORT_DIST.get();
+            return resident.distanceToSqr(player) > (double)radius * radius;
+        }
+
+        Player leader() {
+            return followedPlayer(resident);
         }
 
         @Override
         public boolean canUse() {
-            // 罢工检查（v0.7）：心情低于罢工阈值时拒绝启动工作 Goal。
-            // 还手（HurtByTargetGoal，targetSelector 3）不查这个——罢工不影响自卫。
-            return !this.resident.onStrike()
-                    && this.resident.getWorkMode() == WorkMode.FOLLOW
-                    && followedPlayer(this.resident) != null;
+            if (resident.getWorkMode() != WorkMode.FOLLOW || resident.onStrike()) return false;
+            Player player = leader();
+            if (player == null || !player.isAlive()) return false;
+            return emergency ? far(resident, player) : !far(resident, player)
+                    && (resident.getTarget() == null || !resident.getTarget().isAlive());
         }
 
         @Override
         public boolean canContinueToUse() {
-            return this.canUse();
+            return canUse();
         }
 
         @Override
         public void start() {
-            this.resident.getNavigation().stop();
+            nextPlan = resident.tickCount;
+            // 接管移动时清一次旧路径；在4～8格缓冲区不重复 stop/moveTo。
+            resident.getNavigation().stop();
         }
 
         @Override
         public void stop() {
-            this.resident.getNavigation().stop();
+            resident.getNavigation().stop();
+            moving = false;
+            destination = null;
         }
 
         @Override
@@ -124,46 +165,178 @@ public final class WarriorGoals {
 
         @Override
         public void tick() {
-            Player player = followedPlayer(this.resident);
-            if (player == null) {
+            Player player = leader();
+            if (player == null) return;
+            if (emergency && far(resident, player)) {
+                if (resident.getTarget() != null) resident.setTarget(null);
+            } else if (!emergency && resident.getTarget() != null && resident.getTarget().isAlive()) {
+                return; // targetSelector 可能刚在同刻设敌，朝向和攻击交给战斗 Goal。
+            }
+            boolean needsMove = shouldMove(moving, resident.distanceToSqr(player));
+            if (!needsMove && (!moving && resident.tickCount < nextPlan
+                    || !hazardous(resident,resident.blockPosition()))) {
+                if (moving) resident.getNavigation().stop();
+                if (resident.tickCount >= nextPlan) nextPlan = resident.tickCount + REPATH_TICKS;
+                moving = false;
+                destination = null;
                 return;
             }
-            double dist = this.resident.distanceTo(player);
-            int teleportDist = Config.WARRIOR_TELEPORT_DIST.get();
-            if (dist > teleportDist) {
-                // 掉队太远（玩家疾跑/传送）：直接挪过去，别让他一路追着看
-                LOGGER.info("[BmfTown][跟随] {} 距离 {} 超出传送阈值 {}，传送归队",
-                        this.resident.getName().getString(),
-                        String.format("%.1f", dist), teleportDist);
-                this.resident.teleportTo(player.getX(), player.getY(), player.getZ());
-                this.resident.getNavigation().stop();
-            } else if (dist > 3.0D) {
-                // 战斗中距离不算离谱时把移动权让给 MeleeAttackGoal（优先级 3）：
-                // 否则这里每 tick 一次 moveTo 会把战士从敌人身边拉回玩家脚下，
-                // 造成"追着追着突然回头"的抖动。但玩家走远了仍要跟上，
-                // 不能为了打架把人丢在原地。
-                double chaseLimit = Config.attackReachOrDefault() * 1.5D;
-                if (this.resident.getTarget() != null && dist <= chaseLimit) {
-                    LOGGER.debug("[BmfTown][跟随] {} 交战中（目标 {}），原地作战，距离玩家 {} 格",
-                            this.resident.getName().getString(),
-                            this.resident.getTarget().getType().toShortString(),
-                            String.format("%.1f", dist));
-                    return;
-                }
-                this.resident.getNavigation().moveTo(player,
-                        com.bmf.bmfstown.config.Speeds.follow());
-                LOGGER.debug("[BmfTown][跟随] {} 追向玩家（距离 {}，速度 {}）{}",
-                        this.resident.getName().getString(),
-                        String.format("%.1f", dist), com.bmf.bmfstown.config.Speeds.follow(),
-                        this.resident.getTarget() != null ? "，同时带着目标" : "");
-            } else {
-                this.resident.getNavigation().stop();
+            moving = true;
+            if (resident.tickCount < nextPlan) return;
+            nextPlan = resident.tickCount + REPATH_TICKS;
+            if (emergency && far(resident, player) && tryTeleport(resident, player)) {
+                resident.getNavigation().stop();
+                destination = null;
+                return;
             }
-            // 战斗时不看玩家，否则脑袋会从敌人身上转开
-            if (this.resident.getTarget() == null) {
-                this.resident.getLookControl().setLookAt(player);
-            }
+            if (destination != null && plannedOwner != null
+                    && (withinStopRadius(destination, player) || plannedOwner.distSqr(player.blockPosition()) < 4)
+                    && safeSlot(resident, destination) && !resident.getNavigation().isDone()
+                    && routeSafe(resident.getNavigation().getPath(), 5)) return;
+            planWalk(player);
         }
+
+        private static boolean withinStopRadius(BlockPos slot, Player player) {
+            int r = stopRadius();
+            return player.distanceToSqr(Vec3.atBottomCenterOf(slot)) <= (double)r * r;
+        }
+
+        // 顺序按实体固定，而不是按玩家每刻的朝向或随机数。前排被挡时再试备选点。
+        private static final int[][] OFFSETS = {
+                {2,0},{2,1},{1,2},{0,2},{-1,2},{-2,1},{-2,0},{-2,-1},{-1,-2},{0,-2},{1,-2},{2,-1},
+                {1,0},{0,1},{-1,0},{0,-1}
+        };
+        private static final int[] HEIGHTS = {0,1,-1,2,-2};
+
+        static Set<BlockPos> slots(Resident r, Player owner) {
+            var slots = new LinkedHashSet<BlockPos>();
+            int rotation = Math.floorMod(r.getUUID().hashCode(),12);
+            for (int i=0; i<OFFSETS.length; i++) {
+                int[] d = OFFSETS[i<12 ? (i + rotation) % 12 : 12+(i-12+rotation)%4];
+                for (int dy : HEIGHTS) {
+                    BlockPos pos = owner.blockPosition().offset(d[0],dy,d[1]);
+                    if (withinStopRadius(pos, owner) && safeSlot(r,pos)) {
+                        slots.add(pos);
+                        break;
+                    }
+                }
+            }
+            return slots;
+        }
+
+        static boolean safeSlot(Resident r, BlockPos pos) {
+            var level = r.level();
+            if (!level.hasChunksAt(pos.offset(-1,0,-1),pos.offset(1,0,1))
+                    || level.isOutsideBuildHeight(pos.below()) || level.isOutsideBuildHeight(pos.above())
+                    || !level.getBlockState(pos.below()).isFaceSturdy(level,pos.below(),Direction.UP)
+                    || !level.getFluidState(pos).isEmpty() || !level.getFluidState(pos.above()).isEmpty()
+                    || WalkNodeEvaluator.getPathTypeStatic(r,pos) != PathType.WALKABLE) return false;
+            Vec3 at = Vec3.atBottomCenterOf(pos);
+            AABB box = r.getBoundingBox().move(at.subtract(r.position()));
+            // 跟随者之间允许免推挤，但落地选点不能因此忽略已经站在那里的居民。
+            return level.getWorldBorder().isWithinBounds(box) && level.noCollision(r,box)
+                    && level.getEntitiesOfClass(LivingEntity.class,box,e -> e != r && e.isAlive() && !e.isSpectator()).isEmpty();
+        }
+
+        static boolean tryTeleport(Resident r, Player owner) {
+            for (BlockPos pos : slots(r,owner)) {
+                Vec3 dest = Vec3.atBottomCenterOf(pos);
+                r.teleportTo(dest.x,dest.y,dest.z);
+                r.setDeltaMovement(Vec3.ZERO);
+                r.resetFallDistance();
+                return true;
+            }
+            return false;
+        }
+
+        /** WALKABLE 不代表沿途每个节点都安全：原版允许有代价地通过岩浆块。 */
+        private static boolean hazardous(Resident r, BlockPos pos) {
+            var level = r.level();
+            if (!level.hasChunksAt(pos.offset(-1,0,-1),pos.offset(1,0,1))) return true;
+            if (level.getBlockState(pos.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)) return true;
+            return hazardType(WalkNodeEvaluator.getPathTypeStatic(r,pos))
+                    || hazardType(WalkNodeEvaluator.getPathTypeStatic(r,pos.above()));
+        }
+
+        private static boolean hazardType(PathType kind) {
+            return switch (kind) {
+                case DAMAGE_FIRE, DANGER_FIRE, DAMAGE_OTHER, DANGER_OTHER, LAVA,
+                        POWDER_SNOW, DANGER_POWDER_SNOW, DAMAGE_CAUTIOUS -> true;
+                default -> false;
+            };
+        }
+
+        private boolean routeSafe(Path route, int horizon) {
+            if (route == null || route.isDone()) return false;
+            // 若被击退到危险地面，可从危险区走出；到达安全地面后绝不重新进入危险区。
+            boolean escaping = hazardous(resident,resident.blockPosition());
+            int first = route.getNextNodeIndex();
+            int end = first + Math.min(horizon, route.getNodeCount()-first);
+            for (int n=first; n<end; n++) {
+                boolean bad = hazardType(route.getNode(n).type) || hazardous(resident,route.getNodePos(n));
+                if (!bad) escaping = false;
+                else if (!escaping) return false;
+            }
+            return true;
+        }
+
+        private boolean accept(Path route, Player owner) {
+            if (route == null || route.getEndNode() == null || !routeSafe(route,Integer.MAX_VALUE)) return false;
+            BlockPos last = route.getEndNode().asBlockPos();
+            if (!safeSlot(resident,last) || resident.distanceToSqr(Vec3.atBottomCenterOf(last)) < 0.5) return false;
+            if (!resident.getNavigation().moveTo(route,com.bmf.bmfstown.config.Speeds.follow())) return false;
+            destination = last;
+            plannedOwner = owner.blockPosition();
+            return true;
+        }
+
+        private static final int[][] RING = {{0,-1},{1,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1}};
+        private Set<BlockPos> staging(BlockPos center, int radius, Player owner, boolean escape) {
+            var out = new LinkedHashSet<BlockPos>();
+            double currentDistance = resident.distanceToSqr(owner);
+            for (int[] direction : RING) {
+                for (int dy : HEIGHTS) {
+                    BlockPos p = center.offset(direction[0]*radius,dy,direction[1]*radius);
+                    // 不向远离玩家的一侧乱跑；已在危险区时可先向外撤到安全地面。
+                    if (!escape && owner.distanceToSqr(Vec3.atBottomCenterOf(p)) >= currentDistance-0.25) continue;
+                    if (safeSlot(resident,p)) { out.add(p); break; }
+                }
+            }
+            return out;
+        }
+
+        private void planWalk(Player owner) {
+            Set<BlockPos> near = slots(resident,owner);
+            var nav = resident.getNavigation();
+            if (!near.isEmpty()) {
+                BlockPos first = near.contains(destination) ? destination : near.iterator().next();
+                Path preferred = nav.createPath(first,0);
+                if (preferred != null && preferred.canReach() && accept(preferred,owner)) return;
+                if (accept(nav.createPath(near,0),owner)) return;
+            }
+
+            boolean escape = hazardous(resident,resident.blockPosition());
+            // 没有安全近点时，不再向玩家脚下寻路。依次从近到远找可达的安全集结点。
+            // 已被推到熔岩块上则优先就近逃出，不在4格停车线内等死。
+            for (int radius : escape ? ESCAPE_RINGS : STAGING_RINGS) {
+                var candidates = staging(escape ? resident.blockPosition() : owner.blockPosition(),radius,owner,escape);
+                if (!candidates.isEmpty() && accept(nav.createPath(candidates,0),owner)) return;
+            }
+            // 玩家在高空或不可达高台：尝试向玩家水平方向走一段安全路，而非强行上危险块。
+            if (!escape) {
+                Vec3 delta = owner.position().subtract(resident.position()).multiply(1,0,1);
+                if (delta.lengthSqr() > 25) {
+                    BlockPos waypoint = BlockPos.containing(resident.position().add(delta.normalize().scale(Math.min(12,delta.length()))));
+                    var candidates = staging(waypoint,2,owner,false);
+                    if (!candidates.isEmpty() && accept(nav.createPath(candidates,0),owner)) return;
+                }
+            }
+            nav.stop();
+            destination = null;
+        }
+
+        private static final int[] ESCAPE_RINGS = {1,2,4,6,8};
+        private static final int[] STAGING_RINGS = {4,6,8,12};
     }
 
     // ==========================================================

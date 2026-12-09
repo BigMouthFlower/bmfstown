@@ -493,11 +493,19 @@ public final class Config {
     // 结果就是"看得见、调了没反应"，比删键更糟（一个约束只放一处，坑54）。
     // 删键后旧 toml 里的孤儿条目 NeoForge 会忽略，不报错。
 
-    /** 离跟随目标超过这个距离（格）时直接传送归队。 */
+    public static final ModConfigSpec.IntValue WARRIOR_FOLLOW_START = BUILDER
+            .comment("静候中的护卫超过此距离才开始跟随（格）", "Start escorting beyond this distance")
+            .defineInRange("warrior.followStartDistance", 8, 2, 127);
+
+    public static final ModConfigSpec.IntValue WARRIOR_FOLLOW_STOP = BUILDER
+            .comment("行进中的护卫进入此距离后停留（格）", "Stop escorting within this distance")
+            .defineInRange("warrior.followStopDistance", 4, 1, 126);
+
+    /** 兼容原有配置键；保留存量 toml 的显式数值。 */
     public static final ModConfigSpec.IntValue WARRIOR_TELEPORT_DIST = BUILDER
             .comment("离跟随目标超过这个距离（格）时传送归队",
                     "Teleport back to the followed player beyond this distance (blocks)")
-            .defineInRange("warrior.teleportDistance", 14, 4, 128);
+            .defineInRange("warrior.teleportDistance", 32, 4, 128);
 
     /** 战士的基础攻击力（属性注册早于配置加载，读取走 {@link #attackDamageOrDefault()}）。 */
     public static final ModConfigSpec.DoubleValue WARRIOR_ATTACK_DAMAGE = BUILDER
