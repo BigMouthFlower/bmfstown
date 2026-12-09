@@ -537,6 +537,7 @@ public class ResidentMenu extends AbstractContainerMenu {
                 knowledge.equipByIndex(index);
             }
             this.resident.syncClient();
+            broadcastEfficiency(true);
             return true;
         }
 
@@ -570,6 +571,7 @@ public class ResidentMenu extends AbstractContainerMenu {
             if (type != ProfessionType.WARRIOR) {
                 this.resident.setWorkMode(com.bmf.bmfstown.entity.WorkMode.NONE, null, null);
             }
+            broadcastEfficiency(true);
             player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                     "msg.bmfstown.work.profession_set",
                     this.resident.getName().getString(),
@@ -737,9 +739,30 @@ public class ResidentMenu extends AbstractContainerMenu {
     private final boolean fromHandbook;
     private final Player viewer;
     private EfficiencyPayload lastEfficiency;
-    private long nextEfficiencyTick;
-    public EfficiencyPayload efficiencySnapshot() { return lastEfficiency; }
-    public void acceptEfficiency(EfficiencyPayload snapshot) { lastEfficiency = snapshot; }
+    private EfficiencyPayload precedingEfficiency;
+    private final com.bmf.bmfstown.entity.profile.EfficiencyRefresh efficiencyRefresh =
+            new com.bmf.bmfstown.entity.profile.EfficiencyRefresh();
+    public EfficiencyPayload efficiencySnapshot(ProfessionType visibleProfession) {
+        String id = visibleProfession.getSerializedName();
+        if (lastEfficiency != null && lastEfficiency.profession().equals(id)) {
+            precedingEfficiency = null;
+            return lastEfficiency;
+        }
+        // The response and the entity's updated profession are separate messages.
+        return precedingEfficiency != null && precedingEfficiency.profession().equals(id)
+                ? precedingEfficiency : null;
+    }
+    public void acceptEfficiency(EfficiencyPayload snapshot) {
+        precedingEfficiency = lastEfficiency;
+        lastEfficiency = snapshot;
+    }
+
+    /** Only refresh the open menu displaying the affected resident. */
+    public static void pushEfficiencyFor(net.minecraft.server.level.ServerPlayer player, Resident resident) {
+        if (player.containerMenu instanceof ResidentMenu menu && menu.resident == resident) {
+            menu.broadcastEfficiency(true);
+        }
+    }
 
     public ResidentMenu(int containerId, Inventory playerInventory, Resident resident) {
         this(containerId, playerInventory, resident, false);
@@ -894,11 +917,13 @@ public class ResidentMenu extends AbstractContainerMenu {
     @Override
     public void broadcastChanges() {
         super.broadcastChanges();
+        broadcastEfficiency(false);
+    }
+
+    private void broadcastEfficiency(boolean interactive) {
         if (resident == null || !(viewer instanceof net.minecraft.server.level.ServerPlayer player)
                 || player.containerMenu != this) return;
-        long tick = resident.level().getGameTime();
-        if (tick < nextEfficiencyTick) return;
-        nextEfficiencyTick = tick + 10;
+        if (!efficiencyRefresh.shouldEvaluate(resident.level().getGameTime(), interactive)) return;
         var snapshot = new EfficiencyPayload(containerId, resident.getProfession().getSerializedName(), ResidentEfficiency.describe(resident));
         if (!snapshot.equals(lastEfficiency)) {
             net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, snapshot);

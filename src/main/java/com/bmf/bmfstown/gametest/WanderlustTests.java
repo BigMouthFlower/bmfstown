@@ -106,8 +106,12 @@ public final class WanderlustTests {
                     var visible = ResidentEfficiency.describe(r);
                     var rows = visible.rows().stream().filter(row -> row.name().equals(SOURCE)).toList();
                     if (profession == ProfessionType.WARRIOR) {
+                        double courage = ResidentEfficiency.courageMultiplier(r);
+                        double appliedCourage = courage < 1 - 1e-4 ? courage : 1;
+                        double actualMelee = combat * ResidentEfficiency.meleeBookMultiplier(r) * appliedCourage;
                         h.assertTrue(rows.size() == 1 && rows.getFirst().value() == (inside ? 0.8 : 1.2)
-                                && Math.abs(visible.total() - combat) < 1e-8, "Warrior UI must explain actual multiplier");
+                                && Math.abs(visible.total() - actualMelee) < 1e-8,
+                                "Warrior UI must explain actual melee multiplier including Wanderlust");
                     } else {
                         h.assertTrue(rows.isEmpty(), "No direct trait row may enter a production profile");
                         if (inside) lastWork = visible.total();

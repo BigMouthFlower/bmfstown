@@ -1511,6 +1511,7 @@ public class Resident extends PathfinderMob {
                     new ResidentMenuProvider(this),
                     buf -> buf.writeVarInt(this.getId())
             );
+            com.bmf.bmfstown.menu.ResidentMenu.pushEfficiencyFor(serverPlayer, this);
             // 想法日志（v0.7）：面板打开时机一次性下发（服务端权威），
             // 开着不实时推送——想法是低频事件，下次打开自然会看到新的
             com.bmf.bmfstown.network.ModNetworking.playMoodSync(serverPlayer, this);

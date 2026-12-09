@@ -44,6 +44,20 @@ public class EfficiencyTraceTests {
         } finally { buf.release(); }
         return snap;
     }
+    @GameTest(template = "smoketests.empty3x3x3")
+    public static void interactiveEfficiencyRefreshDoesNotWaitForIdleTimer(GameTestHelper h) {
+        var refresh = new EfficiencyRefresh();
+        h.assertTrue(refresh.shouldEvaluate(100L, true), "menu open sends in the opening tick");
+        h.assertTrue(!refresh.shouldEvaluate(101L, false), "idle refresh stays throttled");
+        h.assertTrue(refresh.shouldEvaluate(102L, true), "accepted selection skips the idle timer");
+        h.assertTrue(!refresh.shouldEvaluate(102L, true) && !refresh.shouldEvaluate(102L, true),
+                "many changes in one tick must not recompute many times");
+        h.assertTrue(refresh.shouldEvaluate(103L, false), "same-tick changes flush next tick");
+        h.assertTrue(!refresh.shouldEvaluate(112L, false) && refresh.shouldEvaluate(113L, false),
+                "idle refresh interval resumes");
+        h.succeed();
+    }
+
     private static boolean has(EfficiencyResult r, String name) {
         return r.rows().stream().anyMatch(row -> row.name().equals("eff.bmfstown."+name));
     }
@@ -62,7 +76,6 @@ public class EfficiencyTraceTests {
             for (var mood : new int[]{20,80}) for (var xp : new int[]{0,7500}) {
                 r.getStatus().setMood(mood); r.getGrowth().setSkillXp(job.mainSkill(),xp);
                 double old = EfficiencyMath.total(xp,mood,false,50,50);
-                if (job == ProfessionType.TAVERNKEEP || job == ProfessionType.ALCHEMIST) old=old<=1.0001?1:old;
                 double live = job == ProfessionType.WARRIOR ? r.combatEfficiency() : job == ProfessionType.SCHOLAR
                         ? ResidentEfficiency.scholarship(r,null,false) : ResidentEfficiency.work(r,job);
                 close(h,old,live,"old baseline: "+job); check(h,r,live);
@@ -79,9 +92,9 @@ public class EfficiencyTraceTests {
         double base=EfficiencyMath.baseOf(7500);
         r.getGrowth().setPerkChoice(ProfessionType.ALCHEMIST,Perks.NODE_AL_ADEPT,"quickfire");
         var snap=check(h,r,base*1.3);
-        h.assertTrue(has(snap,"quickfire") && !has(snap,"strong") && has(snap,"brew_time"), "actual alchemy inputs");
+        h.assertTrue(has(snap,"quickfire") && !has(snap,"strong") && !has(snap,"brew_time"), "actual alchemy inputs");
         r.getGrowth().setPerkChoice(ProfessionType.ALCHEMIST,Perks.NODE_AL_ADEPT,"cold_brew");
-        snap=check(h,r,base*0.7 <= 1.0001 ? 1 : base*0.7);
+        snap=check(h,r,base*0.7);
         h.assertTrue(has(snap,"cold_brew"), "negative alchemy input");
         job(r,ProfessionType.WORKER);
         r.getGrowth().setPerkChoice(ProfessionType.WORKER,Perks.NODE_W_ADEPT,"frugal");
@@ -89,8 +102,8 @@ public class EfficiencyTraceTests {
         job(r,ProfessionType.WARRIOR);
         r.getKnowledge().forceLearn("test_warrior");
         r.getStatus().setAxis(PersonalityAxis.COURAGE,0);
-        snap=check(h,r,r.combatEfficiency());
-        h.assertTrue(has(snap,"strong") && has(snap,"melee") && has(snap,"courage"),"retained + separate damage info");
+        snap=check(h,r,r.combatEfficiency()*ResidentEfficiency.meleeBookMultiplier(r)*ResidentEfficiency.courageMultiplier(r));
+        h.assertTrue(has(snap,"strong") && has(snap,"melee") && has(snap,"courage"),"all melee factors included");
         close(h,1.15,ResidentEfficiency.meleeBookMultiplier(r),"melee book is not combat efficiency");
         h.succeed();
     }

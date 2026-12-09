@@ -1621,49 +1621,54 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** The client lays out the ordered server trace; it never recomputes a factor or reads server configs. */
     private void renderEfficiency(GuiGraphics gfx, com.bmf.bmfstown.entity.profile.ProfessionType job,
                                   int y, int mouseX, int mouseY) {
-        var snap = this.menu.efficiencySnapshot();
+        var snap = this.menu.efficiencySnapshot(job);
         int left = 8;
-        String label = I18n.get(job == com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR
-                ? "eff.bmfstown.combat" : "gui.bmfstown.resident.work.efficiency_label");
-        if (snap == null || !job.getSerializedName().equals(snap.profession())) {
+        String label = I18n.get("gui.bmfstown.resident.work.efficiency_label");
+        if (snap == null) {
             drawSegment(gfx, left, y, label + ": …", 0x555555);
             return;
         }
         var result = snap.result();
         if (result.rows().isEmpty()) {
-            drawSegment(gfx, left, y, I18n.get("eff.bmfstown.not_timed"), 0x555555);
+            int right = drawSegment(gfx, left, y, label + ": —", 0x555555);
+            int x = mouseX - this.leftPos, my = mouseY - this.topPos;
+            if (x >= left && x < right && my >= y && my < y + 10) {
+                renderScreenTooltip(gfx, List.of(Component.translatable("eff.bmfstown.not_timed")),
+                        mouseX, this.topPos + y + 25);
+            }
             return;
         }
-        String percent = fmtFactor(result.total()*100) + "%";
-        StringBuilder formula = new StringBuilder();
-        for (var row : result.rows()) {
-            switch (row.op()) {
-                case BASE -> formula.append(fmtFactor(row.value()*100)).append("%");
-                case MULTIPLY -> formula.append(" ×").append(fmtFactor(row.value()));
-                case MINIMUM, MAXIMUM, SET -> formula.append(" →").append(fmtFactor(row.value()*100)).append("%");
-                default -> {}
-            }
-        }
-        String formulaText = label + ": " + formula + " = " + percent;
-        String text = result.rows().size() > 1 && this.font.width(formulaText) < this.imageWidth - 2*left
-                ? formulaText : label + ": " + percent;
-        int right = drawSegment(gfx, left, y, text, result.total() < 1 ? 0xB02020 : 0x2E7D2E);
-        int x = mouseX - this.leftPos, my = mouseY - this.topPos;
-        if (x < left || x >= right || my < y || my >= y + 10) return;
+
+        String percent = efficiencyPercent(result.total());
+        StringBuilder formula = new StringBuilder(label).append(": ");
         List<Component> tips = new ArrayList<>();
         for (var row : result.rows()) {
+            String value = efficiencyPercent(row.value());
+            String detail;
+            switch (row.op()) {
+                case BASE -> { formula.append(value); detail = value; }
+                case MULTIPLY -> { formula.append(" × ").append(value); detail = "× " + value; }
+                case MINIMUM, MAXIMUM, SET -> { formula.append(" → ").append(value); detail = value; }
+                default -> { continue; }
+            }
             var name = Component.translatable(row.name());
             if (!row.detail().isEmpty()) name.append(" · ").append(Component.translatable(row.detail()));
-            String val = switch (row.op()) {
-                case BASE, SET, MINIMUM, MAXIMUM -> fmtFactor(row.value()*100) + "%";
-                case MULTIPLY, INFO -> "×" + fmtFactor(row.value()) + " ("
-                        + (row.value() >= 1 ? "+" : "") + fmtFactor((row.value()-1)*100) + "%)";
-                case TICKS -> fmtFactor(row.value()) + " t";
-            };
-            tips.add(name.append(": " + val));
+            tips.add(name.append(": " + detail));
         }
-        tips.add(Component.translatable("eff.bmfstown.total", percent));
-        renderScreenTooltip(gfx, tips, mouseX, mouseY + 12);
+        formula.append(" = ").append(percent);
+        String text = formula.toString();
+        int width = this.font.width(text);
+        float scale = Math.min(1.0F, (float)(this.imageWidth - 2 * left) / Math.max(1, width));
+        int color = result.total() < 1 ? 0xB02020 : 0x2E7D2E;
+        // Keep the full formula, including for narrow panels or many active multipliers.
+        gfx.pose().pushPose();
+        gfx.pose().translate(left, y + 4 * (1 - scale), 0);
+        gfx.pose().scale(scale, scale, 1);
+        gfx.drawString(this.font, text, 0, 0, color, false);
+        gfx.pose().popPose();
+        int x = mouseX - this.leftPos, my = mouseY - this.topPos;
+        if (x < left || x >= left + (int)Math.ceil(width * scale) || my < y || my >= y + 10) return;
+        renderScreenTooltip(gfx, tips, mouseX, this.topPos + y + 25);
     }
 
     // ==========================================================
@@ -4297,13 +4302,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return text.equals(key) ? id : text;
     }
 
-    /** 乘数显示格式：1.5 → "1.5"，1.25 → "1.25"，1.0 → "1"（不出 1.2500000001）。 */
-    private static String fmtFactor(double factor) {
-        double rounded = Math.round(factor * 1000.0) / 1000.0;
-        if (rounded == Math.floor(rounded)) {
-            return String.valueOf((long) rounded);
-        }
-        return String.valueOf(rounded);
+    /** Ratios are always shown as percentages; integers do not carry trailing zeros. */
+    private static String efficiencyPercent(double factor) {
+        return java.math.BigDecimal.valueOf(factor * 100.0)
+                .setScale(2, java.math.RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString() + "%";
     }
 
     /**

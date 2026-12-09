@@ -1909,6 +1909,7 @@ public final class ModNetworking {
                     com.bmf.bmfstown.entity.profile.Perks.ownerOf(payload.node()),
                     payload.node(), payload.branch());
             resident.syncClient();
+            com.bmf.bmfstown.menu.ResidentMenu.pushEfficiencyFor(serverPlayer, resident);
             com.mojang.logging.LogUtils.getLogger().info(
                     "[BmfTown][perk] {} 选定分支：{} : {}",
                     resident.getName().getString(), payload.node(), payload.branch());
@@ -2027,6 +2028,7 @@ public final class ModNetworking {
                             buf.writeVarInt(payload.reopenMode()); // 关闭回跳目标
                         }
                     });
+            com.bmf.bmfstown.menu.ResidentMenu.pushEfficiencyFor(serverPlayer, resident);
         });
     }
 

@@ -7,7 +7,6 @@ import com.bmf.bmfstown.book.SpecialBookEffect;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.WorkMode;
-import com.bmf.bmfstown.entity.TavernkeepGoal;
 import com.bmf.bmfstown.entity.domain.Wanderlust;
 import javax.annotation.Nullable;
 import static com.bmf.bmfstown.entity.profile.EfficiencyResult.Op.*;
@@ -44,9 +43,9 @@ public final class ResidentEfficiency {
                 c.apply(MULTIPLY, K+"wanderlust", "", location.combatMultiplier());
                 if (explain) {
                     double melee = meleeBookMultiplier(r);
-                    if (melee != 1) c.apply(INFO, K+"melee", bookKey(r), melee);
+                    if (melee != 1) c.apply(MULTIPLY, K+"melee", bookKey(r), melee);
                     double courage = courageMultiplier(r);
-                    if (courage < 1 - 1e-4) c.apply(INFO, K+"courage", "", courage);
+                    if (courage < 1 - 1e-4) mul(c, "courage", courage);
                 }
             }
             case SCHOLAR -> {
@@ -76,30 +75,12 @@ public final class ResidentEfficiency {
                     if (r.hasPerk(Perks.NODE_AL_ADEPT, "cold_brew")) mul(c, "cold_brew", 0.7);
                 }
                 c.apply(MINIMUM, K+"floor", "", 0.1);
-                if (job == ProfessionType.ALCHEMIST) threshold(c);
             }
-            case TAVERNKEEP -> threshold(c);
             default -> {}
-        }
-        if (explain) {
-            switch (job) {
-                case WORKER -> c.apply(TICKS, K+"item_time", "", timed(Config.CRAFT_TICKS_PER_ITEM.get(), c.value()));
-                case FIREWORKSMAN -> c.apply(TICKS, K+"item_time", "", timed(Config.FIREWORK_TICKS_PER_ITEM.get(), c.value()));
-                case STONEMASON -> c.apply(TICKS, K+"salvage_time", "", timed(Config.SALVAGE_TICKS_PER_BATCH.get(), c.value()));
-                case ALCHEMIST -> c.apply(TICKS, K+"brew_time", "", acceleratedTicks(400, 100, c.value()));
-                case TAVERNKEEP -> {
-                    c.apply(TICKS, K+"pour_time", "", acceleratedTicks(TavernkeepGoal.POUR_STEP_TICKS, 3, c.value()));
-                    c.apply(TICKS, K+"insert_time", "", acceleratedTicks(TavernkeepGoal.INSERT_STEP_TICKS, 2, c.value()));
-                }
-                default -> {}
-            }
         }
         return c;
     }
-    // The original brew paths apply no slowdown at or below this threshold.
-    private static void threshold(EfficiencyResult.Calculation c) {
-        if (c.value() <= 1.0001 && c.value() != 1) c.apply(SET, K+"no_slow", "", 1);
-    }
+    // Duration rules are applied at the consumer, not to the efficiency shown in the menu.
     public static int timed(int baseTicks, double speed) { return Math.max(1, (int)Math.round(baseTicks/speed)); }
     public static int acceleratedTicks(int baseTicks, int floor, double speed) {
         return speed <= 1.0001 ? baseTicks : Math.max(floor, (int)Math.round(baseTicks / speed));
