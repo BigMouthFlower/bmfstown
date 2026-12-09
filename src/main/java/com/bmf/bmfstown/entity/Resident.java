@@ -34,6 +34,7 @@ import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.EntityEvent;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
@@ -56,6 +57,7 @@ import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.common.ItemAbilities;
+import net.neoforged.neoforge.common.damagesource.DamageContainer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -4420,6 +4422,47 @@ public class Resident extends PathfinderMob {
         return SoundEvents.VILLAGER_DEATH;
     }
 
+    /** 仅当前 hurt 调用的完整格挡反馈；不写入或改变原版伤害结算。 */
+    @Nullable
+    private DamageContainer fullyBlockedFeedback;
+
+    @Override
+    protected void actuallyHurt(DamageSource source, float amount) {
+        DamageContainer damage = this.damageContainers.peek();
+        // 原版已判定盾挡，且伤害在进入护甲/抗性/伤害吸收之前就已归零。
+        // 用结算完的盾挡结果，不重新检验可能已破损或被斧禁用的盾牌。
+        if (damage.getBlockedDamage() > 0.0F && amount <= 0.0F) {
+            this.fullyBlockedFeedback = damage;
+        }
+        super.actuallyHurt(source, amount);
+    }
+
+    @Override
+    protected void playHurtSound(DamageSource source) {
+        // LivingEntity.hurt 即使走了 ATTACK_BLOCKED 仍会调用此方法。
+        if (this.fullyBlockedFeedback == null || this.damageContainers.isEmpty()
+                || this.fullyBlockedFeedback != this.damageContainers.peek()) {
+            super.playHurtSound(source);
+        }
+    }
+
+    @Override
+    public void handleEntityEvent(byte id) {
+        if (this.level().isClientSide()
+                && (id == EntityEvent.ATTACK_BLOCKED || id == EntityEvent.SHIELD_DISABLED)) {
+            // 非玩家的 Entity.playSound 用 null 作为本地玩家，客户端不会实际播放。
+            // 只在收到服务端已判定的盾牌事件时播放原版声音；普通伤害包照常处理。
+            if (!this.isSilent()) {
+                boolean block = id == EntityEvent.ATTACK_BLOCKED;
+                this.level().playLocalSound(this.getX(), this.getY(), this.getZ(),
+                        block ? SoundEvents.SHIELD_BLOCK : SoundEvents.SHIELD_BREAK, this.getSoundSource(),
+                        block ? 1.0F : 0.8F, 0.8F + this.level().random.nextFloat() * 0.4F, false);
+            }
+            return;
+        }
+        super.handleEntityEvent(id);
+    }
+
     /**
      * 被打会醒。睡姿下受击还继续装睡很怪，而且原版玩家被打也会醒；
      * 醒来走 AWAKE 流程（夜里过一会儿还会重新尝试回床）。
@@ -4432,7 +4475,15 @@ public class Resident extends PathfinderMob {
                 || source.is(net.minecraft.world.damagesource.DamageTypes.IN_WALL))) {
             return false;
         }
-        boolean result = super.hurt(source, amount);
+        DamageContainer previousBlock = this.fullyBlockedFeedback;
+        this.fullyBlockedFeedback = null;
+        boolean result;
+        try {
+            result = super.hurt(source, amount);
+        } finally {
+            // 兼顾 NeoForge 伤害监听器中发起嵌套 hurt 的情况。
+            this.fullyBlockedFeedback = previousBlock;
+        }
         if (result && !this.level().isClientSide
                 && source.getDirectEntity() instanceof LivingEntity attacker) {
             // 剑盾术：未格挡/已格挡的真实近战接触都计入出手节奏观测。
@@ -4479,7 +4530,7 @@ public class Resident extends PathfinderMob {
                 this.setItemInHand(hand, ItemStack.EMPTY);
             }
             this.stopUsingItem();
-            this.level().broadcastEntityEvent(this, (byte) 30); // 原版盾牌破裂音效
+            this.level().broadcastEntityEvent(this, EntityEvent.SHIELD_DISABLED); // 原版盾牌破裂音效
         }
     }
 
