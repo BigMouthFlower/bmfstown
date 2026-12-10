@@ -3,6 +3,7 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
+import com.bmf.bmfstown.entity.domain.PreferenceView;
 import com.bmf.bmfstown.entity.domain.Status;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
@@ -920,10 +921,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      *   <li>内容超出可视区时整页滚动（滚轮 + 右缘滚动条），名字行固定不滚。</li>
      * </ol>
      *
-     * <p>数据来源是打开面板时服务端下发的 {@link ClientMoodState.MoodPrefs}
-     * （{@code MoodSyncPayload.prefs} 紧凑串解析而来）与 {@link ResidentSnapshot}
-     * 快照（口味/喜欢的工作走快照域，性格轴走快照 "Axes"）——
-     * 客户端只存不算，没同步过时显示"无"。
+     * <p>展示服务端实际生效的喜好及来源；客户端不重新抽取，不从旧心情包推导。
      */
     private void renderHobbyPageText(GuiGraphics gfx, int mouseX, int mouseY) {
         Resident resident = this.menu.getResident();
@@ -931,7 +929,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             return;
         }
         ResidentSnapshot p = resident.getArchive();
-        ClientMoodState.MoodPrefs prefs = ClientMoodState.prefsOf(resident.getUUID());
+        List<HobbyLine> lines = preferenceLines(p);
 
         // 名字行固定在滚动区上方，不随内容滚。
         // 坐标口径（v0.14.1 修复"喜好页全空"）：renderLabels 的画笔已平移到
@@ -943,7 +941,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         int relTop = hobbyListTop();
         int relBottom = hobbyListBottom();
         int visibleH = relBottom - relTop;
-        int contentH = hobbyContentHeight(p, prefs);
+        int contentH = hobbyContentHeight(lines.size());
         int max = Math.max(0, contentH - visibleH);
         this.hobbyScroll = Mth.clamp(this.hobbyScroll, 0, max);
         int scroll = this.hobbyScroll;
@@ -955,21 +953,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 this.leftPos + contentRight, this.topPos + relBottom);
         int y = relTop - scroll;
 
-        // ---- 1. 喜好段落（深色文本框：喜欢浅绿、讨厌浅红，一段话） ----
-        List<FormattedCharSequence> likeLines = this.font.split(
-                Component.literal(hobbyLikesSentence(p, prefs)), hobbyWrapWidth());
-        List<FormattedCharSequence> dislikeLines = this.font.split(
-                Component.literal(hobbyDislikesSentence(prefs)), hobbyWrapWidth());
-        int boxH = 4 + (likeLines.size() + dislikeLines.size()) * LINE + 4;
+        int boxH = 8 + lines.size() * LINE;
         gfx.fill(contentLeft, y, contentRight, y + boxH, 0xFF262626);
         int ty = y + 4;
-        int tx = contentLeft + 6;
-        for (FormattedCharSequence line : likeLines) {
-            gfx.drawString(this.font, line, tx, ty, 0xFFA9D89B, false);
-            ty += LINE;
-        }
-        for (FormattedCharSequence line : dislikeLines) {
-            gfx.drawString(this.font, line, tx, ty, 0xFFE09A9A, false);
+        for (HobbyLine line : lines) {
+            if (ty + LINE >= relTop && ty < relBottom) {
+                gfx.drawString(this.font, line.text(), contentLeft + 6, ty, line.color(), false);
+            }
             ty += LINE;
         }
         y += boxH + 4;
@@ -1094,61 +1084,43 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     }
 
     /** 喜好页内容总高（px）：段落框 + 间隔 + "性格"标题行 + 10 条轴。 */
-    private int hobbyContentHeight(ResidentSnapshot p, ClientMoodState.MoodPrefs prefs) {
-        int lines = this.font.split(Component.literal(hobbyLikesSentence(p, prefs)),
-                hobbyWrapWidth()).size()
-                + this.font.split(Component.literal(hobbyDislikesSentence(prefs)),
-                hobbyWrapWidth()).size();
-        int boxH = 4 + lines * LINE + 4;
-        return 2 + boxH + 4 + LINE + PersonalityAxis.COUNT * AXIS_ROW_H + 2;
+    private int hobbyContentHeight(int lines) {
+        return 2 + 8 + lines * LINE + 4 + LINE + PersonalityAxis.COUNT * AXIS_ROW_H + 2;
     }
 
-    /**
-     * 拼喜好段落·喜欢半句：口味/工作/建材/动物/颜色/音乐依次罗列。
-     * 喜好来源不止出生随机（特性等会追加），这里只做拼接不筛选。
-     */
-    private String hobbyLikesSentence(ResidentSnapshot p, ClientMoodState.MoodPrefs prefs) {
-        List<String> items = new ArrayList<>();
-        if (p.hobbyFood() != null) {
-            items.add(I18n.get(p.hobbyFood().displayName()));
+    private record HobbyLine(FormattedCharSequence text, int color) {}
+    private List<PreferenceView> lastPreferenceViews;
+    private boolean lastPreferencesSynced;
+    private net.minecraft.locale.Language lastPreferenceLanguage;
+    private int lastPreferenceWidth = -1;
+    private List<HobbyLine> cachedPreferenceLines = List.of();
+
+    private List<HobbyLine> preferenceLines(ResidentSnapshot snapshot) {
+        List<PreferenceView> rows = snapshot.preferenceViews();
+        boolean synced = snapshot.hasPreferenceViews();
+        int width = hobbyWrapWidth();
+        var language = net.minecraft.locale.Language.getInstance();
+        if (lastPreferencesSynced == synced && language == lastPreferenceLanguage
+                && width == lastPreferenceWidth && rows.equals(lastPreferenceViews)) return cachedPreferenceLines;
+        List<HobbyLine> lines = new ArrayList<>();
+        String key = "gui.bmfstown.resident.preference.";
+        if (rows.isEmpty()) {
+            addHobbyLine(lines, Component.translatable(key + (synced ? "empty" : "syncing")), width, 0xFFCCCCCC);
+        } else {
+            for (var phrase : PreferenceSentences.describe(rows)) {
+                addHobbyLine(lines, phrase.text(), width, phrase.liked() ? 0xFFA9D89B : 0xFFE09A9A);
+            }
         }
-        if (p.likedProfession() != null) {
-            items.add(I18n.get("gui.bmfstown.resident.hobby.job_item",
-                    I18n.get(p.likedProfession().displayName())));
-        }
-        for (var m : prefs.blocks()) {
-            items.add(I18n.get(m.displayName()));
-        }
-        if (prefs.animal() != null) {
-            items.add(I18n.get(prefs.animal().displayName()));
-        }
-        if (prefs.color() != null) {
-            items.add(I18n.get(prefs.color().displayName()));
-        }
-        if (prefs.music()) {
-            items.add(I18n.get("gui.bmfstown.resident.hobby.music_item"));
-        }
-        if (items.isEmpty()) {
-            return I18n.get("gui.bmfstown.resident.hobby.no_likes");
-        }
-        return I18n.get("gui.bmfstown.resident.hobby.likes",
-                String.join(I18n.get("gui.bmfstown.resident.hobby.separator"), items));
+        lastPreferenceLanguage = language;
+        lastPreferencesSynced = synced;
+        lastPreferenceWidth = width;
+        lastPreferenceViews = rows;
+        cachedPreferenceLines = List.copyOf(lines);
+        return cachedPreferenceLines;
     }
 
-    /** 拼喜好段落·讨厌半句：讨厌的天气 + 讨厌的生物。 */
-    private String hobbyDislikesSentence(ClientMoodState.MoodPrefs prefs) {
-        List<String> items = new ArrayList<>();
-        if (prefs.weather() != null) {
-            items.add(I18n.get(prefs.weather().displayName()));
-        }
-        if (prefs.mob() != null) {
-            items.add(I18n.get(prefs.mob().displayName()));
-        }
-        if (items.isEmpty()) {
-            return I18n.get("gui.bmfstown.resident.hobby.no_dislikes");
-        }
-        return I18n.get("gui.bmfstown.resident.hobby.dislikes",
-                String.join(I18n.get("gui.bmfstown.resident.hobby.separator"), items));
+    private void addHobbyLine(List<HobbyLine> lines, Component text, int width, int color) {
+        for (var part : this.font.split(text, width)) lines.add(new HobbyLine(part, color));
     }
 
     // ==========================================================
@@ -4116,8 +4088,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             Resident r = this.menu.getResident();
             int visible = hobbyListBottom() - hobbyListTop();
             int max = r == null ? 0
-                    : Math.max(0, hobbyContentHeight(r.getArchive(),
-                    ClientMoodState.prefsOf(r.getUUID())) - visible);
+                    : Math.max(0, hobbyContentHeight(preferenceLines(r.getArchive()).size()) - visible);
             this.hobbyScroll = Mth.clamp(this.hobbyScroll - (int) Math.signum(scrollY), 0, max);
             return true;
         }

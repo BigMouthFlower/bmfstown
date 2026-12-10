@@ -5,8 +5,6 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.WorkMode;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.PersonalityFormulas;
-import com.bmf.bmfstown.entity.profile.MobPref;
-import com.bmf.bmfstown.entity.profile.PrefAnimal;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillTiers;
 import com.bmf.bmfstown.entity.profile.WeatherPref;
@@ -577,15 +575,13 @@ public final class Status {
         resident.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
     }
 
-    /** 结算 1：职业喜欢。判定基准是当前职业（数据驱动，新职业自动参与）。 */
+    /** 结算 1：当前职业符合有效偏好时入账。 */
     private void settleProfession(Resident resident, ServerLevel level) {
         ProfessionType current = resident.getIdentity().profession();
         if (current == null || current == ProfessionType.NONE) {
             return;
         }
-        if (current == resident.getPrefs().likedProfession()) {
-            Events.happen(resident, level, EventType.JOB_LIKED);
-        }
+        resident.notePreference(com.bmf.bmfstown.preference.PreferenceContent.professionMatch(current));
     }
 
     /** 结算 2：好战轴——连续 N 天没击杀生物 → 负面（仅轴值>60 生效）。天数口径用绝对天。 */
@@ -784,8 +780,7 @@ public final class Status {
         this.senseTimer = 0;
         ensureGenerated(resident, level);
 
-        senseAnimal(resident, level);
-        senseJukebox(resident, level);
+        com.bmf.bmfstown.preference.PreferenceSenses.nearby(resident, level);
         senseHostiles(resident, level);
         senseWeather(resident, level);
         // 嫉妒轴（v0.14）：评判视野内玩家的随身装备 → 心情/台词（两条声明）
@@ -796,46 +791,6 @@ public final class Status {
         com.bmf.bmfstown.unlock.JobHints.sense(resident, level);
     }
 
-    /** 喜欢的动物在 8 格内出没 → 正面（每天 1 次，走声明表）。 */
-    private void senseAnimal(Resident resident, ServerLevel level) {
-        PrefAnimal likedAnimal = resident.getPrefs().likedAnimal();
-        if (likedAnimal == null) {
-            return;
-        }
-        AABB box = resident.getBoundingBox().inflate(ANIMAL_RANGE);
-        boolean nearby = false;
-        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, box)) {
-            if (e.isAlive() && e.getType() == likedAnimal.type()) {
-                nearby = true;
-                break;
-            }
-        }
-        if (nearby) {
-            Events.happen(resident, level, EventType.ANIMAL_LIKED);
-        }
-    }
-
-    /** 喜欢音乐且 8 格内有唱片机在放 → 正面（每天 1 次）。 */
-    private void senseJukebox(Resident resident, ServerLevel level) {
-        if (!resident.getPrefs().likesMusic()) {
-            return;
-        }
-        BlockPos center = resident.blockPosition();
-        boolean playing = false;
-        for (BlockPos pos : BlockPos.betweenClosed(
-                center.offset(-JUKEBOX_RANGE, -JUKEBOX_RANGE, -JUKEBOX_RANGE),
-                center.offset(JUKEBOX_RANGE, JUKEBOX_RANGE, JUKEBOX_RANGE))) {
-            var state = level.getBlockState(pos);
-            if (state.is(Blocks.JUKEBOX) && state.getValue(JukeboxBlock.HAS_RECORD)) {
-                playing = true;
-                break;
-            }
-        }
-        if (playing) {
-            Events.happen(resident, level, EventType.MUSIC_LIKED);
-        }
-    }
-
     /**
      * 16 格内的敌对生物：生物厌恶（5 分钟一次）+ 胆小受惊（半天一次）。
      * 类过滤器用 Mob + Enemy 接口（Monster 会漏史莱姆/岩浆怪）。
@@ -844,8 +799,7 @@ public final class Status {
         AABB box = resident.getBoundingBox().inflate(HOSTILE_RANGE);
         List<Mob> hostiles = level.getEntitiesOfClass(Mob.class, box);
         boolean anyAlive = false;
-        boolean match = false;
-        MobPref dislikedMob = resident.getPrefs().dislikedMob();
+        var pending = resident.pendingPreferences("nature");
         for (Mob m : hostiles) {
             if (!(m instanceof Enemy)) {
                 continue;
@@ -854,16 +808,14 @@ public final class Status {
                 continue;
             }
             anyAlive = true;
-            if (dislikedMob != null && m.getType() == dislikedMob.type()) {
-                match = true;
+            if (!pending.isEmpty()) {
+                var id = com.bmf.bmfstown.preference.PreferenceContent.id("hostile",
+                        BuiltInRegistries.ENTITY_TYPE.getKey(m.getType()));
+                if (pending.contains(id)) resident.notePreference(id);
             }
         }
         if (!anyAlive) {
             return;
-        }
-
-        if (match) {
-            Events.happen(resident, level, EventType.MOB_DISLIKED);
         }
 
         // 勇气轴·遇敌（用户定稿）：仅胆小（<35）才怕怪——基准 = −base·(35−v)/35，
@@ -879,20 +831,20 @@ public final class Status {
 
     /** 天气变化：半天内最多一次，且天气变了才触发。 */
     private void senseWeather(Resident resident, ServerLevel level) {
+        WeatherPref current = WeatherPref.experiencedAt(level, resident.blockPosition());
+        if (current == null) return;
+        resident.notePreference(com.bmf.bmfstown.preference.PreferenceContent.own("weather",
+                current.name().toLowerCase(java.util.Locale.ROOT)));
         long now = level.getDayTime();
-        if (!elapsed(now, this.lastWeatherAt, Config.MOOD_WEATHER_INTERVAL.get())) {
-            return;
-        }
-        WeatherPref current = WeatherPref.current(level);
-        if (current == this.lastWeather) {
+        if (!elapsed(now, this.lastWeatherAt, Config.MOOD_WEATHER_INTERVAL.get())
+                || current == this.lastWeather) {
             return;
         }
         this.lastWeatherAt = now;
         this.lastWeather = current;
         // v0.16.8：天气气泡随 WEATHER_NEUTRAL 声明执行，变体（晴/雨/雷）作为运行时参数传入
-        if (resident.getPrefs().dislikedWeather() == current) {
-            Events.happen(resident, level, EventType.WEATHER_DISLIKED);
-        } else {
+        if (!resident.dislikesPreference(com.bmf.bmfstown.preference.PreferenceContent.own("weather",
+                current.name().toLowerCase(java.util.Locale.ROOT)))) {
             Events.happenWith(resident, level, EventType.WEATHER_NEUTRAL, null,
                     Events.Args.ofBubble(current.name(), null));
         }
@@ -1000,11 +952,12 @@ public final class Status {
                 resident.syncClient();
             }
         }
+        resident.refreshPreferences(level);
         if (resident.getPrefs().generated()) {
             reconcileLikedProfession(resident);
             return;
         }
-        resident.getPrefs().ensureGenerated(resident.getRandom(), isCowardly(resident));
+        resident.getPrefs().markUnifiedGenerated();
         // 性格事件游标以"偏好生成那天"为初始值
         int today = currentDay(level);
         this.lastKillDay = today;
@@ -1039,7 +992,9 @@ public final class Status {
     public void reroll(Resident resident, ServerLevel level) {
         this.axes = null;
         ensureAxes(resident); // 轴先行：重摇偏好要按新勇气轴过滤
-        resident.getPrefs().reroll(resident.getRandom(), isCowardly(resident));
+        resident.getPrefs().markUnifiedGenerated();
+        resident.getPrefs().preferenceState().resetChoices();
+        resident.refreshPreferences(level);
         // 游标重置到今天，语义是"今天刚出生"
         int today = currentDay(level);
         this.lastKillDay = today;

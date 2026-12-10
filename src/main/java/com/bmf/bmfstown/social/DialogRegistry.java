@@ -62,7 +62,7 @@ public final class DialogRegistry {
             // 天气转晴：不讨厌晴天的镇民
             new DialogLine(EventType.WEATHER_NEUTRAL, WeatherPref.CLEAR, "weather",
                     "dialog.bmfstown.weather_clear", false,
-                    r -> r.getPrefs().dislikedWeather() != WeatherPref.CLEAR, 1),
+                    r -> !r.dislikesPreference(com.bmf.bmfstown.preference.PreferenceContent.own("weather", "clear")), 1),
             // 受苦即时线：挨饿（有"挨饿"永久记忆的镇民说带旧事语气的变体——condition 区分）
             new DialogLine(EventType.STARVING, null, "starving",
                     "dialog.bmfstown.starving", false,

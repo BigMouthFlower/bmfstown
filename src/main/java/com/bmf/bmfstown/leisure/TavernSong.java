@@ -142,6 +142,7 @@ public final class TavernSong {
             return;
         }
         int inPhrase = vocalTick % this.rules.phraseTicks();
+        if (inPhrase == 0) PreferenceActivities.observed(singer, PreferenceActivities.SINGING);
         if (this.usePack && inPhrase == 0) {
             boolean leadVoice = singer == this.lead;
             var phrases = leadVoice ? ModSounds.TAVERN_PHRASES : ModSounds.TAVERN_CHORUS_PHRASES;

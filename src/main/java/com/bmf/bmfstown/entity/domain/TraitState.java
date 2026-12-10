@@ -250,7 +250,7 @@ public final class TraitState {
         if (snap != null) {
             self.getIdentity().loadFrom(snap.getCompound("Identity"));
             self.getGrowth().loadFrom(snap.getCompound("Growth"));
-            self.getPrefs().loadFrom(snap.getCompound("Prefs"));
+            self.getPrefs().restoreChoices(snap.getCompound("Prefs"));
             CompoundTag st = snap.getCompound("StatusLite");
             self.getStatus().setHunger(st.contains("Hunger") ? st.getInt("Hunger") : Status.MAX_HUNGER);
             self.getStatus().setMood(st.contains("Mood") ? st.getInt("Mood") : 50);

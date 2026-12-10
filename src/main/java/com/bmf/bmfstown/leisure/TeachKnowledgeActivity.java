@@ -105,6 +105,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
 
     static void completeLesson(Resident teacher, Resident student, ServerLevel level, SkillType skill, long day) {
         teacher.getStatus().markTeach(day);
+        PreferenceActivities.observed(teacher, PreferenceActivities.TEACHING);
         student.getStatus().markTaught(day);
         Events.happenWith(teacher, level, EventType.TAUGHT_SKILL, null, lessonArgs(skill, student));
         Events.happenWith(student, level, EventType.RECEIVED_TEACHING, null, lessonArgs(skill, teacher));

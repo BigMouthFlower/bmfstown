@@ -265,6 +265,13 @@ public final class Prefs {
         }
     }
 
+    private final com.bmf.bmfstown.preference.PreferenceState preferenceState =
+            new com.bmf.bmfstown.preference.PreferenceState();
+
+    public com.bmf.bmfstown.preference.PreferenceState preferenceState() {
+        return this.preferenceState;
+    }
+
     /** 偏好值仓库：key = 类别，value 类型见各枚举值注释。 */
     private final Map<PrefKind, Object> values = new EnumMap<>(PrefKind.class);
 
@@ -314,6 +321,8 @@ public final class Prefs {
         this.values.put(PrefKind.LIKED_PROFESSION,
                 PrefKind.randomRealProfession(random, null, cowardly));
     }
+
+    public void markUnifiedGenerated() { this.generated = true; }
 
     // ---- 读（类型安全封装；调用前应先 ensureGenerated） ----
 
@@ -365,13 +374,20 @@ public final class Prefs {
     public void copyFrom(Prefs other) {
         this.values.clear();
         this.values.putAll(other.values);
-        this.generated = true;
+        this.generated = other.generated;
+        this.preferenceState.copyChoicesFrom(other.preferenceState);
     }
 
-    /** 实例级读回（GATTACA 快照复原用）。 */
+    /** Trait snapshots restore preferences, not the resident’s own daily observation ledger. */
+    public void restoreChoices(CompoundTag tag) {
+        copyFrom(load(tag, false));
+    }
+
+    /** Full resident NBT load, including the daily ledger. */
     public void loadFrom(CompoundTag tag) {
         Prefs loaded = load(tag, false);
         copyFrom(loaded);
+        this.preferenceState.load(tag, false);
     }
 
     // ---- 判定 helper（住宅扫描逐格询问用） ----
@@ -419,6 +435,7 @@ public final class Prefs {
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
         tag.putBoolean("Generated", this.generated);
+        tag.put("PreferenceState", this.preferenceState.save());
         if (this.generated) {
             for (PrefKind kind : PrefKind.values()) {
                 Object v = this.values.get(kind);
@@ -433,8 +450,9 @@ public final class Prefs {
     /** @param legacy true = 从旧版 MoodState 子标签读（键名相同）。 */
     public static Prefs load(CompoundTag tag, boolean legacy) {
         Prefs p = new Prefs();
+        p.preferenceState.load(tag, legacy);
         p.generated = legacy ? tag.getBoolean("PrefsGenerated") : tag.getBoolean("Generated");
-        if (p.generated) {
+        if (p.generated && !p.preferenceState.initialized()) {
             for (PrefKind kind : PrefKind.values()) {
                 Object v = kind.loadValue(tag);
                 if (v != null) {
@@ -445,7 +463,7 @@ public final class Prefs {
         // 自愈（v0.9.1 实测事故）：generated=true 但偏好仓全空 = 中间版本把
         // 空壳档写了回去。这种档若不处理，懒生成永远跳过、全员卡在
         // "甜食/无喜好/乐观" 的兜底值上。打回未生成，下次 tick 重抽随机值。
-        if (p.generated && p.values.isEmpty()) {
+        if (p.generated && p.values.isEmpty() && !p.preferenceState.initialized()) {
             p.generated = false;
         }
         return p;

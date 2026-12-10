@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
+import com.bmf.bmfstown.preference.food.MealStock;
 import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
 
 import com.bmf.bmfstown.config.Config;
@@ -260,6 +262,51 @@ public class Resident extends PathfinderMob {
     private final Identity identity = new Identity();
     private final Growth growth = new Growth();
     private final Prefs prefs = new Prefs();
+    private final com.bmf.bmfstown.preference.ResidentPreferences preferences =
+            new com.bmf.bmfstown.preference.ResidentPreferences(this.prefs.preferenceState());
+
+    public void refreshPreferences(ServerLevel level) {
+        // NeoForge may deserialize residents off-thread; don't build or publish shared indexes there.
+        // The first normal AI tick/read on the game thread fills the authoritative archive.
+        if (level.getServer().isSameThread()) preferences.refresh(this, level);
+    }
+
+    public boolean likesPreferenceAny(java.util.Set<String> ids) {
+        if (!(level() instanceof ServerLevel sl)) return false;
+        refreshPreferences(sl);
+        return preferences.likesAny(ids);
+    }
+
+    public boolean dislikesPreference(String id) {
+        if (!(level() instanceof ServerLevel sl)) return false;
+        refreshPreferences(sl);
+        return preferences.dislikes(id);
+    }
+
+    public java.util.Set<String> pendingPreferences(String category) {
+        if (!(level() instanceof ServerLevel sl)) return java.util.Set.of();
+        refreshPreferences(sl);
+        return preferences.pending(sl, category);
+    }
+
+    public void notePreference(String id) {
+        if (id != null && level() instanceof ServerLevel sl) {
+            refreshPreferences(sl);
+            preferences.note(this, sl, id);
+        }
+    }
+
+    public void notePreferenceFood(java.util.Set<String> ids) {
+        notePreferenceFood(ids, ItemStack.EMPTY);
+    }
+
+    public void notePreferenceFood(java.util.Set<String> ids, ItemStack consumed) {
+        if (level() instanceof ServerLevel sl && !ids.isEmpty()) {
+            refreshPreferences(sl);
+            preferences.noteMeal(this, sl, ids, consumed);
+        }
+    }
+
     private final Status status = new Status();
     private final TraitState traitState = new TraitState();
     private final JobState jobState = new JobState();
@@ -724,6 +771,10 @@ public class Resident extends PathfinderMob {
         if (this.level() != null && this.level().isClientSide()) {
             return;
         }
+        // Refresh cached authoritative preference views, not client-side guesses.
+        if (this.level() instanceof ServerLevel sl && this.prefs.preferenceState().initialized()) {
+            refreshPreferences(sl);
+        }
         // 写作/抄写进度百分比（学者工作页进度条；快照 equals 去重——没变化不发包）
         int writingPercent = wipPercent(this.writingBook);
         int copyingPercent = wipPercent(this.copyingBook);
@@ -742,7 +793,7 @@ public class Resident extends PathfinderMob {
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
-                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood()));
+                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), preferences.views()));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -1553,12 +1604,11 @@ public class Resident extends PathfinderMob {
             axisSummary.append("未生成");
         }
         return String.format(
-                "%s | 饥饿=%d 心情=%d | 专长:%s 称号:%s Lv%d | 口味:%s | 喜欢的工作:%s | 性格轴:%s",
+                "%s | 饥饿=%d 心情=%d | 专长:%s 称号:%s Lv%d | 喜好:%s | 性格轴:%s",
                 this.getName().getString(),
                 p.hunger(), p.mood(),
                 p.profession().zhName(), p.title(), p.level(),
-                p.hobbyFood().zhName(),
-                p.likedProfession().zhName(),
+                p.preferenceViews().stream().map(v -> (v.liked() ? "+" : "-") + v.name().getString()).toList(),
                 axisSummary);
     }
 
@@ -1853,6 +1903,12 @@ public class Resident extends PathfinderMob {
         // ---- 0.4 特性逐 tick 行为（轻浮漂浮等；内部含 null 补抽，老档兼容） ----
         this.traitState.ensureTrait(this.getRandom());
         this.traitState.tickTraits(this);
+        if (this.level() instanceof ServerLevel preferenceLevel
+                && (!this.prefs.preferenceState().initialized()
+                || Math.floorMod(this.tickCount + getId(), 100) == 0)) {
+            this.status.ensureGenerated(this, preferenceLevel);
+            if (!this.getArchive().preferenceViews().equals(this.preferences.views())) this.syncClient();
+        }
         // ---- 0.5 簿记员在职成长（决策 #40：+1/5 秒提配置 bookkeeper.xpPerGain，数值不变） ----
         if (this.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER
                 && this.isAlive()) {
@@ -2595,8 +2651,8 @@ public class Resident extends PathfinderMob {
         if (this.status.hunger() >= Status.MAX_HUNGER) {
             return; // 不饿
         }
-        if (this.hasAnyFood()) {
-            return; // 背包还有吃的，先吃自己的
+        if (this.eatingSlot >= 0 || this.isUsingItem() || MealStock.hasUsableFood(this, wantsMedicalEat())) {
+            return; // 背包已有当下能吃的食物，或正在使用物品
         }
         TownZone zone = nearestDiningZone();
         if (zone == null) {
@@ -2841,7 +2897,7 @@ public class Resident extends PathfinderMob {
      * 传单个区就是"进区扫箱"，传全部区就是"进不了区的降级扫法"。
      *
      * <p><b>先定答案、再定箱子（v0.9.1 定稿）</b>：
-     * ① 全区有爱吃的食物 → 锁定"含爱吃的食物的最近容器"；
+     * 优先当下可吃食物，再按以下顺序：① 全区有爱吃的食物 → 锁定"含爱吃的食物的最近容器"；
      * ② 全区没有 → 目标食物=全区营养最低的 → 锁定"含该营养食物的最近容器"。
      * 就近原则只在"同一种答案"内生效——喜甜的宁可多走几步也要奔曲奇箱，
      * 绝不会因为牛排箱更近就拿一辈子牛排。
@@ -2851,13 +2907,14 @@ public class Resident extends PathfinderMob {
             this.cancelForaging();
             return;
         }
-        var hobbyFood = this.prefs.hobbyFood();
         int containers = 0;
         // 候选收集：每个带食物的容器记一份档案，扫完全区再统一裁决——
         // "先定答案（吃什么）、再定箱子（去哪拿）"，就近只在同答案内生效
-        record Cand(BlockPos pos, double dist, int minNut, boolean hasFav) {
-        }
-        java.util.List<Cand> cands = new java.util.ArrayList<>();
+        BlockPos best=null;
+        int bestRank=Integer.MAX_VALUE;
+        double bestDist=Double.POSITIVE_INFINITY;
+        boolean allowWaste=wantsMedicalEat();
+        boolean alreadyStocked=hasAnyFood();
         for (TownZone zone : zones) {
             int scanned = 0;
             for (BlockPos pos : BlockPos.betweenClosed(zone.min(), zone.max())) {
@@ -2898,41 +2955,18 @@ public class Resident extends PathfinderMob {
                 }
                 continue;
             }
-            int minNut = Integer.MAX_VALUE;
-            boolean hasFav = false;
-            for (int i = 0; i < container.getContainerSize(); i++) {
-                ItemStack st = container.getItem(i);
-                if (st.isEmpty() || st.get(DataComponents.FOOD) == null) {
-                    continue;
-                }
-                minNut = Math.min(minNut, st.get(DataComponents.FOOD).nutrition());
-                if (com.bmf.bmfstown.entity.profile.FoodTraits.matches(hobbyFood, st)) {
-                    hasFav = true;
-                }
+            int rank=Integer.MAX_VALUE;
+            for (int i=0;i<container.getContainerSize();i++) {
+                rank=Math.min(rank,MealStock.rank(this,container.getItem(i),allowWaste));
+                if(rank==0)break;
             }
-            cands.add(new Cand(pos.immutable(), pos.distSqr(this.blockPosition()),
-                    minNut, hasFav));
+            double dist=pos.distSqr(this.blockPosition());
+            if(alreadyStocked && rank>=MealStock.FUTURE_ONLY)continue;
+            if(rank!=Integer.MAX_VALUE && (rank<bestRank || (rank==bestRank && dist<bestDist))){
+                bestRank=rank; bestDist=dist; best=pos.immutable();
+            }
             }
         }
-        // 裁决：①有爱吃的 → 含爱吃的最近箱；②全区没有 → 含全区最低营养食物的最近箱
-        Cand bestFav = null;
-        int globalMinNut = Integer.MAX_VALUE;
-        for (Cand c : cands) {
-            if (c.hasFav() && (bestFav == null || c.dist() < bestFav.dist())) {
-                bestFav = c;
-            }
-            globalMinNut = Math.min(globalMinNut, c.minNut());
-        }
-        Cand chosen = bestFav;
-        if (chosen == null) {
-            for (Cand c : cands) {
-                if (c.minNut() == globalMinNut
-                        && (chosen == null || c.dist() < chosen.dist())) {
-                    chosen = c;
-                }
-            }
-        }
-        BlockPos best = chosen == null ? null : chosen.pos();
         if (best == null) {
             LOGGER.debug("[BmfTown][觅食] {} 扫描 {} 个就餐区完成：容器 {} 个，均无食物或无容器",
                     this.getName().getString(), zones.size(), containers);
@@ -2972,89 +3006,13 @@ public class Resident extends PathfinderMob {
             return; // 容器在这几秒里被拆了——空手而归
         }
         int want = Config.FORAGE_TAKE_COUNT.get();
-        int taken = takeFromContainer(container, want, true);   // 第一遍：只拿爱吃的
-        if (taken < want) {
-            taken += takeFromContainer(container, want - taken, false); // 第二遍：不挑了
-        }
+        int taken = MealStock.take(this, container, want, wantsMedicalEat());
+        if (taken == 0 || !MealStock.hasUsableFood(this,wantsMedicalEat())) this.forageRetryCooldown=Config.FORAGE_RETRY_TICKS.get();
         if (taken > 0) {
             LOGGER.debug("[BmfTown][觅食] {} 从 {} 拿了 {} 个食物（背包现有食物 {} 个）",
                     this.getName().getString(), chest.toShortString(), taken,
                     countBackpackFood());
         }
-    }
-
-    /**
-     * 从容器拿食物的一遍扫描。
-     *
-     * <p>两遍互补，任何食物都恰好属于其中一遍，不会重复拿：
-     * 第一遍（{@code favoriteOnly=true}）只拿对胃口的，按槽位顺序；
-     * 第二遍（{@code favoriteOnly=false}）只拿普通食物，
-     * <b>从营养最低的拿起</b>（防浪费定稿）——每轮全局挑当前最低营养的
-     * 格子拿，拿完再挑次低，直到拿够或拿空。
-     *
-     * @param favoriteOnly true = 只拿对胃口的（跳过普通食物）；false = 只拿普通食物
-     */
-    private int takeFromContainer(net.minecraft.world.Container container, int want,
-            boolean favoriteOnly) {
-        int taken = 0;
-        var hobbyFood = this.prefs.hobbyFood();
-        if (favoriteOnly) {
-            for (int i = 0; i < container.getContainerSize() && taken < want; i++) {
-                taken += grabFromSlot(container, i, want - taken, hobbyFood, true);
-            }
-            return taken;
-        }
-        // 普通轮：每轮挑"营养最低的普通食物"格子，拿到够为止
-        while (taken < want) {
-            int bestSlot = -1;
-            int bestNut = Integer.MAX_VALUE;
-            for (int i = 0; i < container.getContainerSize(); i++) {
-                ItemStack stack = container.getItem(i);
-                if (stack.isEmpty() || stack.get(DataComponents.FOOD) == null) {
-                    continue;
-                }
-                if (com.bmf.bmfstown.entity.profile.FoodTraits.matches(hobbyFood, stack)) {
-                    continue; // 普通轮跳过爱吃的（两遍互补）
-                }
-                int nut = stack.get(DataComponents.FOOD).nutrition();
-                if (nut < bestNut) {
-                    bestNut = nut;
-                    bestSlot = i;
-                }
-            }
-            if (bestSlot < 0) {
-                break; // 普通食物拿完了
-            }
-            taken += grabFromSlot(container, bestSlot, want - taken, hobbyFood, false);
-        }
-        return taken;
-    }
-
-    /**
-     * 从指定格拿一次食物（含背包放不下回填的边界处理）。
-     *
-     * @param favoredFilter true = 该格必须是对胃口的才拿；false = 该格必须不是对胃口的才拿
-     * @return 实际拿走的数量
-     */
-    private int grabFromSlot(net.minecraft.world.Container container, int slot, int want,
-            com.bmf.bmfstown.entity.profile.Hobbies.Food hobbyFood, boolean favoredFilter) {
-        ItemStack stack = container.getItem(slot);
-        if (stack.isEmpty() || stack.get(DataComponents.FOOD) == null) {
-            return 0;
-        }
-        if (favoredFilter != com.bmf.bmfstown.entity.profile.FoodTraits
-                .matches(hobbyFood, stack)) {
-            return 0; // 过滤不符：爱吃的轮跳过普通格 / 普通轮跳过爱吃格
-        }
-        int n = Math.min(want, stack.getCount());
-        ItemStack grabbed = stack.split(n);
-        container.setItem(slot, stack.isEmpty() ? ItemStack.EMPTY : stack); // 触发容器标记变更
-        ItemStack leftover = this.inventory.addItem(grabbed);
-        if (!leftover.isEmpty()) {
-            container.setItem(slot, leftover); // 背包塞不下：剩余的放回
-            return n - leftover.getCount();
-        }
-        return n;
     }
 
     /** 超时兜底。返回 false 表示本轮已被超时终结。 */
@@ -3208,7 +3166,7 @@ public class Resident extends PathfinderMob {
         int count = 0;
         for (int i = 0; i < this.inventory.getContainerSize(); i++) {
             ItemStack stack = this.inventory.getItem(i);
-            if (!stack.isEmpty() && stack.get(DataComponents.FOOD) != null) {
+            if (HungerSystem.isMeal(stack)) {
                 count += stack.getCount();
             }
         }
@@ -3218,7 +3176,7 @@ public class Resident extends PathfinderMob {
     private boolean hasAnyFood() {
         for (int i = 0; i < this.inventory.getContainerSize(); i++) {
             ItemStack stack = this.inventory.getItem(i);
-            if (!stack.isEmpty() && stack.get(DataComponents.FOOD) != null) {
+            if (HungerSystem.isMeal(stack)) {
                 return true;
             }
         }
@@ -3228,26 +3186,7 @@ public class Resident extends PathfinderMob {
     private static boolean containerHasFood(net.minecraft.world.Container container) {
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack stack = container.getItem(i);
-            if (!stack.isEmpty() && stack.get(DataComponents.FOOD) != null) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 容器里有没有"对胃口"的食物。
-     *
-     * @deprecated 选箱已升级为"先定答案再定箱子"（见 {@link #scanForChest}），
-     *     口味与营养都在扫描时逐容器统计，本方法不再被调用。留作排障工具。
-     */
-    @Deprecated(forRemoval = false)
-    private static boolean containerHasFavoredFood(net.minecraft.world.Container container,
-            com.bmf.bmfstown.entity.profile.Hobbies.Food hobby) {
-        for (int i = 0; i < container.getContainerSize(); i++) {
-            ItemStack stack = container.getItem(i);
-            if (!stack.isEmpty() && stack.get(DataComponents.FOOD) != null
-                    && com.bmf.bmfstown.entity.profile.FoodTraits.matches(hobby, stack)) {
+            if (HungerSystem.isMeal(stack)) {
                 return true;
             }
         }
@@ -3667,6 +3606,8 @@ public class Resident extends PathfinderMob {
 
         /** 运行标志（Goal 基类不暴露运行状态，自持）。 */
         private boolean strolling;
+        private long strollStarted;
+        private double strollStartX, strollStartZ;
         private com.bmf.bmfstown.town.BuildingPerception.Observation buildingTarget;
         private java.util.UUID observationTown;
         private java.util.UUID lastObservedPlace;
@@ -3680,6 +3621,9 @@ public class Resident extends PathfinderMob {
         @Override
         public void start() {
             this.strolling = true;
+            this.strollStarted = this.mob.level().getGameTime();
+            this.strollStartX = this.mob.getX();
+            this.strollStartZ = this.mob.getZ();
             this.observedBuilding = false;
             super.start();
         }
@@ -3728,6 +3672,8 @@ public class Resident extends PathfinderMob {
         @Override
         public void tick() {
             super.tick();
+            if (this.mob instanceof Resident walker && walker.level() instanceof ServerLevel server && !walker.getNavigation().isDone())
+                walker.getLeisureGoal().observeStrollMotion(server, this.strollStarted, this.strollStartX, this.strollStartZ);
             if (this.buildingTarget == null || this.observedBuilding
                     || !(this.mob instanceof Resident resident)
                     || !(resident.level() instanceof ServerLevel level)
@@ -4080,23 +4026,27 @@ public class Resident extends PathfinderMob {
      * <h2>⚠ super 里面已经吃掉了这一口</h2>
      * {@code super.completeUsingItem()} 内部会调
      * {@code ItemStack.finishUsingItem(...)}，那里面就有 {@code shrink(1)}
-     * ——所以<b>消耗必须完全交给 super</b>，{@link #finishBite()} 里
+     * ——所以<b>消耗必须完全交给 super</b>，{@link #finishBite(ItemStack)} 里
      * 绝不能再调一次 {@code eat()}，否则一个曲奇掉两个（已踩过）。
      * 容器返还（蘑菇煲剩碗、药水剩瓶）也由 super 处理好了。
      *
      * <p>但 super 涨饥饿那段有 {@code instanceof Player} 门槛，对镇民不生效，
-     * 所以饥饿得我们在 {@link #finishBite()} 里按 nutrition 补上。
+     * 所以饥饿得我们在 {@link #finishBite(ItemStack)} 里按 nutrition 补上。
      */
     @Override
     protected void completeUsingItem() {
-        super.completeUsingItem();
-        // 只在服务端结算。completeUsingItem 由 use-item 状态机驱动，
-        // 而那个状态机两端都跑（客户端靠同步包拿到"正在使用"标志）。
-        if (this.level().isClientSide) {
-            return;
-        }
-        if (this.eatingSlot >= 0) {
-            this.finishBite();
+        completedBite = ItemStack.EMPTY;
+        super.completeUsingItem(); // Finish event supplies a pre-consumption snapshot even on the last item.
+        ItemStack eaten=completedBite;
+        completedBite=ItemStack.EMPTY;
+        if (!eaten.isEmpty() && eatingSlot>=0) finishBite(eaten);
+    }
+
+    private ItemStack completedBite = ItemStack.EMPTY;
+    /** Called only by NeoForge's completed-use (not release/cancel) event on the server. */
+    public void observeFoodUseFinished(ItemStack original) {
+        if (eatingSlot>=0 && getUsedItemHand()==InteractionHand.MAIN_HAND && HungerSystem.isMeal(original)) {
+            completedBite=original.copyWithCount(1);
         }
     }
 
@@ -4224,7 +4174,7 @@ public class Resident extends PathfinderMob {
      * {@code super.completeUsingItem()} 里已经 {@code shrink(1)} 了，
      * 这里再吃一次就会"一个曲奇掉两个"。
      */
-    private void finishBite() {
+    private void finishBite(ItemStack consumed) {
         int beforeHunger = this.status.hunger();
 
         // 1. 用 startBite 存好的营养值，不从（已被消耗的）栈上读
@@ -4255,6 +4205,10 @@ public class Resident extends PathfinderMob {
 
         // 3. 涨饱食度。nutrition 与玩家吃同一份食物得到的完全一致。
         this.status.setHunger(beforeHunger + nutrition);
+        if (this.level() instanceof ServerLevel server) {
+            this.status.noteFed(this, server);
+            this.notePreferenceFood(FoodPreferenceIndex.get(server).consumed(consumed), consumed);
+        }
         this.syncClient();
 
         LOGGER.debug("[BmfTown] {} 吃掉一口（+{}），饥饿 {} → {}，主手还剩 {}",
@@ -4275,7 +4229,7 @@ public class Resident extends PathfinderMob {
         //    现在有"下一口会不会浪费"这一条卡着，吃饱当口就停。
         int nowHunger = this.status.hunger();
         boolean stillHungry = nowHunger < Status.MAX_HUNGER;
-        boolean hasMore = !this.eatingFood.isEmpty() && this.eatingFood.getCount() > 0;
+        boolean hasMore = !this.eatingFood.isEmpty() && ItemStack.isSameItemSameComponents(consumed, this.eatingFood);
         // 续吃判据与挑食物一致：不浪费就吃；或者"回血优先"（血没满且
         // 够不到回血线时，溢出也吃——见 startBite 的 wantsMedicalEat）
         boolean nextBiteWanted = hasMore
@@ -4350,18 +4304,14 @@ public class Resident extends PathfinderMob {
         ItemStack hand = this.getItemBySlot(EquipmentSlot.MAINHAND);
 
         if (slot >= 0) {
-            // 那一格里是原来的剑（对调时写进去的）——先把它安置掉，
-            // 才能把食物余量写回这一格
-            ItemStack displaced = this.inventory.getItem(slot);
-            if (!displaced.isEmpty()) {
-                ItemStack over = this.inventory.addItem(displaced.copy());
-                if (!over.isEmpty()) {
-                    this.spawnAtLocation(over);
-                }
-            }
-            // 手上剩下的放回原格。可能为空（吃光了），那也照写，
-            // 保证"那一格的内容只由这里决定"。
+            // Install the remainder before merging the displaced stack. Otherwise a stackable
+            // hand item can merge into itself in the reserved slot and be overwritten.
+            ItemStack displaced = this.inventory.removeItemNoUpdate(slot);
             this.inventory.setItem(slot, hand.isEmpty() ? ItemStack.EMPTY : hand.copy());
+            if (!displaced.isEmpty()) {
+                ItemStack over = this.inventory.addItem(displaced);
+                if (!over.isEmpty()) this.spawnAtLocation(over);
+            }
         } else {
             // slot < 0 表示没建立过对调（正常流程不会发生），保守处理：
             // 手上东西塞进背包，塞不下就掉在地上
@@ -4376,24 +4326,6 @@ public class Resident extends PathfinderMob {
         // 主手清空：去向交给 HandDirector（有战斗目标会立刻换武器），
         // 没有目标就空手待命——这是导演体系下的合法默认态。
         this.setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
-
-        // ---- 心情事件：吃到了爱吃的（v0.7）----
-        // 必须在 eatingFood 清空前判定（开始吃前就存好了整堆食物）。
-        // FoodTraits.matches 走 c:foods/* 标签，其他模组遵守标签约定的食物自动兼容。
-        // noteFed 与吃喜无关：吃任何食物都刷新挨饿递增的基准日。
-        ItemStack eaten = this.eatingFood;
-        if (!eaten.isEmpty() && this.level() instanceof net.minecraft.server.level.ServerLevel moodLevel) {
-            // noteFed 顺带处理贪吃性格（任何进食 +3，每天 1 次），见 MoodState.noteFed
-            this.status.noteFed(this, moodLevel);
-            if (com.bmf.bmfstown.entity.profile.FoodTraits.matches(
-                    this.prefs.hobbyFood(), eaten)) {
-                // v0.16.8：气泡与印象记忆随声明表一起执行（带食物参数），不再走广播层
-                this.status.ateFavored(this, moodLevel, eaten);
-            }
-            // 图鉴纪律（用户两次定稿）：图鉴只登记 mod 自有的隐藏内容
-            // （职业/种族/perk/特性/性格），绝不收录"吃过什么/见过什么"的
-            // 原版全收集清单——此处的食物解锁打样已按此移除。
-        }
 
         this.eatingFood = ItemStack.EMPTY;
         this.eatingNutrition = -1;

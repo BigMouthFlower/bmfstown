@@ -4,12 +4,11 @@ import com.bmf.bmfstown.entity.domain.Status;
 import com.bmf.bmfstown.town.ScanScheduler;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.block.Block;
 
-import java.util.IdentityHashMap;
-import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
+import com.bmf.bmfstown.preference.PreferenceContent;
 
 /**
  * 住宅区建材/颜色扫描（v0.8.1）。
@@ -26,14 +25,17 @@ import java.util.Map;
  * 和 <b>扫完怎么结算</b>（{@link HomeMaterialJob#onDone}）。
  *
  * <h2>结果回报</h2>
- * 扫描完成 → 立刻对委托它的镇民结算心情（建材/颜色各一条想法）。
+ * 扫描完成后逐项提交住宅内实际命中的未结算喜好；每日预算由统一解析器按喜好 ID 管理。
  * 委托镇民中途被卸载/死亡则静默丢弃结果（它当天的结算已经发生过，
  * 想法损失可接受，不值得为它保持引用）。
  */
 public final class HomeMaterialScanManager {
 
-    /** 方块 → 注册名缓存：getBlockState 不分配，名字也没必要反复拼。 */
-    private static final Map<Block, String> NAME_CACHE = new IdentityHashMap<>();
+    private static Set<String> pendingBlocks(Resident r){
+        var pending=new HashSet<>(r.pendingPreferences("aesthetic"));
+        pending.addAll(r.pendingPreferences("special"));
+        return pending;
+    }
 
     private HomeMaterialScanManager() {
     }
@@ -42,21 +44,18 @@ public final class HomeMaterialScanManager {
      * 委托一次"本日住宅区材质扫描"。
      *
      * <p>每日结算时由 {@code Status.settleHomeMaterials} 调用。
-     * 同镇民同日重复请求直接复用（幂等）；任务已完成则立刻用缓存结果结算。
+     * 同镇民已有未完成任务时复用；没有待奖励的方块类喜好时不提交。
      */
     public static void request(ServerLevel level, TownZone zone,
                                Resident resident, Status status) {
         HomeMaterialJob mine = ScanScheduler.find(level, HomeMaterialJob.class,
                 j -> j.resident == resident);
-        if (mine == null) {
+        if (mine == null && pendingBlocks(resident).stream().anyMatch(id -> PreferenceContent.blockObservable(level,id))) {
             ScanScheduler.submit(level,
-                    new HomeMaterialJob(zone, ScanScheduler.currentDay(level), resident, status));
+                    new HomeMaterialJob(zone, ScanScheduler.currentDay(level), resident));
             return;
         }
-        if (mine.finished) {
-            // 同日重复请求（reroll 等边缘场景）：直接用已扫出的结果
-            mine.status.applyHomeMaterialResult(resident, level, mine.blockHit, mine.colorHit);
-        }
+
         // 未完成：什么都不做——结果出来时会统一结算
     }
 
@@ -70,16 +69,12 @@ public final class HomeMaterialScanManager {
         while (used < budget && !job.finished) {
             BlockPos.MutableBlockPos pos = job.cursor;
             if (level.hasChunkAt(pos)) {
-                String name = registryName(level.getBlockState(pos).getBlock());
-                if (!job.blockHit && job.resident.getPrefs().likesBlock(name)) {
-                    job.blockHit = true;
+                for (String id : PreferenceContent.blockMatches(level, level.getBlockState(pos))) {
+                    if (job.pending.remove(id)) job.found.add(id);
                 }
-                if (!job.colorHit && job.resident.getPrefs().likesColor(name)) {
-                    job.colorHit = true;
-                }
-                if (job.blockHit && job.colorHit) {
-                    job.finished = true; // 双命中，提前收工
-                    break;
+                if (job.pending.isEmpty()) {
+                    job.finished = true;
+                    return used + 1;
                 }
             }
             used++;
@@ -104,31 +99,25 @@ public final class HomeMaterialScanManager {
         }
     }
 
-    /** 方块注册名（带缓存）。 */
-    private static String registryName(Block block) {
-        String name = NAME_CACHE.get(block);
-        if (name == null) {
-            name = BuiltInRegistries.BLOCK.getKey(block).getPath();
-            NAME_CACHE.put(block, name);
-        }
-        return name;
-    }
-
     /** 单个扫描任务：属于一个镇民，扫他自己归属的住宅区。 */
     private static final class HomeMaterialJob implements ScanScheduler.Task {
         final int day;
         final Resident resident;
-        final Status status;
+        final Set<String> pending;
+        final Set<String> found=new HashSet<>();
+        long indexGeneration;
         final int minX, minY, minZ, maxX, maxY, maxZ;
         final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        boolean blockHit;
-        boolean colorHit;
+
         boolean finished;
 
-        HomeMaterialJob(TownZone zone, int day, Resident resident, Status status) {
+        HomeMaterialJob(TownZone zone, int day, Resident resident) {
             this.day = day;
             this.resident = resident;
-            this.status = status;
+            this.pending = pendingBlocks(resident);
+            this.pending.removeIf(id -> !PreferenceContent.blockObservable((ServerLevel)resident.level(), id));
+            this.finished = this.pending.isEmpty();
+            this.indexGeneration=PreferenceContent.generation((ServerLevel)resident.level());
             this.minX = zone.min().getX();
             this.minY = zone.min().getY();
             this.minZ = zone.min().getZ();
@@ -145,6 +134,21 @@ public final class HomeMaterialScanManager {
 
         @Override
         public int advance(ServerLevel level, int budget) {
+            if (this.resident.isRemoved() || !this.resident.isAlive()) {
+                this.finished=true; this.found.clear(); return 0;
+            }
+            // A /reload can reclassify any block already scanned. Restart this bounded job against
+            // the new immutable snapshot rather than abandoning the resident's whole day.
+            long gen=PreferenceContent.generation(level);
+            if (this.indexGeneration!=gen) {
+                this.indexGeneration=gen;
+                this.found.clear();
+                this.pending.clear();
+                this.pending.addAll(pendingBlocks(this.resident));
+                this.pending.removeIf(id->!PreferenceContent.blockObservable(level,id));
+                this.cursor.set(this.minX,this.minY,this.minZ);
+                this.finished=this.pending.isEmpty();
+            }
             return scanChunkOfBlocks(this, level, budget);
         }
 
@@ -156,8 +160,7 @@ public final class HomeMaterialScanManager {
         @Override
         public void onDone(ServerLevel level) {
             if (!this.resident.isRemoved() && this.resident.isAlive()) {
-                this.status.applyHomeMaterialResult(this.resident, level,
-                        this.blockHit, this.colorHit);
+                this.found.forEach(this.resident::notePreference);
             }
         }
     }

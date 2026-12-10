@@ -48,6 +48,7 @@ public final class EventSpec {
     private IntSupplier mood;
     /** 是否允许调用方覆盖心情值（读书/喝酒的批注倍率）。 */
     private boolean moodOverride;
+    private boolean exactMood;
     private ToIntFunction<Resident> residentMood;
 
     private String thoughtKey;
@@ -102,6 +103,17 @@ public final class EventSpec {
         mutable();
         this.moodOverride = true;
         return this;
+    }
+
+    /** A gameplay-defined fixed delta, without personality scaling. Bounds still apply. */
+    public EventSpec exactMood(int delta) {
+        mood(delta);
+        this.exactMood = true;
+        return this;
+    }
+
+    boolean usesExactMood() {
+        return this.exactMood;
     }
 
     public EventSpec moodForResident(ToIntFunction<Resident> mood) {

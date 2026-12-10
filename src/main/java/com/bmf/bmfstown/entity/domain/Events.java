@@ -16,7 +16,7 @@ import java.util.List;
  *
  * <p>调用方只提交触发现场的数据。经验、心情、想法、记忆、气泡、动作和音效
  * 由声明执行。心情链路统一：
- * <b>意图基准 → HOPE 乘区（全覆盖）→ 每日 clamp → 想法 → 记忆 → 气泡</b>。
+ * <b>意图基准 → HOPE 乘区（固定值事件除外）→ 每日 clamp → 想法 → 记忆 → 气泡</b>。
  *
  * <p><b>气泡归属</b>（v0.16.8）：气泡是"事件的一个出口"，不是独立事件。
  * 声明 {@code .bubble(topic)} 只表达"值得开口"，具体台词由 {@link DialogEngine}
@@ -150,9 +150,9 @@ public final class Events {
         // 4. 意图基准：调用方覆盖值 或 声明值（HOPE/clamp 之前）
         double base = moodBase != null ? moodBase : (spec.hasMood() ? spec.moodValue(resident) : 0.0);
 
-        // 5. HOPE 乘区（全覆盖，决策 #116 第二批）：基准 → 心态乘区 → 远离零取整。
+        // 5. HOPE 乘区（除声明了固定数值的事件）：基准 → 心态乘区 → 远离零取整。
         //    乘数恒正，符号不变，故色调拿 HOPE 前的 base 符号，不受缩放影响。
-        int intended = Config.MOOD_HOPE_APPLY.get()
+        int intended = !spec.usesExactMood() && Config.MOOD_HOPE_APPLY.get()
                 ? PersonalityFormulas.resolve(status.axis(resident, level, PersonalityAxis.HOPE), base)
                 : PersonalityFormulas.resolve(PersonalityAxis.NEUTRAL, base);
 

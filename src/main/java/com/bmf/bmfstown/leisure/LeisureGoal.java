@@ -45,6 +45,8 @@ public class LeisureGoal extends Goal {
     private PlazaGatherActivity requestedSparPlaza;
     private long testRequestExpires;
     private int breakCooldown;
+    private long wanderObservationUntil = Long.MIN_VALUE;
+    private long wanderSegmentStarted = Long.MIN_VALUE;
     private final RandomSource random = RandomSource.create();
 
     public LeisureGoal(Resident resident) {
@@ -450,14 +452,28 @@ public class LeisureGoal extends Goal {
             return false;
         }
         this.current = activity;
+        this.wanderObservationUntil = Long.MIN_VALUE;
         return true;
     }
 
     /** 闲逛一段：定长度（{@code LEISURE_WANDER_*}，与段间冷却分开）+ 掷随机事件。 */
     private boolean wanderOff(ServerLevel level) {
         this.breakCooldown = this.randomWander();
+        this.wanderSegmentStarted = level.getGameTime();
+        this.wanderObservationUntil = this.wanderSegmentStarted + this.breakCooldown;
         com.bmf.bmfstown.eerie.WanderEvents.onWanderSegmentStart(this.resident, level);
         return true;
+    }
+
+    /** Only the existing voluntary stroll goal calls this, after its navigation has actually moved horizontally. */
+    public void observeStrollMotion(ServerLevel level, long pathStart, double startX, double startZ) {
+        if (wanderObservationUntil == Long.MIN_VALUE || level.getGameTime() >= wanderObservationUntil) return;
+        // A path already running before this leisure segment cannot be credited for its earlier movement.
+        if (pathStart < wanderSegmentStarted) return;
+        double dx = resident.getX() - startX, dz = resident.getZ() - startZ;
+        if (dx * dx + dz * dz < 1 || !windowOpen(level) || resident.isUnderThreat()) return;
+        wanderObservationUntil = Long.MIN_VALUE;
+        PreferenceActivities.observed(resident, PreferenceActivities.WANDERING);
     }
 
     /** 段间冷却（活动结束→下次决策的空档）。 */

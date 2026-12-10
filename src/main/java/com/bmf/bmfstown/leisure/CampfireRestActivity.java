@@ -211,6 +211,7 @@ public final class CampfireRestActivity implements LeisureActivity {
             return true;
         }
         if (Events.happen(resident, level, EventType.CAMPFIRE_REST)) {
+            PreferenceActivities.observed(resident, PreferenceActivities.CAMPFIRE);
             return true;
         }
         if (!isLit(level)

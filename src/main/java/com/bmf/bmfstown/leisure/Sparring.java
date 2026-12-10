@@ -115,6 +115,8 @@ final class Sparring {
         Resident winner = firstWins ? first : second;
         Resident loser = firstWins ? second : first;
         winner.getStatus().markSpar(day);
+        PreferenceActivities.observed(winner, PreferenceActivities.SPARRING);
+        PreferenceActivities.observed(loser, PreferenceActivities.SPARRING);
         loser.getStatus().markSpar(day);
         Events.happenWith(winner, level, EventType.SPAR_WON, null,
                 new Events.Args(null, loser.getName().getString(), null, null, loser.getUUID().toString(), null,

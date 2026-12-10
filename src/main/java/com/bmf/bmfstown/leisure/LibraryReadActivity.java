@@ -293,6 +293,7 @@ public class LibraryReadActivity implements LeisureActivity {
         this.bubbleIn = 100 + resident.getRandom().nextInt(200);
         this.bubblesSaid = 0;
         this.phase = Phase.READ;
+        PreferenceActivities.observed(resident, PreferenceActivities.READING);
         return true;
     }
 

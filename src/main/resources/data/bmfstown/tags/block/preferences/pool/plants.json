@@ -1,0 +1,43 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:bamboo",
+    "minecraft:cactus",
+    "minecraft:dead_bush",
+    "minecraft:fern",
+    "minecraft:hanging_roots",
+    "minecraft:kelp",
+    "minecraft:large_fern",
+    "minecraft:lily_pad",
+    "minecraft:seagrass",
+    "minecraft:sugar_cane",
+    {
+      "id": "farmersdelight:wild_carrots",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:wild_potatoes",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:wild_beetroots",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:wild_cabbages",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:wild_tomatoes",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:wild_onions",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:wild_rice",
+      "required": false
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "replace": false,
+  "values": [
+    "minecraft:egg",
+    "minecraft:dragon_egg",
+    "minecraft:turtle_egg",
+    "minecraft:sniffer_egg",
+    "minecraft:frogspawn",
+    {
+      "id": "#c:eggs",
+      "required": false
+    },
+    {
+      "id": "#c:foods/cooked_egg",
+      "required": false
+    },
+    {
+      "id": "brewinandchewin:dread_nog",
+      "required": false
+    }
+  ]
+}

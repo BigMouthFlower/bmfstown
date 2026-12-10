@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.KegAccess;
 import com.bmf.bmfstown.entity.Resident;
@@ -105,6 +106,24 @@ public class TavernVisitActivity implements LeisureActivity {
     private BlockPos zoneCenter;
     private BlockPos stockPos;
     private ItemStack drink = ItemStack.EMPTY;
+    // Only server-thread access. A Finish event is not inferred from the hand becoming empty.
+    private static final java.util.Map<Resident,TavernVisitActivity> pending = new java.util.WeakHashMap<>();
+    private boolean vanillaFinished;
+    private boolean vanillaConsumed;
+    public static void observeUseFinished(Resident resident, ItemStack original, ItemStack result) {
+        var visit=pending.get(resident);
+        if (visit!=null && resident.getUsedItemHand()==InteractionHand.MAIN_HAND
+                && ItemStack.isSameItemSameComponents(visit.drink,original)) {
+            visit.vanillaFinished=true;
+            visit.vanillaConsumed=result.isEmpty() || !ItemStack.isSameItemSameComponents(original,result)
+                    || result.getCount()<original.getCount();
+        }
+    }
+    private void recordPreferences(Resident r, ServerLevel level) {
+        r.notePreferenceFood(FoodPreferenceIndex.get(level).consumed(drink), drink);
+        r.notePreference("bmfstown:hobby/bmfstown/drinking");
+    }
+
     private TavernSong song;
 
     boolean isSinging() {
@@ -583,11 +602,14 @@ public class TavernVisitActivity implements LeisureActivity {
      *  原版使用流程（举瓶仰头+按物品自己的咕咚声/粒子/时长——药水 32t、
      *  蜂蜜 40t、奶桶 32t，BAC 消耗品照各自定义），完成路径见 tickDrinking；
      *  不可饮物品（BAC 纯展示瓶等）落旧即饮兜底。 */
-    private void receiveDrink(Resident resident, ServerLevel level, ItemStack stack) {
-        this.drink = stack;
+    void receiveDrink(Resident resident, ServerLevel level, ItemStack stack) {
+        this.drink = stack.copyWithCount(1);
+        this.vanillaFinished=false;
+        this.vanillaConsumed=false;
         this.cup = cupOf(this.drink);
         if (this.drink.getUseDuration(resident) > 0) {
             this.phase = Phase.DRINKING;
+            pending.put(resident,this);
             resident.startUsingItem(InteractionHand.MAIN_HAND);
         } else {
             settleDrink(resident, level); // 即饮兜底（旧路径，含 KegAccess 药效）
@@ -599,6 +621,7 @@ public class TavernVisitActivity implements LeisureActivity {
     /** 正在咕咚：坐着举瓶按原版时长喝（声音/粒子/仰头全走原版使用渲染，
      *  蜂蜜瓶与药水声音不同也是原版按物品出的——不再手动 playSound）。 */
     private boolean tickDrinking(Resident resident, ServerLevel level) {
+        if (vanillaFinished) { finishVanillaDrink(resident, level); return true; }
         if (threatened(resident)) {
             resident.stopUsingItem();
             settleDrink(resident, level); // 打断=当场喝掉（用户拍板"点了就喝完"）
@@ -609,7 +632,10 @@ public class TavernVisitActivity implements LeisureActivity {
         if (resident.isUsingItem()) {
             return true; // 正在喝
         }
-        finishVanillaDrink(resident, level);
+        // Interrupted externally (hand director, canceled use): only settle an existing item.
+        settleDrink(resident, level);
+        this.drink=ItemStack.EMPTY;
+        toLingerOrReturnCup(resident,level);
         return true;
     }
 
@@ -626,8 +652,11 @@ public class TavernVisitActivity implements LeisureActivity {
      *  药效只在原版没上时补（非 PotionItem 的 BAC 酒走不到原版药效）。
      */
     private void finishVanillaDrink(Resident resident, ServerLevel level) {
+        pending.remove(resident);
+        vanillaFinished=false;
+        recordPreferences(resident, level);
         ItemStack hand = resident.getMainHandItem();
-        if (!hand.isEmpty() && ItemStack.isSameItemSameComponents(hand, this.drink)) {
+        if (!vanillaConsumed && !hand.isEmpty() && ItemStack.isSameItemSameComponents(hand, this.drink)) {
             hand.shrink(1); // 原版不消耗的补刀（药水）；已消耗的（奶/蜜）为空操作
             if (hand.isEmpty()) {
                 resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
@@ -699,19 +728,25 @@ public class TavernVisitActivity implements LeisureActivity {
      * 就改从背包喝掉那杯，绝不把导演的武器抹掉。
      */
     private void settleDrink(Resident resident, ServerLevel level) {
+        pending.remove(resident);
+        boolean consumed=false;
         ItemStack hand = resident.getMainHandItem();
         if (!hand.isEmpty() && ItemStack.isSameItemSameComponents(hand, this.drink)) {
-            resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            hand.shrink(1);
+            consumed=true;
         } else {
             // 酒被导演收进了背包（副本）：从背包里消耗那杯；找不到就认了，不崩
             var inv = resident.getInventory();
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 if (ItemStack.isSameItemSameComponents(inv.getItem(i), this.drink)) {
                     inv.getItem(i).shrink(1);
+                    consumed=true;
                     break;
                 }
             }
         }
+        if (!consumed) { this.cup=ItemStack.EMPTY; return; }
+        recordPreferences(resident, level);
         resident.getStatus().drankAtTavern(resident, level,
                 Config.TAVERN_MOOD_BONUS.get(), Config.TAVERN_DRINK_FOOD.get());
         KegAccess.applyConsumable(level, resident, this.drink);
@@ -895,8 +930,9 @@ public class TavernVisitActivity implements LeisureActivity {
             if (resident.isUsingItem()) {
                 resident.stopUsingItem(); // 喝到一半被掐：先停使用再结算
             }
-            settleDrink(resident, level);
             this.cup = cupOf(this.drink);
+            if (vanillaFinished) finishVanillaDrink(resident,level);
+            else settleDrink(resident, level);
             this.drink = ItemStack.EMPTY;
         }
         if (!this.cup.isEmpty()) {

@@ -32,17 +32,25 @@ public final class EventSpecs {
 
     static {
         // 顺序即声明顺序。mood 声明的是"意图基准"（未经 HOPE、未经 clamp）；
-        // HOPE 乘区由 Events.happen 统一在基准之后应用（全覆盖，决策 #116 第二批）。
+        // HOPE 由 Events.happen 统一应用；喜好定稿明确固定增量。
 
         // ---- 偏好 / 生理（固定方向）----
 
         register(new EventSpec(EventType.ATE_FAVORED)
-                .mood(Config.MOOD_EAT_FAVORED::get)
+                .exactMood(3)
                 .thought("ate_favored").positive()
-                .daily(Config.MOOD_EAT_FAVORED_DAILY_LIMIT::get)
+                .clamp(ClampPolicy.NONE)
                 // v0.16.8：气泡与印象记忆从广播层搬回本表（原来分居 DialogEngine / MemoryState）
                 .bubble("eat_favored")
                 .memory(MemoryKind.IMPRESSION, "eat_favored").plazaTopic());
+
+        // PreferenceState owns the per-ID daily calendar. EventSpecs owns mood and thought effects.
+        register(new EventSpec(EventType.PREFERENCE_LIKED)
+                .exactMood(3).clamp(ClampPolicy.NONE).thought("preference_liked").positive());
+        register(new EventSpec(EventType.PREFERENCE_DISLIKED)
+                .exactMood(-3).clamp(ClampPolicy.NONE).thought("preference_disliked").negative());
+        register(new EventSpec(EventType.BIOME_LIKED)
+                .exactMood(1).clamp(ClampPolicy.NONE).thought("preference_liked").positive());
 
         register(new EventSpec(EventType.STARVING)
                 .mood(Config.MOOD_STARVING::get).moodOverride()

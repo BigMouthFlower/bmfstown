@@ -147,6 +147,7 @@ final class PlazaGatherActivity implements LeisureActivity {
             }
             if (nav == NavOps.Nav.ARRIVED) {
                 this.gathered = true;
+                PreferenceActivities.observed(resident, PreferenceActivities.GATHERING);
                 this.leaveAt = level.getGameTime() + VISIT_TICKS;
                 resident.getNavigation().stop();
                 resident.getStatus().markPlazaVisit(this.visitDay);
@@ -241,7 +242,14 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     private static boolean speak(Resident speaker, ServerLevel level, MemoryState.Impression impression) {
         EventType topic = EventSpecs.plazaTopic(impression.type());
-        String variant = topic == EventType.WEATHER_NEUTRAL ? WeatherPref.current(level).name() : null;
+        String variant = null;
+        if (topic == EventType.WEATHER_NEUTRAL) {
+            WeatherPref local = WeatherPref.experiencedAt(level, speaker.blockPosition());
+            if (local == null) {
+                return false;
+            }
+            variant = local.name();
+        }
         var line = DialogRegistry.pick(DialogRegistry.matching(topic, variant, speaker), level.random);
         if (line == null) {
             return false;

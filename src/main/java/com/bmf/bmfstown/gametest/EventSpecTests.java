@@ -379,12 +379,12 @@ public class EventSpecTests {
         Checks c = new Checks();
         ServerLevel level = helper.getLevel();
 
-        // 乐观（HOPE=100）：吃爱吃 base +3 → ×1.5 → +5（HOPE 覆盖到固定偏好事件）
+        // 乐观（HOPE=100）：新版喜好心情固定 +3，不由 HOPE 放大
         Resident optimist = spawnResident(helper, new BlockPos(2, 1, 2));
         optimist.getStatus().setAxis(PersonalityAxis.HOPE, 100);
         int m0 = optimist.getStatus().mood();
         Events.happen(optimist, level, EventType.ATE_FAVORED);
-        c.eq(m0 + 5, optimist.getStatus().mood(), "乐观者吃爱吃 +5（×1.5）");
+        c.eq(m0 + 3, optimist.getStatus().mood(), "乐观者吃爱吃仍为 +3");
 
         // 悲观（HOPE=0）：遇怪 base -3 → ×1.5 → -5
         Resident pessimist = spawnResident(helper, new BlockPos(6, 1, 2));

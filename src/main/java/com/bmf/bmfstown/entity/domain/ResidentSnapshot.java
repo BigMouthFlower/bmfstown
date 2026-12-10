@@ -18,6 +18,8 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.util.RandomSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Objects;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,53 @@ import java.util.UUID;
  */
 public final class ResidentSnapshot {
 
+    /** Entity data should only be sent when the immutable archive content changes. */
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) return true;
+        if (!(obj instanceof ResidentSnapshot other)) return false;
+        return hunger == other.hunger
+                && mood == other.mood
+                && profession == other.profession
+                && Objects.equals(townId, other.townId)
+                && Objects.equals(foreignOrigin, other.foreignOrigin)
+                && Objects.equals(homePos, other.homePos)
+                && Objects.equals(housingZoneId, other.housingZoneId)
+                && housingAssignedAt == other.housingAssignedAt
+                && Objects.equals(skills, other.skills)
+                && Objects.equals(perks, other.perks)
+                && Objects.equals(preferenceViews, other.preferenceViews)
+                && Objects.equals(hobbyFood, other.hobbyFood)
+                && likedProfession == other.likedProfession
+                && Objects.equals(likedBlocks, other.likedBlocks)
+                && Objects.equals(likedAnimal, other.likedAnimal)
+                && Objects.equals(likedColor, other.likedColor)
+                && likesMusic == other.likesMusic
+                && Objects.equals(dislikedWeather, other.dislikedWeather)
+                && Objects.equals(dislikedMob, other.dislikedMob)
+                && Arrays.equals(axes, other.axes)
+                && Objects.equals(equippedBookId, other.equippedBookId)
+                && Objects.equals(learnedBooks, other.learnedBooks)
+                && Objects.equals(learnProgress, other.learnProgress)
+                && writingPercent == other.writingPercent
+                && copyingPercent == other.copyingPercent
+                && literacy == other.literacy
+                && totalBooksRead == other.totalBooksRead
+                && ageYears == other.ageYears
+                && daysInTown == other.daysInTown
+                && takesTownOrders == other.takesTownOrders;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(hunger, mood, profession, townId, foreignOrigin, homePos, housingZoneId, housingAssignedAt,
+                skills, perks, preferenceViews, hobbyFood, likedProfession, likedBlocks,
+                likedAnimal, likedColor, likesMusic, dislikedWeather, dislikedMob,
+                Arrays.hashCode(axes), equippedBookId, learnedBooks, learnProgress,
+                writingPercent, copyingPercent, literacy, totalBooksRead, ageYears,
+                daysInTown, takesTownOrders);
+    }
+
     // ---- Status ----
     private final int hunger;
     private final int mood;
@@ -55,6 +104,8 @@ public final class ResidentSnapshot {
     // ---- Growth ----
     private final Map<SkillType, Integer> skills;
     private final Map<ProfessionType, List<String>> perks;
+
+    private final List<PreferenceView> preferenceViews;
 
     // ---- Prefs ----
     private final Hobbies.Food hobbyFood;
@@ -117,7 +168,8 @@ public final class ResidentSnapshot {
             String equippedBookId, List<String> learnedBooks, Map<String, Long> learnProgress,
             int writingPercent, int copyingPercent,
             int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin,
-            boolean takesTownOrders) {
+            boolean takesTownOrders, List<PreferenceView> preferenceViews) {
+        this.preferenceViews = preferenceViews == null ? null : List.copyOf(preferenceViews);
         this.hunger = hunger;
         this.mood = mood;
         this.profession = profession;
@@ -188,6 +240,14 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent,
+                ageYears, daysInTown, foreignOrigin, takesTownOrders, effectiveMood, null);
+    }
+
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
+            int effectiveMood, List<PreferenceView> preferenceViews) {
         return new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -200,7 +260,7 @@ public final class ResidentSnapshot {
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
-                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders);
+                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews);
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -211,7 +271,7 @@ public final class ResidentSnapshot {
                 Hobbies.Food.SWEET, ProfessionType.NONE,
                 List.of(), null, null, false, null, null,
                 neutralAxes(),
-                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false);
+                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null);
     }
 
     /** 全中性轴数组（兜底展示用）。 */
@@ -224,6 +284,10 @@ public final class ResidentSnapshot {
     // ==========================================================
     //  读接口（与旧 ResidentProfile 同名，调用点平移成本低）
     // ==========================================================
+
+    public boolean hasPreferenceViews() { return preferenceViews != null; }
+
+    public List<PreferenceView> preferenceViews() { return preferenceViews == null ? List.of() : preferenceViews; }
 
     public int hunger() {
         return this.hunger;
@@ -443,6 +507,7 @@ public final class ResidentSnapshot {
             tag.put("Perks", perkTag);
         }
 
+        PreferenceView.write(tag, preferenceViews);
         tag.putString("HobbyFood", this.hobbyFood.getSerializedName());
         tag.putString("LikedProfession", this.likedProfession.getSerializedName());
         if (!this.likedBlocks.isEmpty()) {
@@ -616,7 +681,7 @@ public final class ResidentSnapshot {
                 tag.contains("AgeYears") ? tag.getInt("AgeYears") : -1,
                 tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1,
                 tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null,
-                tag.getBoolean("TownOrders"));
+                tag.getBoolean("TownOrders"), PreferenceView.read(tag));
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

@@ -3,6 +3,25 @@
   "values": [
     "minecraft:milk_bucket",
     "minecraft:honey_bottle",
-    { "id": "#brewinandchewin:fermented_drinks", "required": false }
+    {
+      "id": "#brewinandchewin:fermented_drinks",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:milk_bottle",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:melon_juice",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:apple_cider",
+      "required": false
+    },
+    {
+      "id": "farmersdelight:hot_cocoa",
+      "required": false
+    }
   ]
 }

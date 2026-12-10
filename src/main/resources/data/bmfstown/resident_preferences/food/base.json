@@ -1,0 +1,320 @@
+{
+  "roots": [
+    {
+      "id": "minecraft:beef",
+      "group": "meat",
+      "match": [
+        "minecraft:beef",
+        "minecraft:cooked_beef",
+        "#c:foods/raw_beef",
+        "#c:foods/cooked_beef"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.beef"
+    },
+    {
+      "id": "minecraft:porkchop",
+      "group": "meat",
+      "match": [
+        "minecraft:porkchop",
+        "minecraft:cooked_porkchop",
+        "#c:foods/raw_pork",
+        "#c:foods/cooked_pork",
+        "farmersdelight:ham",
+        "farmersdelight:smoked_ham"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.porkchop"
+    },
+    {
+      "id": "minecraft:mutton",
+      "group": "meat",
+      "match": [
+        "minecraft:mutton",
+        "minecraft:cooked_mutton",
+        "#c:foods/raw_mutton",
+        "#c:foods/cooked_mutton"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.mutton"
+    },
+    {
+      "id": "minecraft:rabbit",
+      "group": "meat",
+      "match": [
+        "minecraft:rabbit",
+        "minecraft:cooked_rabbit",
+        "#c:foods/raw_rabbit",
+        "#c:foods/cooked_rabbit"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.rabbit"
+    },
+    {
+      "id": "minecraft:chicken",
+      "group": "meat",
+      "match": [
+        "minecraft:chicken",
+        "minecraft:cooked_chicken",
+        "#c:foods/raw_chicken",
+        "#c:foods/cooked_chicken"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.chicken"
+    },
+    {
+      "id": "minecraft:cod",
+      "group": "aquatic",
+      "match": [
+        "minecraft:cod",
+        "minecraft:cooked_cod",
+        "#c:foods/raw_cod",
+        "#c:foods/cooked_cod"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.cod"
+    },
+    {
+      "id": "minecraft:salmon",
+      "group": "aquatic",
+      "match": [
+        "minecraft:salmon",
+        "minecraft:cooked_salmon",
+        "#c:foods/raw_salmon",
+        "#c:foods/cooked_salmon"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.salmon"
+    },
+    {
+      "id": "minecraft:carrot",
+      "group": "vegetable",
+      "match": [
+        "minecraft:carrot"
+      ]
+    },
+    {
+      "id": "minecraft:potato",
+      "group": "vegetable",
+      "match": [
+        "minecraft:potato",
+        "minecraft:baked_potato"
+      ]
+    },
+    {
+      "id": "minecraft:beetroot",
+      "group": "vegetable",
+      "match": [
+        "minecraft:beetroot"
+      ]
+    },
+    {
+      "id": "minecraft:pumpkin",
+      "group": "vegetable",
+      "match": [
+        "minecraft:pumpkin",
+        "farmersdelight:pumpkin_slice"
+      ]
+    },
+    {
+      "id": "farmersdelight:cabbage",
+      "group": "vegetable",
+      "match": [
+        "farmersdelight:cabbage",
+        "#c:foods/cabbage"
+      ]
+    },
+    {
+      "id": "farmersdelight:tomato",
+      "group": "vegetable",
+      "match": [
+        "farmersdelight:tomato",
+        "#c:foods/tomato"
+      ]
+    },
+    {
+      "id": "farmersdelight:onion",
+      "group": "vegetable",
+      "match": [
+        "farmersdelight:onion",
+        "#c:foods/onion"
+      ]
+    },
+    {
+      "id": "minecraft:apple",
+      "group": "fruit",
+      "match": [
+        "minecraft:apple"
+      ]
+    },
+    {
+      "id": "minecraft:melon_slice",
+      "group": "fruit",
+      "match": [
+        "minecraft:melon_slice"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.melon_slice"
+    },
+    {
+      "id": "minecraft:sweet_berries",
+      "group": "fruit",
+      "match": [
+        "minecraft:sweet_berries"
+      ]
+    },
+    {
+      "id": "minecraft:glow_berries",
+      "group": "fruit",
+      "match": [
+        "minecraft:glow_berries"
+      ]
+    },
+    {
+      "id": "minecraft:wheat",
+      "group": "staple",
+      "match": [
+        "minecraft:wheat",
+        "#c:foods/dough/wheat"
+      ]
+    },
+    {
+      "id": "farmersdelight:rice",
+      "group": "staple",
+      "match": [
+        "farmersdelight:rice",
+        "#c:crops/rice",
+        "farmersdelight:cooked_rice"
+      ]
+    },
+    {
+      "id": "minecraft:brown_mushroom",
+      "group": "mushroom",
+      "match": [
+        "minecraft:brown_mushroom"
+      ]
+    },
+    {
+      "id": "minecraft:red_mushroom",
+      "group": "mushroom",
+      "match": [
+        "minecraft:red_mushroom"
+      ]
+    },
+    {
+      "id": "minecraft:egg",
+      "group": "ingredient",
+      "match": [
+        "minecraft:egg",
+        "#c:eggs",
+        "#c:foods/cooked_egg"
+      ]
+    },
+    {
+      "id": "minecraft:milk_bucket",
+      "group": "ingredient",
+      "match": [
+        "minecraft:milk_bucket",
+        "farmersdelight:milk_bottle"
+      ],
+      "translation": "pref.bmfstown.food.ingredient.milk_bucket"
+    },
+    {
+      "id": "brewinandchewin:flaxen_cheese_wedge",
+      "group": "ingredient",
+      "match": [
+        "brewinandchewin:flaxen_cheese_wedge"
+      ]
+    },
+    {
+      "id": "brewinandchewin:scarlet_cheese_wedge",
+      "group": "ingredient",
+      "match": [
+        "brewinandchewin:scarlet_cheese_wedge"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "targets": [
+        "minecraft:cake",
+        "farmersdelight:pie_crust",
+        "farmersdelight:wheat_dough",
+        "farmersdelight:raw_pasta"
+      ],
+      "remove": [
+        "bmfstown:food/ingredient/minecraft/egg",
+        "bmfstown:special/all_eggs"
+      ]
+    },
+    {
+      "targets": [
+        "minecraft:cake",
+        "farmersdelight:pie_crust"
+      ],
+      "remove": [
+        "bmfstown:food/ingredient/minecraft/milk_bucket"
+      ]
+    },
+    {
+      "targets": [
+        "farmersdelight:egg_sandwich",
+        "farmersdelight:bacon_and_eggs",
+        "brewinandchewin:vegetable_omelet",
+        "brewinandchewin:quiche_slice",
+        "brewinandchewin:egg_grog"
+      ],
+      "add": [
+        "bmfstown:food/ingredient/minecraft/egg",
+        "bmfstown:special/all_eggs"
+      ]
+    },
+    {
+      "targets": [
+        "farmersdelight:onion_soup"
+      ],
+      "add": [
+        "bmfstown:food/type/soup"
+      ]
+    },
+    {
+      "targets": [
+        "#c:drinks/alcohol",
+        "brewinandchewin:beer",
+        "brewinandchewin:vodka",
+        "brewinandchewin:mead",
+        "brewinandchewin:rice_wine",
+        "brewinandchewin:saccharine_rum",
+        "brewinandchewin:red_rum",
+        "brewinandchewin:strongroot_ale",
+        "brewinandchewin:steel_toe_stout",
+        "brewinandchewin:egg_grog",
+        "brewinandchewin:bloody_mary",
+        "brewinandchewin:pale_jane",
+        "brewinandchewin:salty_folly",
+        "brewinandchewin:glittering_grenadine"
+      ],
+      "kind": "alcohol"
+    },
+    {
+      "targets": [
+        "#c:drinks/juice",
+        "#c:drinks/tea",
+        "#c:drinks/coffee",
+        "brewinandchewin:kombucha"
+      ],
+      "kind": "drink"
+    },
+    {
+      "targets": [
+        "minecraft:pumpkin_pie",
+        "farmersdelight:pumpkin_pie_slice"
+      ],
+      "add": [
+        "bmfstown:food/ingredient/minecraft/egg",
+        "bmfstown:special/all_eggs",
+        "bmfstown:food/ingredient/minecraft/pumpkin"
+      ]
+    },
+    {
+      "targets": [
+        "farmersdelight:cake_slice"
+      ],
+      "add": [
+        "bmfstown:special/all_eggs"
+      ]
+    }
+  ]
+}
