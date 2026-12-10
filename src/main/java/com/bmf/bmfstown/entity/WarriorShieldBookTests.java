@@ -426,6 +426,8 @@ public final class WarriorShieldBookTests {
 
         WarriorShieldCombat.tick(warrior);
         helper.assertTrue(!warrior.isUsingItem(), "100 tick 禁用期内自动状态机不得重新举盾");
+        helper.assertTrue(!WarriorShieldCombat.suppressesMelee(warrior, enemy),
+                "斧头禁盾期间盾阵不应卡住普通近战");
 
         helper.runAfterDelay(101, () -> {
             WarriorShieldCombat.tick(warrior);
@@ -467,6 +469,40 @@ public final class WarriorShieldBookTests {
         helper.assertTrue(bareTarget.getHealth() < bareBaseline,
                 "没有盾牌时剑盾术不应压制普通近战");
         helper.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void formationResumesOrdinaryMeleeAfterLosingShield(GameTestHelper h) {
+        Resident r = warrior(h, new BlockPos(4, 1, 4));
+        r.getKnowledge().forceLearn(SpecialBookRegistry.SHIELD_FORMATION_ID);
+        r.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        r.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        Resident ally = warrior(h, new BlockPos(4, 1, 5));
+        java.util.UUID town = java.util.UUID.randomUUID();
+        r.getIdentity().setTownId(town);
+        ally.getIdentity().setTownId(town);
+        Zombie enemy = h.spawn(EntityType.ZOMBIE, new BlockPos(5, 1, 4));
+        enemy.setNoAi(true);
+        r.setTarget(enemy);
+        enemy.setTarget(ally);
+        var goal = new WarriorShieldCombat.ShieldAwareMeleeAttackGoal(r, 1.0D, true);
+        float before = enemy.getHealth();
+        goal.tick();
+        WarriorShieldCombat.tick(r);
+        h.assertTrue(r.isUsingItem() && before == enemy.getHealth(), "有盾时仍护卫近处队友");
+
+        r.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
+        WarriorShieldCombat.tick(r);
+        h.assertTrue(!r.isUsingItem(), "盾被取走时清理举盾状态");
+        h.assertTrue(!WarriorShieldCombat.suppressesMelee(r, enemy), "无盾时近战门禁应放行");
+        h.assertTrue(!WarriorShieldCombat.suppressesDirectAttack(r, enemy), "直接攻击也不能被无盾盾阵压制");
+        goal.tick();
+        h.assertTrue(enemy.getHealth() < before, "近处友军不得让失盾战士停在护卫逻辑中");
+
+        r.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        WarriorShieldCombat.tick(r);
+        h.assertTrue(WarriorShieldCombat.suppressesMelee(r, enemy) && r.isUsingItem(), "补盾后恢复盾阵防御");
+        h.succeed();
     }
 
     private static Resident warrior(GameTestHelper helper, BlockPos pos) {

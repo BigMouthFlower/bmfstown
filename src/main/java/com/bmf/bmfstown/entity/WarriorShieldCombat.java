@@ -151,7 +151,7 @@ final class WarriorShieldCombat {
             return;
         }
         if (book == ShieldBook.FORMATION) {
-            // 盾阵：只要还有实际敌对目标就举盾，不因盾牌不可用而改为主动攻击。
+            // 盾阵：仅在盾牌可用时执行防御；否则交还给普通近战。
             if (!hasUsableShield(resident, now)) {
                 stopShieldUse(resident);
                 return;
@@ -189,8 +189,8 @@ final class WarriorShieldCombat {
         // 盾阵不以攻击者是否实现 Enemy 接口为例外（含中立生物被激怒的情况）。
         if (book != ShieldBook.FORMATION && !isHostile(target)) return false;
         return switch (book) {
-            // 盾阵：战斗中放弃主动攻击；盾牌不可用也不改成主动攻击。
-            case FORMATION -> true;
+            // 盾阵：只有能举盾时才放弃主动攻击。
+            case FORMATION -> hasUsableShield(resident, now);
             // 御矢：有实际威胁且盾牌可用时才压制近战；无盾保持普通攻击。
             case MISSILE_GUARD -> hasUsableShield(resident, now) && rangedThreat(resident) != null;
             // 剑盾：不覆盖原版就绪的攻击，不设置额外收盾冷却。
@@ -587,8 +587,15 @@ final class WarriorShieldCombat {
         @Override
         public void tick() {
             Resident resident = (Resident) this.mob;
-            if (activeBook(resident) == ShieldBook.FORMATION && guardAlly(resident)) {
-                return; // 不是原地禁行：同伴走远即跟回保护圈；不追敌离开同伴。
+            if (activeBook(resident) == ShieldBook.FORMATION) {
+                if (hasUsableShield(resident, resident.level().getGameTime())) {
+                    if (guardAlly(resident)) return;
+                } else if (ward != null) {
+                    // 清除护卫寻路，允许原版近战 Goal 重新追击目标。
+                    ward = null;
+                    nextWardSearch = nextEscortPath = 0;
+                    resident.getNavigation().stop();
+                }
             }
             super.tick();
         }
