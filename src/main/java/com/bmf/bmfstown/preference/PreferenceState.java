@@ -64,6 +64,18 @@ public final class PreferenceState {
         return true;
     }
 
+    /** 不是新一轮普通喜好抽取。已有的正向选择全部保留，不改变旧观察记录。 */
+    void ensureAppreciation(RandomSource random) {
+        for (var entry : base.entrySet()) {
+            if (entry.getValue() && SocialPreferences.isAppreciation(entry.getKey())) return;
+        }
+        // 异常旧数据里可能有不生效的负向项，优先用未占用的极，避免覆盖旧值。
+        var pool = SocialPreferences.APPRECIATIONS;
+        var free = pool.stream().filter(id -> !base.containsKey(id)).toList();
+        var eligible = free.isEmpty() ? pool : free;
+        base.put(eligible.get(random.nextInt(eligible.size())), true);
+    }
+
     public CompoundTag legacy() { return legacy.copy(); }
     public boolean fromOld() { return legacy.getBoolean("Generated") || legacy.getBoolean("PrefsGenerated"); }
 

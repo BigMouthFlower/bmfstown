@@ -2317,7 +2317,7 @@ public final class ModNetworking {
         //      把"拆出的材料 3 / 击杀 1"挤到看不见。
         // 结论：天数是"时间"，不是"次数"。时间走表头那三行，统计区只放计数。
 
-        // ---- 个人经历：只在请求经历页时取当前页（按日期倒序，每页少量）----
+        // ---- 个人经历：只在请求经历页时取当前页（按日期先后，每页少量）----
         // ⚠ 严禁把 memoryState 整仓发下去：印象池/铭记/经历会随年份增长，
         // 客户端只需要玩家正在看的那一页。
         int expPage = -1;
@@ -2326,9 +2326,9 @@ public final class ModNetworking {
         if (experiencePage >= 0) {
             java.util.List<com.bmf.bmfstown.entity.domain.MemoryState.Experience> all =
                     new java.util.ArrayList<>(resident.getMemoryState().experiences());
-            all.sort(java.util.Comparator
-                    .comparingLong(com.bmf.bmfstown.entity.domain.MemoryState.Experience::day)
-                    .reversed());
+            // 同故事的生平视图：只排有日期的事实，不把累计习惯冒充一天的经历。
+            all.removeIf(e -> !com.bmf.bmfstown.chronicle.PersonalStories.dated(e));
+            all.sort(java.util.Comparator.comparingLong(com.bmf.bmfstown.entity.domain.MemoryState.Experience::day));
             expTotal = all.size();
             int pages = (expTotal + LedgerRequestPayload.EXPERIENCE_PAGE_SIZE - 1)
                     / LedgerRequestPayload.EXPERIENCE_PAGE_SIZE;
@@ -2345,7 +2345,7 @@ public final class ModNetworking {
                     var date = com.bmf.bmfstown.calendar.TownCalendar.dateOf(epochDay, exp.day());
                     var death = exp.friendLoss() ? TownCalendar.dateOf(epochDay, exp.occurredDay()) : null;
                     rows.add(new LedgerExperienceRow(date.year(), date.month(), date.day(),
-                            truncateExperienceText(exp.text()), exp.milestone(), death));
+                            experiencePreview(resident, exp), exp.milestone(), death));
                 }
                 expRows = java.util.List.copyOf(rows);
             }
@@ -2356,16 +2356,15 @@ public final class ModNetworking {
                 hasBirthday, stats, expPage, expTotal, expRows);
     }
 
-    /** 单条经历文本上限：按页发送，避免长文案把包体和无谓带宽撑大。 */
-    private static final int EXPERIENCE_TEXT_MAX = 256;
-
-    private static String truncateExperienceText(String text) {
-        if (text == null) {
-            return "";
-        }
-        return text.length() <= EXPERIENCE_TEXT_MAX
-                ? text
-                : text.substring(0, EXPERIENCE_TEXT_MAX) + "…";
+    /** 旧履历协议仍是预览，超长原文可在「生平」分页完整阅读。 */
+    private static String experiencePreview(com.bmf.bmfstown.entity.Resident resident,
+            com.bmf.bmfstown.entity.domain.MemoryState.Experience exp) {
+        var event = com.bmf.bmfstown.chronicle.PersonalStories.eventText(resident.getUUID(), exp);
+        // 旧协议直接发送中文事实，不能在专服上用 getString() 将人际句翻成英文。
+        String text = event.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t
+                && t.getFallback() != null ? t.getFallback().formatted(t.getArgs()) : exp.text();
+        if (text.length() <= 1600) return text;
+        return text.substring(0, Character.isHighSurrogate(text.charAt(1599)) ? 1599 : 1600) + "…";
     }
 
     private static void handleLedgerData(LedgerDataPayload payload, IPayloadContext ctx) {
@@ -3438,7 +3437,9 @@ public final class ModNetworking {
                     || !(player.level() instanceof ServerLevel level)) {
                 return;
             }
-            sendGraveCandidates(player, payload.pos(), level);
+            if (StoryPackets.nearStone(player, level, payload.pos())
+                    && com.bmf.bmfstown.town.GraveyardData.get(level).graveAt(payload.pos()) == null)
+                sendGraveCandidates(player, payload.pos(), level);
         });
     }
 
@@ -3503,6 +3504,12 @@ public final class ModNetworking {
                 return;
             }
             var grave = data.find(payload.who());
+            var currentTown = com.bmf.bmfstown.town.TownSaveData.get(level)
+                    .findContaining(level.dimension().location().toString(), pos, pos);
+            if (!java.util.Objects.equals(grave.townId(), currentTown == null ? null : currentTown.id())) {
+                player.displayClientMessage(Component.translatable("grave.bmfstown.not_waiting"), false);
+                return;
+            }
             data.bindSlot(pos, grave.id());
             player.displayClientMessage(
                     Component.translatable("grave.bmfstown.carved", grave.name()), false);
@@ -3559,6 +3566,7 @@ public final class ModNetworking {
         // 纪元必须在服务端取（客户端没有 ServerLevel），这里一次算好塞进行里。
         long epochDay = com.bmf.bmfstown.calendar.TownCalendar
                 .get(player.serverLevel()).epochDay(player.serverLevel());
+        StoryPackets.opened(player, pos, grave.id());
         player.connection.send(new GraveEpitaphPayload(pos, grave.name(),
                 java.util.List.copyOf(
                         com.bmf.bmfstown.town.GraveText.epitaphLines(grave, epochDay))));
@@ -3603,6 +3611,7 @@ public final class ModNetworking {
         TownProductionNetwork.register(registrar);
         MasonDecorationNetwork.register(registrar);
         ChroniclePackets.register(registrar);
+        StoryPackets.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);
         registrar.playToServer(WandPointPayload.TYPE, WandPointPayload.STREAM_CODEC,

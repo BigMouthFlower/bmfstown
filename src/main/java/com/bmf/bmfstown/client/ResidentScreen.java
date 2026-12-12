@@ -349,6 +349,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         this.perkExpandedNode = -1; // perk 节点全部收起
         this.perkScroll = 0; // perk 滚动回树顶（换职业树也靠这里兜底）
         this.perkScrollbarDragging = false; // 切页结束 perk 滚动条拖拽
+        this.story = null;
+        this.storyButton = null;
         this.statsExperienceMode = false; // 履历页回到"一生统计"视图
         this.statsExperiencePage = 0; // 经历分页归零
         this.statsModeBtnRel = null;
@@ -1168,6 +1170,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         int left = TEXT_PAD;
         int right = this.imageWidth - TEXT_PAD;
 
+        if (story != null) {
+            story.draw(gfx, font, left, rowY, right - left, STATS_GUI_HEIGHT - rowY - 4,
+                    mouseX - leftPos, mouseY - topPos, () -> story = null);
+            return;
+        }
         // ---- 标题右端的"经历"/"返回"文字按钮 ----
         // 右对齐到面板内缘，名字先按可用宽度裁切——两人互不覆盖。
         String modeLabel = this.statsExperienceMode
@@ -1183,9 +1190,21 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 && mouseY < this.topPos + modeY + modeH;
         drawStatsMiniButton(gfx, modeX, modeY, modeW, modeH, modeLabel, modeHover, true);
 
+        storyButton = null;
+        if (StoryPanel.supported()) {
+            String title = I18n.get("story.bmfstown.open");
+            int w = font.width(title) + 8;
+            modeX -= w + 3;
+            storyButton = new int[]{modeX, modeY, w, modeH};
+            drawStatsMiniButton(gfx, modeX, modeY, w, modeH, title,
+                    statsButtonContains(storyButton, mouseX, mouseY), true);
+        }
         // ---- 第 0 行：名字（这一页不画标题，名字就是标题） ----
-        String name = this.font.plainSubstrByWidth(resident.getName().getString(),
-                Math.max(8, modeX - 4 - left));
+        String fullName = resident.getName().getString();
+        int nameSpace = Math.max(8, modeX - 4 - left);
+        String name = font.width(fullName) <= nameSpace ? fullName
+                : font.plainSubstrByWidth(fullName, Math.max(0, nameSpace - font.width("…"))) + "…";
+        statsNameWidth = name.equals(fullName) ? 0 : nameSpace;
         gfx.drawString(this.font, name, left, rowY, 0xFFE0C878, false);
         // 用 ResidentMenu.STATS_ROW_H 而不是本类通用的 ROW_H：纵向的账
         // （STATS_GUI_HEIGHT）是按 STATS_ROW_H 算的，绘制必须同源，
@@ -1199,7 +1218,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             return;
         }
 
-        // ---- "经历"视图：同屏切换成按时间倒序的个人编年流水 ----
+        // ---- "经历"视图：同屏切换成按时间先后的个人经历 ----
         // 不另开 Screen，菜单/槽位/关闭回跳全部沿用履历页。
         if (this.statsExperienceMode) {
             renderStatsExperienceText(gfx, ledger, rowY, left, right, mouseX, mouseY);
@@ -1287,11 +1306,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     }
 
     /**
-     * 履历页的"经历"视图：按日期倒序的个人编年流水。
+     * 履历页的"经历"视图：按日期先后的个人经历。
      *
      * <p>数据只含服务端发来的当前页（至多
      * {@link ModNetworking.LedgerRequestPayload#EXPERIENCE_PAGE_SIZE} 条），
-     * 日期已由服务端换算，长文本在这里换行，超两行的部分以省略号收尾。
+     * 日期已由服务端换算，长文本与故事页一样可滚动阅读。
      */
     private void renderStatsExperienceText(GuiGraphics gfx,
             ModNetworking.LedgerDataPayload ledger, int rowY,
@@ -1310,57 +1329,25 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             return;
         }
 
-        int navTop = this.imageHeight - 18;
-        int maxBottom = navTop - 2;
-        int wrapW = right - left;
-        for (ModNetworking.LedgerExperienceRow row : ledger.experiences()) {
-            if (rowY + LINE > maxBottom) {
-                break;
+        if (laidOutLedger != ledger || !experienceLines.matches(font, right - left)) {
+            laidOutLedger = ledger;
+            experienceScroll = 0;
+            experienceLines = new StoryPanel.Reading(font, right - left);
+            for (var row : ledger.experiences()) {
+                var date = new TownCalendar.CalendarDate(row.year(), row.month(), row.day(), row.day() - 1);
+                String label = "gui.bmfstown.resident.stats." + (row.milestone() ? "milestone" : "event");
+                experienceLines.dates(date, row.deathDate(), label);
+                experienceLines.body(row.text(), 0xFFF1EBD9);
             }
-            var date = new TownCalendar.CalendarDate(row.year(), row.month(), row.day(), row.day() - 1);
-            String label = row.deathDate() != null ? "informed" : row.milestone() ? "milestone" : "event";
-            drawExperienceDate(gfx, label, date, left, rowY, wrapW, row.milestone() ? 0xFFE0C878 : 0xFF9EBCCE);
-            rowY += LINE;
-            if (row.deathDate() != null) {
-                drawExperienceDate(gfx, "died", row.deathDate(), left, rowY, wrapW, 0xFFB0B0B0);
-                rowY += LINE;
-            }
-
-            // 每条经历最多铺两行正文；再多就让服务端的 256 字上限 + 省略号兜底。
-            List<FormattedCharSequence> parts =
-                    this.font.split(Component.literal(row.text()), wrapW);
-            int lines = Math.min(2, parts.size());
-            for (int i = 0; i < lines; i++) {
-                if (rowY + LINE > maxBottom) {
-                    break;
-                }
-                gfx.drawString(this.font, parts.get(i), left, rowY, 0xFFE8E8E8, false);
-                rowY += LINE;
-            }
-            if (parts.size() > 2 && rowY > LINE) {
-                gfx.drawString(this.font, "…", right - this.font.width("…"),
-                        rowY - LINE, 0xFFB0B0B0, false);
-            }
-            rowY += 4;
         }
-
+        maxExperienceScroll = experienceLines.draw(gfx, left, rowY + 4, this.imageHeight - 20, experienceScroll);
+        experienceScroll = Mth.clamp(experienceScroll, 0, maxExperienceScroll);
         drawStatsExperienceNav(gfx, mouseX, mouseY, ledger.experienceTotal());
     }
 
-    private void drawExperienceDate(GuiGraphics gfx, String label, TownCalendar.CalendarDate date,
-                                    int left, int y, int width, int color) {
-        String text = I18n.get("gui.bmfstown.resident.stats." + label, TownCalendar.formatDate(date).getString());
-        float scale = Math.min(1.0F, (float) width / Math.max(1, this.font.width(text)));
-        if (scale == 1.0F) {
-            gfx.drawString(this.font, text, left, y, color, false);
-            return;
-        }
-        gfx.pose().pushPose();
-        gfx.pose().translate(left, y + 4 * (1 - scale), 0);
-        gfx.pose().scale(scale, scale, 1);
-        gfx.drawString(this.font, text, 0, 0, color, false);
-        gfx.pose().popPose();
-    }
+    private ModNetworking.LedgerDataPayload laidOutLedger;
+    private StoryPanel.Reading experienceLines;
+    private int experienceScroll, maxExperienceScroll, statsNameWidth;
 
     /** 当前经历总条数对应的页数（至少 1 页，避免除零/负页码）。 */
     private static int statsExperiencePages(int total) {
@@ -3231,6 +3218,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     /** true = 履历页正在显示个人经历；false = 显示一生统计。 */
     private boolean statsExperienceMode = false;
+    private StoryPanel story;
+    private int[] storyButton;
+    StoryPanel storyPanel() { return story; }
 
     /** 当前经历页码（0 起；服务端回包会夹紧到有效范围）。 */
     private int statsExperiencePage = 0;
@@ -3657,6 +3647,14 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         // ---- 履历页：标题右端"经历"/"返回" + 经历翻页 ----
         if (this.page == PAGE_STATS && button == 0) {
             Resident r = this.menu.getResident();
+            if (story != null) {
+                story.click(mouseX - leftPos, mouseY - topPos);
+                return true;
+            }
+            if (r != null && statsButtonContains(storyButton, mouseX, mouseY) && StoryPanel.supported()) {
+                story = new StoryPanel(r.getId(), false);
+                return true;
+            }
             if (r != null && statsButtonContains(this.statsModeBtnRel, mouseX, mouseY)) {
                 this.statsExperienceMode = !this.statsExperienceMode;
                 this.statsExperiencePage = 0;
@@ -4267,6 +4265,14 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      */
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (this.page == PAGE_STATS && story != null) {
+            story.scroll(scrollY);
+            return true;
+        }
+        if (this.page == PAGE_STATS && statsExperienceMode) {
+            experienceScroll = Mth.clamp(experienceScroll - (int) Math.signum(scrollY), 0, maxExperienceScroll);
+            return true;
+        }
         if (this.page == PAGE_WORK) {
             // 悬停在烟火星配置器弹层上：滚星列表（段一固定 3 行）
             if (this.fwPickerOpen && this.fwStage == 0
@@ -4361,6 +4367,15 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     @Override
     protected void renderTooltip(GuiGraphics gfx, int mouseX, int mouseY) {
         super.renderTooltip(gfx, mouseX, mouseY);
+        if (page == PAGE_STATS && story == null && statsNameWidth > 0 && menu.getResident() != null) {
+            int top = topPos + ResidentMenu.PANEL_Y + ResidentMenu.STATS_TOP_PAD;
+            if (mouseY >= top && mouseY < top + ResidentMenu.STATS_ROW_H
+                    && mouseX >= leftPos + TEXT_PAD && mouseX < leftPos + TEXT_PAD + statsNameWidth) {
+                gfx.renderTooltip(font, font.split(menu.getResident().getName(), Math.min(220, width - 40)),
+                        mouseX, mouseY);
+                return;
+            }
+        }
 
         if (this.page == PAGE_WORK
                 && currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
@@ -4525,6 +4540,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * （服务端不存成品文本，双语自动）；无参数想法照常直译。
      */
     private static String renderThoughtLine(ModNetworking.MoodThought t) {
+        // 伙伴名是原文，即使名叫 book:xxx 或 idle:42 也不当成书名协议。
+        if (t.arg() != null && (t.key().startsWith("mood.bmfstown.thought.social_")
+                || t.key().equals("mood.bmfstown.thought.friend_loss"))) {
+            return I18n.get(t.key(), t.arg());
+        }
         if (t.arg() != null && t.arg().startsWith("idle:")) {
             try {
                 long seed = Long.parseLong(t.arg().substring("idle:".length()));

@@ -3,6 +3,7 @@ package com.bmf.bmfstown.leisure;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.config.Speeds;
+import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
@@ -125,6 +126,7 @@ final class Sparring {
                         java.util.List.of(loser.getDisplayName())));
         Events.happenWith(loser, level, EventType.SPAR_LOST, null,
                 new Events.Args(null, winner.getName().getString(), null, null, winner.getUUID().toString()));
+        Friendships.get(level).jointActivity(level, first, second, day, Friendships.JointActivity.SPARRING);
     }
 
     void cancel() {

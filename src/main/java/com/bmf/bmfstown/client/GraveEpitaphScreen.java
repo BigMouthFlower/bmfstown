@@ -46,7 +46,7 @@ public class GraveEpitaphScreen extends Screen {
     private static final int PAD = 10;
     private static final int LINE_H = 11;
     /** 面板顶到章头之间的留白。 */
-    private static final int TITLE_H = 20;
+    private static final int TITLE_H = 31;
     /** 底部提示占的高度。 */
     private static final int FOOT_H = 16;
     /** 正文区最少/最多行数（内容多就滚，面板不无限长高）。 */
@@ -57,11 +57,19 @@ public class GraveEpitaphScreen extends Screen {
     /** 已折好行的正文缓存（构造时算一次；窗口缩放会重建屏幕，缓存随之失效）。 */
     private final List<FormattedCharSequence> wrapped;
     private int scroll;
+    private StoryPanel story;
+    StoryPanel storyPanel() { return story; }
 
     private GraveEpitaphScreen(String name, List<Component> lines) {
         super(Component.translatable("gui.bmfstown.grave_epitaph.title"));
         this.name = name;
-        this.wrapped = wrap(lines);
+        var font = Minecraft.getInstance().font;
+        if (font.width(name) > W - PAD * 2) {
+            var withName = new ArrayList<Component>();
+            withName.add(Component.literal(name));
+            withName.addAll(lines);
+            this.wrapped = wrap(withName);
+        } else this.wrapped = wrap(lines);
     }
 
     /** 入口（网络线程调用）：切主线程开屏。 */
@@ -85,13 +93,14 @@ public class GraveEpitaphScreen extends Screen {
             if (i > 0) {
                 out.add(FormattedCharSequence.EMPTY);
             }
-            out.addAll(font.split(lines.get(i), width));
+            for (String row : StoryPanel.wrap(font, lines.get(i).getString(), width))
+                out.add(Component.literal(row).getVisualOrderText());
         }
         return out;
     }
 
     private int textLines() {
-        return Mth.clamp(this.wrapped.size(), MIN_LINES, MAX_LINES);
+        return story == null ? Mth.clamp(this.wrapped.size(), MIN_LINES, MAX_LINES) : MAX_LINES;
     }
 
     private int totalH() {
@@ -128,11 +137,21 @@ public class GraveEpitaphScreen extends Screen {
         gfx.fill(x0, y0, x0 + W, y0 + totalH(), 0xF018181C);
         gfx.fill(x0, y0, x0 + W, y0 + 1, 0xFF8A7A55);
 
+        if (story != null) {
+            story.draw(gfx, font, x0 + PAD, y0 + 6, W - 2 * PAD, totalH() - 12,
+                    mouseX, mouseY, () -> story = null);
+            return;
+        }
+        if (StoryPanel.supported()) {
+            int x = x0 + W - 58;
+            gfx.fill(x, y0 + 3, x + 53, y0 + 15, 0xFF564E3B);
+            gfx.drawCenteredString(font, I18n.get("story.bmfstown.open"), x + 26, y0 + 5, 0xFFE0C878);
+        }
         // ---- 章头：墓志铭三字 + 死者名 ----
         gfx.drawCenteredString(this.font,
                 I18n.get("gui.bmfstown.grave_epitaph.title"),
                 this.width / 2, y0 + 6, 0xFFE0C878);
-        gfx.drawCenteredString(this.font,
+        if (font.width(name) <= W - PAD * 2) gfx.drawCenteredString(this.font,
                 Component.literal(this.name),
                 this.width / 2, y0 + 17, 0xFFFFF0C0);
 
@@ -176,7 +195,25 @@ public class GraveEpitaphScreen extends Screen {
     // ==========================================================
 
     @Override
+    public boolean mouseClicked(double x, double y, int button) {
+        if (button == 0 && story != null) {
+            story.click(x, y);
+            return true;
+        }
+        if (button == 0 && StoryPanel.supported() && x >= x0()+W-58 && x < x0()+W-5
+                && y >= y0()+3 && y < y0()+15) {
+            story = new StoryPanel(0, true);
+            return true;
+        }
+        return super.mouseClicked(x, y, button);
+    }
+
+    @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double dx, double dy) {
+        if (story != null) {
+            story.scroll(dy);
+            return true;
+        }
         this.scroll -= (int) Math.signum(dy);
         this.scroll = Mth.clamp(this.scroll, 0, this.maxScroll());
         return true;
@@ -184,6 +221,12 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (story != null) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_E) story = null;
+            else if (keyCode == GLFW.GLFW_KEY_UP || keyCode == GLFW.GLFW_KEY_DOWN)
+                story.scroll(keyCode == GLFW.GLFW_KEY_UP ? 1 : -1);
+            return true;
+        }
         if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_E) {
             onClose();
             return true;

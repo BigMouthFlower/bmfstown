@@ -107,19 +107,19 @@ public final class LedgerAccessTests {
             h.assertTrue(ledger.equals(decoded) && !buf.isReadable() && decoded.experienceTotal() == 6
                             && rows.size() == ModNetworking.LedgerRequestPayload.EXPERIENCE_PAGE_SIZE,
                     "经历只传当前页，序列化往返不变");
-            var loss = rows.getFirst();
+            var rest = ModNetworking.ledgerFor(viewer, resident, 1);
+            var loss = rest.experiences().getLast();
             var informed = com.bmf.bmfstown.calendar.TownCalendar.dateOf(epoch, epoch + 12);
             var death = com.bmf.bmfstown.calendar.TownCalendar.dateOf(epoch, epoch - 10);
             h.assertTrue(loss.milestone() && death.equals(loss.deathDate()) && loss.year() == informed.year()
                             && loss.month() == informed.month() && loss.day() == informed.day(),
                     "知情日决定排序，死亡日独立按同一纪元换算，允许跨纪元");
-            h.assertTrue(!rows.get(1).milestone() && rows.get(1).deathDate() == null
-                            && rows.get(2).milestone() && rows.get(3).milestone(),
+            h.assertTrue(rows.stream().allMatch(row -> row.milestone() && row.deathDate() == null)
+                            && rows.getFirst().text().equals("传奇") && rows.getLast().text().equals("入镇"),
+                    "按日正序，保留结友及专业首次满级");
+            h.assertTrue(rest.experiences().size() == 2 && !rest.experiences().getFirst().milestone()
+                            && rest.experiences().getFirst().deathDate() == null && loss.text().equals("好友去世"),
                     "普通学成与经历型铭记区分，不伪造死亡日");
-            var rest = ModNetworking.ledgerFor(viewer, resident, 1);
-            h.assertTrue(rest.experiences().size() == 2 && rest.experiences().stream().allMatch(
-                            row -> row.milestone() && row.deathDate() == null),
-                    "第二页包含结友及专业首次满级，不丢条");
         } finally {
             buf.release();
         }

@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.town;
 
+import com.bmf.bmfstown.chronicle.FriendLosses;
 import com.bmf.bmfstown.chronicle.Milestones;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.event.Occurrence;
@@ -28,6 +29,8 @@ public final class TownMembership {
         identity.setHousing(null, 0L);
         Wanderers.onAdopted(resident, level);
         Milestones.joined(level, resident);
+        // 入图时尚无镇籍者，等实际重入后才可领取本镇消息。跨镇积压由 claim 丢弃。
+        FriendLosses.claim(level, resident);
         resident.syncClient();
         player.displayClientMessage(Component.translatable(
                 "msg.bmfstown.resident.bound", resident.getName().getString(), town.name()), true);

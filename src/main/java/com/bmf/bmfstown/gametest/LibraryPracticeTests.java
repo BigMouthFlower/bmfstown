@@ -104,6 +104,11 @@ public class LibraryPracticeTests {
                 helper.assertTrue(!reading.tick(reader, level) && knowledge.isLearned(id)
                         && reader.experiences().size() == count + 1, "每人每本学成后各记一条");
                 var experience = reader.experiences().getLast();
+                var evidence = experience.evidence();
+                helper.assertTrue(evidence != null && reader.getUUID().equals(evidence.actor())
+                        && reader.getName().getString().equals(evidence.name()) && town.equals(evidence.town())
+                        && level.dimension().location().toString().equals(evidence.dimension())
+                        && reader.blockPosition().asLong() == evidence.position(), "只在学成时留本人及地点快照");
                 helper.assertTrue(experience.text().equals("学会了《" + titles.get(count) + "》。")
                         && experience.day() == TownCalendar.absoluteDay(level), "学成书名和日期");
                 var memory = reader.getMemoryState();

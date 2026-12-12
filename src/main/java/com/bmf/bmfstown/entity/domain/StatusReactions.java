@@ -54,6 +54,12 @@ public final class StatusReactions {
                 .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
                 .thought("timid_safe").positive());
 
+        // 关系事实和去重由 Friendships / FriendLosses 负责；这里只定义个人反应。
+        registry.register(new EventSpec(EventType.SOCIAL_PROGRESS)
+                .thought("social_progress").positive());
+        registry.register(new EventSpec(EventType.FRIEND_LOSS)
+                .mood(-3).moodOverride().thought("friend_loss").negative().clamp(ClampPolicy.NONE));
+
         // 社交（2026-11-24 用户拍板：按性格分派事件，不做双向对冲）。
         // 「身边有人」只对爱扎堆的人（社交 >60）构成事件，「身边没人」只对爱清静的人
         // （社交 <40）构成事件；中间的人两种都不触发。所以两条都是单向正面，

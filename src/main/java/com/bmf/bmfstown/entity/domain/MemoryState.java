@@ -3,11 +3,15 @@ package com.bmf.bmfstown.entity.domain;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 记忆仓（第七域，v0.9.1 表达层）：镇民的个人记忆，只来自亲历。
@@ -53,7 +57,11 @@ public class MemoryState {
      * 读档/换镇都不会漂。
      */
     /** day 是本人知情日；occurredDay 是事实日。旧数据未另记事实日时保留原日期。 */
-    public record Experience(String key, long day, String text, long occurredDay) {
+    public record Experience(String key, long day, String text, long occurredDay, Evidence evidence) {
+        public Experience(String key, long day, String text, long occurredDay) {
+            this(key, day, text, occurredDay, null);
+        }
+
         public Experience(String key, long day, String text) {
             this(key, day, text, day);
         }
@@ -65,7 +73,59 @@ public class MemoryState {
         /** 已登记的经历型铭记。普通学成和未识别的旧经历不会自动成为铭记，也不改变受苦固化。 */
         public boolean milestone() {
             return friendLoss() || key.startsWith("join:") || key.startsWith("skill-max:")
-                    || key.startsWith("social:first:") || key.startsWith("social:friend:");
+                    || key.startsWith("social:first:") || key.startsWith("social:friend:")
+                    || key.startsWith("social:close:");
+        }
+    }
+
+    /** 个人经历当时的见证资料。事实键关联参与者；快照不依赖对方仍在场或保持原名。 */
+    public record Evidence(UUID actor, String name, UUID other, String otherName, UUID town,
+                           String place, String dimension, long position, int count, int days,
+                           String topicId, String topicCategory, Component topicName) {
+        public Evidence(UUID actor, String name, UUID other, String otherName, UUID town,
+                        String place, String dimension, long position, int count, int days) {
+            this(actor, name, other, otherName, town, place, dimension, position, count, days, "", "", null);
+        }
+
+        public Evidence {
+            topicName = topicName == null ? null : topicName.copy();
+        }
+
+        @Override
+        public Component topicName() {
+            return topicName == null ? null : topicName.copy();
+        }
+
+        private CompoundTag save() {
+            CompoundTag t = new CompoundTag();
+            t.putUUID("Actor", actor);
+            t.putString("Name", name);
+            if (other != null) t.putUUID("Other", other);
+            t.putString("OtherName", otherName);
+            if (town != null) t.putUUID("Town", town);
+            t.putString("Place", place);
+            t.putString("Dimension", dimension);
+            t.putLong("Pos", position);
+            t.putInt("Count", count);
+            t.putInt("Days", days);
+            if (!topicId.isEmpty()) {
+                t.putString("TopicId", topicId);
+                t.putString("TopicCategory", topicCategory);
+                if (topicName != null) ComponentSerialization.CODEC.encodeStart(NbtOps.INSTANCE, topicName)
+                        .result().ifPresent(name -> t.put("TopicName", name));
+            }
+            return t;
+        }
+
+        private static Evidence read(CompoundTag t) {
+            if (!t.hasUUID("Actor")) return null; // 旧档不猜测姓名、地点
+            return new Evidence(t.getUUID("Actor"), t.getString("Name"),
+                    t.hasUUID("Other") ? t.getUUID("Other") : null, t.getString("OtherName"),
+                    t.hasUUID("Town") ? t.getUUID("Town") : null, t.getString("Place"),
+                    t.getString("Dimension"), t.getLong("Pos"), t.getInt("Count"), t.getInt("Days"),
+                    t.getString("TopicId"), t.getString("TopicCategory"),
+                    t.contains("TopicName") ? ComponentSerialization.CODEC.parse(NbtOps.INSTANCE, t.get("TopicName"))
+                            .result().orElse(null) : null);
         }
     }
 
@@ -216,6 +276,10 @@ public class MemoryState {
     }
 
     public boolean remember(String key, long day, String text, long occurredDay) {
+        return remember(key, day, text, occurredDay, null);
+    }
+
+    public boolean remember(String key, long day, String text, long occurredDay, Evidence evidence) {
         if (key == null || key.isBlank() || text == null || text.isBlank()) {
             return false;
         }
@@ -223,7 +287,7 @@ public class MemoryState {
             return false;
         }
         this.experienceIndex.put(key, this.experiences.size());
-        this.experiences.add(new Experience(key, day, text, occurredDay));
+        this.experiences.add(new Experience(key, day, text, occurredDay, evidence));
         return true;
     }
 
@@ -270,8 +334,14 @@ public class MemoryState {
             formingList.add(t);
         }
         tag.put("Forming", formingList);
+        tag.put("Experiences", saveExperiences(this.experiences));
+        return tag;
+    }
+
+    /** 死亡归档与实体履历共用格式，短期印象及情绪数据不写入墓园。 */
+    public static ListTag saveExperiences(List<Experience> records) {
         ListTag experienceList = new ListTag();
-        for (Experience experience : this.experiences) {
+        for (Experience experience : records) {
             CompoundTag t = new CompoundTag();
             t.putString("Key", experience.key());
             t.putLong("Day", experience.day());
@@ -279,10 +349,10 @@ public class MemoryState {
             if (experience.occurredDay() != experience.day()) {
                 t.putLong("OccurredDay", experience.occurredDay());
             }
+            if (experience.evidence() != null) t.put("Evidence", experience.evidence().save());
             experienceList.add(t);
         }
-        tag.put("Experiences", experienceList);
-        return tag;
+        return experienceList;
     }
 
     public void loadFrom(CompoundTag tag) {
@@ -318,7 +388,8 @@ public class MemoryState {
             CompoundTag t = experienceList.getCompound(i);
             long day = t.getLong("Day");
             this.remember(t.getString("Key"), day, t.getString("Text"),
-                    t.contains("OccurredDay", Tag.TAG_LONG) ? t.getLong("OccurredDay") : day);
+                    t.contains("OccurredDay", Tag.TAG_LONG) ? t.getLong("OccurredDay") : day,
+                    Evidence.read(t.getCompound("Evidence")));
         }
     }
 }

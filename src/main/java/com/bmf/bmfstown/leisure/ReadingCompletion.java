@@ -5,6 +5,7 @@ import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.SpecialBookRegistry;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.chronicle.ChronicleNames;
+import com.bmf.bmfstown.chronicle.Milestones;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
@@ -46,8 +47,9 @@ public final class ReadingCompletion {
                 || !"warrior".equals(perk.professionId()) || !reader.getKnowledge().isLearned(bookId)) {
             return;
         }
-        reader.remember("learned-book:" + bookId, TownCalendar.absoluteDay(level),
-                "学会了《" + ChronicleNames.bookName(bookId) + "》。");
+        long day = TownCalendar.absoluteDay(level);
+        reader.getMemoryState().remember("learned-book:" + bookId, day,
+                "学会了《" + ChronicleNames.bookName(bookId) + "》。", day, Milestones.individualEvidence(level, reader));
     }
 
     /** 闲书完成后先按批注折算的基准结算想法，再记读过、学识和总阅读数。 */

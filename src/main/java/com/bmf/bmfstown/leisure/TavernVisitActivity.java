@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.leisure;
 
 import com.bmf.bmfstown.event.Occurrence;
+import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.KegAccess;
@@ -82,6 +83,7 @@ import java.util.UUID;
  * 药效走原版 CONSUMABLE 组件通用应用（药水/BAC 酒全覆盖，零 BAC 类）。
  */
 public class TavernVisitActivity implements LeisureActivity {
+    private final LeisureConversation conversation = new LeisureConversation(Friendships.Venue.TAVERN);
     private boolean requestedTestSong;
     private boolean songAttempted;
 
@@ -413,6 +415,7 @@ public class TavernVisitActivity implements LeisureActivity {
         this.visitStarted = false;
         this.visitTicksLeft = 0;
         this.legacyLingerLeft = -1;
+        this.conversation.reset();
         this.songAttempted = false;
         this.phase = Phase.GO_SEAT;
         // 无座兜底目标=中心就近的可站立格（中心落在酒桶里时别往桶上撞，2026-11-19）
@@ -453,6 +456,7 @@ public class TavernVisitActivity implements LeisureActivity {
             this.song = null;
         }
         if (holdingSong) {
+            this.conversation.interrupt();
             resident.getNavigation().stop();
             return true;
         }
@@ -833,6 +837,7 @@ public class TavernVisitActivity implements LeisureActivity {
             resident.getNavigation().stop();
             return true;
         }
+        if (level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0) converse(resident, level);
         if (this.seat != null) {
             // 坐着逗留：还杯途中离座了就走回去再骑上
             if (!resident.isPassenger()) {
@@ -869,6 +874,48 @@ public class TavernVisitActivity implements LeisureActivity {
             navigateTo(resident, p);
         }
         return true;
+    }
+
+    /** 进馆、点单、饮用、还杯、回座、唱歌期间不聊天；不为说话延长预算或改变寻路。 */
+    private boolean available(Resident resident) {
+        return this.phase == Phase.LINGER && this.songAttempted && this.song == null
+                && (!this.visitStarted || this.visitTicksLeft > 0)
+                && resident.isAlive() && !resident.isRemoved() && !resident.isUsingItem()
+                && !resident.isSleeping() && !resident.isForaging() && !threatened(resident)
+                && resident.getMainHandItem().isEmpty() && !resident.getLeisureGoal().isPerformingTavernSong()
+                && resident.getLeisureGoal().canContinueToUse()
+                && (this.seat != null ? resident.getVehicle() == this.seat : resident.getNavigation().isDone());
+    }
+
+    /** 仅在闲聊轮次扫描身边的实际同店顾客，按 UUID 选主持人；两次发言各自重新检查。 */
+    private void converse(Resident resident, ServerLevel level) {
+        TownZone zone = available(resident) ? conversationZone(level, resident) : null;
+        if (zone == null) {
+            conversation.interrupt();
+            return;
+        }
+        var gathering = level.getEntitiesOfClass(Resident.class, resident.getBoundingBox().inflate(5.0, 1.25, 5.0),
+                other -> (other == resident || Resident.isSameTown(resident, other))
+                        && other.getLeisureGoal().currentVisit() instanceof TavernVisitActivity visit
+                        && visit.available(other) && zone.equals(conversationZone(level, other))
+                        && resident.distanceToSqr(other) <= 25.0
+                        && (other == resident || resident.hasLineOfSight(other)));
+        gathering.sort(java.util.Comparator.comparing(Resident::getUUID));
+        if (gathering.size() < 2 || gathering.getFirst() != resident) {
+            conversation.interrupt();
+            return;
+        }
+        conversation.talk(level, gathering, zone);
+    }
+
+    private static TownZone conversationZone(ServerLevel level, Resident resident) {
+        for (TownZone zone : tavernZones(level, resident)) {
+            if (PlazaGatherActivity.containsResident(zone, resident)
+                    || (resident.getVehicle() instanceof SeatEntity && zone.contains(resident.blockPosition().above()))) {
+                return zone;
+            }
+        }
+        return null;
     }
 
     private boolean stepLegacyLinger(Resident resident) {
@@ -927,6 +974,7 @@ public class TavernVisitActivity implements LeisureActivity {
 
     @Override
     public void abort(Resident resident, ServerLevel level) {
+        this.conversation.reset();
         if (this.song != null) {
             this.song.stop();
             this.song = null;

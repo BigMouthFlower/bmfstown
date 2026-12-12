@@ -6,6 +6,14 @@ import com.bmf.bmfstown.book.SpecialBookRegistry;
 import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
+import com.bmf.bmfstown.entity.domain.ResidentSnapshotSerializer;
+import com.bmf.bmfstown.entity.profile.TraitType;
+import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownMembership;
+import com.bmf.bmfstown.town.TownSaveData;
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.level.GameType;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.WeatherPref;
@@ -38,7 +46,8 @@ public final class SocialPreferenceTests {
         r.getTraitState().setTraitForCommand(null);
         for (var axis : PersonalityAxis.values()) r.getStatus().setAxis(axis, 50);
         r.getStatus().setMood(50);
-        choices(r, Map.of());
+        // 需要无共同谈资的用例不能靠两个随机新喜好恰好不同。
+        choices(r, Map.of(SocialPreferences.admire(PersonalityAxis.HOPE, x == 2), true));
         r.syncClient();
         return r;
     }
@@ -62,7 +71,10 @@ public final class SocialPreferenceTests {
     @GameTest(template = ROOM)
     public static void socialSnapshotIsPositiveAndDoesNotReroll(GameTestHelper h) {
         Resident r = resident(h, 2, UUID.randomUUID());
-        h.assertTrue(r.effectivePreferenceViews().isEmpty(), "旧档不得把试验权重写成喜好");
+        choices(r, Map.of());
+        var migrated = r.effectivePreferenceViews();
+        h.assertTrue(migrated.size() == 1 && SocialPreferences.isAppreciation(migrated.getFirst().id())
+                && migrated.getFirst().liked(), "空白旧档应只补一个正式欣赏");
         String hope = SocialPreferences.admire(PersonalityAxis.HOPE, false);
         String negative = SocialPreferences.admire(PersonalityAxis.COURAGE, true);
         var base = Map.of(SocialPreferences.GROUP, true, hope, true, negative, false);
@@ -91,6 +103,76 @@ public final class SocialPreferenceTests {
     }
 
     @GameTest(template = ROOM)
+    public static void oldResidentAppreciationSurvivesReloadTownAndWire(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = new Town(UUID.randomUUID(), "测试镇", "tester", level.dimension().location().toString(),
+                h.absolutePos(new BlockPos(0, 0, 0)), h.absolutePos(new BlockPos(10, 5, 9)));
+        var data = TownSaveData.get(level);
+        var player = h.makeMockPlayer(GameType.SURVIVAL);
+        Resident r = resident(h, 2, UUID.randomUUID());
+        data.add(town);
+        try {
+            r.getTraitState().setTraitForCommand(TraitType.EGGMAN);
+            r.getStatus().setAxis(PersonalityAxis.SOCIAL, 12);
+            var original = Map.of(SocialPreferences.GROUP, true, BREAD, true, "future:missing/extra", false);
+            choices(r, original);
+            var state = r.getPrefs().preferenceState();
+            state.markFood(89);
+            // 旧档：已有非空基础选择和当日记录，但没有任何正式性格欣赏。
+            var old = r.saveWithoutId(new CompoundTag());
+            r.readAdditionalSaveData(old);
+            var first = r.effectivePreferenceViews();
+            var hits = first.stream().filter(v -> SocialPreferences.isAppreciation(v.id())).toList();
+            h.assertTrue(hits.size() == 1 && hits.getFirst().liked() && "base".equals(hits.getFirst().source())
+                    && r.likesPreferenceAny(java.util.Set.of(hits.getFirst().id())), "旧档必须获得可实际解析的欣赏");
+            h.assertTrue(state.base().size() == original.size() + 1
+                    && state.base().entrySet().containsAll(original.entrySet()) && !state.pendingFood(89),
+                    "不能重抽已有喜好、丢失缺失模组或重置日账");
+            var migrated = state.save();
+            for (int i = 0; i < 3; i++) {
+                r.readAdditionalSaveData(r.saveWithoutId(new CompoundTag()));
+                h.assertTrue(migrated.equals(state.save()) && first.equals(r.effectivePreferenceViews())
+                        && r.axisValue(PersonalityAxis.SOCIAL) == 12
+                        && r.getTraitState().trait() == TraitType.EGGMAN && r.getMood() == 50,
+                        "重载不得改动性格、心情、特性、欣赏或其它选择");
+            }
+            h.assertTrue(TownMembership.join(level, r, town, player)
+                    && TownMembership.leave(r, player) && TownMembership.join(level, r, town, player),
+                    "正式入镇、离镇、重入必须成功");
+            h.assertTrue(migrated.equals(state.save()) && first.equals(r.effectivePreferenceViews()),
+                    "更换归属不能重抽");
+            var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
+            try {
+                ResidentSnapshotSerializer.STREAM_CODEC.encode(buf, r.getArchive());
+                var decoded = ResidentSnapshotSerializer.STREAM_CODEC.decode(buf);
+                h.assertTrue(first.equals(decoded.preferenceViews()), "面板收到的喜好必须等于服务器有效喜好");
+            } finally {
+                buf.release();
+            }
+        } finally {
+            data.remove(town.id().toString(), null);
+            r.discard();
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void appreciationDoesNotGuessOrStack(GameTestHelper h) {
+        var town = UUID.randomUUID();
+        var a = resident(h, 2, town);
+        var b = resident(h, 4, town);
+        b.getStatus().setAxis(PersonalityAxis.HOPE, 90);
+        b.getStatus().setAxis(PersonalityAxis.GRIT, 10);
+        h.assertTrue(!SocialPreferences.admiresForSelection(List.of(), b), "空快照不再借 UUID 猜测欣赏");
+        choices(a, Map.of(SocialPreferences.admire(PersonalityAxis.HOPE, true), true,
+                SocialPreferences.admire(PersonalityAxis.GRIT, false), true));
+        h.assertTrue(a.effectivePreferenceViews().size() == 2
+                && Math.abs(LeisureConversation.partnerWeight(a, b) - 4.0) < 1e-9,
+                "已有两项欣赏应原样保留；同时命中也只能加一次");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
     public static void polesAreDirectionalAndNotCountedTwice(GameTestHelper h) {
         UUID town = UUID.randomUUID();
         Resident a = resident(h, 2, town), b = resident(h, 4, town);
@@ -103,12 +185,12 @@ public final class SocialPreferenceTests {
                 int miss = high ? 39 : 61;
                 b.getStatus().setAxis(axis, hit);
                 double normal = axis == PersonalityAxis.SOCIAL ? 1.89 : 2.0;
-                h.assertTrue(Math.abs(PlazaGatherActivity.partnerWeight(a, b) - normal - 2.0) < 1e-9,
+                h.assertTrue(Math.abs(LeisureConversation.partnerWeight(a, b) - normal - 2.0) < 1e-9,
                         "欣赏只加一次，社交方式不重复计权 " + axis);
-                h.assertTrue(Math.abs(PlazaGatherActivity.partnerWeight(b, a) - normal) < 1e-9,
+                h.assertTrue(Math.abs(LeisureConversation.partnerWeight(b, a) - normal) < 1e-9,
                         "单向欣赏不能代替对方 " + axis);
                 b.getStatus().setAxis(axis, miss);
-                h.assertTrue(Math.abs(PlazaGatherActivity.partnerWeight(a, b) - normal) < 1e-9,
+                h.assertTrue(Math.abs(LeisureConversation.partnerWeight(a, b) - normal) < 1e-9,
                         "另一端无感、不扣分 " + axis);
                 b.getStatus().setAxis(axis, 50);
             }
@@ -130,7 +212,8 @@ public final class SocialPreferenceTests {
             b.moveTo(b.getX(), 150, b.getZ());
             h.assertTrue(WeatherPref.experiencedAt(level, a.blockPosition()) == WeatherPref.CLEAR,
                     "晴天测试条件未成立");
-            choices(a, Map.of(PreferenceContent.own("weather", "clear"), false));
+            choices(a, Map.of(PreferenceContent.own("weather", "clear"), false,
+                    SocialPreferences.admire(PersonalityAxis.HOPE, true), true));
             a.getMemoryState().addImpression("weather_neutral", 1, 35, "");
             h.assertTrue(!new PlazaGatherActivity().talk(level, List.of(a, b)),
                     "讨厌晴天的镇民不说天气好");
@@ -155,7 +238,8 @@ public final class SocialPreferenceTests {
                 var act = new PlazaGatherActivity();
                 String book = SpecialBookRegistry.SHIELD_FORMATION_ID;
                 switch (kind) {
-                    case 0 -> choices(a, Map.of(SocialPreferences.SOLITUDE, true));
+                    case 0 -> choices(a, Map.of(SocialPreferences.SOLITUDE, true,
+                            SocialPreferences.admire(PersonalityAxis.HOPE, true), true));
                     case 1 -> a.getIdentity().setProfession(ProfessionType.SCHOLAR);
                     case 2 -> {
                         a.getKnowledge().forceLearn(book);
@@ -164,7 +248,8 @@ public final class SocialPreferenceTests {
                 }
                 h.assertTrue(!act.talk(level, group), "未命中或仅读了部分不能假装都知道 " + kind);
                 switch (kind) {
-                    case 0 -> choices(b, Map.of(SocialPreferences.SOLITUDE, true));
+                    case 0 -> choices(b, Map.of(SocialPreferences.SOLITUDE, true,
+                            SocialPreferences.admire(PersonalityAxis.HOPE, false), true));
                     case 1 -> b.getIdentity().setProfession(ProfessionType.SCHOLAR);
                     case 2 -> b.getKnowledge().forceLearn(book);
                 }
@@ -191,11 +276,12 @@ public final class SocialPreferenceTests {
         var group = List.of(a, b);
         var act = new PlazaGatherActivity();
         for (var r : group) {
-            choices(r, Map.of(SocialPreferences.GROUP, true));
+            choices(r, Map.of(SocialPreferences.GROUP, true,
+                    SocialPreferences.admire(PersonalityAxis.HOPE, r == a), true));
             r.syncClient();
         }
         h.assertTrue(act.talk(level, group), "真实共同喜好可以发言");
-        for (var r : group) choices(r, Map.of());
+        for (var r : group) choices(r, Map.of(SocialPreferences.admire(PersonalityAxis.HOPE, r == a), true));
         h.assertTrue(!act.talk(level, group) && !Friendships.get(level).hasMet(a.getUUID(), b.getUUID()),
                 "不能用旧快照冒充仍有相同喜好");
         h.succeed();
@@ -233,7 +319,7 @@ public final class SocialPreferenceTests {
         var level = h.getLevel();
         UUID town = UUID.randomUUID();
         Resident a = resident(h, 2, town), b = resident(h, 7, town);
-        choices(b, Map.of(BREAD, true));
+        choices(b, Map.of(BREAD, true, SocialPreferences.admire(PersonalityAxis.HOPE, false), true));
         a.getMemoryState().addImpression("eat_favored", 1, 35, "minecraft:bread");
         var act = new PlazaGatherActivity();
         var group = List.of(a, b);

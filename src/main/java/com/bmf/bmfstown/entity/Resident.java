@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.chronicle.FriendLosses;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import com.bmf.bmfstown.preference.food.MealStock;
@@ -1067,9 +1068,23 @@ public class Resident extends PathfinderMob {
                 : com.bmf.bmfstown.entity.domain.Wanderlust.of(this).effectiveMood(this.status.mood());
     }
 
+    // 实体准入可被取消；仅在真正入图后的首个有效服务器 tick 读取待送达消息。
+    private boolean checkFriendLossesOnJoin;
+
+    @Override
+    public void onAddedToLevel() {
+        super.onAddedToLevel();
+        this.checkFriendLossesOnJoin = this.level() instanceof ServerLevel;
+    }
+
     @Override
     public void aiStep() {
         super.aiStep();
+        if (this.checkFriendLossesOnJoin && this.level() instanceof ServerLevel level
+                && level.getEntity(this.getUUID()) == this) {
+            this.checkFriendLossesOnJoin = false;
+            FriendLosses.claim(level, this);
+        }
         // Boundary edits and movement (including NoAI/teleport) do not fire mood events.
         // Sample staggered; rebuild a network snapshot only when the derived value actually changed.
         if (!this.level().isClientSide() && (this.tickCount + this.getId()) % 10 == 0

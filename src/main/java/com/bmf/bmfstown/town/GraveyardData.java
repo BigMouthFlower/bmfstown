@@ -2,6 +2,8 @@ package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.DeathReceipt;
+import com.bmf.bmfstown.entity.domain.MemoryState;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -57,7 +59,7 @@ public final class GraveyardData extends SavedData {
      * <p>这里每个字段都必须能在"死亡那一刻"读到——凡是读不到的（比如关系账、
      * 外镇出身）就不该进这个结构，否则会有一半永远是空值。
      */
-    public record Grave(UUID id,             // 逝者实体 UUID（防重复写入）
+    public record Grave(UUID id,             // 本次死亡的记录 ID（首次兼容实体 UUID）
                         String name,
                         String profession,   // 职业 id
                         @Nullable UUID townId, // 所属城镇；null = 不属于任何镇（来访者等）
@@ -163,6 +165,23 @@ public final class GraveyardData extends SavedData {
     /** 名册：UUID → 记录，按死亡顺序（LinkedHashMap 保序）。 */
     private final Map<UUID, Grave> graves = new LinkedHashMap<>();
 
+    // 旧档和首次死亡的记录 ID 仍等于人物 UUID；复生后的每次真实死亡独立寻址。
+    private final Map<UUID, UUID> people = new LinkedHashMap<>();
+    private final Map<UUID, UUID> latest = new LinkedHashMap<>();
+    private final Map<UUID, UUID> claims = new LinkedHashMap<>();
+    // 每人按事实键只收录一次，碑位仅存记录 ID；每次死亡按当时的条数截面查询。
+    private final Map<UUID, Map<String, MemoryState.Experience>> biographies = new LinkedHashMap<>();
+    private final Map<UUID, Integer> limits = new LinkedHashMap<>();
+
+    @Nullable public UUID latestDeath(UUID person) { return latest.get(person); }
+    public UUID person(UUID deathId) { return people.getOrDefault(deathId, deathId); }
+
+    public List<MemoryState.Experience> story(UUID deathId) {
+        Map<String, MemoryState.Experience> facts = biographies.get(person(deathId));
+        int size = limits.getOrDefault(deathId, 0);
+        return facts == null || size <= 0 ? List.of() : facts.values().stream().limit(size).toList();
+    }
+
     /**
      * 碑位表：方块位置 → 逝者 UUID。
      *
@@ -183,7 +202,7 @@ public final class GraveyardData extends SavedData {
     // ==========================================================
 
     /**
-     * 记录一个死者（<b>幂等</b>：同 UUID 只写一次）。
+     * 记录一个死者（<b>幂等</b>：同次确认只写一次；复生后再死另记）。
      *
      * <p>必须在死亡已确认、实体尚在时调用——那时名字/职业/统计都还在。
      *
@@ -191,10 +210,18 @@ public final class GraveyardData extends SavedData {
      */
     public void record(Resident dead, ServerLevel level,
             net.minecraft.world.damagesource.DamageSource source) {
-        UUID id = dead.getUUID();
-        if (this.graves.containsKey(id)) {
-            return;
-        }
+        UUID person = dead.getUUID();
+        UUID token = ((DeathReceipt) dead).bmfstown$deathToken();
+        boolean again = latest.containsKey(person);
+        if (again && (token == null || token.equals(claims.get(person)) || graves.containsKey(token))) return;
+        UUID id = again ? token : person;
+        if (graves.containsKey(id)) return;
+        if (token != null) claims.put(person, token);
+        people.put(id, person);
+        latest.put(person, id);
+        Map<String, MemoryState.Experience> facts = biographies.computeIfAbsent(person, k -> new LinkedHashMap<>());
+        for (var fact : dead.experiences()) facts.putIfAbsent(fact.key(), fact);
+        limits.put(id, facts.size());
         var identity = dead.getIdentity();
         long today = TownCalendar.absoluteDay(level);
 
@@ -439,6 +466,11 @@ public final class GraveyardData extends SavedData {
                 CompoundTag d = dl.getCompound(j);
                 deeds.add(new Deed(d.getString("Key"), d.getString("Arg"), d.getInt("Day")));
             }
+            UUID person = g.hasUUID("Person") ? g.getUUID("Person") : id;
+            data.people.put(id, person);
+            data.latest.put(person, id);
+            if (g.hasUUID("Claim")) data.claims.put(person, g.getUUID("Claim"));
+            data.limits.put(id, Math.max(0, g.getInt("StoryCount")));
             data.graves.put(id, new Grave(
                     id,
                     g.getString("Name"),
@@ -461,6 +493,18 @@ public final class GraveyardData extends SavedData {
                     readDay(g, "ArrivalDay"),
                     deeds, stats));
         }
+        for (Tag row : tag.getList("Stories", Tag.TAG_COMPOUND)) {
+            CompoundTag sheet = (CompoundTag) row;
+            if (!sheet.hasUUID("Person")) continue;
+            MemoryState memory = new MemoryState();
+            memory.loadFrom(sheet);
+            Map<String, MemoryState.Experience> facts = data.biographies.computeIfAbsent(
+                    sheet.getUUID("Person"), k -> new LinkedHashMap<>());
+            for (var e : memory.experiences()) facts.putIfAbsent(e.key(), e);
+        }
+        // 读取缺字段或损坏的旧档也不能让旧碑在以后补入未来的事实。
+        data.limits.replaceAll((id, size) -> Math.min(size,
+                data.biographies.getOrDefault(data.person(id), Map.of()).size()));
         ListTag slotList = tag.getList("Slots", Tag.TAG_COMPOUND);
         for (int i = 0; i < slotList.size(); i++) {
             CompoundTag s = slotList.getCompound(i);
@@ -478,6 +522,11 @@ public final class GraveyardData extends SavedData {
         for (Grave g : this.graves.values()) {
             CompoundTag t = new CompoundTag();
             t.putUUID("Id", g.id());
+            UUID person = person(g.id());
+            t.putUUID("Person", person);
+            if (g.id().equals(latest.get(person)) && claims.containsKey(person))
+                t.putUUID("Claim", claims.get(person));
+            t.putInt("StoryCount", limits.getOrDefault(g.id(), 0));
             t.putString("Name", g.name());
             t.putString("Profession", g.profession());
             if (g.townId() != null) {
@@ -511,6 +560,14 @@ public final class GraveyardData extends SavedData {
             list.add(t);
         }
         tag.put("Graves", list);
+        ListTag stories = new ListTag();
+        biographies.forEach((person, facts) -> {
+            CompoundTag sheet = new CompoundTag();
+            sheet.putUUID("Person", person);
+            sheet.put("Experiences", MemoryState.saveExperiences(List.copyOf(facts.values())));
+            stories.add(sheet);
+        });
+        tag.put("Stories", stories);
 
         ListTag slotList = new ListTag();
         this.slots.forEach((pos, who) -> {

@@ -45,6 +45,105 @@ public final class SocialActivityTests {
     }
 
     @GameTest(template = TEMPLATE)
+    public static void plazaNaturalArrivalRequiresSameZoneFloorAndClearReach(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var resident = resident(helper, 0);
+        var spot = helper.absolutePos(new BlockPos(2, 1, 1));
+        var zone = new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(), "Plaza",
+                spot.offset(-2, 0, -1), spot.offset(0, 0, 1));
+        var start = spot.getBottomCenter().add(-1.4, 0, 0);
+        resident.moveTo(start);
+        helper.assertTrue(PlazaGatherActivity.arrivedAtGathering(resident, level, zone, spot),
+                "同层无障碍且在广场内，不能因门槛 0.85 卡在近点");
+        helper.setBlock(new BlockPos(1, 1, 1), Blocks.OAK_FENCE);
+        helper.assertTrue(!PlazaGatherActivity.arrivedAtGathering(resident, level, zone, spot),
+                "隔着围栏不能宣布到场");
+        helper.setBlock(new BlockPos(1, 1, 1), Blocks.AIR);
+        resident.moveTo(start.add(0, .7, 0));
+        helper.assertTrue(!PlazaGatherActivity.arrivedAtGathering(resident, level, zone, spot),
+                "跨层不能冒充到场");
+        resident.moveTo(start);
+        var point = new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(), "Small", spot, spot);
+        helper.assertTrue(!PlazaGatherActivity.arrivedAtGathering(resident, level, point, spot),
+                "活动区之外不能冒充到场");
+        helper.succeed();
+    }
+
+
+    @GameTest(template = TEMPLATE)
+    public static void refusedBubbleIsNotAnExchange(GameTestHelper helper) {
+        var a = resident(helper, 1);
+        var b = resident(helper, 2);
+        var town = java.util.UUID.randomUUID();
+        for (Resident r : List.of(a, b)) {
+            r.getIdentity().setTownId(town);
+            r.getMemoryState().addImpression("starving", 1, 35, "");
+        }
+        var level = helper.getLevel();
+        var activity = new PlazaGatherActivity();
+        java.util.function.Consumer<net.neoforged.neoforge.event.entity.EntityJoinLevelEvent> deny = e -> {
+            if (e.getEntity() instanceof com.bmf.bmfstown.social.DialogDisplay
+                    && (e.getEntity().distanceToSqr(a) < 12.0 || e.getEntity().distanceToSqr(b) < 12.0)) {
+                e.setCanceled(true);
+            }
+        };
+        var bus = net.neoforged.neoforge.common.NeoForge.EVENT_BUS;
+        bus.addListener(net.neoforged.neoforge.event.entity.EntityJoinLevelEvent.class, deny);
+        try {
+            helper.assertTrue(!activity.talk(level, List.of(a, b)), "气泡被拒时不能假定有人开口");
+        } finally {
+            bus.unregister(deny);
+        }
+        helper.assertTrue(activity.talk(level, List.of(a, b)), "被拒发言不能留下嘴忙锁");
+        helper.assertTrue(!com.bmf.bmfstown.chronicle.Friendships.get(level).hasMet(a.getUUID(), b.getUUID()),
+                "被拒发言不能让下一句算成回复");
+        helper.succeed();
+    }
+
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 4000)
+    public static void actualReplyAllowsNextSpeakerToInitiate(GameTestHelper helper) {
+        var first = resident(helper, 1);
+        var second = resident(helper, 2);
+        var town = java.util.UUID.randomUUID();
+        for (Resident r : List.of(first, second)) {
+            r.getIdentity().setTownId(town);
+            r.getMemoryState().addImpression("starving", 1, 35, "");
+        }
+        var level = helper.getLevel();
+        var activity = new PlazaGatherActivity();
+        var both = List.of(first, second);
+        long fixtureDay = level.getDayTime();
+        // 并行测试会短暂调整共享世界时间。只在各次同步对答里固定此夹具的日，不影响其他测试。
+        java.util.function.BooleanSupplier speak = () -> {
+            long previous = level.getDayTime();
+            try {
+                level.setDayTime(fixtureDay);
+                return activity.talk(level, both);
+            } finally {
+                level.setDayTime(previous);
+            }
+        };
+        int step = Config.PLAZA_TALK_INTERVAL.get();
+        var ledger = com.bmf.bmfstown.chronicle.Friendships.get(level);
+        helper.assertTrue(speak.getAsBoolean() && !ledger.hasMet(first.getUUID(), second.getUUID()),
+                "只有开口不能建立关系");
+        helper.runAfterDelay(step, () -> helper.assertTrue(speak.getAsBoolean(), "第一轮接话"));
+        int reverseAt = Math.max(200, step) + step;
+        helper.runAfterDelay(reverseAt, () -> helper.assertTrue(speak.getAsBoolean(), "刚回应的人应能主动"));
+        helper.runAfterDelay(reverseAt + step, () -> {
+
+            // 回应必须实际出声，否则另一方向证据不可出现。
+            helper.assertTrue(speak.getAsBoolean(), "反向接话");
+            var snapshot = ledger.bond(first.getUUID(), second.getUUID());
+            helper.assertTrue(snapshot != null && snapshot.bothInitiated() && snapshot.days() == 1,
+                    "同天真实开口的反向证据有效，但不能再加一天");
+            helper.succeed();
+        });
+    }
+
+
+    @GameTest(template = TEMPLATE)
     public static void leisureDrawSharesChanceAmongAvailableChoices(GameTestHelper helper) {
         List<Integer> choices = List.of(0, 1, 2, 3, 4, 5);
         RandomSource random = RandomSource.create(42L);
@@ -196,6 +295,19 @@ public final class SocialActivityTests {
     public static void socialCommandRunsCampfireThroughGoal(GameTestHelper helper) {
         var level = helper.getLevel();
         Resident resident = resident(helper, 1);
+        // 围火行为 +3 与偏好「爱围火」附加 +3 是两条路径。本夹具排除后者。
+        var selected = new CompoundTag();
+        var state = new CompoundTag();
+        var rows = new net.minecraft.nbt.ListTag();
+        var choice = new CompoundTag();
+        choice.putString("Id", com.bmf.bmfstown.preference.SocialPreferences.admire(PersonalityAxis.HOPE, true));
+        choice.putBoolean("Likes", true);
+        rows.add(choice);
+        state.putInt("Version", 1);
+        state.put("Base", rows);
+        selected.put("PreferenceState", state);
+        resident.getPrefs().preferenceState().load(selected, false);
+        resident.getTraitState().setTraitForCommand(null);
         resident.getStatus().setMood(10);
         resident.setNoAi(false);
         for (int x = 0; x < 3; x++) {

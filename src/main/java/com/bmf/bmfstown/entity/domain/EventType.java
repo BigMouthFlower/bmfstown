@@ -107,7 +107,11 @@ public enum EventType implements SpeakTrigger {
     /** 技能实际跨过一个段位：固定 +3 心情 + 想法（文案带技能中文名）。 */
     SKILL_TIER_UP,
     /** 某技能首次练到最高段位：+3 心情 + 想法，另由 Milestones 记城镇与个人编年。 */
-    SKILL_MAXED;
+    SKILL_MAXED,
+    /** Shared relationship actually advanced, or an established pair met after an absence. */
+    SOCIAL_PROGRESS,
+    /** A resident actually learned of the loss. */
+    FRIEND_LOSS;
 
 
     @Override

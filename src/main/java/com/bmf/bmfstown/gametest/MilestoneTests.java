@@ -324,7 +324,7 @@ public class MilestoneTests {
 
         // 同日反序不算新的一天。独立的空关系账本再报初识，也须被个人和镇志原键拦住。
         c.isTrue(!relations.record(level, b, a, 10), "同日反向不推进");
-        c.isTrue(!relations.bond(a.getUUID(), b.getUUID()).bothInitiated(), "当日反向不算新发起日");
+        c.isTrue(relations.bond(a.getUUID(), b.getUUID()).bothInitiated(), "当日反向保留证据但不增加天数");
         c.isTrue(new Friendships().record(level, b, a, 10), "重建关系时检验反序纪事键");
         c.eq(1, a.experiences().size(), "反序调用不重复个人经历");
         c.eq(1, Chronicle.entries(level, town.id()).size(), "反序调用不重复城镇纪事");
@@ -332,11 +332,11 @@ public class MilestoneTests {
         // 结友是另一条事实，门槛与双向发起缺一不可。
         c.isTrue(relations.record(level, a, b, 11), "第二天");
         c.isTrue(relations.record(level, a, b, 12), "第三天");
-        c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "单向三天不成友");
+        c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "普通交流三天尚未达到四点");
         c.eq(1, Chronicle.entries(level, town.id()).size(), "未结友不写结友史");
         c.isTrue(relations.record(level, b, a, 13), "第四天逆向发起");
         c.isTrue(relations.areFriends(a.getUUID(), b.getUUID()), "双向有效日后成友");
-        c.isTrue(!relations.record(level, a, b, 14), "已经结友不重复");
+        c.isTrue(relations.record(level, a, b, 14), "结友后继续计日但不重复结友");
         c.eq(2, a.experiences().size(), "结友另记一条（甲方）");
         c.eq(2, b.experiences().size(), "结友另记一条（乙方）");
         c.eq(2, Chronicle.entries(level, town.id()).size(), "结友另记一条（城镇）");

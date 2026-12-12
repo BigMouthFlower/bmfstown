@@ -51,11 +51,12 @@ public final class SpecialPreferenceTests {
             h.assertTrue(!r.likesPreferenceAny(Set.of(EGGS,YELLOW)),"ordinary resident gained special or additional yellow");
             r.getTraitState().setTraitForCommand(TraitType.EGGMAN);r.refreshPreferences(l);r.syncClient();
             var views=r.getArchive().preferenceViews();var ids=views.stream().map(v->v.id()).toList();
-            h.assertTrue(ids.size()==4&&Set.copyOf(ids).equals(Set.of(EGGS,WHITE,RED,YELLOW)),"wrong merged choices "+ids);
+            var appreciation=ids.stream().filter(SocialPreferences::isAppreciation).findFirst().orElseThrow();
+            h.assertTrue(ids.size()==5&&Set.copyOf(ids).equals(Set.of(EGGS,WHITE,RED,YELLOW,appreciation)),"wrong merged choices "+ids);
             mood(h,r,50,"no reward on trait application or snapshot");
             r.getTraitState().setTraitForCommand(null);r.refreshPreferences(l);r.syncClient();
             var remain=r.getArchive().preferenceViews().stream().map(v->v.id()).collect(java.util.stream.Collectors.toSet());
-            h.assertTrue(remain.equals(Set.of(WHITE,RED))&&r.getPrefs().preferenceState().base().keySet().equals(remain),"failed to restore original colors");
+            h.assertTrue(remain.equals(Set.of(WHITE,RED,appreciation))&&r.getPrefs().preferenceState().base().keySet().equals(remain),"failed to restore original colors");
             BmfTown.LOGGER.info("[EggQA] zero random group entries, overlay {}, removal {}",ids,remain);
         }finally{r.discard();}h.succeed();
     }

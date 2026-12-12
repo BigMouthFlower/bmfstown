@@ -45,6 +45,7 @@ public class LeisureGoal extends Goal {
     private PlazaGatherActivity requestedSparPlaza;
     private long testRequestExpires;
     private int breakCooldown;
+    private long nextPlazaOpportunity;
     private long wanderObservationUntil = Long.MIN_VALUE;
     private long wanderSegmentStarted = Long.MIN_VALUE;
     private final RandomSource random = RandomSource.create();
@@ -320,8 +321,21 @@ public class LeisureGoal extends Goal {
         };
     }
 
-    boolean gatheringIn(com.bmf.bmfstown.town.TownZone zone) {
+    /** 仅供两轮问答比较活动身份，不能跨离场和重新入场补答。 */
+    LeisureActivity currentVisit() {
+        return this.current;
+    }
+
+    boolean gatheringIn(TownZone zone) {
         return this.current instanceof PlazaGatherActivity activity && activity.gatheringIn(zone);
+    }
+
+    boolean gatheringIn(TownZone zone, long tick) {
+        return this.current instanceof PlazaGatherActivity activity && activity.gatheringIn(zone, tick);
+    }
+
+    TownZone openPlaza(long tick) {
+        return this.current instanceof PlazaGatherActivity plaza ? plaza.openPlaza(tick) : null;
     }
 
     boolean isSparring() {
@@ -424,6 +438,11 @@ public class LeisureGoal extends Goal {
             (goal, level) -> Config.LEISURE_WANDER_CHANCE.get() > 0 && goal.wanderOff(level));
 
     private boolean pick(ServerLevel level) {
+        if (Config.PLAZA_WEIGHT.get() > 0 && level.getGameTime() >= this.nextPlazaOpportunity) {
+            this.nextPlazaOpportunity = level.getGameTime() + 200;
+            var nearby = PlazaGatherActivity.joinNearby(this.resident, level, TownCalendar.absoluteDay(level));
+            if (nearby != null && tryStart(nearby, level)) return true;
+        }
         if (!tryInRandomOrder(CHOICES, this.random, choice -> choice.test(this, level))) {
             this.breakCooldown = this.randomBreak();
         }

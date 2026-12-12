@@ -5,6 +5,7 @@ import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.preference.PreferenceState;
+import com.bmf.bmfstown.preference.SocialPreferences;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -41,6 +42,9 @@ public final class UnifiedPreferenceTests {
                 r.getStatus().setMood(50);
                 r.getStatus().setAxis(PersonalityAxis.HOPE, 50);
                 r.getStatus().ensureGenerated(r, level);
+                h.assertTrue(r.effectivePreferenceViews().stream()
+                        .filter(v -> v.liked() && SocialPreferences.isAppreciation(v.id())).count() == 1,
+                        "fresh resident needs one durable appreciation");
                 residents.add(r);
             }
             long gen = System.nanoTime() - genStart;
@@ -222,7 +226,11 @@ public final class UnifiedPreferenceTests {
         r.notePreference("bmfstown:weather/bmfstown/rain");
         h.assertTrue(r.getStatus().mood() == 56, "non-food daily awards did not stack independently");
         r.syncClient();
-        h.assertTrue(r.getArchive().preferenceViews().size() == 4, "server archive differs from effective choices");
+        var views = r.getArchive().preferenceViews();
+        h.assertTrue(views.size() == 5 && views.stream().filter(v -> choices.containsKey(v.id())
+                        && choices.get(v.id()) == v.liked()).count() == 4
+                        && views.stream().anyMatch(v -> SocialPreferences.isAppreciation(v.id()) && v.liked()),
+                "server archive must keep the four supplied choices and one appreciation");
         h.succeed();
     }
 }

@@ -3,6 +3,8 @@ package com.bmf.bmfstown.chronicle;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.domain.MemoryState;
+import com.bmf.bmfstown.entity.domain.PreferenceView;
 import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
@@ -65,7 +67,7 @@ public final class Milestones {
         String fact = name + personal;
         // 个人侧：本人每镇一次；城镇侧：每个镇民各一条，key 必须带 UUID，
         // 否则同镇第二个人会被城镇去重吞掉。
-        resident.remember("join:" + townId, TownCalendar.absoluteDay(level), personal);
+        remember(level, resident, null, "join:" + townId, TownCalendar.absoluteDay(level), personal, 0, 0);
         Chronicle.add(level, townId, "join:" + townId + ":" + resident.getUUID(),
                 KIND_TOWN, fact, resident.getUUID(), null);
     }
@@ -81,8 +83,8 @@ public final class Milestones {
         String name = resident.getName().getString();
         String skillName = skill.zhName();
         String personal = "把" + skillName + "练到了传奇。";
-        resident.remember("skill-max:" + skill.getSerializedName(),
-                TownCalendar.absoluteDay(level), personal);
+        remember(level, resident, null, "skill-max:" + skill.getSerializedName(),
+                TownCalendar.absoluteDay(level), personal, 0, 0);
         UUID townId = resident.getIdentity().townId();
         if (townId == null) {
             return;
@@ -122,12 +124,105 @@ public final class Milestones {
                 + ":" + first.getUUID() + ":" + second.getUUID();
 
         long day = TownCalendar.absoluteDay(level);
-        first.remember(key, day, personal);
-        second.remember(key, day, personal);
+        remember(level, first, second, key, day, personal, 0, 0);
+        remember(level, second, first, key, day, personal, 0, 0);
         if (Chronicle.add(level, townId, key, KIND_SOCIAL, personal,
                 first.getUUID(), second.getUUID())) {
             announce(level, townId, "【社交】" + personal);
         }
+    }
+
+    /** 亲密与共同习惯是个人经历，不写镇史、发公告或反向改变关系。 */
+    static void closeFriends(ServerLevel level, Resident a, Resident b) {
+        privateStory(level, a, b, "close", "成为亲密朋友。", 0, 0);
+    }
+
+    static void sharedActivity(ServerLevel level, Resident a, Resident b, String activity, int count, int days) {
+        if (days < 1 || count < days) return;
+        String action = switch (activity) {
+            case "sparring" -> "切磋过好几回。";
+            case "teaching" -> "有过几回授课和听课的经历。";
+            default -> null;
+        };
+        if (action == null) return;
+        privateStory(level, a, b, "habit:" + activity, action, count, days);
+    }
+
+    private static String conversationEvent(Friendships.Venue venue, PreferenceView interest) {
+        if (interest != null) return "habit:like:" + interest.id();
+        return switch (venue) {
+            case PLAZA -> "habit:plaza";
+            case TAVERN -> "habit:tavern";
+        };
+    }
+
+    private static String privateKey(String event, UUID first, UUID second) {
+        return "social:" + event + ":" + first + ":" + second;
+    }
+
+    static boolean alreadyShared(Resident a, Resident b, Friendships.Venue venue, PreferenceView interest) {
+        var pair = Friendships.Pair.of(a.getUUID(), b.getUUID());
+        String key = privateKey(conversationEvent(venue, interest), pair.low(), pair.high());
+        return a.getMemoryState().hasExperience(key) && b.getMemoryState().hasExperience(key);
+    }
+
+    @Occurrence(value = "social.conversation.habit", topic = "social.exchange")
+    static void sharedConversation(ServerLevel level, Resident a, Resident b, Friendships.Venue venue,
+                                   PreferenceView interest, int count, int days) {
+        String action = interest != null ? "聊起过彼此的爱好。" : switch (venue) {
+            case PLAZA -> "在广场上聊过好几回。";
+            case TAVERN -> "在酒馆里聊过好几回。";
+        };
+        privateStory(level, a, b, conversationEvent(venue, interest), action, count, days, interest);
+    }
+
+    private static void privateStory(ServerLevel level, Resident a, Resident b, String event,
+                                     String action, int count, int days) {
+        privateStory(level, a, b, event, action, count, days, null);
+    }
+
+    private static void privateStory(ServerLevel level, Resident a, Resident b, String event,
+                                     String action, int count, int days, PreferenceView interest) {
+        if (a.getUUID().equals(b.getUUID()) || a.getIdentity().townId() == null
+                || !a.getIdentity().townId().equals(b.getIdentity().townId())) return;
+        Resident first = a.getUUID().compareTo(b.getUUID()) < 0 ? a : b;
+        Resident second = first == a ? b : a;
+        String key = privateKey(event, first.getUUID(), second.getUUID());
+        long today = TownCalendar.absoluteDay(level);
+        String text = first.getName().getString() + "和" + second.getName().getString() + action;
+        remember(level, first, second, key, today, text, count, days, interest);
+        remember(level, second, first, key, today, text, count, days, interest);
+    }
+
+    private static void remember(ServerLevel level, Resident actor, Resident other, String key,
+                                 long day, String text, int count, int days) {
+        remember(level, actor, other, key, day, text, count, days, null);
+    }
+
+    private static void remember(ServerLevel level, Resident actor, Resident other, String key,
+                                 long day, String text, int count, int days, PreferenceView interest) {
+        var evidence = snapshot(level, actor, other, count, days);
+        if (interest != null) {
+            evidence = new MemoryState.Evidence(evidence.actor(), evidence.name(), evidence.other(),
+                    evidence.otherName(), evidence.town(), evidence.place(), evidence.dimension(),
+                    evidence.position(), count, days, interest.id(), interest.category(), interest.name());
+        }
+        actor.getMemoryState().remember(key, day, text, day, evidence);
+    }
+
+    /** 业务成功后由所属领域写个人事实，此处只提供当时的身份与地点，不重复结算。 */
+    public static MemoryState.Evidence individualEvidence(ServerLevel level, Resident actor) {
+        return snapshot(level, actor, null, 0, 0);
+    }
+
+    private static MemoryState.Evidence snapshot(ServerLevel level, Resident actor, Resident other, int count, int days) {
+        UUID home = actor.getIdentity().townId();
+        Town town = home == null ? null : TownSaveData.get(level).findTown(home);
+        // 保存所属镇与真实坐标，不能用镇籍推定这两人当时在镇内的哪个场所。
+        return new MemoryState.Evidence(actor.getUUID(), actor.getName().getString(),
+                other == null ? null : other.getUUID(), other == null ? "" : other.getName().getString(),
+                home, town == null ? "" : town.name(), level.dimension().location().toString(),
+                actor.blockPosition().asLong(), count, days);
     }
 
     // ==========================================================

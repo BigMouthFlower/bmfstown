@@ -16,10 +16,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class LivingDeathMixin implements DeathReceipt {
     @Unique private boolean bmfstown$deathClaimed;
 
+    @Unique private java.util.UUID bmfstown$deathToken;
+
+    @Override
+    public final java.util.UUID bmfstown$deathToken() { return this.bmfstown$deathToken; }
+
     @Override
     public final boolean bmfstown$claimDeath() {
         if (bmfstown$deathClaimed) return false;
         bmfstown$deathClaimed = true;
+        if ((Object) this instanceof com.bmf.bmfstown.entity.Resident) {
+            bmfstown$deathToken = java.util.UUID.randomUUID();
+        }
         return true;
     }
 

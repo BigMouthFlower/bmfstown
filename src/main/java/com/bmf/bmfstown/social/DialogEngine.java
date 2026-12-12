@@ -161,8 +161,7 @@ public final class DialogEngine {
         if (!cooldownOk(resident, GROUP_BUSY, level.getGameTime())) {
             return false;
         }
-        spawnDisplay(level, resident, text);
-        return true;
+        return spawnDisplay(level, resident, text);
     }
 
     /**
@@ -350,18 +349,19 @@ public final class DialogEngine {
                 resident.getName().getString(), text.getString());
     }
 
-    private static void spawnDisplay(ServerLevel level, Resident resident, Component text) {
+    private static boolean spawnDisplay(ServerLevel level, Resident resident, Component text) {
         DialogDisplay display = new DialogDisplay(level);
         display.setPos(resident.getX(),
                 resident.getY() + resident.getBbHeight() + 0.55F, resident.getZ());
         display.loadText(text);
         display.addTag(DISPLAY_TAG);
-        level.addFreshEntity(display);
+        if (!level.addFreshEntity(display)) return false;
 
         // 展示时长：固定 10 秒（用户定稿：关键信息要看得全）
         DISCARDS.add(new PendingDiscard(resident, display, level.getGameTime() + DISPLAY_TICKS));
         // 嘴忙锁：字没消完之前，这个镇民的其他台词全部跳过
         markCooldown(resident, GROUP_BUSY, level.getGameTime(), DISPLAY_TICKS);
+        return true;
     }
 
     /**

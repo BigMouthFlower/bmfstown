@@ -124,9 +124,9 @@ public final class AcceptedDeathTests {
         Resident friend = ModEntities.RESIDENT.get().create(level); // 不进图，走延迟获知。
         friend.getIdentity().setTownId(town);
         Friendships bonds = Friendships.get(level);
-        bonds.record(level, victim, friend, 100L);
-        bonds.record(level, friend, victim, 101L);
-        bonds.record(level, victim, friend, 102L);
+        bonds.record(level, victim, friend, 100L, true);
+        bonds.record(level, friend, victim, 101L, true);
+        bonds.record(level, victim, friend, 102L, true);
         h.assertTrue(bonds.areFriends(victim.getUUID(), friend.getUUID()), "好友前置条件");
         Resident observer = resident(h, 6);
         observer.getStatus().setAxis(PersonalityAxis.CRUELTY, 0);

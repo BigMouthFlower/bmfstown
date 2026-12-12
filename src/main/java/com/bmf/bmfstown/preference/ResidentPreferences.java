@@ -67,6 +67,8 @@ public final class ResidentPreferences {
 
         var trait = resident.getTraitState().trait();
         if (cachedContent == content && cachedFood == foods && cachedTrait == trait && cachedCowardly == cowardly && cachedBase.equals(state.base())) return;
+        // 仅首次生成或状态有变时核对，旧版 Version=1 也能补足；日常缓存命中无额外扫描。
+        state.ensureAppreciation(resident.getRandom());
         var modifiers = trait == TraitType.EGGMAN
                 ? EGGMAN_LIKES
                 : List.<PreferenceState.Modifier>of();

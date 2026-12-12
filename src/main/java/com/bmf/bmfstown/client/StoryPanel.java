@@ -1,0 +1,291 @@
+package com.bmf.bmfstown.client;
+
+import com.bmf.bmfstown.calendar.TownCalendar;
+import com.bmf.bmfstown.chronicle.PersonalStories;
+import com.bmf.bmfstown.network.ModNetworking;
+import com.bmf.bmfstown.network.StoryPackets;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.locale.Language;
+import net.minecraft.util.Mth;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** 履历与碑文的共用嵌入页。切换页签不关闭 ResidentMenu，不另建客户端人物关系副本。 */
+public final class StoryPanel {
+    private static int nextToken;
+    private final int entity;
+    private final boolean grave;
+    private int token;
+    private int topic;
+    private StoryPackets.Response reply;
+    private int scroll;
+    private int maxScroll;
+    private Reading reading;
+    private PersonalStories.Page laidOut;
+    private static final int TEXT = 0xFFF1EBD9, DATE = 0xFFACBFCA, GOLD = 0xFFE0C878;
+    private static final int LINE = 12;
+    private final List<Hit> buttons = new ArrayList<>();
+
+    private record Hit(int x, int y, int width, Runnable action) {}
+    private static final String[] TOPIC = {"all", "social", "career", "home"};
+
+    static boolean supported() {
+        var connection = Minecraft.getInstance().getConnection();
+        return connection != null && NetworkRegistry.hasChannel(connection, StoryPackets.Request.TYPE.id())
+                && NetworkRegistry.hasChannel(connection, StoryPackets.Response.TYPE.id());
+    }
+
+    StoryPanel(int entity, boolean grave) {
+        this.entity = entity;
+        this.grave = grave;
+        request(0, 0, 0);
+    }
+
+    private void request(int topic, int person, int page) {
+        this.topic = topic;
+        scroll = 0;
+        this.reply = null;
+        this.buttons.clear();
+        token = ++nextToken;
+        if (supported()) ModNetworking.sendToServer(new StoryPackets.Request(
+                entity, grave, topic, person, page, token));
+    }
+
+    public static void receive(StoryPackets.Response response) {
+        var screen = Minecraft.getInstance().screen;
+        StoryPanel open = screen instanceof ResidentScreen resident ? resident.storyPanel()
+                : screen instanceof GraveEpitaphScreen stone ? stone.storyPanel() : null;
+        if (open != null && open.token == response.token()) open.reply = response;
+    }
+
+    void draw(GuiGraphics g, Font font, int x, int y, int w, int h, int mx, int my, Runnable close) {
+        buttons.clear();
+        button(g, font, x, y, 40, I18n.get("story.bmfstown.back"), mx, my, close, false);
+        center(g, font, x + 40, y + 2, w - 80, I18n.get("story.bmfstown.open"));
+        boolean wide = true;
+        for (String key : TOPIC) wide &= font.width(I18n.get("story.bmfstown." + key)) + 4 <= w / 4;
+        int cols = wide ? 4 : 2;
+        for (int i = 0; i < TOPIC.length; i++) {
+            int index = i;
+            button(g, font, x + (i % cols) * (w / cols), y + 15 + 14 * (i / cols), w / cols - 1,
+                    I18n.get("story.bmfstown." + TOPIC[i]), mx, my,
+                    () -> request(index, 0, 0), topic == index);
+        }
+        int top = y + (wide ? 32 : 46);
+        if (reply == null || !reply.allowed()) {
+            center(g, font, x, top, w, I18n.get(reply == null
+                    ? "gui.bmfstown.resident.stats.syncing" : "story.bmfstown.unavailable"));
+            return;
+        }
+        PersonalStories.Page page = reply.data();
+        boolean people = topic == PersonalStories.Topic.PEOPLE.ordinal() && page.people() > 0;
+        String longName = "";
+        if (people) {
+            int n = page.people();
+            int person = page.person();
+            button(g, font, x, top, 16, "<", mx, my, () -> request(topic, (person+n-1)%n, 0), false);
+            button(g, font, x+w-16, top, 16, ">", mx, my, () -> request(topic, (person+1)%n, 0), false);
+            String name = page.name().isEmpty() ? I18n.get("story.bmfstown.unknown") : page.name();
+            String relation = page.relation().isEmpty() ? ""
+                    : I18n.get("story.bmfstown.stage." + page.relation().toLowerCase(java.util.Locale.ROOT));
+            String prefix = (person + 1) + "/" + n + "  " + relation;
+            if (font.width(prefix + "  " + name) > w - 36) longName = name;
+            center(g, font, x + 17, top + 2, w - 34, longName.isEmpty() ? prefix + "  " + name : prefix);
+            top += 17;
+        }
+        if (page.paragraphs().isEmpty()) {
+            center(g, font, x, top + 6, w, I18n.get("story.bmfstown.empty"));
+            return;
+        }
+        int bottom = y + h - (page.pages() > 1 ? 15 : 1);
+        // 同一页只按实际字体排一次。切换语言、字号或宽度后才重新排版。
+        if (laidOut != page || !reading.matches(font, w)) {
+            laidOut = page;
+            reading = new Reading(font, w);
+            if (!longName.isEmpty()) reading.personName(longName);
+            boolean previousOverview = false;
+            for (var p : page.paragraphs()) {
+                if (p.overview()) {
+                    if (!previousOverview) reading.heading("together", 2);
+                } else if (!p.continued()) {
+                    if (people && (previousOverview || p == page.paragraphs().getFirst()))
+                        reading.heading("timeline", p.deathDay() == null ? 3 : 4);
+                    reading.dates(TownCalendar.dateOf(p.epoch(), p.day()), p.deathDay() == null
+                            ? null : TownCalendar.dateOf(p.epoch(), p.deathDay()), "");
+                }
+                reading.body(p.text(), TEXT);
+                previousOverview = p.overview();
+            }
+        }
+        maxScroll = reading.draw(g, x, top, bottom, scroll);
+        scroll = Mth.clamp(scroll, 0, maxScroll);
+        if (page.pages() == 1) return;
+        if (page.page() > 0) button(g, font, x, bottom, 24, "<", mx, my,
+                () -> request(topic, page.person(), page.page() - 1), false);
+        if (page.page()+1 < page.pages()) button(g, font, x + w - 24, bottom, 24, ">", mx, my,
+                () -> request(topic, page.person(), page.page() + 1), false);
+        center(g, font, x+25, bottom + 2, w-50, (page.page()+1) + " / " + page.pages());
+    }
+
+    /** 日期是不可拆的副标题；keep 把日期和正文首行放在同一屏，换页不重复计日。 */
+    static final class Reading {
+        private record Row(String text, int color, int keep, int gap) {}
+        private final List<Row> rows = new ArrayList<>();
+        private final Font font;
+        private final int width;
+        private final Language language = Language.getInstance();
+        private int height;
+
+        Reading(Font font, int w) {
+            this.font = font;
+            this.width = w - 5;
+        }
+
+        boolean matches(Font f, int w) {
+            return font == f && width == w - 5 && language == Language.getInstance();
+        }
+
+        private void add(String text, int color, int keep, int gap) {
+            int before = rows.isEmpty() ? 0 : gap;
+            rows.add(new Row(text, color, keep, before));
+            height += LINE + before;
+        }
+
+        void heading(String key, int keep) {
+            add(I18n.get("story.bmfstown." + key), GOLD, keep, 6);
+        }
+
+        void dates(TownCalendar.CalendarDate day, TownCalendar.CalendarDate died, String label) {
+            if (died == null) add(date(day, label), DATE, 2, 6);
+            else {
+                add(date(day, "story.bmfstown.informed"), DATE, 3, 6);
+                add(date(died, "story.bmfstown.died"), DATE, 2, 0);
+            }
+        }
+
+        private String date(TownCalendar.CalendarDate day, String label) {
+            String date = TownCalendar.formatDate(day).getString();
+            String full = label.isEmpty() ? date : I18n.get(label, date);
+            if (font.width(full) <= width) return full;
+            String compact = I18n.get("story.bmfstown.brief",
+                    TownCalendar.formatYear(day.year()).getString().replace(" ", ""), day.month(), day.day());
+            return label.isEmpty() ? compact : I18n.get(label, compact);
+        }
+
+        /** 略超一行的人名按实际宽度均衡分成两行，避免第二行只剩一个字。 */
+        void personName(String text) {
+            List<String> lines = wrap(font, text, width);
+            if (lines.size() == 2 && font.width(lines.getLast()) < width / 3) {
+                int half = (font.width(text) + 1) / 2;
+                var balanced = wrap(font, text, Math.min(width, half + font.width("田")));
+                if (balanced.size() == 2) lines = balanced;
+            }
+            for (String line : lines) add(line, GOLD, 1, 0);
+        }
+
+        void body(String text, int color) {
+            for (String line : wrap(font, text, width)) add(line, color, 1, 0);
+        }
+
+        int draw(GuiGraphics g, int x, int top, int bottom, int first) {
+            int available = bottom - top;
+            int max = rows.size(), used = 0;
+            while (max > 0 && used + LINE <= available) {
+                used += LINE + rows.get(--max).gap;
+            }
+            int start = Mth.clamp(first, 0, max);
+            int y = top;
+            for (int i = start; i < rows.size(); i++) {
+                Row row = rows.get(i);
+                if (i > start) y += row.gap;
+                int need = LINE * row.keep;
+                for (int j = i + 1; j < Math.min(i + row.keep, rows.size()); j++) need += rows.get(j).gap;
+                if (y + need > bottom) break;
+                drawFitted(g, font, row.text, x, y, width, row.color);
+                y += LINE;
+            }
+            if (max > 0) {
+                int thumb = Math.max(6, available * available / height);
+                int sy = top + (available - thumb) * start / max;
+                g.fill(x + width + 3, top, x + width + 5, bottom, 0x40555555);
+                g.fill(x + width + 3, sy, x + width + 5, sy + thumb, 0xFFBCA365);
+            }
+            return max;
+        }
+    }
+
+    /** 按游戏字体的像素宽度折行。中文收尾符号和它前面的字一起留到下一行。 */
+    static List<String> wrap(Font font, String text, int width) {
+        var out = new ArrayList<String>();
+        for (String paragraph : text.split("\\R", -1)) {
+            if (paragraph.isEmpty()) out.add("");
+            for (int start = 0; start < paragraph.length();) {
+                String remainder = paragraph.substring(start);
+                int end = start + font.plainSubstrByWidth(remainder, width).length();
+                if (end <= start) end = paragraph.offsetByCodePoints(start, 1);
+                if (end < paragraph.length()) {
+                    if (Character.isHighSurrogate(paragraph.charAt(end - 1))) --end;
+                    int cut = end;
+                    if (isWord(paragraph.codePointBefore(cut)) && isWord(paragraph.codePointAt(cut))) {
+                        int space = paragraph.lastIndexOf(' ', cut - 1);
+                        if (space > start) cut = space;
+                    }
+                    while (cut > start && PersonalStories.closing(paragraph.codePointAt(cut)))
+                        cut = paragraph.offsetByCodePoints(cut, -1);
+                    if (cut > start) end = cut;
+                }
+                out.add(paragraph.substring(start, end));
+                start = end;
+                while (start < paragraph.length() && paragraph.charAt(start) == ' ') start++;
+            }
+        }
+        return out;
+    }
+
+    private static boolean isWord(int c) {
+        return c < 128 && Character.isLetterOrDigit(c);
+    }
+
+    /** 极长年份的最后兜底：缩放完整短日期，绝不把年号、日号或末字切掉。 */
+    private static void drawFitted(GuiGraphics g, Font font, String text, int x, int y, int width, int color) {
+        int measured = font.width(text);
+        if (measured <= width) {
+            g.drawString(font, text, x, y, color, false);
+            return;
+        }
+        float scale = (float) width / measured;
+        g.pose().pushPose();
+        g.pose().translate(x, y + 4 * (1 - scale), 0);
+        g.pose().scale(scale, scale, 1);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
+    }
+
+    private void button(GuiGraphics g, Font font, int x, int y, int w, String text, int mx, int my,
+                        Runnable action, boolean selected) {
+        buttons.add(new Hit(x, y, w, action));
+        boolean hover = mx >= x && mx < x + w && my >= y && my < y + 12;
+        g.fill(x, y, x + w, y + 12, hover ? 0xFF74694A : selected ? 0xFF665733 : 0xFF434346);
+        center(g, font, x, y + 2, w, text);
+    }
+
+    private static void center(GuiGraphics g, Font font, int x, int y, int w, String text) {
+        g.drawCenteredString(font, font.plainSubstrByWidth(text, w - 2), x + w / 2, y, 0xFFE0C878);
+    }
+
+    void click(double x, double y) {
+        for (Hit hit : buttons) {
+            if (x >= hit.x && x < hit.x + hit.width && y >= hit.y && y < hit.y + 12) {
+                hit.action.run();
+                return;
+            }
+        }
+    }
+
+    void scroll(double dy) { scroll = Mth.clamp(scroll - (int) Math.signum(dy), 0, maxScroll); }
+}

@@ -2,6 +2,7 @@ package com.bmf.bmfstown.leisure;
 
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.calendar.TownCalendar;
+import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
@@ -112,6 +113,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
         student.getStatus().markTaught(day);
         Events.happenWith(teacher, level, EventType.TAUGHT_SKILL, null, lessonArgs(skill, student));
         Events.happenWith(student, level, EventType.RECEIVED_TEACHING, null, lessonArgs(skill, teacher));
+        Friendships.get(level).jointActivity(level, teacher, student, day, Friendships.JointActivity.TEACHING);
     }
 
     private static Events.Args lessonArgs(SkillType skill, Resident other) {

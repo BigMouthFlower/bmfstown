@@ -12,7 +12,7 @@ import java.util.UUID;
  *
  * <p>死亡确认后、实体移除前调用：名字与所属城镇都读得到；被取消的死亡不会进入。
  * <p>外镇访客不属于本镇，不记；未入镇的过客 {@code townId} 为 null，自然也不记。
- * 以死者 UUID 作镇志键，同一个人同镇只留一条。
+ * 首次用死者 UUID 作键；复生后再次确认死亡按死亡记录 ID 独立留档。
  */
 public final class ChronicleDeaths {
 
@@ -30,7 +30,10 @@ public final class ChronicleDeaths {
             return; // 过客：不属于任何城镇
         }
         String name = dead.getName().getString();
-        Chronicle.add(level, townId, "death:" + dead.getUUID(), "城镇",
+        UUID episode = com.bmf.bmfstown.town.GraveyardData.get(level).latestDeath(dead.getUUID());
+        String key = "death:" + dead.getUUID();
+        if (episode != null && !episode.equals(dead.getUUID())) key += ":" + episode;
+        Chronicle.add(level, townId, key, "城镇",
                 "镇民「" + name + "」去世了", dead.getUUID(), null);
         FriendLosses.onDeath(level, townId, dead.getUUID(), name);
     }
