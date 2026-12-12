@@ -26,7 +26,6 @@ import com.bmf.bmfstown.town.TownZone;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
@@ -68,6 +67,9 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.entity.HopperBlockEntity;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
@@ -332,13 +334,16 @@ public class Resident extends PathfinderMob {
     private enum ForageState { NONE, GO_ZONE, GO_CHEST, TAKE }
 
     private ForageState forageState = ForageState.NONE;
-    /** 已锁定的目标箱子（到达就餐区后扫描得出）。 */
+    /** 已锁定的目标箱子。 */
     @Nullable
     private BlockPos forageChest = null;
     /** 触发检查节流：每 20 tick 才巡一遍"饿了没食物"，别每 tick 扫背包。 */
     private int forageCheckCooldown = 0;
     /** 找不到可用就餐箱后的重试倒计时（配置 ai.forageRetryTicks）。 */
     private int forageRetryCooldown = 0;
+    /** 已有储备时的可选补餐探查；不阻塞正常吃饭、背包清空后的补货或其他镇民。 */
+    private long nextSupplementCheck = Long.MIN_VALUE;
+    private long nextForageWarning = Long.MIN_VALUE;
     /** 本轮觅食已进行的 tick 数（超时兜底）。 */
     private int forageTicks = 0;
     /** 重推导航的间隔倒计时——寻路失败时 isDone 每 tick 为 true，不挡的话 8 次重试 8 tick 烧光。 */
@@ -435,8 +440,13 @@ public class Resident extends PathfinderMob {
     private BlockPos targetBed = null;
     /** 住宅区床位缓存：扫描有成本，按配置间隔刷新。 */
     private final List<BlockPos> cachedBeds = new ArrayList<>();
-    /** 床位缓存剩余有效期（tick）。 */
-    private int bedCacheCooldown = 0;
+    /** 床位几何缓存与住宅绑定，使用服务端 gameTime（不受选床阶段或改时间影响）。 */
+    @Nullable
+    private TownZone cachedBedsZone;
+    private long bedCacheUntil;
+    /** 本次夜间出行的住宅，途中改绑或重框时丢弃旧路径与目标床。 */
+    @Nullable
+    private TownZone sleepTravelZone;
     /** 夜晚入睡检查节流（tick）。 */
     private int sleepCheckCooldown = 0;
     /** 本轮回家/找床已进行的 tick 数（超时兜底）。 */
@@ -1075,6 +1085,14 @@ public class Resident extends PathfinderMob {
     public void onAddedToLevel() {
         super.onAddedToLevel();
         this.checkFriendLossesOnJoin = this.level() instanceof ServerLevel;
+        com.bmf.bmfstown.chronicle.HistoryNames.observe(this);
+    }
+
+    @Override
+    public void setCustomName(@Nullable Component name) {
+        super.setCustomName(name);
+        // 覆盖资料页、原版命名牌和其他合法改名；生成中和未入图的 NBT 临时副本不登记。
+        com.bmf.bmfstown.chronicle.HistoryNames.observe(this);
     }
 
     @Override
@@ -2638,7 +2656,8 @@ public class Resident extends PathfinderMob {
     // ==========================================================
     //
     //  设计（与产品决策一致）：
-    //   · 触发：饥饿没满 + 背包里没有任何食物（复用"没有能吃的"语义）；
+    //   · 触发：饥饿没满且背包无可用餐食。无储备可以预先补货；
+    //     有储备只在能找到当下可吃的补餐时才走，不能为了同样吃不下的东西跑一趟；
     //   · 选区：所属城镇的就餐区里选中心点最近的（就近原则第一级）；
     //   · 选箱：到达就餐区后扫描区域内所有容器，选带食物的最近的
     //     （就近原则第二级）；
@@ -2685,7 +2704,7 @@ public class Resident extends PathfinderMob {
         }
     }
 
-    /** 触发觅食：饿了 + 背包无食物 + 有城镇 → 走向最近的就餐区。 */
+    /** 无储备先走向就餐区；有储备先确认当下确有合适的补餐。 */
     private void tryStartForaging() {
         if (this.forageRetryCooldown > 0) {
             return;
@@ -2695,6 +2714,10 @@ public class Resident extends PathfinderMob {
         }
         if (this.eatingSlot >= 0 || this.isUsingItem() || MealStock.hasUsableFood(this, wantsMedicalEat())) {
             return; // 背包已有当下能吃的食物，或正在使用物品
+        }
+        boolean stocked = this.hasAnyFood();
+        if (stocked && this.level().getGameTime() < this.nextSupplementCheck) {
+            return;
         }
         TownZone zone = nearestDiningZone();
         if (zone == null) {
@@ -2711,13 +2734,11 @@ public class Resident extends PathfinderMob {
                             .map(z -> z.min().toShortString() + "~" + z.max().toShortString())
                             .collect(java.util.stream.Collectors.joining("、")));
         }
-        LOGGER.debug("[BmfTown][觅食] {} 开始觅食（饥饿={} 背包有食物={}）",
-                this.getName().getString(), this.status.hunger(), this.hasAnyFood());
-        this.beginForaging();
-        if (zone.contains(this.blockPosition())) {
-            // 人已经在就餐区里：直接扫箱
+        if (stocked || zone.contains(this.blockPosition())) {
+            // 预查与进区后的选箱用同一套判据。未选中不发导航，也不打断其他行为。
             this.scanForChest(List.of(zone));
         } else {
+            this.beginForaging();
             this.navigateToZone(zone);
             LOGGER.debug("[BmfTown][觅食] {} 出发去就餐区 ({})~({})",
                     this.getName().getString(), zone.min().toShortString(),
@@ -2767,10 +2788,6 @@ public class Resident extends PathfinderMob {
                 this.scanForChest(this.allDiningZones());
                 return;
             }
-            if (this.forageRepicks > FORAGE_MAX_REPICK) {
-                this.giveUpForaging("走不到就餐区");
-                return;
-            }
             this.navigateToZone(zone);
         }
     }
@@ -2803,7 +2820,7 @@ public class Resident extends PathfinderMob {
             }
             this.forageRepicks++;
             if (this.forageRepicks > FORAGE_MAX_REPICK) {
-                this.giveUpForaging("走不到箱子（距离 "
+                this.giveUpForaging("多次寻路仍未抵达箱子（距离 "
                         + String.format("%.1f", Math.sqrt(chest.distSqr(this.blockPosition()))) + " 格）");
                 return;
             }
@@ -2908,7 +2925,7 @@ public class Resident extends PathfinderMob {
                 return;
             }
         }
-        // 全部撒点失败：让 repickOrGiveUp 的计数继续走，最终放弃本轮
+        // 全部撒点失败：由 tickGoZone 计数重试，再降级为全城选箱。
     }
 
     /**
@@ -2950,71 +2967,56 @@ public class Resident extends PathfinderMob {
             return;
         }
         int containers = 0;
-        // 候选收集：每个带食物的容器记一份档案，扫完全区再统一裁决——
-        // "先定答案（吃什么）、再定箱子（去哪拿）"，就近只在同答案内生效
-        BlockPos best=null;
-        int bestRank=Integer.MAX_VALUE;
-        double bestDist=Double.POSITIVE_INFINITY;
-        boolean allowWaste=wantsMedicalEat();
-        boolean alreadyStocked=hasAnyFood();
+        boolean incomplete = false, food = false, suitable = false;
+        BlockPos best = null;
+        int bestRank = Integer.MAX_VALUE;
+        double bestDist = Double.POSITIVE_INFINITY;
+        boolean allowWaste = wantsMedicalEat();
+        boolean stocked = hasAnyFood();
         for (TownZone zone : zones) {
             int scanned = 0;
             for (BlockPos pos : BlockPos.betweenClosed(zone.min(), zone.max())) {
                 if (++scanned > MAX_ZONE_SCAN) {
-                    LOGGER.warn("[BmfTown] {} 的就餐区太大（>{} 方块），跳过该区扫箱",
-                            this.getName().getString(), MAX_ZONE_SCAN);
+                    incomplete = true;
                     break;
                 }
-            // 注意：大箱子（DoubleChest）是两个方块实体，直接 getBlockEntity
-            // 只能看到所在那一半的 27 格——牛排放在另一半就会误判"空箱"。
-            // getContainerAt 是原版漏斗用的取容器入口，会把大箱子两半
-            // 合并成一个 54 格容器，箱子/木桶/潜影盒也都覆盖。
-            net.minecraft.world.Container container =
-                    net.minecraft.world.level.block.entity.HopperBlockEntity.getContainerAt(serverLevel, pos);
-            if (container == null) {
-                continue;
-            }
-            containers++;
-            if (!containerHasFood(container)) {
-                // 排障：把容器里的东西逐格报出来，看是"真的没食物"还是"食物判定没认出来"。
-                // 注意用 isDebugEnabled 包住：LOGGER.debug 的参数会先求值，
-                // 不加判断的话即使关日志也照样遍历整个容器，白耗性能。
-                if (LOGGER.isDebugEnabled()) {
-                    StringBuilder contents = new StringBuilder();
-                    for (int i = 0; i < container.getContainerSize(); i++) {
-                        ItemStack st = container.getItem(i);
-                        if (!st.isEmpty()) {
-                            if (contents.length() > 0) {
-                                contents.append(", ");
-                            }
-                            contents.append(BuiltInRegistries.ITEM.getKey(st.getItem()))
-                                    .append("x").append(st.getCount());
-                        }
-                    }
-                    LOGGER.debug("[BmfTown][觅食] {} 扫到容器 {}，内容物=[{}]，均无食物组件",
-                            this.getName().getString(), pos.immutable().toShortString(),
-                            contents.length() == 0 ? "空" : contents);
+                // 储备足够时的远程预查不能强载区块，也不能只检查大箱的一半。
+                if (!serverLevel.hasChunkAt(pos)) {
+                    incomplete = true;
+                    continue;
                 }
-                continue;
-            }
-            int rank=Integer.MAX_VALUE;
-            for (int i=0;i<container.getContainerSize();i++) {
-                rank=Math.min(rank,MealStock.rank(this,container.getItem(i),allowWaste));
-                if(rank==0)break;
-            }
-            double dist=pos.distSqr(this.blockPosition());
-            if(alreadyStocked && rank>=MealStock.FUTURE_ONLY)continue;
-            if(rank!=Integer.MAX_VALUE && (rank<bestRank || (rank==bestRank && dist<bestDist))){
-                bestRank=rank; bestDist=dist; best=pos.immutable();
-            }
+                var state = serverLevel.getBlockState(pos);
+                if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+                        && !serverLevel.hasChunkAt(pos.relative(ChestBlock.getConnectedDirection(state)))) {
+                    incomplete = true;
+                    continue;
+                }
+                var container = HopperBlockEntity.getContainerAt(serverLevel, pos);
+                if (container == null) continue;
+                containers++;
+                var offer = MealStock.offer(this, container, allowWaste, stocked);
+                food |= offer.hasFood();
+                suitable |= offer.suitable();
+                if (!offer.available()) continue;
+                double dist = pos.distSqr(this.blockPosition());
+                if (offer.rank() < bestRank || (offer.rank() == bestRank && dist < bestDist)) {
+                    bestRank = offer.rank();
+                    bestDist = dist;
+                    best = pos.immutable();
+                }
             }
         }
         if (best == null) {
-            LOGGER.debug("[BmfTown][觅食] {} 扫描 {} 个就餐区完成：容器 {} 个，均无食物或无容器",
-                    this.getName().getString(), zones.size(), containers);
-            this.giveUpForaging("就餐区里没有带食物的容器");
+            String reason = incomplete ? "就餐区扫描不完整（区块未加载或超过扫描上限），未找到可取餐食"
+                    : containers == 0 ? "就餐区没有容器"
+                    : !food ? "就餐区容器内没有能补充饱食度的食物"
+                    : !suitable ? "就餐区有食物，但当前饱食缺口不足"
+                    : "背包装不下合适的食物";
+            if (stocked) this.waitForSupplement(reason);
+            else this.giveUpForaging(reason);
             return;
         }
+        if (this.forageState == ForageState.NONE) this.beginForaging();
         this.forageChest = best;
         this.forageState = ForageState.GO_CHEST;
         this.forageRepicks = 0;
@@ -3042,14 +3044,28 @@ public class Resident extends PathfinderMob {
         // 与扫描同款：必须用 getContainerAt 合并大箱子两半，
         // 否则 getBlockEntity 只拿到所在半边的 27 格——
         // 食物在另一半时就是"开盖→摸空→合盖"无限循环（实测踩坑）。
-        net.minecraft.world.Container container =
-                net.minecraft.world.level.block.entity.HopperBlockEntity.getContainerAt(level, chest);
+        var container = HopperBlockEntity.getContainerAt(level, chest);
         if (container == null) {
-            return; // 容器在这几秒里被拆了——空手而归
+            this.giveUpForaging("抵达后容器已不存在");
+            return;
+        }
+        // 从锁定到开盖结束有时间差。别人可能已取走最后一份合适的食物。
+        boolean medical = wantsMedicalEat();
+        if (this.status.hunger() >= Status.MAX_HUNGER || this.eatingSlot >= 0 || this.isUsingItem()
+                || MealStock.hasUsableFood(this, medical)) return;
+        boolean stocked = this.hasAnyFood();
+        var offer = MealStock.offer(this, container, medical, stocked);
+        if (!offer.available()) {
+            String reason = !offer.hasFood() ? "抵达后容器内已没有食物"
+                    : !offer.suitable() ? "抵达后剩余食物均超过当前饱食缺口"
+                    : "背包装不下合适的食物";
+            if (stocked) this.waitForSupplement(reason);
+            else this.giveUpForaging(reason);
+            return;
         }
         int want = Config.FORAGE_TAKE_COUNT.get();
-        int taken = MealStock.take(this, container, want, wantsMedicalEat());
-        if (taken == 0 || !MealStock.hasUsableFood(this,wantsMedicalEat())) this.forageRetryCooldown=Config.FORAGE_RETRY_TICKS.get();
+        int taken = MealStock.take(this, container, want, medical);
+        if (taken == 0 || !MealStock.hasUsableFood(this, medical)) this.forageRetryCooldown = Config.FORAGE_RETRY_TICKS.get();
         if (taken > 0) {
             LOGGER.debug("[BmfTown][觅食] {} 从 {} 拿了 {} 个食物（背包现有食物 {} 个）",
                     this.getName().getString(), chest.toShortString(), taken,
@@ -3060,22 +3076,17 @@ public class Resident extends PathfinderMob {
     /** 超时兜底。返回 false 表示本轮已被超时终结。 */
     private boolean tickForageTimeout() {
         if (++this.forageTicks > FORAGE_TIMEOUT_TICKS) {
-            this.giveUpForaging("超时");
+            this.giveUpForaging(this.forageState == ForageState.GO_ZONE ? "前往就餐区超时" : "前往食物容器超时");
             return false;
         }
         return true;
     }
 
-    /** 导航走丢了：重推一次；推满 FORAGE_MAX_REPICK 次才放弃本轮。 */
-    private void repickOrGiveUp(Runnable repath, String reason) {
-        this.forageRepicks++;
-        if (this.forageRepicks > FORAGE_MAX_REPICK) {
-            this.giveUpForaging(reason);
-            return;
-        }
-        LOGGER.debug("[BmfTown][觅食] {} 导航未达（{}），第 {} 次重推",
-                this.getName().getString(), reason, this.forageRepicks);
-        repath.run();
+    /** 有储备但本次没有更合适的食物是正常等待，不是缺粮或寻路失败。 */
+    private void waitForSupplement(String reason) {
+        this.cancelForaging();
+        this.nextSupplementCheck = this.level().getGameTime() + Config.FORAGE_RETRY_TICKS.get();
+        LOGGER.debug("[BmfTown][觅食] {} 已有储备，暂不补餐（{}）", this.getName().getString(), reason);
     }
 
     /** 本城镇的全部就餐区（没有绑城镇时为空列表）。 */
@@ -3186,9 +3197,13 @@ public class Resident extends PathfinderMob {
         this.forageRetryCooldown = Config.FORAGE_RETRY_TICKS.get();
         // WARN 而不是 DEBUG：觅食失败是要玩家看见的排障信息（DEBUG 在常规配置下不可见）。
         // 带上自身坐标，对照箱/区坐标一眼能看出是"走不到"还是"没得拿"。
-        LOGGER.warn("[BmfTown][觅食] {} 本轮失败（{}，位置 {}），{} tick 后重试",
-                this.getName().getString(), reason, this.blockPosition().toShortString(),
-                this.forageRetryCooldown);
+        long now = this.level().getGameTime();
+        if (now >= this.nextForageWarning) {
+            this.nextForageWarning = now + 20 * 30;
+            LOGGER.warn("[BmfTown][觅食] {} 本轮失败（{}，位置 {}），{} tick 后重试",
+                    this.getName().getString(), reason, this.blockPosition().toShortString(),
+                    this.forageRetryCooldown);
+        }
         // 挨饿心情事件不再在这里触发（v0.9.3 修订，用户定稿）：
         // 觅食失败 ≠ 挨饿——饱食度还有 15 的"没拿到吃的"不该扣心情。
         // 真·挨饿判定挪到 tick 主循环：饱食度归零 且 不在觅食/进食中。
@@ -3218,16 +3233,6 @@ public class Resident extends PathfinderMob {
     private boolean hasAnyFood() {
         for (int i = 0; i < this.inventory.getContainerSize(); i++) {
             ItemStack stack = this.inventory.getItem(i);
-            if (HungerSystem.isMeal(stack)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean containerHasFood(net.minecraft.world.Container container) {
-        for (int i = 0; i < container.getContainerSize(); i++) {
-            ItemStack stack = container.getItem(i);
             if (HungerSystem.isMeal(stack)) {
                 return true;
             }
@@ -3353,6 +3358,8 @@ public class Resident extends PathfinderMob {
             this.sleepRetryCooldown = Config.SLEEP_RETRY_TICKS.get();
             return;
         }
+        this.sleepTravelZone = zone;
+        this.targetBed = null;
         if (zone.contains(this.blockPosition())) {
             // 人已经在住宅区：直接挑床
             this.sleepState = SleepState.FIND_BED;
@@ -3389,7 +3396,13 @@ public class Resident extends PathfinderMob {
         }
         TownZone zone = housingZone();
         if (zone == null) {
+            this.getNavigation().stop();
             this.abortSleep(); // 住宅被删（任务 3 会清绑定，这里是兜底）
+            return;
+        }
+        if (!zone.equals(this.sleepTravelZone)) {
+            this.getNavigation().stop();
+            this.tryGoHomeToSleep();
             return;
         }
         if (zone.contains(this.blockPosition())) {
@@ -3423,36 +3436,34 @@ public class Resident extends PathfinderMob {
         }
         TownZone zone = housingZone();
         if (zone == null) {
+            this.getNavigation().stop();
             this.abortSleep();
             return;
         }
 
-        // 床位缓存到期（且手里没锁定床）时重扫一次
-        if (this.bedCacheCooldown > 0) {
-            this.bedCacheCooldown--;
-        } else if (this.targetBed == null) {
-            this.cachedBeds.clear();
-            this.cachedBeds.addAll(
-                    com.bmf.bmfstown.town.HousingZones.bedsIn(level, zone));
-            this.cachedBeds.sort(java.util.Comparator.comparingDouble(
-                    p -> p.distSqr(this.blockPosition())));
-            this.bedCacheCooldown = Config.SLEEP_BED_CACHE_TICKS.get();
-            LOGGER.debug("[BmfTown][睡眠] {} 扫描住宅区 ({})~({})，共 {} 张床",
-                    this.getName().getString(),
-                    zone.min().toShortString(), zone.max().toShortString(),
-                    this.cachedBeds.size());
+        if (!zone.equals(this.sleepTravelZone)) {
+            this.getNavigation().stop();
+            this.tryGoHomeToSleep();
+            return;
         }
-
         if (this.targetBed == null) {
-            // 从近到远挑第一张"还存在着且没人躺"的床
-            while (!this.cachedBeds.isEmpty()) {
-                BlockPos bed = this.cachedBeds.get(0);
-                if (level.getBlockState(bed).is(net.minecraft.tags.BlockTags.BEDS)
+            // 缓存的是本住宅床位坐标，不是上轮「有空/被占」的判断。
+            long now = level.getGameTime();
+            if (!zone.equals(this.cachedBedsZone) || now >= this.bedCacheUntil) {
+                this.cachedBeds.clear();
+                this.cachedBeds.addAll(com.bmf.bmfstown.town.HousingZones.bedsIn(level, zone));
+                this.cachedBedsZone = zone;
+                this.bedCacheUntil = now + Config.SLEEP_BED_CACHE_TICKS.get();
+            }
+            double distance = Double.POSITIVE_INFINITY;
+            for (BlockPos bed : this.cachedBeds) {
+                double candidate = bed.distSqr(this.blockPosition());
+                if (candidate < distance
+                        && level.getBlockState(bed).is(net.minecraft.tags.BlockTags.BEDS)
                         && !com.bmf.bmfstown.town.HousingZones.isBedOccupied(level, bed)) {
                     this.targetBed = bed;
-                    break;
+                    distance = candidate;
                 }
-                this.cachedBeds.remove(0);
             }
             if (this.targetBed == null) {
                 LOGGER.debug("[BmfTown][睡眠] {} 的住宅区没有空床，稍后重试",
@@ -3493,8 +3504,7 @@ public class Resident extends PathfinderMob {
                 || com.bmf.bmfstown.town.HousingZones.isBedOccupied(level, bed)) {
             // 床刚被拆/刚被占：让出这一轮（缓存还没过期时下一轮会重新挑）
             this.targetBed = null;
-            this.cachedBeds.remove(bed);
-            this.bedCacheCooldown = 0; // 立即重扫，别拿旧缓存继续撞
+            this.bedCacheUntil = 0; // 下次尝试重扫，入住与占用仍由原版判定
             this.abortSleep();
             return;
         }
@@ -3546,7 +3556,7 @@ public class Resident extends PathfinderMob {
             this.sleepState = SleepState.FIND_BED;
             this.targetBed = null;
             this.sleepTravelTicks = 0;
-            this.bedCacheCooldown = 0;
+            this.bedCacheUntil = 0;
             LOGGER.debug("[BmfTown][睡眠] {} 的床没了，起来重新找",
                     this.getName().getString());
             return;
@@ -3561,6 +3571,7 @@ public class Resident extends PathfinderMob {
         this.targetBed = null;
         this.sleepTravelTicks = 0;
         this.sleepRetryCooldown = Config.SLEEP_RETRY_TICKS.get();
+        this.sleepTravelZone = null;
     }
 
     /** 起床：清睡姿（原版会一并清床的 OCCUPIED 旗标）与状态。 */
@@ -4689,7 +4700,7 @@ public class Resident extends PathfinderMob {
                     this.getName().getString(), target.getType().toShortString(),
                     String.format("%.1f", before), attack.killed);
             if (attack.hit && this.level() instanceof ServerLevel killLevel) {
-                if (attack.killed) this.status.noteKill(this, killLevel);
+                if (attack.killed) this.status.noteKill(this, killLevel, target);
                 this.wearWeapon(weapon, living);
             }
             return attack.hit;
@@ -4721,7 +4732,7 @@ public class Resident extends PathfinderMob {
             MeleeAttempt attack = strike(target, null);
             boolean hit = attack.hit;
             if (hit && attack.killed && this.level() instanceof ServerLevel killLevel) {
-                this.status.noteKill(this, killLevel);
+                this.status.noteKill(this, killLevel, target);
             }
             if (target instanceof net.minecraft.world.entity.LivingEntity living) {
                 // 观察期 INFO（runClient 的 log4j root=INFO，debug 不落盘看不见；

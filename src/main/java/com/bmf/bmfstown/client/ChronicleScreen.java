@@ -277,6 +277,12 @@ public class ChronicleScreen extends Screen {
             blocks.clear();
             scroll = 0;
         }
+        // 标签只是上次点击的快照；筛选始终靠 UUID，新回包可带来改名后的全名。
+        if (personFilter != null && !payload.entries().isEmpty()) {
+            var row = payload.entries().getFirst();
+            String label = personFilter.equals(row.first()) ? row.firstName() : row.secondName();
+            if (!label.isBlank()) personLabel = label;
+        }
         entries.addAll(payload.entries());
         if (!entries.isEmpty()) {
             before = entries.get(entries.size() - 1).id();

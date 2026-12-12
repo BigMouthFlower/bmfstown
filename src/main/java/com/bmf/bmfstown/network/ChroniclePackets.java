@@ -242,8 +242,10 @@ public final class ChroniclePackets {
                 before, PAGE_LIMIT + 1, day == null ? null : day + origin, request.milestonesOnly());
 
         List<EntryRow> rows = new ArrayList<>(page.size());
-        for (Chronicle.Entry entry : page) {
+        var names = com.bmf.bmfstown.chronicle.HistoryNames.get(level);
+        for (Chronicle.Entry fact : page) {
             if (rows.size() == PAGE_LIMIT) break;
+            Chronicle.Entry entry = Chronicle.forDisplay(level, townId, fact, names);
             rows.add(new EntryRow(entry.id(), entry.day() - origin,
                     entry.kind() == null ? "" : entry.kind(),
                     clip(entry.text()), entry.first(), entry.second(), clip(entry.firstName()), clip(entry.secondName())));

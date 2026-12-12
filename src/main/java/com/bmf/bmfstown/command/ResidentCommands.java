@@ -1188,12 +1188,13 @@ public final class ResidentCommands {
         var ordered = new java.util.ArrayList<>(all);
         ordered.sort((a, b) -> Boolean.compare(unburied.contains(a), unburied.contains(b)));
 
+        var names = com.bmf.bmfstown.chronicle.HistoryNames.get(source.getLevel());
         for (var g : ordered) {
             // 摘要正文由 GraveText 统一生成 —— 与墓碑方块右键**同一份代码**。
             // 两处各写一遍迟早会漂（命令改了排序、碑上没改），
             // 所以排序口径与字段顺序只在那里定义一次。
             var line = Component.literal(unburied.contains(g) ? "  [待葬] " : "  [已葬] ")
-                    .append(com.bmf.bmfstown.town.GraveText.summary(g, epochDay));
+                    .append(com.bmf.bmfstown.town.GraveText.summary(data.forDisplay(g, names), epochDay));
             source.sendSuccess(() -> line, false);
         }
         return 1;

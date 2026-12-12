@@ -30,6 +30,36 @@ public final class ForeignVisitsData extends SavedData {
                 new Factory<>(ForeignVisitsData::new, ForeignVisitsData::load), NAME);
     }
 
+    // 本趟的普通队员只有自身 UUID；具名者必须按出访单关联长期身份。未登记时不可猜。
+    public UUID historyId(com.bmf.bmfstown.entity.Resident guest) {
+        Visit visit = visits.get(guest.getIdentity().foreignVisitId());
+        Boolean named = visit == null ? null : visit.remaining().get(guest.getUUID());
+        if (named == null) return null;
+        if (!named) return guest.getUUID();
+        Faction faction = factions.get(visit.route().factionId());
+        return faction == null ? null : faction.personId();
+    }
+
+    // 旧档离场者按已保存的长期编号查档。首次查询建立反向索引，其后不随历史行数扫描。
+    private final Map<UUID, UUID> byPerson = new LinkedHashMap<>();
+
+    public String archivedName(UUID person, HolderLookup.Provider registries) {
+        if (byPerson.size() != factions.size()) {
+            byPerson.clear();
+            factions.values().forEach(f -> byPerson.put(f.personId(), f.id()));
+        }
+        Faction faction = factions.get(byPerson.get(person));
+        if (faction == null || !person.equals(faction.personId())) return null;
+        String json = faction.person().getString("CustomName");
+        if (json.isBlank()) return null;
+        try {
+            var name = net.minecraft.network.chat.Component.Serializer.fromJson(json, registries);
+            return name == null ? null : name.getString();
+        } catch (RuntimeException malformed) {
+            return null;
+        }
+    }
+
     /** 时间回拨后平移剩余等待，避免先前的预约和离场日期被卡在未来。 */
     void observeTime(long now) {
         if (this.lastClock != Long.MIN_VALUE && now < this.lastClock) {

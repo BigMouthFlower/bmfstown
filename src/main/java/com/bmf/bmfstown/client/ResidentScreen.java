@@ -56,21 +56,8 @@ import java.util.UUID;
  * 顺序一致（同源排序 + 同维度过滤），见 {@link ResidentMenu#BTN_ASSIGN_BASE}。
  *
  * <h2>版面（资料页）</h2>
- * <pre>
- *  ┌────────────────────────────────────────────┐  ← 标题：阿柚 的资料  [资料][归属]
- *  │ ╔════════════════════════════════════════╗ │
- *  │ ║ [主手][副手][头][胸][腿][脚]            ║ │  ← 装备行 y=18
- *  │ ║ [0][1][2][3][4][5][6][7][8]            ║ │
- *  │ ║ [9] ...                          [17]  ║ │  ← 27 格背包 y=44
- *  │ ║ [18] ...                         [26]  ║ │
- *  │ ╚════════════════════════════════════════╝ │
- *  │  血量 / 饥饿 / 心情 / 好感… 七行状态文字     │  ← y=106
- *  │  ┌──────────────────────────────────────┐  │
- *  │  │ 物品栏（原版 inventory.png 贴图）      │  │  ← y=186（原版背包 3×9）
- *  │  │ 快捷栏（原版贴图）                     │  │  ← y=244
- *  │  └──────────────────────────────────────┘  │
- *  └────────────────────────────────────────────┘
- * </pre>
+ * 槽位和标题都按 {@link ResidentMenu} 的坐标排版。装备行右侧放镇民背包标题，
+ * 状态区将生命与饥饿、年龄与在镇并排显示，玩家物品栏标题单独占一行。
  *
  * <h2>为什么下半部分用原版贴图</h2>
  * 之前整个面板都是手绘色块，结果玩家背包和镇民背包长得一模一样，
@@ -146,7 +133,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** 下半部分的小标题。用原版 key，中文下显示"物品栏"，英文下显示 Inventory。 */
     private static final Component INVENTORY_LABEL = Component.translatable("container.inventory");
 
-    /** 镇民背包的小标题，说明上面那 27 格是谁的。 */
+    /** 镇民背包的小标题，标明下方 27 格的归属。 */
     private static final Component RESIDENT_BAG_LABEL = Component.translatable("gui.bmfstown.resident.bag");
 
     // ==========================================================
@@ -156,7 +143,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /**
      * 从 inventory.png 里裁"背包 3×9"那一块。
      *
-     * <p>原版物品栏的背包区块左上角在贴图坐标 (7, 83)，尺寸 176×54，
+     * <p>原版物品栏的背包区块左上角在贴图坐标 (7, 83)，尺寸 162×54，
      * 里面每个 18×18 格子自带凹槽边框，直接 blit 出来就是原版效果。
      * 镇民背包的格子也用同一块 18×18 小贴图逐格画（见 {@link #blitCell}）。
      */
@@ -164,12 +151,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     private static final int VANILLA_CELL_V = 83;
 
     /**
-     * 从 inventory.png 里裁"快捷栏"那一块，坐标 (7, 141)，尺寸 176×18。
+     * 从 inventory.png 里裁"快捷栏"那一块，坐标 (7, 141)，尺寸 162×18。
      */
     private static final int VANILLA_HOTBAR_V = 141;
 
-    /** 这两块贴图的横向宽度都是 176，和 GUI 同宽。 */
-    private static final int VANILLA_W = 176;
+    /** 只裁九列凹槽；从贴图 x=7 开始画整张面板宽会越过右边缘。 */
+    private static final int VANILLA_W = 9 * ResidentMenu.SLOT_SIZE;
 
     /**
      * 贴图块的目标 x。
@@ -253,6 +240,30 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     //  页签 / 按钮装配
     // ==========================================================
 
+    // 原版 Slot.x/y 固定。整页只在放不下时等比收紧；相对坐标、槽距和点击协议都不变。
+    // leftPos/topPos 始终指屏幕上的实际左上角；容器内的输入按同一原点反算。
+    private float panelScale = 1.0F;
+    private int slotPressButton = -1;
+
+    private double panelX(double x) {
+        // GameRenderer 提供整数 GUI 坐标，输入事件却含小数；缩放前对齐，分界处不能高亮 A 点中 B。
+        return this.panelScale == 1.0F ? x : this.leftPos + (Math.floor(x) - this.leftPos) / this.panelScale;
+    }
+
+    private double panelY(double y) {
+        return this.panelScale == 1.0F ? y : this.topPos + (Math.floor(y) - this.topPos) / this.panelScale;
+    }
+
+    @Override
+    public int getXSize() {
+        return Math.round(this.imageWidth * this.panelScale);
+    }
+
+    @Override
+    public int getYSize() {
+        return Math.round(this.imageHeight * this.panelScale);
+    }
+
     /** 打开界面时请求城镇数据（归属页的列表来源）。 */
     @Override
     protected void init() {
@@ -271,6 +282,21 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             default -> ResidentMenu.GUI_HEIGHT;
         };
         super.init();
+        // 1.21.1 正常的最小 GUI 高为 240，而资料、工作均为 266。其余页按各自高度计算。
+        this.panelScale = Math.min(1.0F, Math.min(Math.max(1, this.height) / (float) this.imageHeight,
+                Math.max(1, this.width) / (float) this.imageWidth));
+        this.leftPos = (this.width - getXSize()) / 2;
+        this.topPos = (this.height - getYSize()) / 2;
+
+        // 原版悬停槽在下一帧才重算。旧位置上的数字键、松手和拖分不能穿到新布局。
+        this.hoveredSlot = null;
+        this.slotPressButton = -1;
+        this.isQuickCrafting = false;
+        this.quickCraftSlots.clear();
+        clearDraggingState();
+        this.thoughtScrollbarDragging = false;
+        this.perkScrollbarDragging = false;
+        this.renameBtnRel = this.teleportBtnRel = this.gattacaBtnRel = null;
 
         // 城镇列表缓存可能还是空的（本档没开过手册）——要一份，
         // 否则归属页只能显示"同步中"。open=false，不会把手册界面弹出来。
@@ -281,8 +307,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 this.page);
     }
 
-    /** 归属页面板高：6 行列表 + 底边距（背包区已收起）。 */
-    private static final int TOWN_GUI_HEIGHT = ResidentMenu.PANEL_Y + MAX_VISIBLE * ROW_H + 8;
+    /** 分节、完整六行、下方提示（3px 上空隙 + 9px 文字 + 3px 下空隙）。 */
+    private static final int SECTION_TAB_H = ROW_H;
+    private static final int TOWN_LIST_BOTTOM = ResidentMenu.PANEL_Y + SECTION_TAB_H + MAX_VISIBLE * ROW_H;
+    private static final int TOWN_GUI_HEIGHT = TOWN_LIST_BOTTOM + 15;
 
     /**
      * 喜好页可见行数（2026-11-08 用户重做定稿："界面稍微大一点点"，10 → 13 行）：
@@ -341,6 +369,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     private void switchPage(int newPage) {
         this.page = newPage;
+        this.orderPickerOpen = this.alchPickerOpen = this.fwPickerOpen = false;
         this.townScroll = 0; // 每次进归属页都回到列表头，别让玩家一进来就对着列表中段发呆
         this.workScroll = 0; // 工作页职业列表同理归零
         this.thoughtScroll = 0; // 想法页回到最新一条
@@ -509,6 +538,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         drawSectionTabs(gfx, mouseX, mouseY);
 
         List<ListRow> rows = currentRows();
+        this.townScroll = Mth.clamp(this.townScroll, 0, Math.max(0, rows.size() - MAX_VISIBLE));
         UUID current = currentSectionTargetId();
         for (int visible = 0; visible < MAX_VISIBLE; visible++) {
             int index = this.townScroll + visible;
@@ -536,9 +566,6 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return ResidentMenu.PANEL_Y;
     }
 
-    /** 分节标签条的高度（两行：城镇 / 住宅）。 */
-    private static final int SECTION_TAB_H = ROW_H;
-
     /** 行区起始 y（GUI 相对）：列表顶 + 分节标签条。 */
     private int rowsTop() {
         return listTop() + SECTION_TAB_H;
@@ -546,7 +573,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     /** 归属页菜单的底（GUI 相对坐标）。6 行用完镇民背包区的高度。 */
     private int listBottom() {
-        return ResidentMenu.PANEL_Y + MAX_VISIBLE * ROW_H;
+        return TOWN_LIST_BOTTOM;
     }
 
     /**
@@ -591,7 +618,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         }
         int inner = this.imageWidth - 10;
         int halfW = inner / 2;
-        int rel = (int) (mouseX - (this.leftPos + 5));
+        int rel = Mth.floor(mouseX - (this.leftPos + 5));
         if (rel < 0 || rel >= halfW * SECTION_COUNT) {
             return false;
         }
@@ -605,7 +632,19 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
-        super.render(gfx, mouseX, mouseY, partialTick);
+        if (this.panelScale == 1.0F) {
+            super.render(gfx, mouseX, mouseY, partialTick);
+        } else {
+            gfx.pose().pushPose();
+            try {
+                gfx.pose().translate(this.leftPos, this.topPos, 0);
+                gfx.pose().scale(this.panelScale, this.panelScale, 1);
+                gfx.pose().translate(-this.leftPos, -this.topPos, 0);
+                super.render(gfx, Mth.floor(panelX(mouseX)), Mth.floor(panelY(mouseY)), partialTick);
+            } finally {
+                gfx.pose().popPose();
+            }
+        }
         // 槽位 tooltip：1.21.1 的 AbstractContainerScreen.render() 本体不画
         // tooltip——原版箱子/背包界面都是各屏幕在 render() 里显式补一刀
         // （ContainerScreen/InventoryScreen 同款）。漏了这一刀 = 玩家背包/
@@ -617,6 +656,25 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             return;
         }
         this.renderTooltip(gfx, mouseX, mouseY);
+    }
+
+    /** 透明底幕和 tooltip 按真实屏幕绘制，不随容器缩小。 */
+    @Override
+    public void renderTransparentBackground(GuiGraphics gfx) {
+        if (this.panelScale == 1.0F) {
+            super.renderTransparentBackground(gfx);
+            return;
+        }
+        gfx.pose().pushPose();
+        gfx.pose().translate(this.leftPos, this.topPos, 0);
+        restoreScreenPose(gfx);
+        super.renderTransparentBackground(gfx);
+        gfx.pose().popPose();
+    }
+
+    private void restoreScreenPose(GuiGraphics gfx) {
+        gfx.pose().scale(1.0F / this.panelScale, 1.0F / this.panelScale, 1);
+        gfx.pose().translate(-this.leftPos, -this.topPos, 0);
     }
 
     /** 当前页被列表顶替而隐藏的格子（与 {@link #renderSlot} 的隐藏条件同源）。 */
@@ -675,7 +733,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         } else if (this.page == PAGE_HOBBY) {
             renderHobbyPageText(gfx, mouseX, mouseY);
         } else if (this.page == PAGE_THOUGHTS) {
-            renderThoughtsPageText(gfx);
+            renderThoughtsPageText(gfx, mouseX, mouseY);
         } else if (this.page == PAGE_KNOWLEDGE) {
             renderKnowledgePageText(gfx, mouseX, mouseY);
         } else {
@@ -684,7 +742,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         drawBottomLabels(gfx, this.page == PAGE_INFO);
     }
 
-    /** 资料页的状态文字（名字 + 七行状态）。浅灰底上用深色字。 */
+    /** 资料页状态文字。两个双栏行给物品栏标题留出独立空间。 */
     private void renderInfoPageText(GuiGraphics gfx, int mouseX, int mouseY) {
         Resident resident = this.menu.getResident();
         int textY = ResidentMenu.STATS_Y;
@@ -733,7 +791,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         gfx.drawString(this.font, tpLabel, tpX + 4, textY, 0xFFE8E8E8, false);
         } // 传送/伪装按钮三态渲染结束
 
-        textY += LINE;
+        textY += ResidentMenu.INFO_LINE;
         //
         // 数值通道（v0.9.1 实测纠正）：菜单数据槽（ContainerData）实测客户端
         // 收不到增量更新——工作模式按钮卡死、工人状态行不刷新是同一坑
@@ -746,14 +804,14 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         int mood = resident.getArchive().mood();
 
         // 1. 血量（数据槽存的是半颗心数，÷2 还原）。浅灰底配色：原版聊天色的深变体
-        drawStat(gfx, textY, I18n.get("gui.bmfstown.resident.stat.health"),
+        drawStatColumn(gfx, textY, false, I18n.get("gui.bmfstown.resident.stat.health"),
                 healthHalf / 2 + " / " + (int) resident.getMaxHealth(), 0xB02020);
         // 2. 饥饿（20 点 = 10 个鸡腿，显示成 "当前/20"）
-        drawStat(gfx, textY + LINE, I18n.get("gui.bmfstown.resident.stat.hunger"),
+        drawStatColumn(gfx, textY, true, I18n.get("gui.bmfstown.resident.stat.hunger"),
                 hunger + " / " + Status.MAX_HUNGER, 0xA87300);
         // 3. 心情（带表情符号，档位凭数值现算，阈值只有一份）
         Status.MoodTier moodTier = Status.moodTierOf(mood);
-        drawStat(gfx, textY + LINE * 2, I18n.get("gui.bmfstown.resident.stat.mood"),
+        drawStat(gfx, textY + ResidentMenu.INFO_LINE, I18n.get("gui.bmfstown.resident.stat.mood"),
                 I18n.get("gui.bmfstown.resident.stat.mood_value",
                         I18n.get(moodTier.displayName()), moodTier.bubble(), mood), 0x2E7D2E);
 
@@ -776,7 +834,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             profLine += " " + lv + I18n.get("gui.bmfstown.resident.stat.tier", tierName);
         }
         // 段位部分随等级变色（传奇为动态彩虹）；无职业保持灰色
-        drawStat(gfx, textY + LINE * 3, I18n.get("gui.bmfstown.resident.stat.profession"),
+        drawStat(gfx, textY + ResidentMenu.INFO_LINE * 2, I18n.get("gui.bmfstown.resident.stat.profession"),
                 profLine, profTier >= 0 ? tierColor(profTier) : 0x555555);
 
         // 5. 归属（摘要）。口味与好恶职业去"喜好"页看，资料页不再重复。
@@ -799,7 +857,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                     : I18n.get("gui.bmfstown.resident.town.syncing");
         }
         String townLabel = p.foreignOrigin() == null ? "gui.bmfstown.resident.stat.town" : "gui.bmfstown.resident.foreign.origin";
-        drawStat(gfx, textY + LINE * 4, I18n.get(townLabel), townText, townId == null ? 0x808080 : 0x8A5A00);
+        drawStat(gfx, textY + ResidentMenu.INFO_LINE * 3, I18n.get(townLabel), townText, townId == null ? 0x808080 : 0x8A5A00);
 
         // ---- 特性行（用户定稿：特性属"资料"不在"喜好"；GATTACA 伪装按钮在此）----
         String trait = com.bmf.bmfstown.client.ClientMoodState.traitOf(resident.getUUID());
@@ -813,12 +871,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             traitValue = trait.isEmpty() ? I18n.get("gui.bmfstown.resident.stat.value_none")
                     : I18n.get("trait.bmfstown." + trait);
         }
-        drawStat(gfx, textY + LINE * 5, I18n.get("gui.bmfstown.resident.stat.trait"),
+        drawStat(gfx, ResidentMenu.INFO_TRAIT_Y, I18n.get("gui.bmfstown.resident.stat.trait"),
                 traitValue, 0xB06A10);
 
         // 6. 年龄 + 在镇（2026-11-28 用户："年龄什么的要啥啥没有"）。
-        //    只占第 6/7 行（STAT_LINES=8 里现成空着），面板不增高。
-        //    -1 = 老档还没生成 / 过客没有入镇日，整行不画，别显示"0 岁"或"在镇 0 天"。
+        //    年龄与在镇在同一行，缺少某一项时另一项留在原列。
+        //    -1 = 老档还没生成 / 过客没有入镇日，隐藏该项，别显示"0 岁"或"在镇 0 天"。
         //
         // ⚠ "活了多久"这一行**从来没有出现在资料页**，而且以后也不该加：
         //   年龄已经答了同一个问题（#148 用户："活了多久具体到天无人在意，
@@ -829,12 +887,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         // （不是年龄），裸天数在这里没有对照物，玩家读不出这人待了多久（坑91）。
         int age = p.ageYears();
         if (age >= 0) {
-            drawStat(gfx, textY + LINE * 6, I18n.get("gui.bmfstown.resident.stats.age"),
+            drawStatColumn(gfx, ResidentMenu.INFO_AGE_Y, false, I18n.get("gui.bmfstown.resident.stats.age"),
                     I18n.get("gui.bmfstown.resident.stat.age_value", age), 0x5A6B8A);
         }
         int inTown = p.daysInTown();
         if (inTown >= 0) {
-            drawStat(gfx, textY + LINE * 7, I18n.get("gui.bmfstown.resident.stats.town_days"),
+            drawStatColumn(gfx, ResidentMenu.INFO_AGE_Y, true, I18n.get("gui.bmfstown.resident.stats.town_days"),
                     humanSpan(inTown), 0x5A6B8A);
         }
 
@@ -846,12 +904,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                         mimic.split("\\|", 2)[0]);
                 this.gattacaBtnRel = null; // 模仿中不可用
                 gfx.drawString(this.font, label, this.imageWidth - 6
-                        - this.font.width(label), textY + LINE * 5, 0x8A8A8A, false);
+                        - this.font.width(label), ResidentMenu.INFO_TRAIT_Y, 0x8A8A8A, false);
             } else {
                 String label = I18n.get("gui.bmfstown.resident.gattaca_btn");
                 int gW = this.font.width(label) + 8;
                 int gX = this.imageWidth - 6 - gW;
-                int gY = textY + LINE * 5 - 1;
+                int gY = ResidentMenu.INFO_TRAIT_Y - 1;
                 this.gattacaBtnRel = new int[]{gX, gY, gW, gBtnH};
                 boolean gHov = mouseX >= this.leftPos + gX && mouseX < this.leftPos + gX + gW
                         && mouseY >= this.topPos + gY && mouseY < this.topPos + gY + gBtnH;
@@ -860,7 +918,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 gfx.fill(gX, gY, gX + gW, gY + 1, 0xFF909090);
                 gfx.fill(gX, gY + gBtnH - 1, gX + gW, gY + gBtnH, 0xFF2E2E2E);
                 gfx.fill(gX + gW - 1, gY, gX + gW, gY + gBtnH, 0xFF2E2E2E);
-                gfx.drawString(this.font, label, gX + 4, textY + LINE * 5, 0xFFE8E8E8, false);
+                gfx.drawString(this.font, label, gX + 4, ResidentMenu.INFO_TRAIT_Y, 0xFFE8E8E8, false);
             }
         } else {
             this.gattacaBtnRel = null;
@@ -960,8 +1018,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         int contentLeft = TEXT_PAD;
         int contentRight = hobbyContentRight();
 
-        gfx.enableScissor(this.leftPos + 4, this.topPos + relTop,
-                this.leftPos + contentRight, this.topPos + relBottom);
+        gfx.enableScissor(this.leftPos + Math.round(4 * this.panelScale),
+                this.topPos + Math.round(relTop * this.panelScale),
+                this.leftPos + Math.round(contentRight * this.panelScale),
+                this.topPos + Math.round(relBottom * this.panelScale));
         int y = relTop - scroll;
 
         int boxH = 8 + lines.size() * LINE;
@@ -1018,8 +1078,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      */
     private void renderScreenTooltip(GuiGraphics gfx, List<Component> lines, int absX, int absY) {
         gfx.pose().pushPose();
-        gfx.pose().translate(-this.leftPos, -this.topPos, 0.0F);
-        gfx.renderComponentTooltip(this.font, lines, absX, absY);
+        restoreScreenPose(gfx);
+        gfx.renderComponentTooltip(this.font, lines,
+                this.leftPos + Math.round((absX - this.leftPos) * this.panelScale),
+                this.topPos + Math.round((absY - this.topPos) * this.panelScale));
         gfx.pose().popPose();
     }
 
@@ -1415,6 +1477,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         gfx.fill(this.leftPos + 4, this.topPos + thoughtListTop(),
                 this.leftPos + this.imageWidth - 4, this.topPos + thoughtListBottom(),
                 0xFF373737);
+        this.thoughtScroll = Mth.clamp(this.thoughtScroll, 0, thoughtMaxScroll());
         drawThoughtScrollbar(gfx);
     }
 
@@ -1425,7 +1488,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * 程度靠文案表达，色调用 {@code tone} 标记分绿系/红系/中性灰，
      * 性格滤镜在文案尾部追加 + / − 标记（v0.8）。
      */
-    private void renderThoughtsPageText(GuiGraphics gfx) {
+    private void renderThoughtsPageText(GuiGraphics gfx, int mouseX, int mouseY) {
         Resident resident = this.menu.getResident();
         if (resident == null) {
             return;
@@ -1440,14 +1503,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 0, Math.max(0, thoughts.size() - THOUGHTS_VISIBLE));
         int end = Math.min(thoughts.size(), start + THOUGHTS_VISIBLE);
         int rowY = ResidentMenu.PANEL_Y + 1;
+        String hovered = null;
+        int maxWidth = scrollbarX() - this.leftPos - TEXT_PAD - 2;
         for (int i = end - 1; i >= start; i--) {
             ModNetworking.MoodThought t = thoughts.get(i);
             // 海象：显示同步瞬间随机生成的"咕咕咕"展示版（完全随机无法反推原文；
             // 真实信息在服务端）。非海象照常翻译。
-            java.util.List<String> goo = com.bmf.bmfstown.client.ClientMoodState
-                    .walrusLinesOf(resident.getUUID());
-            String line = goo != null && i < goo.size() ? goo.get(i)
-                    : renderThoughtLine(t);
+            String line = ClientMoodState.thoughtLine(resident.getUUID(), i);
             // 性格滤镜标记（乐观"+" / 悲观"−"）已按用户 2026-10-25 决定不再显示；
             // Thought.marker 字段保留（同步协议与存档兼容），将来要恢复只改这里。
             // 深底上用原版聊天的亮绿/亮红/灰，暗色调在 0xFF373737 上看不清；
@@ -1461,8 +1523,23 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 case 5 -> 0xFFD966; // 知识（亮金）：学成一门书等"不影响心情但影响知识"（#116 追记）
                 default -> 0xB0B0B0;
             };
+            if (this.font.width(line) > maxWidth) {
+                if (mouseX >= this.leftPos + TEXT_PAD && mouseX < scrollbarX()
+                        && mouseY >= this.topPos + rowY && mouseY < this.topPos + rowY + ROW_H) {
+                    hovered = line;
+                }
+                line = this.font.plainSubstrByWidth(line, maxWidth - this.font.width("…")) + "…";
+            }
             gfx.drawString(this.font, line, TEXT_PAD, rowY, color, false);
             rowY += ROW_H;
+        }
+        if (hovered != null) {
+            gfx.pose().pushPose();
+            restoreScreenPose(gfx);
+            gfx.renderTooltip(this.font, this.font.split(Component.literal(hovered), Math.min(220, this.width - 40)),
+                    this.leftPos + Math.round((mouseX - this.leftPos) * this.panelScale),
+                    this.topPos + Math.round((mouseY - this.topPos) * this.panelScale));
+            gfx.pose().popPose();
         }
     }
 
@@ -1527,14 +1604,37 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         if (!invVisible) {
             return;
         }
-        // 现在底板是原版同款浅灰，直接用原版的深灰字，视觉一致
-        gfx.drawString(this.font, INVENTORY_LABEL, 8,
-                ResidentMenu.PLAYER_INV_Y - 9, 0x404040, false);
+        int labelY = infoPage ? ResidentMenu.INFO_INV_LABEL_Y : ResidentMenu.PLAYER_INV_Y - 10;
+        gfx.drawString(this.font, INVENTORY_LABEL, ResidentMenu.PANEL_X, labelY, 0x404040, false);
         if (!infoPage) {
             return;
         }
-        gfx.drawString(this.font, RESIDENT_BAG_LABEL, ResidentMenu.PANEL_X,
-                ResidentMenu.BAG_Y - 9, 0x8A5A00, false);
+        drawFittedInfoText(gfx, RESIDENT_BAG_LABEL.getString(), ResidentMenu.BAG_LABEL_X,
+                ResidentMenu.BAG_LABEL_Y, this.imageWidth - ResidentMenu.PANEL_X - ResidentMenu.BAG_LABEL_X, 0x8A5A00);
+    }
+
+    /** 两列各自量字，保留完整单位，长翻译不越过中缝或右边界。 */
+    private void drawStatColumn(GuiGraphics gfx, int y, boolean right, String label, String value, int color) {
+        int split = this.imageWidth / 2;
+        int x = right ? split + 2 : TEXT_PAD;
+        int end = right ? this.imageWidth - ResidentMenu.PANEL_X : split - 2;
+        int labelWidth = Math.min(end - x - 24, Math.max(24, this.font.width(label) + 4));
+        drawFittedInfoText(gfx, label, x, y, labelWidth - 3, 0x707070);
+        drawFittedInfoText(gfx, value, x + labelWidth, y, end - x - labelWidth, color);
+    }
+
+    private void drawFittedInfoText(GuiGraphics gfx, String text, int x, int y, int width, int color) {
+        int measured = this.font.width(text);
+        if (measured <= width) {
+            gfx.drawString(this.font, text, x, y, color, false);
+            return;
+        }
+        float scale = (float) width / measured;
+        gfx.pose().pushPose();
+        gfx.pose().translate(x, y + this.font.lineHeight * (1 - scale) / 2, 0);
+        gfx.pose().scale(scale, scale, 1);
+        gfx.drawString(this.font, text, 0, 0, color, false);
+        gfx.pose().popPose();
     }
 
     /**
@@ -1736,7 +1836,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** 工人订单物品格：20×20（含边框），空 = 未设置；有单显示产物图标。 */
     private void drawOrderSlot(GuiGraphics gfx, int x, int y, ItemStack orderStack,
             int mouseX, int mouseY) {
-        boolean hovered = mouseX >= x && mouseX < x + 20 && mouseY >= y && mouseY < y + 20;
+        boolean hovered = mouseX >= this.leftPos + x && mouseX < this.leftPos + x + 20
+                && mouseY >= this.topPos + y && mouseY < this.topPos + y + 20;
         gfx.fill(x, y, x + 20, y + 20, hovered ? 0xFF5A5A5A : 0xFF3D3D3D);
         gfx.fill(x, y, x + 20, y + 1, 0xFF161616);
         gfx.fill(x, y, x + 1, y + 20, 0xFF161616);
@@ -1971,41 +2072,26 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * 渲染与点击共用同一份几何，分辨率 / GUI 缩放无关。
      */
     private int[] modalRect(int pw, int ph) {
-        int px = Math.max(2, (this.width - pw) / 2) - this.leftPos;
-        int py = Math.max(2, (this.height - ph) / 2) - this.topPos;
+        if (this.panelScale == 1.0F) {
+            return new int[]{Math.max(2, (this.width - pw) / 2) - this.leftPos,
+                    Math.max(2, (this.height - ph) / 2) - this.topPos, pw, ph};
+        }
+        int px = Math.round(((this.width - this.leftPos * 2) / this.panelScale - pw) / 2);
+        int py = Math.round(((this.height - this.topPos * 2) / this.panelScale - ph) / 2);
         return new int[]{px, py, pw, ph};
     }
 
     /** 模态遮罩：全屏半透明（在 translate(leftPos, topPos) 相对坐标系里盖满屏幕）。 */
     private void renderModalBackdrop(GuiGraphics gfx) {
-        gfx.fill(-this.leftPos, -this.topPos,
-                -this.leftPos + this.width, -this.topPos + this.height, 0x88000000);
+        gfx.pose().pushPose();
+        restoreScreenPose(gfx);
+        gfx.fill(0, 0, this.width, this.height, 0x88000000);
+        gfx.pose().popPose();
     }
 
-    /**
-     * 弹层内的悬停明细：优先鼠标右下方；下边放不下整块上翻到鼠标上方；
-     * 上下都放不下时垂直居中于屏幕（最大化显示，仍超屏的部分只能裁掉）。
-     */
+    /** 转为绝对坐标，由原版 tooltip 定位器负责贴边保护。 */
     private void renderClampedTooltip(GuiGraphics gfx, List<Component> tips, int mx, int my) {
-        int w = 0;
-        for (Component c : tips) {
-            w = Math.max(w, this.font.width(c));
-        }
-        int h = tips.size() * 10 + 6;
-        int top = -this.topPos;
-        int bottom = top + this.height;
-        int y;
-        if (my + 8 + h <= bottom - 2) {
-            y = my + 8;                      // 常规：右下方
-        } else if (my - h - 6 >= top + 2) {
-            y = my - h - 6;                  // 下边放不下：整块翻到鼠标上方
-        } else {
-            y = Math.max(top + 2, top + (this.height - h) / 2); // 屏幕垂直居中
-        }
-        int minX = top; // 即 -this.leftPos
-        int x = Math.min(Math.max(mx + 8, minX + 2),
-                Math.max(minX + 2, minX + this.width - w - 10));
-        gfx.renderComponentTooltip(this.font, tips, x, y);
+        renderScreenTooltip(gfx, tips, this.leftPos + mx, this.topPos + my);
     }
 
     /**
@@ -2445,6 +2531,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     }
 
     void beginTownFireworks(String selected) {
+        // 簿记员已关闭容器；独立生产计划页只复用编辑器，不继承原窗口的变换。
+        this.panelScale = 1.0F;
+        this.leftPos = this.topPos = 0;
         this.fwStage = 0;
         this.fwScroll = 0;
         this.fwStars.clear();
@@ -2601,6 +2690,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
         // ---- 职业列表（滚动窗口：可见 3 行，其余滚轮翻；数据层过滤锁定职业） ----
         var professions = selectableProfessions();
+        this.workScroll = Mth.clamp(this.workScroll, 0, Math.max(0, professions.size() - VISIBLE_PROF_ROWS));
         var current = currentProfession();
         for (int v = 0; v < VISIBLE_PROF_ROWS; v++) {
             int i = this.workScroll + v;
@@ -3553,19 +3643,59 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             "gui.bmfstown.resident.tab.hobby",
             "gui.bmfstown.resident.tab.thoughts",
             "gui.bmfstown.resident.tab.knowledge"};
-    /** 页签文字（每次绘制时从 lang 取，语言切换即时生效）。 */
-    private static String[] tabNames() {
-        String[] out = new String[TAB_KEYS.length];
-        for (int i = 0; i < TAB_KEYS.length; i++) {
-            out[i] = I18n.get(TAB_KEYS[i]);
+    private record TabStrip(int start, int width, int[] widths, String[] names) {}
+
+    /** 只有翻译超过原页签才独立加宽导航带，容器和槽位保持不动。绘制和输入共用此布局。 */
+    private TabStrip tabStrip() {
+        String[] names = new String[TAB_KEYS.length];
+        int[] widths = ResidentMenu.TAB_WIDTHS.clone();
+        boolean expand = false;
+        int gaps = (widths.length - 1) * ResidentMenu.TAB_GAP;
+        int total = gaps;
+        for (int i = 0; i < widths.length; i++) {
+            names[i] = I18n.get(TAB_KEYS[i]);
+            total += widths[i];
+            if (this.font.width(names[i]) + 2 > widths[i]) {
+                expand = true;
+            }
         }
-        return out;
+        if (!expand) {
+            return new TabStrip(ResidentMenu.TAB_START_X, total, widths, names);
+        }
+
+        int desired = 0;
+        for (int i = 0; i < widths.length; i++) {
+            widths[i] = Math.max(widths[i], this.font.width(names[i]) + 6);
+            desired += widths[i];
+        }
+        // 按较短的一侧预留 2px 边距，奇数宽居中也不能裁掉末签。
+        int side = Math.min(this.leftPos, this.width - this.leftPos - getXSize());
+        int available = this.imageWidth + 2 * Mth.floor(Math.max(0, side - 2) / this.panelScale) - gaps;
+        total = gaps;
+        for (int i = 0; i < widths.length; i++) {
+            if (desired > available) {
+                int reserve = 4 * widths.length;
+                widths[i] = 4 + (widths[i] - 4) * (available - reserve) / (desired - reserve);
+            }
+            total += widths[i];
+        }
+        return new TabStrip((this.imageWidth - total) / 2, total, widths, names);
     }
-    /**
-     * 页签宽度（px），权威定义在 {@link ResidentMenu#TAB_WIDTHS}
-     * （放那里 GameTest 才读得到真常量，见坑83）。这里只做别名。
-     */
-    private static final int[] TAB_WIDTHS = ResidentMenu.TAB_WIDTHS;
+
+    @Override
+    protected boolean hasClickedOutside(double mouseX, double mouseY, int guiLeft, int guiTop, int button) {
+        // 扩展带超出容器的部分（含页签间隙）也不算丢弃区。
+        if (mouseY >= guiTop && mouseY < guiTop + ResidentMenu.PANEL_Y) {
+            TabStrip tabs = tabStrip();
+            int start = guiLeft + tabs.start();
+            // 画面缩小后外沿可能位于两个 GUI 像素之间。只给丢弃判断留一像素余量，不扩展点击区。
+            double margin = this.panelScale < 1.0F ? 1.0 / this.panelScale : 0;
+            if (mouseX >= start - margin && mouseX < start + tabs.width() + margin) {
+                return false;
+            }
+        }
+        return super.hasClickedOutside(mouseX, mouseY, guiLeft, guiTop, button);
+    }
 
     /**
      * 画左上角的页签。
@@ -3581,10 +3711,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     private void drawTabs(GuiGraphics gfx, int mouseX, int mouseY) {
         int x = this.leftPos;
         int y = this.topPos;
-        int tx = ResidentMenu.TAB_START_X;
-        String[] names = tabNames();
+        TabStrip tabs = tabStrip();
+        int tx = tabs.start();
         for (int i = 0; i < TAB_KEYS.length; i++) {
-            int w = TAB_WIDTHS[i];
+            int w = tabs.widths()[i];
             boolean sel = this.page == i;
             boolean hovered = !sel
                     && mouseX >= x + tx && mouseX < x + tx + w
@@ -3600,19 +3730,20 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             if (!sel) {
                 gfx.fill(x + tx, bottom - 1, x + tx + w, bottom, 0xFF555555);
             }
-            String name = names[i];
-            int textX = x + tx + (w - this.font.width(name)) / 2;
+            String name = tabs.names()[i];
+            int textX = x + tx + Math.max(1, (w - this.font.width(name)) / 2);
             int textY = top + (bottom - top - 8) / 2;
-            gfx.drawString(this.font, name, textX, textY, sel ? 0x303030 : 0x505050, false);
+            drawFittedInfoText(gfx, name, textX, textY, w - 2, sel ? 0x303030 : 0x505050);
             tx += w + ResidentMenu.TAB_GAP;
         }
     }
 
     /** 页签命中判定。返回 true = 点中了某个页签（已切换）。 */
     private boolean clickTab(double mouseX, double mouseY) {
-        int tx = ResidentMenu.TAB_START_X;
+        TabStrip tabs = tabStrip();
+        int tx = tabs.start();
         for (int i = 0; i < TAB_KEYS.length; i++) {
-            int w = TAB_WIDTHS[i];
+            int w = tabs.widths()[i];
             if (mouseX >= this.leftPos + tx && mouseX < this.leftPos + tx + w
                     && mouseY >= this.topPos + 2 && mouseY < this.topPos + 15) {
                 if (this.page != i) {
@@ -3627,8 +3758,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     /** 点击是否落在工作页上板某个槽位（GUI 相对坐标 → 绝对判定）。 */
     private boolean inRect(double mouseX, double mouseY, int relX, int relY) {
-        return mouseX >= this.leftPos + relX && mouseX < this.leftPos + relX + 18
-                && mouseY >= this.topPos + relY && mouseY < this.topPos + relY + 18;
+        return super.isHovering(relX, relY, 16, 16, mouseX, mouseY);
     }
 
     /** 点击是否落在履历页某个面板相对热区内。 */
@@ -3640,6 +3770,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        mouseX = panelX(mouseX);
+        mouseY = panelY(mouseY);
         // 页签在最上层：两页都要先判，点中就吞掉（下面不会有什么可点的东西）
         if (button == 0 && clickTab(mouseX, mouseY)) {
             return true;
@@ -3716,7 +3848,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         }
         // ---- 传送 / GATTACA 伪装按钮 ----
         // （只在手册/GATTACA 查看入口出现：右键脸贴脸打开时没有意义，不渲染）
-        if (button == 0 && this.teleportBtnRel != null) {
+        if (this.page == PAGE_INFO && button == 0 && this.teleportBtnRel != null) {
             int[] tb = this.teleportBtnRel;
             if (mouseX >= this.leftPos + tb[0] && mouseX < this.leftPos + tb[0] + tb[2]
                     && mouseY >= this.topPos + tb[1] && mouseY < this.topPos + tb[1] + tb[3]) {
@@ -3891,7 +4023,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
             // 职业行（滚动窗口：可见行 v → 实际下标 workScroll + v；下标=过滤列表位置）
             int rowTop = this.topPos + workRowTop();
-            int rel = (int) (mouseY - rowTop);
+            int rel = Mth.floor(mouseY - rowTop);
             if (mouseX >= listX && mouseX < listX + listW
                     && rel >= 0 && rel < VISIBLE_PROF_ROWS * ROW_H) {
                 int index = this.workScroll + rel / ROW_H;
@@ -4203,6 +4335,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 return true;
             }
         }
+        // 只向原版容器转发配对的按下/拖动/松开。持物点页签时不在目标页落物。
+        this.slotPressButton = button;
         return super.mouseClicked(mouseX, mouseY, button);
     }
 
@@ -4220,6 +4354,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        mouseX = panelX(mouseX);
+        mouseY = panelY(mouseY);
         if (this.thoughtScrollbarDragging && this.page == PAGE_THOUGHTS) {
             int max = thoughtMaxScroll();
             if (max <= 0) {
@@ -4245,7 +4381,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             }
             return true;
         }
-        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+        return this.slotPressButton == button
+                && super.mouseDragged(mouseX, mouseY, button, dragX / this.panelScale, dragY / this.panelScale);
     }
 
     @Override
@@ -4254,7 +4391,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             this.thoughtScrollbarDragging = false;
             this.perkScrollbarDragging = false;
         }
-        return super.mouseReleased(mouseX, mouseY, button);
+        if (this.slotPressButton != button) {
+            return true;
+        }
+        this.slotPressButton = -1;
+        return super.mouseReleased(panelX(mouseX), panelY(mouseY), button);
     }
 
     /**
@@ -4265,6 +4406,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      */
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        mouseX = panelX(mouseX);
+        mouseY = panelY(mouseY);
         if (this.page == PAGE_STATS && story != null) {
             story.scroll(scrollY);
             return true;
@@ -4304,6 +4447,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                             0, maxScroll);
                     return true;
                 }
+            }
+            // 弹层没有更多内容可滚时也不能让滚轮穿透到底下的职业或天赋。
+            if ((this.fwPickerOpen && currentProfession() == ProfessionType.FIREWORKSMAN)
+                    || (this.alchPickerOpen && currentProfession() == ProfessionType.ALCHEMIST)
+                    || (this.orderPickerOpen && currentProfession() == ProfessionType.WORKER)) {
+                return true;
             }
             // 悬停在 perk 区上：滚 perk 树（固定高滚动菜单）
             if (mouseY >= this.topPos + perkAreaTop() && mouseY < this.topPos + perkAreaBottom()) {
@@ -4369,8 +4518,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         super.renderTooltip(gfx, mouseX, mouseY);
         if (page == PAGE_STATS && story == null && statsNameWidth > 0 && menu.getResident() != null) {
             int top = topPos + ResidentMenu.PANEL_Y + ResidentMenu.STATS_TOP_PAD;
-            if (mouseY >= top && mouseY < top + ResidentMenu.STATS_ROW_H
-                    && mouseX >= leftPos + TEXT_PAD && mouseX < leftPos + TEXT_PAD + statsNameWidth) {
+            if (panelY(mouseY) >= top && panelY(mouseY) < top + ResidentMenu.STATS_ROW_H
+                    && panelX(mouseX) >= leftPos + TEXT_PAD && panelX(mouseX) < leftPos + TEXT_PAD + statsNameWidth) {
                 gfx.renderTooltip(font, font.split(menu.getResident().getName(), Math.min(220, width - 40)),
                         mouseX, mouseY);
                 return;
@@ -4379,8 +4528,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
         if (this.page == PAGE_WORK
                 && currentProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
-                && mouseX >= this.leftPos + 4 && mouseX < scrollbarX()) {
-            int relativeY = mouseY - this.topPos - perkAreaTop();
+                && panelX(mouseX) >= this.leftPos + 4 && panelX(mouseX) < scrollbarX()) {
+            int relativeY = Mth.floor(panelY(mouseY)) - this.topPos - perkAreaTop();
             if (relativeY >= 0 && relativeY < PERK_VISIBLE_ROWS * ROW_H) {
                 int index = this.perkScroll + relativeY / ROW_H;
                 var rows = perkLogicalRows();
@@ -4456,7 +4605,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         int listX = this.leftPos + 4;
         int listW = this.imageWidth - 8;
         int rowTop = this.topPos + knowledgeListTop();
-        int rel = (int) (mouseY - rowTop);
+        int rel = Mth.floor(mouseY - rowTop);
         if (mouseX >= listX && mouseX < listX + listW && rel >= 0 && rel < learned.size() * ROW_H) {
             return new int[]{rel / ROW_H};
         }
@@ -4533,39 +4682,5 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return java.math.BigDecimal.valueOf(factor * 100.0)
                 .setScale(2, java.math.RoundingMode.HALF_UP)
                 .stripTrailingZeros().toPlainString() + "%";
-    }
-
-    /**
-     * 想法行渲染：arg 协议 "idle:<种子>" → 客户端按种子现译书名填 %s
-     * （服务端不存成品文本，双语自动）；无参数想法照常直译。
-     */
-    private static String renderThoughtLine(ModNetworking.MoodThought t) {
-        // 伙伴名是原文，即使名叫 book:xxx 或 idle:42 也不当成书名协议。
-        if (t.arg() != null && (t.key().startsWith("mood.bmfstown.thought.social_")
-                || t.key().equals("mood.bmfstown.thought.friend_loss"))) {
-            return I18n.get(t.key(), t.arg());
-        }
-        if (t.arg() != null && t.arg().startsWith("idle:")) {
-            try {
-                long seed = Long.parseLong(t.arg().substring("idle:".length()));
-                return I18n.get(t.key(),
-                        com.bmf.bmfstown.book.BookLexicon.title(seed).getString());
-            } catch (NumberFormatException ignored) {
-                // 坏数据退回直译
-            }
-        }
-        if (t.arg() != null && t.arg().startsWith("book:")) {
-            // 特殊书想法：按登记表 lang 键现译书名（"他学会了《X》"）
-            return I18n.get(t.key(),
-                    specialBookName(t.arg().substring("book:".length())));
-        }
-        if (t.arg() != null && t.arg().startsWith("teaching:")) {
-            String[] parts = t.arg().split(":", 3);
-            if (parts.length == 3) {
-                return I18n.get(t.key(), I18n.get("skill.bmfstown." + parts[1]), parts[2]);
-            }
-        }
-        return t.arg() != null && !t.arg().isEmpty()
-                ? I18n.get(t.key(), t.arg()) : I18n.get(t.key());
     }
 }

@@ -56,7 +56,65 @@ public final class Chronicle {
      * @param second 相关人物二，可 null
      */
     public record Entry(long id, long day, String kind, String text,
-                        @Nullable UUID first, @Nullable UUID second, String firstName, String secondName) {
+                        @Nullable UUID first, @Nullable UUID second, String firstName, String secondName,
+                        List<Guest> guests) {
+        public Entry {
+            guests = List.copyOf(guests);
+        }
+    }
+
+    /** 新来访记录补全同行者；不从旧文本中猜测其他两位是谁。 */
+    public record Guest(UUID id, String name) {}
+
+    /** 只对已知的事实结构替换具名位置；保留原文、原参与者和去重索引。 */
+    public static Entry forDisplay(ServerLevel level, UUID town, Entry row, HistoryNames names) {
+        if (row.first() == null) return row;
+        TownIndex state = Index.get(level).towns.get(town);
+        String key = state == null ? "" : state.displayKeys.getOrDefault(row.id(), "");
+        String first = names.person(row.first(), row.firstName());
+        String second = names.person(row.second(), row.secondName());
+        String text = row.text();
+        if (key.equals("join:" + town + ":" + row.first()) && text.endsWith("」。")) {
+            String place = names.town(town, "");
+            if (!place.isBlank() && !first.isBlank()) text = first + "加入了「" + place + "」。";
+            else if (!row.firstName().isBlank() && text.startsWith(row.firstName() + "加入了「"))
+                text = first + text.substring(row.firstName().length());
+        } else if (key.startsWith("social:") && row.second() != null
+                && !first.isBlank() && !second.isBlank()) {
+            String pair = row.first() + ":" + row.second();
+            if (key.equals("social:first:" + pair)) text = first + "和" + second + "初次相识。";
+            if (key.equals("social:friend:" + pair)) text = first + "和" + second + "结为朋友。";
+        } else if (key.startsWith("skill-max:") && key.endsWith(":" + row.first()) && !first.isBlank()) {
+            // 只替换主语，专业名称仍是发生时的事实，不取当前职业。
+            for (var skill : com.bmf.bmfstown.entity.profile.SkillType.values()) {
+                if (key.equals("skill-max:" + skill.getSerializedName() + ":" + row.first())
+                        && text.endsWith("把" + skill.zhName() + "练到了传奇。")) {
+                    text = first + "把" + skill.zhName() + "练到了传奇。";
+                    break;
+                }
+            }
+        } else if ((key.equals("death:" + row.first()) || key.startsWith("death:" + row.first() + ":"))
+                && !first.isBlank()) {
+            text = "镇民「" + first + "」去世了";
+        } else if (key.startsWith("visit:")) {
+            String place = names.town(town, "");
+            if (!row.guests().isEmpty() && !place.isBlank()) {
+                text = "外镇使团抵达「" + place + "」，来客：" + String.join("、",
+                        row.guests().stream().map(g -> names.person(g.id(), g.name())).toList());
+            } else if (!row.firstName().isBlank() && text.startsWith("外镇使团抵达「")) {
+                // 旧记录只知道领队，其他人的字面内容不解析；分界有歧义时宁可保留整句。
+                String marker = "」，来客：" + row.firstName() + "、";
+                int pos = text.indexOf(marker);
+                if (pos >= 0 && pos == text.lastIndexOf(marker)) {
+                    if (place.isBlank()) place = text.substring("外镇使团抵达「".length(), pos);
+                    text = "外镇使团抵达「" + place + "」，来客：" + first + "、" + text.substring(pos + marker.length());
+                }
+            }
+        } else if ("奇闻".equals(row.kind()) && !row.firstName().isBlank()
+                && text.startsWith("「" + row.firstName() + "」发现了《") && text.endsWith("》手记")) {
+            text = "「" + first + text.substring(1 + row.firstName().length());
+        }
+        return new Entry(row.id(), row.day(), row.kind(), text, row.first(), row.second(), first, second, row.guests());
     }
 
     private static String recordedName(ServerLevel level, UUID id) {
@@ -85,6 +143,12 @@ public final class Chronicle {
     public static boolean addNamed(ServerLevel level, UUID town, String key, String kind,
                                    String text, @Nullable UUID first, @Nullable String firstName,
                                    @Nullable UUID second, @Nullable String secondName) {
+        return addNamed(level, town, key, kind, text, first, firstName, second, secondName, List.of());
+    }
+
+    public static boolean addNamed(ServerLevel level, UUID town, String key, String kind,
+                                   String text, @Nullable UUID first, @Nullable String firstName,
+                                   @Nullable UUID second, @Nullable String secondName, List<Guest> guests) {
         if (level == null || town == null || text == null || text.isEmpty()) {
             return false;
         }
@@ -100,7 +164,7 @@ public final class Chronicle {
         Shard shard = Shard.get(level.getServer().overworld(), town, base);
         shard.entries.add(new Entry(id, level.getDayTime() / 24000L,
                 kind == null ? "" : kind, text, first, second,
-                firstName == null ? "" : firstName, secondName == null ? "" : secondName));
+                firstName == null ? "" : firstName, secondName == null ? "" : secondName, guests));
         shard.setDirty();
 
         state.shards.add(base);
@@ -347,11 +411,16 @@ public final class Chronicle {
         // 只认 Milestones 已登记的事实。旧档沿用 Keys，不重写分片，不从中文文案猜重要程度。
         private final NavigableSet<Long> milestones = new TreeSet<>();
 
+        // 借已有键建立内存反查；组页 O(页长)，不跨片搜历史，也不另存一份键表。
+        private final Map<Long, String> displayKeys = new HashMap<>();
+
         private void registerKey(String key, long id) {
             keys.put(key, id);
+            if (key.startsWith("death:") || key.startsWith("visit:")) displayKeys.put(id, key);
             if (key.startsWith("join:") || key.startsWith("skill-max:")
                     || key.startsWith("social:first:") || key.startsWith("social:friend:")) {
                 milestones.add(id);
+                displayKeys.put(id, key);
             }
         }
     }
@@ -390,6 +459,16 @@ public final class Chronicle {
                     t.putUUID("Second", entry.second());
                     t.putString("SecondName", entry.secondName());
                 }
+                if (!entry.guests().isEmpty()) {
+                    var guests = new ListTag();
+                    for (Guest guest : entry.guests()) {
+                        var person = new CompoundTag();
+                        person.putUUID("Id", guest.id());
+                        person.putString("Name", guest.name());
+                        guests.add(person);
+                    }
+                    t.put("Guests", guests);
+                }
                 list.add(t);
             }
             tag.put("Entries", list);
@@ -401,6 +480,15 @@ public final class Chronicle {
             ListTag list = tag.getList("Entries", Tag.TAG_COMPOUND);
             for (int i = 0; i < list.size(); i++) {
                 CompoundTag t = list.getCompound(i);
+                List<Guest> guests = new ArrayList<>();
+                for (Tag item : t.getList("Guests", Tag.TAG_COMPOUND)) {
+                    CompoundTag guest = (CompoundTag) item;
+                    if (!guest.hasUUID("Id") || guest.getString("Name").isBlank()) {
+                        guests.clear();
+                        break;
+                    }
+                    guests.add(new Guest(guest.getUUID("Id"), guest.getString("Name")));
+                }
                 shard.entries.add(new Entry(
                         t.getLong("Id"),
                         t.getLong("Day"),
@@ -408,7 +496,7 @@ public final class Chronicle {
                         t.getString("Text"),
                         t.hasUUID("First") ? t.getUUID("First") : null,
                         t.hasUUID("Second") ? t.getUUID("Second") : null,
-                        t.getString("FirstName"), t.getString("SecondName")));
+                        t.getString("FirstName"), t.getString("SecondName"), guests));
             }
             shard.entries.sort(Comparator.comparingLong(Entry::id));
             return shard;

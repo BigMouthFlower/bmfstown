@@ -29,6 +29,35 @@ public final class MealStock {
         if(FoodPreferenceIndex.likes(r,s))return tier*10000;
         return (tier+1)*10000+Math.min(9999,nutrition);
     }
+    /** One decision for both departure and pickup. No mutation, even when the pack is full. */
+    public record Offer(boolean hasFood, boolean suitable, int rank) {
+        public boolean available() { return rank != Integer.MAX_VALUE; }
+    }
+
+    public static Offer offer(Resident r, Container source, boolean allowWaste, boolean stocked) {
+        int best = Integer.MAX_VALUE;
+        boolean meal = false, suitable = false;
+        for (int i = 0; i < source.getContainerSize(); i++) {
+            ItemStack stack = source.getItem(i);
+            int score = rank(r, stack, allowWaste);
+            if (score == Integer.MAX_VALUE) continue;
+            meal = true;
+            if (stocked && score >= FUTURE_ONLY) continue;
+            suitable = true;
+            if (score < best && hasSpace(r, stack)) best = score;
+            if (best == 0) break;
+        }
+        return new Offer(meal, suitable, best);
+    }
+
+    private static boolean hasSpace(Resident r, ItemStack stack) {
+        for (var existing : r.getInventory().getItems()) {
+            if (existing.isEmpty() || (existing.getCount() < existing.getMaxStackSize()
+                    && ItemStack.isSameItemSameComponents(existing, stack))) return true;
+        }
+        return false;
+    }
+
     public static int take(Resident r, Container source,int want,boolean allowWaste) {
         if(want<=0 || source==r.getInventory())return 0;
         record Slot(int slot,int rank){}

@@ -748,7 +748,7 @@ public class TavernVisitActivity implements LeisureActivity {
             reconcileVanillaHand(resident);
         }
         resident.getStatus().drankAtTavern(resident, level,
-                Config.TAVERN_MOOD_BONUS.get(), Config.TAVERN_DRINK_FOOD.get());
+                Config.TAVERN_MOOD_BONUS.get(), Config.TAVERN_DRINK_FOOD.get(), this.drink);
         if (path == DrinkPath.IMMEDIATE) {
             KegAccess.applyConsumable(level, resident, this.drink);
             level.playSound(null, resident.blockPosition(), SoundEvents.GENERIC_DRINK,

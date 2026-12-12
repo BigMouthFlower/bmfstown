@@ -28,21 +28,31 @@ public final class PersonalStories {
 
     /** 旧档只从有明确定义的稳定键恢复参与者，不从中文正文或当前姓名猜人。 */
     public static UUID counterpart(Experience fact, UUID subject) {
-        if (fact.evidence() != null && subject.equals(fact.evidence().actor())) {
-            return fact.evidence().other();
+        if (fact.evidence() != null) {
+            return subject.equals(fact.evidence().actor()) ? fact.evidence().other() : null;
         }
         String[] fields = fact.key().split(":");
         try {
-            if (fact.friendLoss() && fields.length >= 2) return UUID.fromString(fields[1]);
+            if (fact.friendLoss() && (fields.length == 2 || fields.length == 3)) {
+                if (fields.length == 3) stableId(fields[2]);
+                return stableId(fields[1]);
+            }
             if (fields.length == 4 && fields[0].equals("social")
-                    && (fields[1].equals("first") || fields[1].equals("friend"))) {
-                UUID a = UUID.fromString(fields[2]), b = UUID.fromString(fields[3]);
+                    && (fields[1].equals("first") || fields[1].equals("friend") || fields[1].equals("close"))) {
+                UUID a = stableId(fields[2]), b = stableId(fields[3]);
                 return a.equals(subject) ? b : b.equals(subject) ? a : null;
             }
         } catch (IllegalArgumentException ignored) {
             // 旧键格式不认识仍然保留生平正文。
         }
         return null;
+    }
+
+    // UUID.fromString 也接受缩写；旧键必须完整匹配，不能把简写当作确证身份。
+    private static UUID stableId(String raw) {
+        UUID id = UUID.fromString(raw);
+        if (!id.toString().equalsIgnoreCase(raw)) throw new IllegalArgumentException("Not a stable ID");
+        return id;
     }
 
     /** 概述的时点只是内部取证截止日，不是故事发生日，永不发给读者。 */
@@ -76,12 +86,25 @@ public final class PersonalStories {
                 && !e.name().isBlank() && !e.otherName().isBlank();
     }
 
-    /** 不用最新称谓覆盖旧名字；更早没有姓名快照的版本保留原本的事实句。 */
-    public static Component eventText(UUID subject, Experience fact) {
+    /** 只替换能由身份和事实键证实的角色；未知键或无法确认的文本不做搜索替换。 */
+    public static Component eventText(UUID subject, Experience fact, HistoryNames names) {
         if (!dated(fact)) throw new IllegalArgumentException("A habit has no event date");
-        if (namedPair(subject, fact)) {
-            var e = fact.evidence();
-            String a = e.name(), b = e.otherName();
+        var e = fact.evidence();
+        if (fact.key().startsWith("join:")) {
+            try {
+                UUID town = stableId(fact.key().substring("join:".length()));
+                if (e != null && (!subject.equals(e.actor()) || !town.equals(e.town()))) return Component.literal(fact.text());
+                String place = names.town(town, "");
+                if (!place.isBlank()) return Component.literal("加入了「" + place + "」。");
+            } catch (IllegalArgumentException ignored) {
+                // 早期非 UUID 键只读原句。
+            }
+        }
+        UUID peer = counterpart(fact, subject);
+        if (peer != null && !peer.equals(subject)) {
+            String a = names.person(subject, e == null ? "" : e.name());
+            String b = names.person(peer, e == null ? "" : e.otherName());
+            if (a.isBlank() || b.isBlank()) return Component.literal(fact.text());
             if (fact.key().startsWith("social:first:"))
                 return Component.translatableWithFallback("story.bmfstown.met", "%s和%s初次相识。", a, b);
             if (fact.key().startsWith("social:friend:"))
@@ -95,10 +118,10 @@ public final class PersonalStories {
     }
 
     /** 只由已落档的双人快照解释习惯。没有证据就不生成段落，尤其不能退回旧的统计句。 */
-    private static Component habit(UUID subject, Experience fact) {
+    private static Component habit(UUID subject, Experience fact, HistoryNames names) {
         var e = fact.evidence();
         if (!namedPair(subject, fact) || e.days() < 3 || e.count() < e.days()) return null;
-        String a = e.name(), b = e.otherName();
+        String a = names.person(subject, e.name()), b = names.person(e.other(), e.otherName());
         String key = fact.key();
         if (key.startsWith("social:habit:sparring:"))
             return Component.translatableWithFallback("story.bmfstown.spar", "%s和%s切磋过好几回。", a, b);
@@ -119,12 +142,12 @@ public final class PersonalStories {
      * 仅对当前对象整理概述，正文按需取一页；不对历年经历逐一构造日期或本地化长文本。
      */
     public static Page page(UUID subject, List<Experience> facts, long epoch, Topic topic,
-                            int person, int page, Friendships current) {
+                            int person, int page, Friendships current, HistoryNames names) {
         var peers = new LinkedHashMap<UUID, String>();
         if (topic == Topic.PEOPLE) {
             for (var fact : facts) {
                 UUID peer = counterpart(fact, subject);
-                if (peer == null || peer.equals(subject) || !dated(fact) && habit(subject, fact) == null) continue;
+                if (peer == null || peer.equals(subject) || !dated(fact) && habit(subject, fact, names) == null) continue;
                 String name = namedPair(subject, fact) ? fact.evidence().otherName() : "";
                 if (!name.isEmpty()) peers.put(peer, name);
                 else peers.putIfAbsent(peer, "");
@@ -132,7 +155,7 @@ public final class PersonalStories {
         }
         int who = Math.clamp(person, 0, Math.max(0, peers.size() - 1));
         UUID peer = peers.isEmpty() ? null : new ArrayList<>(peers.keySet()).get(who);
-        String name = peer == null ? "" : peers.get(peer);
+        String name = peer == null ? "" : names.person(peer, peers.get(peer));
         String relation = "";
         List<Paragraph> overview = new ArrayList<>();
         List<Experience> selected = new ArrayList<>();
@@ -146,7 +169,7 @@ public final class PersonalStories {
             };
             if (!include) continue;
             if (!dated(fact)) {
-                Component summary = habit(subject, fact);
+                Component summary = habit(subject, fact, names);
                 if (summary != null) overview.add(new Paragraph(summary, 0, 0, null, false, true));
                 continue;
             }
@@ -165,7 +188,7 @@ public final class PersonalStories {
         }
         selected.sort(Comparator.comparingLong(Experience::day));
         int total = overview.size();
-        for (Experience fact : selected) total += segments(subject, fact, epoch, null, 0);
+        for (Experience fact : selected) total += segments(subject, fact, names, epoch, null, 0);
         int pages = Math.max(1, Math.ceilDiv(total, PAGE_SIZE));
         int at = Math.clamp(page, 0, pages - 1);
         int skip = at * PAGE_SIZE;
@@ -175,7 +198,7 @@ public final class PersonalStories {
         skip = Math.max(0, skip - overview.size());
         for (Experience fact : selected) {
             if (parts.size() == PAGE_SIZE) break;
-            skip = Math.max(0, skip - segments(subject, fact, epoch, parts, skip));
+            skip = Math.max(0, skip - segments(subject, fact, names, epoch, parts, skip));
         }
         return new Page(at, pages, who, peers.size(), name, relation, parts);
     }
@@ -185,14 +208,14 @@ public final class PersonalStories {
         return "，。；、：？！…）】》」』”’.,;:!?)]".indexOf(codepoint) >= 0;
     }
 
-    private static int segments(UUID subject, Experience fact, long epoch, List<Paragraph> output, int skip) {
+    private static int segments(UUID subject, Experience fact, HistoryNames names, long epoch, List<Paragraph> output, int skip) {
         Long death = fact.friendLoss() ? fact.occurredDay() : null;
         String text = fact.text();
         // 确认的双人事实用姓名重组，不按可能很长的旧原文分页。
         if (text.length() <= CHUNK || namedPair(subject, fact)
                 && (fact.key().startsWith("social:") || fact.friendLoss())) {
             if (output != null && skip == 0)
-                output.add(new Paragraph(eventText(subject, fact), epoch, fact.day(), death, false, false));
+                output.add(new Paragraph(eventText(subject, fact, names), epoch, fact.day(), death, false, false));
             return 1;
         }
         int total = 0;

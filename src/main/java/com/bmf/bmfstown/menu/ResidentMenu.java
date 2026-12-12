@@ -39,19 +39,9 @@ import org.jetbrains.annotations.Nullable;
  * 分开的理由是：服务端没有图形界面，但必须独立校验每一次点击是否合法
  * （否则改客户端就能无限刷物品）。
  *
- * <h2>槽位布局（方案 A）</h2>
- * <pre>
- *   面板左上角 (0,0)
- *   ┌──────────────────────────────────────┐
- *   │  装备行: [主手][副手][头][胸][腿][脚]  │  ← y = 18
- *   │  背包 3×9:                            │  ← y = 44
- *   │    [0][1][2][3][4][5][6][7][8]        │
- *   │    [9] ...                     [17]   │
- *   │    [18] ...                    [26]   │
- *   │  ── 状态文字：生命/饥饿/心情/好感… ──  │  ← y = 106（6 行）
- *   │  玩家背包 3×9 + 快捷栏                │  ← y = 176 / 234
- *   └──────────────────────────────────────┘
- * </pre>
+ * <h2>资料页槽位布局</h2>
+ * 装备行右侧为镇民背包标题，其下是 3×9 格镇民背包、资料文字、物品栏标题、
+ * 3×9 格玩家背包及快捷栏。资料页和学者工作页共用玩家槽位。
  *
  * <p>装备行 6 格从左到右是：主手、副手、头盔、胸甲、护腿、靴子。
  * 顺序按"战斗相关在前"排，因为卫士最常用的就是武器。
@@ -85,17 +75,15 @@ public class ResidentMenu extends AbstractContainerMenu {
     /** 状态文字（名字/生命/饥饿/心情…）第一行的 y。背包 3 行结束于 94，留 6px 间隔。 */
     public static final int STATS_Y = BAG_Y + 3 * SLOT_SIZE + 6;
 
-    /**
-     * 状态文字的行数。
-     *
-     * <p>v0.5 是 8 行：名字（v0.5 从面板标题挪进来，和数据放在一起）
-     * + 生命/饥饿/心情/好感/专长/喜好/归属。
-     * 归属绑定入口在第二页的"归属"列表，见 {@link #BTN_ASSIGN_BASE}。
-     */
+    /** 资料页与工作页共用的纵向预算；改行文不应移动实际槽位。 */
     public static final int STAT_LINES = 8;
+    public static final int INFO_LINE = 10;
+    public static final int PLAYER_INV_Y = STATS_Y + STAT_LINES * INFO_LINE + 6;
 
-    /** 玩家背包第一行的 y。状态文字占 STAT_LINES 行，留 6px 间隔。 */
-    public static final int PLAYER_INV_Y = STATS_Y + STAT_LINES * 10 + 6;
+    /** 资料页：年龄与在镇同排，特性与伪装按钮沿用原来的最后一行。 */
+    public static final int INFO_AGE_Y = STATS_Y + 5 * INFO_LINE;
+    public static final int INFO_TRAIT_Y = INFO_AGE_Y + INFO_LINE;
+    public static final int INFO_INV_LABEL_Y = PLAYER_INV_Y - 12;
 
     /** 玩家快捷栏的 y。玩家背包 3 行之后空 4px。 */
     public static final int HOTBAR_Y = PLAYER_INV_Y + 3 * SLOT_SIZE + 4;
@@ -119,7 +107,13 @@ public class ResidentMenu extends AbstractContainerMenu {
     };
 
     /** 整个 GUI 宽度，Screen 画背景用。 */
-    public static final int GUI_WIDTH = 176;    /**
+    public static final int GUI_WIDTH = 176;
+
+    /** 装备行与背包之间只有 6 像素，背包标题改用装备行右侧的空位。 */
+    public static final int BAG_LABEL_X = PANEL_X + EQUIP_ORDER.length * SLOT_SIZE + 3;
+    public static final int BAG_LABEL_Y = PANEL_Y + 4;
+
+    /**
      * 整个 GUI 高度。
      * 快捷栏底边 = HOTBAR_Y + 18，再留 4px 边距。
      * 由常量链推导，不手填死数——改任何一个间距都会自动跟着变。

@@ -6,6 +6,7 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.AgingRolls;
 import com.bmf.bmfstown.entity.domain.Identity;
 import com.bmf.bmfstown.entity.domain.ResidentLedger;
+import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.town.GraveyardData;
 import com.bmf.bmfstown.town.Town;
 
@@ -485,6 +486,27 @@ public class AgingGraveTests {
     // ==========================================================
     //  页签布局（纯常量断言，防"加页不重算宽度"）
     // ==========================================================
+
+    /** 标题、资料末行与实际可点击槽位之间必须留有间隔。 */
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 40)
+    public static void infoLabelsClearInventorySlots(GameTestHelper helper) {
+        var player = helper.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
+        var resident = helper.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(), new BlockPos(1, 1, 1));
+        var menu = new ResidentMenu(1, player.getInventory(), resident);
+        var lastEquip = menu.getSlot(ResidentMenu.BAG_START - 1);
+        var firstBag = menu.getSlot(ResidentMenu.BAG_START);
+        var playerBag = menu.getSlot(ResidentMenu.PLAYER_INV_START);
+        int lineHeight = 9;
+        helper.assertTrue(lastEquip.x + ResidentMenu.SLOT_SIZE <= ResidentMenu.BAG_LABEL_X
+                        && ResidentMenu.BAG_LABEL_X + 36 <= ResidentMenu.GUI_WIDTH - ResidentMenu.PANEL_X
+                        && ResidentMenu.BAG_LABEL_Y + lineHeight < firstBag.y - 1,
+                "镇民背包标题必须放在装备行右侧空位，不得碰到三排物品槽");
+        helper.assertTrue(ResidentMenu.INFO_AGE_Y + lineHeight <= ResidentMenu.INFO_TRAIT_Y
+                        && ResidentMenu.INFO_TRAIT_Y + 11 < ResidentMenu.INFO_INV_LABEL_Y
+                        && ResidentMenu.INFO_INV_LABEL_Y + lineHeight < playerBag.y - 1,
+                "年龄、在镇、特性和伪装按钮不得与物品栏标题或玩家槽位重叠");
+        helper.succeed();
+    }
 
     /**
      * 七个页签必须塞进面板宽度。

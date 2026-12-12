@@ -167,9 +167,15 @@ public final class ForeignVisits {
         // 实体 UUID 每趟重建，只有本趟确实在场的具名者能沿用长期编号。不要反推旧记录。
         UUID leader = party.getFirst().getUUID();
         UUID person = Boolean.TRUE.equals(roster.get(leader)) ? faction.personId() : leader;
+        List<Chronicle.Guest> guests = new ArrayList<>();
+        for (Resident guest : party) {
+            UUID id = guest == party.getFirst() ? person : guest.getUUID();
+            com.bmf.bmfstown.chronicle.HistoryNames.arrived(level, id, guest);
+            guests.add(new Chronicle.Guest(id, guest.getName().getString()));
+        }
         Chronicle.addNamed(level, host.id(), "visit:" + visitId, "城镇",
                 "外镇使团抵达「" + host.name() + "」，来客：" + String.join("、", memberNames),
-                person, memberNames.getFirst(), null, "");
+                person, memberNames.getFirst(), null, "", guests);
         return true;
     }
 

@@ -104,6 +104,14 @@ public final class ForeignVisitsTests {
             helper.assertTrue(visits.size() == 2 && visits.getFirst().firstName().equals("GameTest guest")
                             && visits.getLast().firstName().equals(firstName),
                     "按长期人物编号可回看两趟，姓名保留当趟快照，重载不重记");
+            var reloaded = Chronicle.testOnlyPageAfterReload(level, host.id(), "城镇", personId, Long.MAX_VALUE, 3);
+            var shown = Chronicle.forDisplay(level, host.id(), reloaded.getLast(),
+                    com.bmf.bmfstown.chronicle.HistoryNames.get(level));
+            helper.assertTrue(reloaded.getLast().firstName().equals(firstName)
+                    && shown.firstName().equals("GameTest guest") && shown.text().contains("来客：GameTest guest、")
+                    && shown.guests().size() == firstRoster.size()
+                    && "GameTest guest".equals(data.archivedName(personId, level.registryAccess())),
+                    "重载后使用长期访客名和原有队员，旧的到访姓名快照不变");
             helper.assertTrue(Chronicle.page(level, host.id(), "城镇", firstGuest.getUUID(), Long.MAX_VALUE, 3).isEmpty(),
                     "具名访客不应再绑定短期实体编号");
             ItemStack item = returning.getInventory().getItem(0);

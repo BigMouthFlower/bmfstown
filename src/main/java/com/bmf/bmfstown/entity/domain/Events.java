@@ -9,6 +9,7 @@ import com.bmf.bmfstown.social.DialogEngine;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 事件统一入口（决策 #116；v0.16.8 吸收气泡与印象记忆）：
@@ -40,7 +41,20 @@ public final class Events {
      */
     public record Args(String thoughtKey, String thoughtArg,
                        String bubbleVariant, String bubbleArg,
-                       String memoryArg, SkillType skill, List<Component> directArgs) {
+                       String memoryArg, SkillType skill, List<Component> directArgs, UUID thoughtPerson) {
+
+        public Args(String thoughtKey, String thoughtArg, String bubbleVariant, String bubbleArg,
+                    String memoryArg, SkillType skill, List<Component> directArgs) {
+            this(thoughtKey, thoughtArg, bubbleVariant, bubbleArg, memoryArg, skill, directArgs, null);
+        }
+
+        public Args withPerson(UUID id) {
+            return new Args(thoughtKey, thoughtArg, bubbleVariant, bubbleArg, memoryArg, skill, directArgs, id);
+        }
+
+        public static Args person(String key, UUID id, String snapshot) {
+            return new Args(key, snapshot, null, null, null).withPerson(id);
+        }
 
         public Args {
             directArgs = List.copyOf(directArgs);
@@ -171,7 +185,7 @@ public final class Events {
                     + (args.thoughtKey() != null ? args.thoughtKey() : spec.thoughtKey())
                     + (spec.isSwing() ? swingSuffix(tone) : "");
             status.addThought(level, tone, key,
-                    status.hopeMarker(resident, level, tone), args.thoughtArg());
+                    status.hopeMarker(resident, level, tone), args.thoughtArg(), args.thoughtPerson());
         }
 
         // 9. 记忆（FIRM = 铭记进度；IMPRESSION = 印象池，v0.16.8 从 MemoryState 订阅搬回）
@@ -203,7 +217,7 @@ public final class Events {
             if (memory.addProgress(spec.memoryKey(), day,
                     Config.MEMORY_GAIN.get(), Config.MEMORY_THRESHOLD.get())) {
                 status.addThought(level, Status.TONE_MEMORY_BAD,
-                        MEMORY_THOUGHT_KEY_PREFIX + spec.memoryKey(), 0, null);
+                        MEMORY_THOUGHT_KEY_PREFIX + spec.memoryKey(), 0, null, null);
             }
         } else {
             // 印象：短期谈资，每日衰减（记忆 key 同时是印象类型）

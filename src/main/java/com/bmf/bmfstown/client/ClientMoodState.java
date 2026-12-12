@@ -1,6 +1,8 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.entity.domain.ThoughtText;
 import com.bmf.bmfstown.entity.profile.BlockMaterial;
+import net.minecraft.network.chat.Component;
 import com.bmf.bmfstown.entity.profile.MobPref;
 import com.bmf.bmfstown.entity.profile.PrefAnimal;
 import com.bmf.bmfstown.entity.profile.PrefColor;
@@ -33,6 +35,9 @@ public final class ClientMoodState {
     /** 居民 UUID → 想法列表（旧的在前，新的在后）。 */
     private static final Map<UUID, List<MoodThought>> THOUGHTS = new ConcurrentHashMap<>();
 
+    /** 普通想法的可重译行，与 THOUGHTS 同序。海象不创建这份展示缓存。 */
+    private static final Map<UUID, List<Component>> THOUGHT_LINES = new ConcurrentHashMap<>();
+
     /** 居民 UUID → 偏好摘要（v0.8）。 */
     private static final Map<UUID, MoodPrefs> PREFS = new ConcurrentHashMap<>();
 
@@ -62,9 +67,12 @@ public final class ClientMoodState {
                 for (int i = 0; i < payload.thoughts().size(); i++) {
                     goo.add(randomGoo());
                 }
+                THOUGHT_LINES.remove(id);
                 WALRUS_LINES.put(id, List.copyOf(goo));
             } else {
                 WALRUS_LINES.remove(id);
+                THOUGHT_LINES.put(id, payload.thoughts().stream()
+                        .map(t -> ThoughtText.line(t.key(), t.arg())).toList());
             }
             PREFS.put(id, MoodPrefs.parse(payload.prefs()));
             WORKER_ORDER.put(id, payload.workerOrder() == null ? "" : payload.workerOrder());
@@ -76,6 +84,13 @@ public final class ClientMoodState {
     /** 取某居民的想法列表；没有缓存（还没打开过面板）返回空列表。 */
     public static List<MoodThought> thoughtsOf(UUID residentId) {
         return THOUGHTS.getOrDefault(residentId, List.of());
+    }
+
+    public static String thoughtLine(UUID residentId, int index) {
+        List<String> goo = WALRUS_LINES.get(residentId);
+        if (goo != null) return index < goo.size() ? goo.get(index) : "";
+        List<Component> lines = THOUGHT_LINES.getOrDefault(residentId, List.of());
+        return index < lines.size() ? lines.get(index).getString() : "";
     }
 
     /** 取某居民的偏好摘要；没有缓存返回全空偏好（UI 显示"无"）。 */
@@ -126,6 +141,7 @@ public final class ClientMoodState {
     /** 断线清空。 */
     public static void clear() {
         THOUGHTS.clear();
+        THOUGHT_LINES.clear();
         PREFS.clear();
         WORKER_ORDER.clear();
         TRAITS.clear();

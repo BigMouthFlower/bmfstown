@@ -2339,13 +2339,14 @@ public final class ModNetworking {
                 // 日期必须由服务端换算：客户端没有主世界 SavedData，算不了公元年月日。
                 var calendar = com.bmf.bmfstown.calendar.TownCalendar.get(player.serverLevel());
                 long epochDay = calendar.epochDay(player.serverLevel());
+                var names = com.bmf.bmfstown.chronicle.HistoryNames.get(player.serverLevel());
                 java.util.List<LedgerExperienceRow> rows = new java.util.ArrayList<>(to - from);
                 for (int i = from; i < to; i++) {
                     var exp = all.get(i);
                     var date = com.bmf.bmfstown.calendar.TownCalendar.dateOf(epochDay, exp.day());
                     var death = exp.friendLoss() ? TownCalendar.dateOf(epochDay, exp.occurredDay()) : null;
                     rows.add(new LedgerExperienceRow(date.year(), date.month(), date.day(),
-                            experiencePreview(resident, exp), exp.milestone(), death));
+                            experiencePreview(resident, exp, names), exp.milestone(), death));
                 }
                 expRows = java.util.List.copyOf(rows);
             }
@@ -2358,11 +2359,12 @@ public final class ModNetworking {
 
     /** 旧履历协议仍是预览，超长原文可在「生平」分页完整阅读。 */
     private static String experiencePreview(com.bmf.bmfstown.entity.Resident resident,
-            com.bmf.bmfstown.entity.domain.MemoryState.Experience exp) {
-        var event = com.bmf.bmfstown.chronicle.PersonalStories.eventText(resident.getUUID(), exp);
+            com.bmf.bmfstown.entity.domain.MemoryState.Experience exp,
+            com.bmf.bmfstown.chronicle.HistoryNames names) {
+        var event = com.bmf.bmfstown.chronicle.PersonalStories.eventText(resident.getUUID(), exp, names);
         // 旧协议直接发送中文事实，不能在专服上用 getString() 将人际句翻成英文。
         String text = event.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t
-                && t.getFallback() != null ? t.getFallback().formatted(t.getArgs()) : exp.text();
+                && t.getFallback() != null ? t.getFallback().formatted(t.getArgs()) : event.getString();
         if (text.length() <= 1600) return text;
         return text.substring(0, Character.isHighSurrogate(text.charAt(1599)) ? 1599 : 1600) + "…";
     }
@@ -3512,7 +3514,8 @@ public final class ModNetworking {
             }
             data.bindSlot(pos, grave.id());
             player.displayClientMessage(
-                    Component.translatable("grave.bmfstown.carved", grave.name()), false);
+                    Component.translatable("grave.bmfstown.carved", data.forDisplay(grave,
+                                com.bmf.bmfstown.chronicle.HistoryNames.get(level)).name()), false);
             level.playSound(null, pos, net.minecraft.sounds.SoundEvents.STONE_PLACE,
                     net.minecraft.sounds.SoundSource.BLOCKS, 1.0F, 0.8F);
             // 刻完立刻把碑文<b>开成界面</b>给玩家看。
@@ -3545,7 +3548,9 @@ public final class ModNetworking {
         long epochDay = com.bmf.bmfstown.calendar.TownCalendar.get(level).epochDay(level);
         java.util.List<GraveCandidate> list = new java.util.ArrayList<>();
         // 过滤规则只存在于 GraveyardData.unburiedOfTown（用例调的是同一个方法）
-        for (var g : data.unburiedOfTown(townId)) {
+        var names = com.bmf.bmfstown.chronicle.HistoryNames.get(level);
+        for (var fact : data.unburiedOfTown(townId)) {
+            var g = data.forDisplay(fact, names);
             list.add(new GraveCandidate(g.id(), g.name(), g.deathDay(),
                     com.bmf.bmfstown.town.GraveText.causeShortKey(g),
                     profileOf(g, epochDay)));
@@ -3566,6 +3571,9 @@ public final class ModNetworking {
         // 纪元必须在服务端取（客户端没有 ServerLevel），这里一次算好塞进行里。
         long epochDay = com.bmf.bmfstown.calendar.TownCalendar
                 .get(player.serverLevel()).epochDay(player.serverLevel());
+        var level = player.serverLevel();
+        grave = com.bmf.bmfstown.town.GraveyardData.get(level).forDisplay(grave,
+                com.bmf.bmfstown.chronicle.HistoryNames.get(level));
         StoryPackets.opened(player, pos, grave.id());
         player.connection.send(new GraveEpitaphPayload(pos, grave.name(),
                 java.util.List.copyOf(
@@ -3578,8 +3586,13 @@ public final class ModNetworking {
     public static void playMoodSync(ServerPlayer player,
             com.bmf.bmfstown.entity.Resident resident) {
         java.util.List<MoodThought> list = new java.util.ArrayList<>();
+        // 只解析发送副本。旧想法没有 UUID，绝不凭同名或当前住址反推。
+        var names = com.bmf.bmfstown.chronicle.HistoryNames.get(player.serverLevel());
         for (var t : resident.getStatus().thoughts()) {
-            list.add(new MoodThought(t.day(), t.tone(), t.key(), t.marker(), t.arg()));
+            String arg = t.person() == null ? t.arg()
+                    : com.bmf.bmfstown.entity.domain.ThoughtText.presentArg(t,
+                            names::person);
+            list.add(new MoodThought(t.day(), t.tone(), t.key(), t.marker(), arg));
         }
         // 偏好懒生成：面板打开这一下正好是最合适的触发点——
         // 保证发出去的 prefs 串一定不是"未生成"的空壳。

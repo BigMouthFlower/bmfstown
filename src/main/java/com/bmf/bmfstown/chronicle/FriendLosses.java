@@ -142,7 +142,8 @@ public final class FriendLosses {
         Pending pending = Pending.get(level);
         UUID id = friend.getUUID();
         if (pending.canReact(id, learned)
-                && Events.happen(friend, level, EventType.FRIEND_LOSS, base, loss.name())) {
+                && Events.happenWith(friend, level, EventType.FRIEND_LOSS, base,
+                        Events.Args.person(null, loss.deceased(), loss.name()))) {
             pending.lastReactionDay.put(id, learned);
             pending.setDirty();
         }

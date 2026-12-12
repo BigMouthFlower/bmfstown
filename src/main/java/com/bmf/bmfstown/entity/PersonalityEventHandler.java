@@ -68,7 +68,7 @@ public final class PersonalityEventHandler {
             if (resident == victim || !resident.isAlive()) {
                 continue; // 死者本人 / 已死亡实体不处理
             }
-            resident.getStatus().noteDeathNearby(resident, level);
+            resident.getStatus().noteDeathNearby(resident, level, victim);
         }
     }
 
@@ -114,7 +114,7 @@ public final class PersonalityEventHandler {
         List<Resident> residents = level.getEntitiesOfClass(Resident.class, box);
         for (Resident resident : residents) {
             if (resident.isAlive()) {
-                resident.getStatus().noteBirthNearby(resident, level);
+                resident.getStatus().noteBirthNearby(resident, level, baby);
             }
         }
     }

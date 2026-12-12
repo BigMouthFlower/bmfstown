@@ -123,9 +123,9 @@ final class Sparring {
         loser.getStatus().markSpar(day);
         Events.happenWith(winner, level, EventType.SPAR_WON, null,
                 new Events.Args(null, loser.getName().getString(), null, null, loser.getUUID().toString(), null,
-                        java.util.List.of(loser.getDisplayName())));
+                        java.util.List.of(loser.getDisplayName()), loser.getUUID()));
         Events.happenWith(loser, level, EventType.SPAR_LOST, null,
-                new Events.Args(null, winner.getName().getString(), null, null, winner.getUUID().toString()));
+                new Events.Args(null, winner.getName().getString(), null, null, winner.getUUID().toString()).withPerson(winner.getUUID()));
         Friendships.get(level).jointActivity(level, first, second, day, Friendships.JointActivity.SPARRING);
     }
 

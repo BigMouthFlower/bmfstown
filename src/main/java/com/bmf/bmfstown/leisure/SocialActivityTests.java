@@ -483,10 +483,51 @@ public final class SocialActivityTests {
         helper.succeed();
     }
 
+    /** 随机抽到切磋爱好时还有一笔独立喜好反馈；不能把它误计为胜负心情。 */
+    private static void sparPreference(Resident resident, boolean liked) {
+        var state = new CompoundTag();
+        state.putInt("Version", 1);
+        var base = new net.minecraft.nbt.ListTag();
+        if (liked) {
+            var entry = new CompoundTag();
+            entry.putString("Id", "bmfstown:hobby/bmfstown/sparring");
+            entry.putBoolean("Likes", true);
+            base.add(entry);
+        }
+        state.put("Base", base);
+        var owner = new CompoundTag();
+        owner.put("PreferenceState", state);
+        resident.getPrefs().preferenceState().load(owner, false);
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void sparringHobbyHasSeparateThought(GameTestHelper helper) {
+        Resident first = resident(helper, 1);
+        Resident second = resident(helper, 2);
+        sparPreference(first, true);
+        sparPreference(second, true);
+        first.getStatus().setAxis(PersonalityAxis.WARLIKE, 70);
+        second.getStatus().setAxis(PersonalityAxis.WARLIKE, 50);
+        second.getStatus().setAxis(PersonalityAxis.COURAGE, 25);
+        Sparring.perform(first, second, helper.getLevel(), 4, true);
+        helper.assertTrue(first.getStatus().mood() == 59 && second.getStatus().mood() == 52,
+                "喜好只额外结算一次，不替代胜负反馈");
+        for (Resident r : List.of(first, second)) {
+            helper.assertTrue(r.getStatus().thoughts().stream().filter(t ->
+                    t.key().equals(Events.THOUGHT_KEY_PREFIX + "preference_liked")
+                            && t.arg() != null && t.arg().contains("preference.bmfstown.hobby.sparring")).count() == 1,
+                    "切磋爱好需留下独立、明确的想法");
+        }
+        BmfTown.LOGGER.info("[ThoughtQA] spar with hobby: {} / {}", first.getStatus().mood(), second.getStatus().mood());
+        helper.succeed();
+    }
+
     @GameTest(template = TEMPLATE)
     public static void sparringRecordsResultWithoutDamage(GameTestHelper helper) {
         Resident first = resident(helper, 1);
         Resident second = resident(helper, 2);
+        sparPreference(first, false);
+        sparPreference(second, false);
         first.getStatus().setAxis(PersonalityAxis.WARLIKE, 70);
         second.getStatus().setAxis(PersonalityAxis.WARLIKE, 50);
         second.getStatus().setAxis(PersonalityAxis.COURAGE, 25);
@@ -495,10 +536,10 @@ public final class SocialActivityTests {
         Sparring.perform(first, second, helper.getLevel(), 4, true);
         helper.assertTrue(first.getStatus().thoughts().stream().anyMatch(thought ->
                 thought.key().equals(Events.THOUGHT_KEY_PREFIX + "spar_won")
-                        && second.getName().getString().equals(thought.arg())), "胜者没有留下带对手名的想法");
+                        && second.getUUID().equals(thought.person()) && second.getName().getString().equals(thought.arg())), "胜者没有留下带对手名的想法");
         helper.assertTrue(second.getStatus().thoughts().stream().anyMatch(thought ->
                 thought.key().equals(Events.THOUGHT_KEY_PREFIX + "spar_lost")
-                        && first.getName().getString().equals(thought.arg())), "败者没有留下带对手名的想法");
+                        && first.getUUID().equals(thought.person()) && first.getName().getString().equals(thought.arg())), "败者没有留下带对手名的想法");
         helper.assertTrue(second.getHealth() == health && second.getLastHurtByMob() == null, "比武触发真实伤害");
         int killXp = Config.WARRIOR_XP_PER_KILL.get();
         helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
@@ -506,6 +547,7 @@ public final class SocialActivityTests {
         helper.assertTrue(first.getLedger().get(ResidentLedger.Keys.MOBS_KILLED) == 0
                 && second.getLedger().get(ResidentLedger.Keys.MOBS_KILLED) == 0, "比武不能增加真实击杀次数");
         helper.assertTrue(first.getStatus().mood() == 56 && second.getStatus().mood() == 49, "性格心情结算错误");
+        BmfTown.LOGGER.info("[ThoughtQA] spar without hobby: {} / {}", first.getStatus().mood(), second.getStatus().mood());
         helper.assertTrue(!Sparring.eligible(first, 4) && !Sparring.eligible(second, 4), "同日重复比武");
         helper.assertTrue(second.getMemoryState().impressions().stream().anyMatch(impression ->
                 impression.type().equals("sparred") && impression.itemId().equals(first.getUUID().toString())),

@@ -344,8 +344,10 @@ public final class Friendships extends SavedData {
         } else if (progressed) {
             reason = "social_progress";
         } else return;
-        Events.happen(a, level, EventType.SOCIAL_PROGRESS, null, reason, b.getName().getString());
-        Events.happen(b, level, EventType.SOCIAL_PROGRESS, null, reason, a.getName().getString());
+        Events.happenWith(a, level, EventType.SOCIAL_PROGRESS, null,
+                Events.Args.person(reason, b.getUUID(), b.getName().getString()));
+        Events.happenWith(b, level, EventType.SOCIAL_PROGRESS, null,
+                Events.Args.person(reason, a.getUUID(), a.getName().getString()));
     }
 
     /** 初识先建立双方唯一关系并落下纪事，首个有效交流日随后由 record 结算。 */

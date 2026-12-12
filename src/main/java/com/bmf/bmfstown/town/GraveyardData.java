@@ -168,6 +168,8 @@ public final class GraveyardData extends SavedData {
     // 旧档和首次死亡的记录 ID 仍等于人物 UUID；复生后的每次真实死亡独立寻址。
     private final Map<UUID, UUID> people = new LinkedHashMap<>();
     private final Map<UUID, UUID> latest = new LinkedHashMap<>();
+    // 只给可确认身份的镇民凶手记稳定编号；玩家、普通生物和旧档沿用原版 Component。
+    private final Map<UUID, UUID> residentKillers = new LinkedHashMap<>();
     private final Map<UUID, UUID> claims = new LinkedHashMap<>();
     // 每人按事实键只收录一次，碑位仅存记录 ID；每次死亡按当时的条数截面查询。
     private final Map<UUID, Map<String, MemoryState.Experience>> biographies = new LinkedHashMap<>();
@@ -175,6 +177,21 @@ public final class GraveyardData extends SavedData {
 
     @Nullable public UUID latestDeath(UUID person) { return latest.get(person); }
     public UUID person(UUID deathId) { return people.getOrDefault(deathId, deathId); }
+
+    /** 只投影姓名，绝不以最新的死亡记录替换正在查看的那次死亡。 */
+    public Grave forDisplay(Grave fact, com.bmf.bmfstown.chronicle.HistoryNames names) {
+        String name = names.person(person(fact.id()), fact.name());
+        var killer = fact.killer();
+        UUID killerId = residentKillers.get(fact.id());
+        if (killerId != null && killer != null) {
+            String current = names.person(killerId, "");
+            if (!current.isBlank()) killer = net.minecraft.network.chat.Component.literal(current);
+        }
+        if (name.equals(fact.name()) && killer == fact.killer()) return fact;
+        return new Grave(fact.id(), name, fact.profession(), fact.townId(), fact.deathDay(),
+                fact.cause(), fact.damageId(), killer, fact.birthDay(), fact.lifespanDays(), fact.titleKey(),
+                fact.skillLevel(), fact.arrivalDay(), fact.deeds(), fact.stats());
+    }
 
     public List<MemoryState.Experience> story(UUID deathId) {
         Map<String, MemoryState.Experience> facts = biographies.get(person(deathId));
@@ -219,6 +236,12 @@ public final class GraveyardData extends SavedData {
         if (token != null) claims.put(person, token);
         people.put(id, person);
         latest.put(person, id);
+        if (source != null && (source.getEntity() != null ? source.getEntity()
+                : source.getDirectEntity()) instanceof Resident killer) {
+            UUID who = killer.getIdentity().isForeignVisitor()
+                    ? ForeignVisitsData.get(level).historyId(killer) : killer.getUUID();
+            if (who != null) residentKillers.put(id, who);
+        }
         Map<String, MemoryState.Experience> facts = biographies.computeIfAbsent(person, k -> new LinkedHashMap<>());
         for (var fact : dead.experiences()) facts.putIfAbsent(fact.key(), fact);
         limits.put(id, facts.size());
@@ -469,6 +492,7 @@ public final class GraveyardData extends SavedData {
             UUID person = g.hasUUID("Person") ? g.getUUID("Person") : id;
             data.people.put(id, person);
             data.latest.put(person, id);
+            if (g.hasUUID("ResidentKiller")) data.residentKillers.put(id, g.getUUID("ResidentKiller"));
             if (g.hasUUID("Claim")) data.claims.put(person, g.getUUID("Claim"));
             data.limits.put(id, Math.max(0, g.getInt("StoryCount")));
             data.graves.put(id, new Grave(
@@ -528,6 +552,7 @@ public final class GraveyardData extends SavedData {
                 t.putUUID("Claim", claims.get(person));
             t.putInt("StoryCount", limits.getOrDefault(g.id(), 0));
             t.putString("Name", g.name());
+            if (residentKillers.containsKey(g.id())) t.putUUID("ResidentKiller", residentKillers.get(g.id()));
             t.putString("Profession", g.profession());
             if (g.townId() != null) {
                 t.putUUID("TownId", g.townId());

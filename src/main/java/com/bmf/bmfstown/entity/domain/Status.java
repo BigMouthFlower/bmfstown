@@ -32,6 +32,7 @@ import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 状态域：当下的生理/心理数值 + 心情结算引擎。
@@ -122,7 +123,11 @@ public final class Status {
      * 一条想法日志。只存翻译 key、发生日、色调、标记与可选参数——不存数值
      * （客户端用 I18n 现译，语言可切换；arg 为书名等动态参数，可空）。
      */
-    public record Thought(int day, int tone, String key, int marker, String arg) {
+    public record Thought(int day, int tone, String key, int marker, String arg, UUID person) {
+
+        public Thought(int day, int tone, String key, int marker, String arg) {
+            this(day, tone, key, marker, arg, null);
+        }
 
         static final int MARK_NONE = 0;
         static final int MARK_PLUS = 1;
@@ -421,15 +426,19 @@ public final class Status {
      * 好战轴：击杀生物。基准 = base·(v−50)/50（仅 v>50 生效），HOPE 乘区与
      * 每日上限走声明表；配额用完也刷新 lastKillDay（防连杀意外续上无杀计时）。
      */
-    @Occurrence(value="combat.kill", topic="combat.kills", resumes="life.death.accepted")
     public void noteKill(Resident resident, ServerLevel level) {
+        noteKill(resident, level, null);
+    }
+
+    @Occurrence(value="combat.kill", topic="combat.kills", resumes="life.death.accepted")
+    public void noteKill(Resident resident, ServerLevel level, net.minecraft.world.entity.Entity subject) {
         this.lastKillDay = currentDay(level);
         double base = PersonalityFormulas.killBase(
                 this.axis(resident, level, PersonalityAxis.WARLIKE), Config.MOOD_TRAIT_VALUE.get());
         if (!moodMatters(resident, level, base)) {
             return; // 中性区及以下杀怪无感（事件不成立，但上面的计时已刷新）
         }
-        Events.happen(resident, level, EventType.KILL, base);
+        Events.happenWith(resident, level, EventType.KILL, base, ThoughtText.entity(subject));
     }
 
     /**
@@ -454,14 +463,18 @@ public final class Status {
      * 死区外线性升到 ±base（仁慈难受、嗜血亢奋）。
      * 任何死亡都算（自己杀的也算），死者本人除外。
      */
-    @Occurrence(value="perception.death", topic="life.death")
     public void noteDeathNearby(Resident resident, ServerLevel level) {
+        noteDeathNearby(resident, level, null);
+    }
+
+    @Occurrence(value="perception.death", topic="life.death")
+    public void noteDeathNearby(Resident resident, ServerLevel level, net.minecraft.world.entity.Entity subject) {
         double base = PersonalityFormulas.violenceBase(
                 this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
         if (!moodMatters(resident, level, base)) {
             return; // 中性区镇民对生死无感（事件不成立）
         }
-        Events.happen(resident, level, EventType.DEATH_NEARBY, base);
+        Events.happenWith(resident, level, EventType.DEATH_NEARBY, base, ThoughtText.entity(subject));
     }
 
     /**
@@ -480,28 +493,36 @@ public final class Status {
     /**
      * 暴力轴：附近有生物繁殖（新生命诞生）。与死亡镜像：仁慈欣喜、嗜血嫌吵。
      */
-    @Occurrence("perception.birth")
     public void noteBirthNearby(Resident resident, ServerLevel level) {
+        noteBirthNearby(resident, level, null);
+    }
+
+    @Occurrence("perception.birth")
+    public void noteBirthNearby(Resident resident, ServerLevel level, net.minecraft.world.entity.Entity subject) {
         double base = PersonalityFormulas.birthBase(
                 this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
         if (!moodMatters(resident, level, base)) {
             return;
         }
-        Events.happen(resident, level, EventType.BIRTH_NEARBY, base);
+        Events.happenWith(resident, level, EventType.BIRTH_NEARBY, base, ThoughtText.entity(subject));
     }
 
     /**
      * 嫉妒轴：看到玩家的好装备（由 {@link #senseGear} 调用）。
      * 心情惩罚仅 v>80 生效（v=80→0，v=100→满扣 −base），每天上限见配置。
      */
-    @Occurrence(value="perception.envy", topic="perception.gear")
     public void notePlayerGear(Resident resident, ServerLevel level) {
+        notePlayerGear(resident, level, null);
+    }
+
+    @Occurrence(value="perception.envy", topic="perception.gear")
+    public void notePlayerGear(Resident resident, ServerLevel level, ItemStack subject) {
         double base = PersonalityFormulas.gearMoodBase(
                 this.axis(resident, level, PersonalityAxis.ENVY), Config.MOOD_TRAIT_VALUE.get());
         if (!moodMatters(resident, level, base)) {
             return; // 81 的 −0.15 舍成 0：不值得记一条"盯着装备不是滋味"
         }
-        Events.happen(resident, level, EventType.GEAR_ENVY, base);
+        Events.happen(resident, level, EventType.GEAR_ENVY, base, ThoughtText.item(subject));
     }
 
     // ==========================================================
@@ -796,7 +817,7 @@ public final class Status {
     private void senseHostiles(Resident resident, ServerLevel level) {
         AABB box = resident.getBoundingBox().inflate(HOSTILE_RANGE);
         List<Mob> hostiles = level.getEntitiesOfClass(Mob.class, box);
-        boolean anyAlive = false;
+        Mob firstHostile = null;
         var pending = resident.pendingPreferences("nature");
         for (Mob m : hostiles) {
             if (!(m instanceof Enemy)) {
@@ -805,14 +826,14 @@ public final class Status {
             if (!m.isAlive()) {
                 continue;
             }
-            anyAlive = true;
+            if (firstHostile == null) firstHostile = m;
             if (!pending.isEmpty()) {
                 var id = com.bmf.bmfstown.preference.PreferenceContent.id("hostile",
                         BuiltInRegistries.ENTITY_TYPE.getKey(m.getType()));
                 if (pending.contains(id)) resident.notePreference(id);
             }
         }
-        if (!anyAlive) {
+        if (firstHostile == null) {
             return;
         }
 
@@ -821,7 +842,8 @@ public final class Status {
         double scareBase = PersonalityFormulas.scareBase(
                 this.axis(resident, level, PersonalityAxis.COURAGE), Config.MOOD_TRAIT_VALUE.get());
         if (scareBase != 0) {
-            if (Events.happen(resident, level, EventType.TIMID_SCARED, scareBase)) {
+            if (Events.happen(resident, level, EventType.TIMID_SCARED, scareBase,
+                    ThoughtText.label(firstHostile.getType().getDescription()))) {
                 this.lastTimidScareDay = currentDay(level);
             }
         }
@@ -845,7 +867,7 @@ public final class Status {
         if (!resident.dislikesPreference(com.bmf.bmfstown.preference.PreferenceContent.own("weather",
                 current.name().toLowerCase(java.util.Locale.ROOT)))) {
             Events.happenWith(resident, level, EventType.WEATHER_NEUTRAL, null,
-                    Events.Args.ofBubble(current.name(), null));
+                    new Events.Args(null, ThoughtText.weather(current), current.name(), null, null));
         }
     }
 
@@ -876,7 +898,7 @@ public final class Status {
             return;
         }
         // 心情：阈值（>80）在 notePlayerGear 里判，不合适就提前 return，不烧心情配额
-        notePlayerGear(resident, level);
+        notePlayerGear(resident, level, hit);
         // 台词：走声明表，过闸后才轮到 DialogRegistry 选句、RULES 查投递策略
         Events.happenWith(resident, level, EventType.GEAR_SEEN, null,
                 Events.Args.ofBubble(null, hit.getHoverName().getString()));
@@ -1124,17 +1146,21 @@ public final class Status {
      * 读书攒学识有价值，喝酒是纯消遣）+ 少量饥饿回复 + 想法留痕。
      * 药水效果（反胃）由活动侧另加——这里只管状态与心情。
      */
-    @Occurrence(value="tavern.refreshment", topic="tavern.drink")
     public void drankAtTavern(Resident resident, ServerLevel level, int moodGain, int foodGain) {
+        drankAtTavern(resident, level, moodGain, foodGain, ItemStack.EMPTY);
+    }
+
+    @Occurrence(value="tavern.refreshment", topic="tavern.drink")
+    public void drankAtTavern(Resident resident, ServerLevel level, int moodGain, int foodGain, ItemStack drink) {
         if (foodGain > 0) {
             this.hunger = Math.min(MAX_HUNGER, this.hunger + foodGain);
         }
-        Events.happen(resident, level, EventType.TAVERN, (double) moodGain, null);
+        Events.happen(resident, level, EventType.TAVERN, (double) moodGain, ThoughtText.item(drink));
     }
 
     /** 带参数的想法（如读书的种子）：客户端渲染时按协议现场生成书名填 %s。 */
-    void addThought(ServerLevel level, int tone, String key, int marker, String arg) {
-        this.thoughts.addLast(new Thought(currentDay(level), tone, key, marker, arg));
+    void addThought(ServerLevel level, int tone, String key, int marker, String arg, UUID person) {
+        this.thoughts.addLast(new Thought(currentDay(level), tone, key, marker, arg, person));
         while (this.thoughts.size() > MAX_THOUGHTS) {
             this.thoughts.pollFirst();
         }
@@ -1183,6 +1209,7 @@ public final class Status {
                 if (t.arg() != null) {
                     tTag.putString("Arg", t.arg());
                 }
+                if (t.person() != null) tTag.putUUID("Person", t.person());
                 list.add(tTag);
             }
             tag.put("Thoughts", list);
@@ -1282,7 +1309,8 @@ public final class Status {
                         : (tTag.getBoolean("Pos") ? TONE_POSITIVE : TONE_NEGATIVE);
                 String arg = tTag.contains("Arg") ? tTag.getString("Arg") : null;
                 s.thoughts.addLast(new Thought(tTag.getInt("Day"), tone,
-                        tTag.getString("Key"), tTag.contains("Marker") ? tTag.getInt("Marker") : 0, arg));
+                        tTag.getString("Key"), tTag.contains("Marker") ? tTag.getInt("Marker") : 0, arg,
+                        tTag.hasUUID("Person") ? tTag.getUUID("Person") : null));
             }
             while (s.thoughts.size() > MAX_THOUGHTS) {
                 s.thoughts.pollFirst();

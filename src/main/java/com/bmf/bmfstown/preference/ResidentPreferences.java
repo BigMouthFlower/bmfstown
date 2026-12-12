@@ -129,12 +129,19 @@ public final class ResidentPreferences {
         // An already observed cross-domain definition cannot earn twice through a second channel.
         // Independent ordinary matches can still use the unclaimed common food allowance.
         boolean ordinary=false;
+        String cause = null;
         var specials=new ArrayList<String>();
         for(String id:ids) {
             var hit=effective.get(id);
             if(hit==null || !hit.liked())continue;
             if(SpecialPreferences.known(id)){if(state.pending(day,id))specials.add(id);}
-            else if(category(id).equals("food"))ordinary=true;
+            else if (category(id).equals("food")) {
+                ordinary = true;
+                // 多项命中仍只留一条；具体菜品优先于原料或类别，集合顺序不影响文字。
+                if (cause == null || (id.startsWith("bmfstown:food/item/") && !cause.startsWith("bmfstown:food/item/"))
+                        || (id.startsWith("bmfstown:food/item/") == cause.startsWith("bmfstown:food/item/")
+                            && id.compareTo(cause) < 0)) cause = id;
+            }
         }
         if (ordinary || !specials.isEmpty()) {
             state.markFood(day);
@@ -144,8 +151,11 @@ public final class ResidentPreferences {
                 return;
             }
             String itemId = BuiltInRegistries.ITEM.getKey(eaten.getItem()).toString();
+            var reason = ordinary ? (cause.startsWith("bmfstown:food/item/") ? null
+                    : FoodPreferenceIndex.get(level).label(cause)) : PreferenceContent.name(level, specials.getFirst());
             Events.happenWith(resident, level, EventType.ATE_FAVORED, null,
-                    Events.Args.ofBubbleMemory(null, eaten.getHoverName().getString(), itemId));
+                    new Events.Args(null, ThoughtText.meal(eaten, reason), null,
+                            eaten.getHoverName().getString(), itemId));
         }
     }
 
@@ -159,7 +169,8 @@ public final class ResidentPreferences {
         state.mark(day, id);
         final EventType event = !hit.liked() ? EventType.PREFERENCE_DISLIKED
                 : id.startsWith("bmfstown:biome/") ? EventType.BIOME_LIKED : EventType.PREFERENCE_LIKED;
-        Events.happen(resident, level, event);
+        // 命中的是偏好定义（如橙色），不是某个具体物件或位置。
+        Events.happen(resident, level, event, null, ThoughtText.preference(id, PreferenceContent.name(level, id)));
     }
 
     private static Map<String, Boolean> migrate(CompoundTag tag, boolean cowardly) {

@@ -118,7 +118,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
 
     private static Events.Args lessonArgs(SkillType skill, Resident other) {
         String thoughtArg = "teaching:" + skill.getSerializedName() + ":" + other.getName().getString();
-        return new Events.Args(null, thoughtArg, null, null, null, skill, java.util.List.of());
+        return new Events.Args(null, thoughtArg, null, null, null, skill, java.util.List.of(), other.getUUID());
     }
 
     @Override

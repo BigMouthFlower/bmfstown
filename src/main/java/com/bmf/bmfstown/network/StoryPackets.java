@@ -4,6 +4,7 @@ import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.block.ModBlocks;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.chronicle.PersonalStories;
+import com.bmf.bmfstown.chronicle.HistoryNames;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.town.GraveyardData;
@@ -112,7 +113,8 @@ public final class StoryPackets {
                     || !(player.containerMenu instanceof ResidentMenu menu) || !menu.canReadLedger(player, r))
                 return denied(q);
             return new Response(q.token(), true, PersonalStories.page(r.getUUID(), r.experiences(),
-                    TownCalendar.get(level).epochDay(level), topic, q.person(), q.page(), com.bmf.bmfstown.chronicle.Friendships.get(level)));
+                    TownCalendar.get(level).epochDay(level), topic, q.person(), q.page(),
+                    com.bmf.bmfstown.chronicle.Friendships.get(level), HistoryNames.get(level)));
         }
         // 只允许查看服务端上一次实际打开的碑，客户端不能直接指定任意死者、位置或镇。
         var session = viewing.get(player);
@@ -131,7 +133,7 @@ public final class StoryPackets {
                 return denied(q);
         }
         return new Response(q.token(), true, PersonalStories.page(yard.person(grave.id()), yard.story(grave.id()),
-                TownCalendar.get(level).epochDay(level), topic, q.person(), q.page(), null));
+                TownCalendar.get(level).epochDay(level), topic, q.person(), q.page(), null, HistoryNames.get(level)));
     }
 
     static void register(PayloadRegistrar registrar) {

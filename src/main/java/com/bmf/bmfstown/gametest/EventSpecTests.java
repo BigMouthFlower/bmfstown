@@ -8,6 +8,11 @@ import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.domain.Events;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Status;
+import com.bmf.bmfstown.entity.domain.ThoughtText;
+import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
+import com.bmf.bmfstown.network.ModNetworking.MoodThought;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -474,5 +479,151 @@ public class EventSpecTests {
         c.eq(50, r.getStatus().mood(), "拒绝后心情不应改变");
         c.isTrue(Events.happen(r, level, EventType.WOKE_UP), "拒绝不应提前消费冷却");
         c.throwIfAny(helper, "rejectUndeclaredMoodBeforeCooldown");
+    }
+
+    /** 只检查带叙述的想法模板。姓名、技能、书名等运行时参数可合法含有“我”，不在此改写。 */
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    public static void thoughtsUseThirdPerson(GameTestHelper h) {
+        Checks c = new Checks();
+        var zh = lang("zh_cn");
+        var en = lang("en_us");
+        if (zh == null || en == null) {
+            h.fail("想法：缺少中英文语言资源");
+            return;
+        }
+        var keys = new java.util.TreeSet<>(zh.keySet());
+        keys.addAll(en.keySet());
+        var subject = java.util.regex.Pattern.compile("(?i)\\b(he|him|his)\\b");
+        var first = java.util.regex.Pattern.compile("(?i)\\b(i|me|my|mine|myself|we|us|our|ours|ourselves)\\b");
+        var arg = java.util.regex.Pattern.compile("%(?:\\d+\\$)?s");
+        for (String key : keys) {
+            if (!key.startsWith(Events.THOUGHT_KEY_PREFIX) && !key.startsWith("mood.bmfstown.detail.")
+                    && !key.startsWith("mood.bmfstown.unknown.")) continue;
+            if (!zh.has(key) || !en.has(key)) {
+                c.isTrue(false, "想法翻译缺失：" + key);
+                continue;
+            }
+            String cn = zh.get(key).getAsString(), us = en.get(key).getAsString();
+            c.eq(arg.matcher(cn).results().map(m -> m.group()).sorted().toList(),
+                    arg.matcher(us).results().map(m -> m.group()).sorted().toList(), "参数不匹配：" + key);
+            if (key.equals("mood.bmfstown.unknown.book")) continue; // 无书名时插入的名词，不是句子
+            c.isTrue(cn.contains("他") && !cn.contains("我"), "中文想法需第三人称：" + key);
+            c.isTrue(subject.matcher(us).find() && !first.matcher(us).find(), "英文想法需第三人称：" + key);
+        }
+        c.throwIfAny(h, "thoughtsUseThirdPerson");
+    }
+
+    /** 检查实际下发的对象译名，而不依赖服务端 JVM 使用哪种语言。 */
+    private static void concrete(Checks c, Status.Thought t, String detail, String object) {
+        var buf = io.netty.buffer.Unpooled.buffer();
+        try {
+            var packet = new MoodThought(t.day(), t.tone(), t.key(), t.marker(), t.arg());
+            MoodThought.STREAM_CODEC.encode(buf, packet);
+            var decoded = MoodThought.STREAM_CODEC.decode(buf);
+            c.eq(packet, decoded, "想法网络往返");
+            var content = ThoughtText.line(decoded.key(), decoded.arg()).getContents();
+            c.isTrue(content instanceof TranslatableContents line
+                    && line.getKey().equals("mood.bmfstown.detail." + detail)
+                    && line.getArgs().length == 1 && line.getArgs()[0] instanceof Component name
+                    && name.getContents() instanceof TranslatableContents label
+                    && label.getKey().equals(object), detail + " 未带入实际对象：" + content);
+        } finally {
+            buf.release();
+        }
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void thoughtSubjectsFollowActualPreferences(GameTestHelper h) {
+        Checks c = new Checks();
+        Resident r = spawnResident(h, new BlockPos(2, 1, 2));
+        var l = h.getLevel();
+        r.setCustomName(Component.literal("拥抱热风"));
+        var status = r.getStatus();
+        status.ensureGenerated(r, l);
+        String orange = "bmfstown:color/minecraft/orange";
+        String cod = "bmfstown:food/item/minecraft/cooked_cod";
+        String clear = "bmfstown:weather/bmfstown/clear";
+        var base = new net.minecraft.nbt.ListTag();
+        for (String id : java.util.List.of(orange, cod, clear)) {
+            var e = new net.minecraft.nbt.CompoundTag();
+            e.putString("Id", id);
+            e.putBoolean("Likes", !id.equals(clear));
+            base.add(e);
+        }
+        var owner = new net.minecraft.nbt.CompoundTag();
+        var state = new net.minecraft.nbt.CompoundTag();
+        state.putInt("Version", 1);
+        state.put("Base", base);
+        owner.put("PreferenceState", state);
+        r.getPrefs().preferenceState().load(owner, false);
+        r.refreshPreferences(l);
+        r.notePreference(orange);
+        var a = status.thoughts().getLast();
+        concrete(c, a, "color_liked", "preference.bmfstown.color.orange");
+        c.eq(Status.TONE_POSITIVE, a.tone(), "喜欢橙色仍为正色");
+        var fish = net.minecraft.world.item.Items.COOKED_COD.getDefaultInstance();
+        var ids = FoodPreferenceIndex.get(l).consumed(fish);
+        c.isTrue(ids.contains(cod), "真实食品索引缺熟鳕鱼");
+        r.notePreferenceFood(ids, fish);
+        var b = status.thoughts().getLast();
+        concrete(c, b, "food", "item.minecraft.cooked_cod");
+        c.eq(Status.TONE_POSITIVE, b.tone(), "喜欢熟鳕鱼仍为正色");
+        r.notePreference(clear);
+        var d = status.thoughts().getLast();
+        concrete(c, d, "weather_disliked", "preference.bmfstown.weather.clear");
+        c.eq(Status.TONE_NEGATIVE, d.tone(), "讨厌晴天仍为负色");
+        r.notePreference(orange);
+        r.notePreferenceFood(ids, fish);
+        r.notePreference(clear);
+        c.eq(53, status.mood(), "三类独立且当天不重复结算");
+        c.eq(3, status.thoughts().size(), "重复命中不增加想法");
+        status.loadFrom(status.save());
+        c.eq(java.util.List.of(a, b, d), java.util.List.copyOf(status.thoughts()), "存读不丢对象、不重放");
+        BmfTown.LOGGER.info("[ThoughtQA] color={} meal={} weather={} mood={}",
+                a.arg(), b.arg(), d.arg(), status.mood());
+        c.throwIfAny(h, "thoughtSubjectsFollowActualPreferences");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void thoughtSnapshotsResolveByIdentity(GameTestHelper h) {
+        Checks c = new Checks();
+        Resident r = spawnResident(h, new BlockPos(2, 1, 2));
+        var other = spawnResident(h, new BlockPos(4, 1, 2));
+        other.setCustomName(Component.literal("idle:42"));
+        UUID id = other.getUUID();
+        var l = h.getLevel();
+        Events.happenWith(r, l, EventType.SOCIAL_PROGRESS, null,
+                Events.Args.person("social_first", id, "idle:42"));
+        Events.happenWith(r, l, EventType.RECEIVED_TEACHING, null,
+                new Events.Args(null, "teaching:combat:idle:42", null, null, null,
+                        com.bmf.bmfstown.entity.profile.SkillType.COMBAT, java.util.List.of(), id));
+        var status = r.getStatus();
+        status.loadFrom(status.save());
+        var first = status.thoughts().getFirst();
+        var lesson = status.thoughts().getLast();
+        c.eq(id, first.person(), "伙伴身份持久化");
+        other.setCustomName(Component.literal("新名"));
+        other.setCustomName(Component.literal("book:再改名"));
+        var names = com.bmf.bmfstown.chronicle.HistoryNames.get(l);
+        String rendered = ThoughtText.presentArg(first, names::person);
+        c.eq("book:再改名", rendered, "最新姓名");
+        c.eq("teaching:combat:book:再改名", ThoughtText.presentArg(lesson, names::person), "技能不随姓名改变");
+        c.eq("idle:42", first.arg(), "历史姓名快照不变");
+        var content = ThoughtText.line(first.key(), rendered).getContents();
+        c.isTrue(content instanceof TranslatableContents line && rendered.equals(line.getArgs()[0]),
+                "姓名不能被误译为书名");
+        var legacy = new Status.Thought(0, 1, first.key(), 0, "idle:42");
+        c.eq("idle:42", ThoughtText.presentArg(legacy, names::person), "缺身份的旧档不猜人");
+        var old = ThoughtText.line("mood.bmfstown.thought.reading", "idle:bad").getContents();
+        c.isTrue(old instanceof TranslatableContents x && x.getKey().equals("mood.bmfstown.unknown.reading"),
+                "畸形书名安全回退");
+        for (String type : java.util.List.of("taught", "received_teaching", "reading", "learned",
+                "skill_maxed", "skill_tier_up", "spar_lost", "spar_won", "social_first",
+                "social_close", "social_friend", "social_progress", "social_reunion", "friend_loss")) {
+            var empty = ThoughtText.line(Events.THOUGHT_KEY_PREFIX + type, null).getContents();
+            c.isTrue(empty instanceof TranslatableContents x && x.getKey().equals("mood.bmfstown.unknown." + type),
+                    "旧档缺参回退：" + type);
+        }
+        c.throwIfAny(h, "thoughtSnapshotsResolveByIdentity");
     }
 }
