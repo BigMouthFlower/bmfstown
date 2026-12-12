@@ -264,3 +264,5 @@ tasks.register("eventCatalog") {
     dependsOn tasks.named('checkEventArchitecture')
 }
 tasks.named("check") { dependsOn tasks.named('checkEventArchitecture') }
+
+apply from: 'gradle/production-jar.gradle'

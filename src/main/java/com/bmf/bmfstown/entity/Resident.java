@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import com.bmf.bmfstown.preference.food.MealStock;
 import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
@@ -1413,14 +1414,10 @@ public class Resident extends PathfinderMob {
      * <p>预留：写作中的书（学者工作页格子）与知识页装备的书，
      * 对应系统实装后在此接入——它们同样是"身上"的东西。
      */
-    @Override
-    public void die(net.minecraft.world.damagesource.DamageSource source) {
-        if (!this.level().isClientSide) {
-            // 盾牌知识：死亡立即结束举盾并清空观测，避免尸体残留使用状态。
-            WarriorShieldCombat.clear(this);
-            this.dropEverythingOnDeath();
-        }
-        super.die(source);
+    @Occurrence(value = "life.death.inventory", topic = "life.death")
+    void dropAfterDeath() {
+        WarriorShieldCombat.clear(this);
+        this.dropEverythingOnDeath();
     }
 
     private void dropEverythingOnDeath() {
@@ -4587,6 +4584,46 @@ public class Resident extends PathfinderMob {
     }
 
     /**
+     * 只在本次同步近战调用内有效。原版命中布尔值控制耐久与返回值；
+     * 仅死亡入口授权的同一次直接近战，才能结算击杀心情。
+     */
+    private static final class MeleeAttempt {
+        final net.minecraft.world.entity.Entity target;
+        final DamageSource execution;
+        boolean hit;
+        boolean killed;
+
+        MeleeAttempt(net.minecraft.world.entity.Entity target, DamageSource execution) {
+            this.target = target;
+            this.execution = execution;
+        }
+    }
+
+    private MeleeAttempt activeMelee;
+
+    private MeleeAttempt strike(net.minecraft.world.entity.Entity target, DamageSource execution) {
+        MeleeAttempt previous = activeMelee;
+        MeleeAttempt attempt = new MeleeAttempt(target, execution);
+        activeMelee = attempt;
+        try {
+            attempt.hit = execution == null ? super.doHurtTarget(target) : target.hurt(execution, 1000.0F);
+            return attempt;
+        } finally {
+            activeMelee = previous; // 反伤、第三方嵌套攻击或异常都不能污染下一击。
+        }
+    }
+
+    void confirmMeleeKill(LivingEntity victim, DamageSource source) {
+        MeleeAttempt attack = activeMelee;
+        if (attack != null && attack.target == victim && source.getEntity() == this
+                && source.getDirectEntity() == this
+                && (attack.execution != null ? attack.execution == source
+                        : source.is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK))) {
+            attack.killed = true;
+        }
+    }
+
+    /**
      * 挥出一击（原版 {@code MeleeAttackGoal} 命中判定通过后由它调用）。
      *
      * <h2>战斗倍率怎么乘进伤害（武器无关，2026-11-21 全员共通格斗线）</h2>
@@ -4622,7 +4659,7 @@ public class Resident extends PathfinderMob {
                 && living.getHealth() <= Config.PERK_EXECUTE_HEALTH_THRESHOLD.get().floatValue()
                 && hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_LEGENDARY, "execute")
                 && this.getRandom().nextFloat() < Config.PERK_EXECUTE_CHANCE_PERCENT.get() / 100.0F) {
-            boolean killed = living.hurt(this.damageSources().mobAttack(this), 1000.0F);
+            MeleeAttempt attack = strike(living, this.damageSources().mobAttack(this));
             this.playSound(com.bmf.bmfstown.ModSounds.EXECUTE_CHOP.get(), 1.2F, 1.0F);
             // 红色粒子迸发：目标胸口一圈染红粒子（用户定义的处决反馈）
             if (this.level() instanceof net.minecraft.server.level.ServerLevel serverLevel) {
@@ -4635,13 +4672,12 @@ public class Resident extends PathfinderMob {
             }
             LOGGER.info("[BmfTown][perk] ⚡{} 斩杀触发：目标 {} 血量 {}，击杀={}",
                     this.getName().getString(), target.getType().toShortString(),
-                    String.format("%.1f", before), killed);
-            // 好战性格：击杀记心情（每天 2 次上限，见 MoodState.noteKill）
-            if (killed && this.level() instanceof net.minecraft.server.level.ServerLevel killLevel) {
-                this.status.noteKill(this, killLevel);
+                    String.format("%.1f", before), attack.killed);
+            if (attack.hit && this.level() instanceof ServerLevel killLevel) {
+                if (attack.killed) this.status.noteKill(this, killLevel);
                 this.wearWeapon(weapon, living);
             }
-            return killed;
+            return attack.hit;
         }
 
         double efficiency = combatEfficiency();
@@ -4667,11 +4703,9 @@ public class Resident extends PathfinderMob {
             courageBoosted = true;
         }
         try {
-            boolean hit = super.doHurtTarget(target);
-            // 好战性格：这一下把目标打死才算"击杀"（掉血不算）
-            if (hit && target instanceof net.minecraft.world.entity.LivingEntity living
-                    && living.getHealth() <= 0
-                    && this.level() instanceof net.minecraft.server.level.ServerLevel killLevel) {
+            MeleeAttempt attack = strike(target, null);
+            boolean hit = attack.hit;
+            if (hit && attack.killed && this.level() instanceof ServerLevel killLevel) {
                 this.status.noteKill(this, killLevel);
             }
             if (target instanceof net.minecraft.world.entity.LivingEntity living) {

@@ -1,25 +1,31 @@
 package com.bmf.bmfstown.eerie;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.CommandBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.WeakHashMap;
 
 /**
  * 应验效果「流放地」（决策 #55 用户当年构想 → #129 落地）。
@@ -49,11 +55,11 @@ import java.util.UUID;
  * 不一致，会话会提前结束或永远不结束。
  *
  * <h2>会话管理</h2>
- * 活跃会话存内存 {@link #SESSIONS}（重启丢失 = 人已在房间里但认不出，
- * 由 {@link #onServerTick} 兜底：到期就送回去）。每个会话独占一块"房间槽位"，
- * 位置由 {@link #slotBase} 按槽位号推算，全部落在主世界极高处的虚空区——
- * 不与任何玩家地形相交。
+ * 活跃会话存内存 {@link #SESSIONS}，只有当前进程内的会话有到期送回保证。
+ * 槽位是候选坐标，不是预留领地；必须整间为空，拆除时还要校验本次外壳的所有权。
+ * 旧世界内无归属凭证的命令方块一律保留，不能仅凭位置推断归属。
  */
+@EventBusSubscriber(modid = BmfTown.MOD_ID)
 public final class ExileEffect implements VerificationEffects.Effect {
 
     /** 效果 id（故事线登记表里写这个字符串）。 */
@@ -71,7 +77,7 @@ public final class ExileEffect implements VerificationEffects.Effect {
     /** 房间槽位间距（格）：相邻房间隔 32 格，互不影响。 */
     private static final int SLOT_SPACING = 32;
 
-    /** 房间基座高度：主世界 y=250（远超建筑高度上限 320 之下的可用区）。 */
+    /** 主世界候选高度；可能存在地形、建筑或其他模组的设施。 */
     private static final int BASE_Y = 250;
 
     /** 槽位数（同时最多几场流放；够用且不会把世界撑爆）。 */
@@ -84,17 +90,46 @@ public final class ExileEffect implements VerificationEffects.Effect {
             Blocks.REPEATING_COMMAND_BLOCK.defaultBlockState(),
     };
 
-    /** 一场进行中的流放。 */
-    private record Session(UUID playerId, UUID townId, ServerLevel fromLevel,
-                           Vec3 returnPos, float returnYRot, float returnXRot,
-                           int slot, long dueGameTime) {
+    /** 会话只保存原维度键，不把上一个集成服的 ServerLevel 留给下一个世界。 */
+    private static final class Session {
+        final UUID player;
+        final ResourceKey<Level> origin;
+        final Vec3 position;
+        final float yaw;
+        final float pitch;
+        final int slot;
+        final UUID room = UUID.randomUUID(); // 不消耗游戏随机序列
+        final long due;
+        boolean offlineAtHome;
+
+        Session(ServerPlayer player, int slot, long due) {
+            this.player = player.getUUID();
+            this.origin = player.level().dimension();
+            this.position = player.position();
+            this.yaw = player.getYRot();
+            this.pitch = player.getXRot();
+            this.slot = slot;
+            this.due = due;
+        }
     }
 
-    /** 活跃会话（玩家 id → 会话）。 */
-    private static final List<Session> SESSIONS = new ArrayList<>();
+    /** 只写在本次新建的临时外壳上；换成同一种方块也不能被旧会话清走。 */
+    private static final String ROOM_OWNER = BmfTown.MOD_ID + ":exile_room";
 
-    /** 已占用的槽位（避免两场流放挤同一间房）。 */
-    private static boolean[] slotUsed = new boolean[SLOTS];
+    /** 仅服务端主线程。每服独立，用同一个槽表表示预约和活动会话。 */
+    private static final Map<MinecraftServer, Session[]> SESSIONS = new WeakHashMap<>();
+
+    @Nullable
+    private static Session active(Session[] slots, UUID id) {
+        if (slots != null) {
+            for (Session session : slots) {
+                if (session != null && session.player.equals(id)) {
+                    return session;
+                }
+            }
+        }
+        return null;
+    }
 
     // ==========================================================
     //  效果入口
@@ -107,43 +142,46 @@ public final class ExileEffect implements VerificationEffects.Effect {
      * 公告已经发了，故事仍然成立。
      */
     @Override
+    @Occurrence(value = "horror.exile.enter", topic = "horror")
     public void apply(ServerLevel level, UUID townId, @Nullable com.bmf.bmfstown.entity.Resident resident) {
         ServerPlayer target = pickPlayer(level, townId, resident);
         if (target == null) {
             return; // 没人在场：只有公告
         }
-        int slot = freeSlot();
-        if (slot < 0) {
-            BmfTown.LOGGER.warn("[BmfTown][恐怖线] 流放地槽位已满，本次应验跳过（玩家：{}）", target.getName().getString());
-            return;
-        }
-        // 房间固定建在主世界（下界高度上限 128，y=250 放不进去）
-        ServerLevel exileLevel = level.getServer() == null ? null : level.getServer().getLevel(Level.OVERWORLD);
+        MinecraftServer server = level.getServer();
+        ServerLevel exileLevel = server.overworld();
         if (exileLevel == null) {
-            releaseSlot(slot);
             return;
         }
-        if (!(target.level() instanceof ServerLevel fromLevel)) {
-            releaseSlot(slot);
+        Session[] slots = SESSIONS.computeIfAbsent(server, key -> new Session[SLOTS]);
+        if (active(slots, target.getUUID()) != null) {
+            return; // 派发已成立；不能拿上一间临时房的坐标当作新回程点，也不能续时。
+        }
+        Session session = openRoom(exileLevel, slots, target);
+        if (session == null) {
+            BmfTown.LOGGER.warn("[BmfTown][恐怖线] 流放地无安全槽位，本次跳过（玩家：{}）", target.getName().getString());
             return;
         }
+        boolean sent = false;
+        try {
+            sent = enter(exileLevel, session, target);
+            if (sent) {
+                target.displayClientMessage(Component.translatable("msg.bmfstown.exile.enter"), true);
+                exileLevel.playSound(null, target.blockPosition(), SoundEvents.END_PORTAL_SPAWN,
+                        SoundSource.PLAYERS, 0.6F, 0.7F);
+            }
+        } finally {
+            if (!sent) {
+                closeRoom(exileLevel, slots, session);
+            }
+        }
+    }
 
-        BlockPos base = slotBase(exileLevel, slot);
-        buildRoom(exileLevel, base);
-
-        Vec3 back = target.position();
-        Session session = new Session(target.getUUID(), townId, fromLevel,
-                back, target.getYRot(), target.getXRot(), slot,
-                exileLevel.getGameTime() + STAY_TICKS);
-
-        // 舱内落点：房间正中（方块中心 + 半格，脚踩地面）
-        BlockPos inside = base.offset(0, 1, 0);
-        target.teleportTo(exileLevel, inside.getX() + 0.5D, inside.getY(), inside.getZ() + 0.5D,
+    private static boolean enter(ServerLevel level, Session session, ServerPlayer target) {
+        BlockPos inside = slotBase(level, session.slot).above();
+        target.teleportTo(level, inside.getX() + 0.5D, inside.getY(), inside.getZ() + 0.5D,
                 target.getYRot(), target.getXRot());
-        target.displayClientMessage(Component.translatable("msg.bmfstown.exile.enter"), true);
-        exileLevel.playSound(null, inside, SoundEvents.END_PORTAL_SPAWN, SoundSource.PLAYERS, 0.6F, 0.7F);
-
-        SESSIONS.add(session);
+        return target.level() == level && inside.equals(target.blockPosition());
     }
 
     /**
@@ -187,125 +225,225 @@ public final class ExileEffect implements VerificationEffects.Effect {
         return new BlockPos(x, BASE_Y, z);
     }
 
-    /**
-     * 造房间：外壳全是命令方块，内层留空。
-     *
-     * <p>外壳厚度 1 格、内空 {@value #INNER}×{@value #INNER_HEIGHT}×{@value #INNER}。
-     * 命令方块不可被玩家破坏（生存下 hardness 为 -1，等同基岩），
-     * 所以"挖不走"是方块自身的属性给的，不额外加保护逻辑。
-     */
-    private static void buildRoom(ServerLevel level, BlockPos base) {
-        int r = INNER / 2; // 内空半径（1）
-        int half = r + 1;  // 外壳半宽（2）
-        for (int dx = -half; dx <= half; dx++) {
-            for (int dz = -half; dz <= half; dz++) {
-                for (int dy = 0; dy <= INNER_HEIGHT + 1; dy++) {
-                    boolean shell = Math.abs(dx) == half || Math.abs(dz) == half
-                            || dy == 0 || dy == INNER_HEIGHT + 1;
-                    BlockPos p = base.offset(dx, dy, dz);
-                    if (shell) {
-                        BlockState s = SHELL_BLOCKS[Math.floorMod(p.hashCode(), SHELL_BLOCKS.length)];
-                        level.setBlock(p, s, 2);
-                    } else {
-                        level.setBlock(p, Blocks.AIR.defaultBlockState(), 2);
-                    }
+    /** 依次尝试原有槽位；预约与建成是两件事，失败不占槽。 */
+    @Nullable
+    private static Session openRoom(ServerLevel level, Session[] slots, ServerPlayer target) {
+        for (int slot = 0; slot < slots.length; slot++) {
+            if (slots[slot] != null) {
+                continue;
+            }
+            Session session = new Session(target, slot, level.getGameTime() + STAY_TICKS);
+            slots[slot] = session; // 写方块的同步回调也不能重复认领。
+            boolean built = false;
+            try {
+                built = buildRoom(level, slotBase(level, slot), session.room);
+                if (built) {
+                    return session;
+                }
+            } finally {
+                if (!built) {
+                    slots[slot] = null;
                 }
             }
         }
+        return null;
     }
 
-    // ==========================================================
-    //  到期送回（服务端 tick）
-    // ==========================================================
-
-    /**
-     * 每 tick 检查到期会话，把人送回原处并拆房间。
-     *
-     * <p>兜底逻辑：玩家断线 / 自己用命令跑了 / 房间被人拆了——只要到期就
-     * 清理槽位，绝不长期占用槽位。
-     */
-    @SubscribeEvent
-    public static void onServerTick(ServerTickEvent.Post event) {
-        if (SESSIONS.isEmpty()) {
-            return;
-        }
-        var server = event.getServer();
-        // 房间与计时都在主世界（与 apply 同源，跨维度才不会错拍）
-        ServerLevel level = server.getLevel(Level.OVERWORLD);
-        if (level == null) {
-            return;
-        }
-        // 先挑出到期会话再从列表里摘掉，最后统一做世界操作。
-        // 不在遍历中 setBlock：拆房间会触发方块更新回调，一旦回调里有东西
-        // 动了 SESSIONS 就是 ConcurrentModificationException（本项目踩过同类坑47）。
-        List<Session> due = new ArrayList<>();
-        for (Iterator<Session> it = SESSIONS.iterator(); it.hasNext(); ) {
-            Session s = it.next();
-            if (level.getGameTime() >= s.dueGameTime()) {
-                due.add(s);
-                it.remove();
-            }
-        }
-        for (Session s : due) {
-            ServerPlayer player = server.getPlayerList().getPlayer(s.playerId());
-            if (player != null) {
-                // 送回原处（原世界的原坐标）
-                ServerLevel back = s.fromLevel() != null ? s.fromLevel() : level;
-                player.teleportTo(back, s.returnPos().x, s.returnPos().y, s.returnPos().z,
-                        s.returnYRot(), s.returnXRot());
-                player.displayClientMessage(Component.translatable("msg.bmfstown.exile.leave"), true);
-            }
-            clearRoom(level, slotBase(level, s.slot()));
-            releaseSlot(s.slot());
-        }
+    private static boolean empty(ServerLevel level, BlockPos pos) {
+        return !level.isOutsideBuildHeight(pos) && level.getWorldBorder().isWithinBounds(pos)
+                && level.getBlockState(pos).is(Blocks.AIR) && level.getBlockEntity(pos) == null;
     }
 
-    /** 拆房间（清掉外壳与内空，避免留下漂浮方块）。 */
-    private static void clearRoom(ServerLevel level, BlockPos base) {
+    private static boolean shell(BlockPos base, BlockPos pos) {
         int half = INNER / 2 + 1;
-        for (int dx = -half; dx <= half; dx++) {
-            for (int dz = -half; dz <= half; dz++) {
-                for (int dy = 0; dy <= INNER_HEIGHT + 1; dy++) {
-                    level.setBlock(base.offset(dx, dy, dz), Blocks.AIR.defaultBlockState(), 2);
+        int dy = pos.getY() - base.getY();
+        return Math.abs(pos.getX() - base.getX()) == half || Math.abs(pos.getZ() - base.getZ()) == half
+                || dy == 0 || dy == INNER_HEIGHT + 1;
+    }
+
+    private static Iterable<BlockPos> volume(BlockPos base) {
+        int half = INNER / 2 + 1;
+        return BlockPos.betweenClosed(base.offset(-half, 0, -half), base.offset(half, INNER_HEIGHT + 1, half));
+    }
+
+    private static BlockState appearance(BlockPos pos) {
+        return SHELL_BLOCKS[Math.floorMod(pos.hashCode(), SHELL_BLOCKS.length)];
+    }
+
+    private static boolean owns(ServerLevel level, BlockPos pos, UUID roomId) {
+        if (!level.getBlockState(pos).equals(appearance(pos))
+                || !(level.getBlockEntity(pos) instanceof CommandBlockEntity block)
+                || !block.getCommandBlock().getCommand().isEmpty()) {
+            return false;
+        }
+        var data = block.getPersistentData();
+        return data.hasUUID(ROOM_OWNER) && roomId.equals(data.getUUID(ROOM_OWNER));
+    }
+
+    /** 完整预检 → 只写外壳 → 再验封闭与内空。部分失败时只回收有本次凭证的方块。 */
+    private static boolean buildRoom(ServerLevel level, BlockPos base, UUID roomId) {
+        for (BlockPos pos : volume(base)) {
+            if (!empty(level, pos)) {
+                return false;
+            }
+        }
+        boolean complete = false;
+        try {
+            for (BlockPos cursor : volume(base)) {
+                if (!shell(base, cursor)) {
+                    continue;
                 }
+                // betweenClosed 会复用坐标；世界回调不能收到下一次迭代就会变动的地址。
+                BlockPos pos = cursor.immutable();
+                if (!empty(level, pos) || !level.setBlock(pos, appearance(pos), 2)
+                        || !(level.getBlockEntity(pos) instanceof CommandBlockEntity block)) {
+                    return false;
+                }
+                block.getPersistentData().putUUID(ROOM_OWNER, roomId);
+                block.setChanged();
+            }
+            complete = intact(level, base, roomId);
+            return complete;
+        } finally {
+            if (!complete) {
+                clearRoom(level, base, roomId);
             }
         }
     }
 
-    // ==========================================================
-    //  槽位
-    // ==========================================================
-
-    /**
-     * 找一个空闲槽位。
-     *
-     * @return 槽位号；全占满返回 -1
-     */
-    private static synchronized int freeSlot() {
-        for (int i = 0; i < SLOTS; i++) {
-            if (!slotUsed[i]) {
-                slotUsed[i] = true;
-                return i;
+    private static boolean intact(ServerLevel level, BlockPos base, UUID roomId) {
+        for (BlockPos pos : volume(base)) {
+            if (!(shell(base, pos) ? owns(level, pos, roomId) : empty(level, pos))) {
+                return false;
             }
         }
-        return -1;
+        return true;
     }
 
-    private static synchronized void releaseSlot(int slot) {
-        if (slot >= 0 && slot < SLOTS) {
-            slotUsed[slot] = false;
+    /** 主世界时钟到期；先确认人已离开房间，再拆除其脚下的方块。 */
+    @SubscribeEvent
+    @Occurrence(value = "horror.exile.return", topic = "horror", resumes = "horror.exile.enter")
+    public static void onServerTick(ServerTickEvent.Post event) {
+        finishSessions(event.getServer(), false);
+    }
+
+    /** 玩家数据保存前临时返回。短暂断线不抹掉本服会话或刷新到期时间。 */
+    @SubscribeEvent
+    @Occurrence(value = "horror.exile.logout", topic = "horror", resumes = "horror.exile.enter")
+    public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            MinecraftServer server = player.serverLevel().getServer();
+            Session session = active(SESSIONS.get(server), player.getUUID());
+            if (session != null) {
+                session.offlineAtHome = returnHome(server, session, player);
+            }
+        }
+    }
+
+    /** 同服重登只恢复仍然安全的原房间，绝不重新抽人、重新计时或重发公告。 */
+    @SubscribeEvent
+    @Occurrence(value = "horror.exile.resume", topic = "horror", resumes = "horror.exile.logout")
+    public static void onLogin(PlayerEvent.PlayerLoggedInEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+        MinecraftServer server = player.serverLevel().getServer();
+        Session[] slots = SESSIONS.get(server);
+        Session session = active(slots, player.getUUID());
+        if (session == null) {
+            return;
+        }
+        ServerLevel level = server.overworld();
+        if (level.getGameTime() < session.due && intact(level, slotBase(level, session.slot), session.room)
+                && enter(level, session, player)) {
+            session.offlineAtHome = false;
+        } else if (returnHome(server, session, player)) {
+            closeRoom(level, slots, session);
+        }
+    }
+
+    /** 正常关服在保存前结束本服会话；非正常退出没有额外的永久恢复记录。 */
+    @SubscribeEvent
+    @Occurrence(value = "horror.exile.shutdown", topic = "horror", resumes = "horror.exile.enter")
+    public static void onServerStopping(ServerStoppingEvent event) {
+        finishSessions(event.getServer(), true);
+    }
+
+    @SubscribeEvent
+    public static void onServerStopped(ServerStoppedEvent event) {
+        SESSIONS.remove(event.getServer());
+    }
+
+    private static void finishSessions(MinecraftServer server, boolean stopping) {
+        Session[] slots = SESSIONS.get(server);
+        if (slots == null || server.overworld() == null) {
+            return;
+        }
+        ServerLevel level = server.overworld();
+        for (Session session : slots) {
+            if (session == null || !stopping && level.getGameTime() < session.due) {
+                continue;
+            }
+            ServerPlayer player = server.getPlayerList().getPlayer(session.player);
+            if (player != null) {
+                if (!returnHome(server, session, player)) {
+                    continue; // 其他模组拦截跨维度返回时，不能把玩家脚下的房间拆掉。
+                }
+                if (!stopping) {
+                    player.displayClientMessage(Component.translatable("msg.bmfstown.exile.leave"), true);
+                }
+            } else if (!session.offlineAtHome) {
+                continue; // 无法证明退出时已回到原位，不冒险清空其登录位置。
+            }
+            closeRoom(level, slots, session);
+        }
+    }
+
+    private static boolean returnHome(MinecraftServer server, Session session, ServerPlayer player) {
+        ServerLevel back = server.getLevel(session.origin);
+        if (back == null) {
+            return false;
+        }
+        Vec3 pos = session.position;
+        player.teleportTo(back, pos.x, pos.y, pos.z, session.yaw, session.pitch);
+        return player.level() == back && player.position().distanceToSqr(pos) < 1.0E-6;
+    }
+
+    private static void closeRoom(ServerLevel level, Session[] slots, Session session) {
+        try {
+            clearRoom(level, slotBase(level, session.slot), session.room);
+        } finally {
+            if (slots[session.slot] == session) {
+                slots[session.slot] = null;
+            }
+        }
+    }
+
+    /** 绝不清空内层，也不拿模板外观当作所有权；已被替换或编辑的外壳原样留存。 */
+    private static void clearRoom(ServerLevel level, BlockPos base, UUID roomId) {
+        for (BlockPos pos : volume(base)) {
+            if (shell(base, pos) && owns(level, pos, roomId)) {
+                level.setBlock(pos.immutable(), Blocks.AIR.defaultBlockState(), 2);
+            }
         }
     }
 
     /** @hidden 测试：清空会话与槽位（GameTest 之间隔离）。 */
     public static synchronized void resetForTest() {
         SESSIONS.clear();
-        slotUsed = new boolean[SLOTS];
     }
 
     /** @hidden 测试：当前活跃会话数。 */
     public static synchronized int activeSessionsForTest() {
-        return SESSIONS.size();
+        int count = 0;
+        for (Session[] slots : SESSIONS.values()) {
+            for (Session session : slots) {
+                if (session != null) {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     // ==========================================================
@@ -316,12 +454,12 @@ public final class ExileEffect implements VerificationEffects.Effect {
      * @hidden 测试：在指定位置造一间房（与生产用同一套 {@link #buildRoom}）
      */
     public static void buildRoomForTest(ServerLevel level, BlockPos base) {
-        buildRoom(level, base);
+        buildRoom(level, base, new UUID(0L, base.asLong()));
     }
 
     /** @hidden 测试：拆掉指定位置的房间（与生产用同一套 {@link #clearRoom}） */
     public static void clearRoomForTest(ServerLevel level, BlockPos base) {
-        clearRoom(level, base);
+        clearRoom(level, base, new UUID(0L, base.asLong()));
     }
 
     /** @hidden 测试：房间外壳半宽（内空半径 + 1） */

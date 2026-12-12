@@ -33,10 +33,15 @@ public final class DialogRegistry {
      * @param withItem  true = 把物品显示名作为第一个模板参数
      * @param condition 额外条件（如"不讨厌当前天气"），null = 无
      * @param weight    同组多条时加权抽取
+     * @param recollectionKey 广场回忆用词；未提供时不能拿即时苦况冒充回忆
      */
     public record DialogLine(SpeakTrigger trigger, WeatherPref weather, String group,
                              String key, boolean withItem,
-                             Predicate<Resident> condition, int weight) {
+                             Predicate<Resident> condition, int weight, String recollectionKey) {
+        public DialogLine(SpeakTrigger trigger, WeatherPref weather, String group, String key,
+                          boolean withItem, Predicate<Resident> condition, int weight) {
+            this(trigger, weather, group, key, withItem, condition, weight, null);
+        }
     }
 
     /**
@@ -56,9 +61,11 @@ public final class DialogRegistry {
     private static final List<DialogLine> LINES = List.of(
             // 吃到爱吃的：平淡口吻，带物品名
             new DialogLine(EventType.ATE_FAVORED, null, "eat",
-                    "dialog.bmfstown.eat_favored", true, null, 3),
+                    "dialog.bmfstown.eat_favored", true, null, 3,
+                    "dialog.bmfstown.plaza.recall.eat_favored"),
             new DialogLine(EventType.ATE_FAVORED, null, "eat",
-                    "dialog.bmfstown.eat_favored_love", true, null, 2),
+                    "dialog.bmfstown.eat_favored_love", true, null, 2,
+                    "dialog.bmfstown.plaza.recall.eat_favored_love"),
             // 天气转晴：不讨厌晴天的镇民
             new DialogLine(EventType.WEATHER_NEUTRAL, WeatherPref.CLEAR, "weather",
                     "dialog.bmfstown.weather_clear", false,
@@ -67,20 +74,24 @@ public final class DialogRegistry {
             new DialogLine(EventType.STARVING, null, "starving",
                     "dialog.bmfstown.starving", false,
                     r -> !r.getMemoryState().hasFirmMemory(
-                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_STARVING), 1),
+                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_STARVING), 1,
+                    "dialog.bmfstown.plaza.recall.starving"),
             new DialogLine(EventType.STARVING, null, "starving",
                     "dialog.bmfstown.starving_memory", false,
                     r -> r.getMemoryState().hasFirmMemory(
-                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_STARVING), 1),
+                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_STARVING), 1,
+                    "dialog.bmfstown.plaza.recall.starving_memory"),
             // 受苦即时线：没睡好
             new DialogLine(EventType.NO_SLEEP, null, "sleepless",
                     "dialog.bmfstown.sleepless", false,
                     r -> !r.getMemoryState().hasFirmMemory(
-                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_SLEEPLESS), 1),
+                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_SLEEPLESS), 1,
+                    "dialog.bmfstown.plaza.recall.sleepless"),
             new DialogLine(EventType.NO_SLEEP, null, "sleepless",
                     "dialog.bmfstown.sleepless_memory", false,
                     r -> r.getMemoryState().hasFirmMemory(
-                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_SLEEPLESS), 1),
+                            com.bmf.bmfstown.entity.domain.MemoryState.TYPE_SLEEPLESS), 1,
+                    "dialog.bmfstown.plaza.recall.sleepless_memory"),
             // 职业解锁线：镇民看见玩家携带 ≥3 种红石元件 → 复述 → 解锁工人职业
             new DialogLine(TownEventType.JOB_HINT, null, "jobhint",
                     "dialog.bmfstown.jobhint.worker", true, null, 1),
@@ -157,6 +168,7 @@ public final class DialogRegistry {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         for (DialogLine line : LINES) {
             out.add(line.key());
+            if (line.recollectionKey() != null) out.add(line.recollectionKey());
         }
         return out;
     }

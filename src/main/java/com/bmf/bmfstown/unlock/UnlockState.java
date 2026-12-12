@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.unlock;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -88,11 +89,11 @@ public final class UnlockState extends SavedData {
     //  解锁路径（显式 / 事件投喂 / 武装评估）
     // ------------------------------------------------------------
 
+    @Occurrence(value = "unlock.grant", topic = "unlock")
     public boolean unlockIfNew(ServerLevel level, @Nullable UUID townId, String id) {
-        if (townId == null || isUnlocked(townId, id)) {
+        if (townId == null || !record(level, townId, id)) {
             return false;
         }
-        record(level, townId, id);
         armAndEvaluate(UnlockContext.of(level, townId));
         return true;
     }
@@ -116,12 +117,18 @@ public final class UnlockState extends SavedData {
     }
 
     /** 记账 + 状态同步 + 全服公告。三条解锁路径共用的唯一记账点。 */
-    private void record(ServerLevel level, UUID townId, String id) {
-        this.byTown.computeIfAbsent(townId, k -> new HashMap<>()).put(id, level.getDayTime());
+    @Occurrence(value = "unlock.record", topic = "unlock")
+    private boolean record(ServerLevel level, UUID townId, String id) {
+        // 前置条件和状态型条件可能触发别的解锁。只认本次真正写入，不能凭旧状态重放公告。
+        if (this.byTown.computeIfAbsent(townId, k -> new HashMap<>())
+                .putIfAbsent(id, level.getDayTime()) != null) {
+            return false;
+        }
         this.setDirty();
         broadcast();
         announce(level, townId, id);
         chronicle(level, townId, id);
+        return true;
     }
 
     /**
@@ -179,8 +186,7 @@ public final class UnlockState extends SavedData {
                 if (isUnlocked(ctx.townId(), def.id()) || !isArmed(def, ctx.townId())) {
                     continue;
                 }
-                if (def.condition().test(ctx)) {
-                    record(ctx.level(), ctx.townId(), def.id());
+                if (def.condition().test(ctx) && record(ctx.level(), ctx.townId(), def.id())) {
                     changed = true; // 新解锁可能让更下游凑齐前置，再扫一轮
                 }
             }

@@ -405,6 +405,7 @@ public class AlchemistGoal extends Goal {
         this.storeTarget = null;
         this.waterTarget = null;
         this.fetchForWater = false;
+        this.pendingNeed = null;
         this.brewStallTicks = 0;
         this.stallRetries = 0;
         this.phase = Phase.GO_POST;
@@ -838,39 +839,55 @@ public class AlchemistGoal extends Goal {
         return out;
     }
 
-    /** 并入货列（同类并堆；货列无容量上限，绝不掉东西）。 */
+    /** 货列不限格数，不代表物品可超栈。取水一次可得三瓶，入列时即分开。 */
     private void addCargo(ItemStack st) {
         if (st.isEmpty()) {
             return;
         }
+        int limit = st.getMaxStackSize();
         for (ItemStack have : cargo()) {
-            if (ItemStack.isSameItemSameComponents(have, st)) {
-                have.grow(st.getCount());
-                return;
+            if (have.getCount() < limit && ItemStack.isSameItemSameComponents(have, st)) {
+                int moved = Math.min(limit - have.getCount(), st.getCount());
+                have.grow(moved);
+                st.shrink(moved);
+                if (st.isEmpty()) {
+                    return;
+                }
             }
+        }
+        while (st.getCount() > limit) {
+            cargo().add(st.split(limit));
         }
         cargo().add(st);
     }
 
-    /** 货列整体退回登记容器（打断/下班/孤儿回收共用；先容器、背包兜底、
-     *  最后掉脚边——与酒保 returnCargoToCellar 同款，绝不吞）。 */
+    /** 打断、下班、读档孤儿回收。先退可达容器，余量进背包，最后才落地。 */
     private void returnCargoToContainers(ServerLevel level) {
         List<Container> targets = new ArrayList<>();
         for (BlockPos pos : validContainers(level)) {
-            if (NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH) && level.getBlockEntity(pos) instanceof Container c) {
-                targets.add(c);
+            if (level.hasChunkAt(pos) && NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
+                Container target = containerAt(level, pos);
+                if (target != null) {
+                    targets.add(target);
+                }
             }
         }
         for (ItemStack st : cargo()) {
-            boolean stored = false;
-            for (Container c : targets) {
-                if (com.bmf.bmfstown.entity.KegAccess.insertInto(c, st)) {
-                    stored = true;
+            for (Container target : targets) {
+                if (st.isEmpty()) {
                     break;
                 }
+                // 归还仍先补同类未满堆，再尝试空槽。旧 WorkCargo 也可能有超栈。
+                for (int i = 0; i < target.getContainerSize() && !st.isEmpty(); i++) {
+                    if (!target.getItem(i).isEmpty()) {
+                        JobKit.storeInSlot(target, i, st);
+                    }
+                }
+                JobKit.storeItem(target, st);
             }
-            if (!stored) {
-                JobKit.stowOrDrop(this.resident, st);
+            // 远箱时先进背包，后续待还；入包前同样要拆分，防止重新保存超栈。
+            while (!st.isEmpty()) {
+                JobKit.stowOrDrop(this.resident, st.split(st.getMaxStackSize()));
             }
         }
         cargo().clear();
@@ -1013,10 +1030,8 @@ public class AlchemistGoal extends Goal {
             return;
         }
         boolean wasPending = this.pendingNeed != null;
-        List<Need> toTake = new ArrayList<>(planNeeds());
-        if (this.pendingNeed != null) {
-            toTake.add(this.pendingNeed); // 空瓶补水缺口（决策 #34）：planNeeds 不含空瓶，必须定点带上
-        }
+        // 续作时水瓶和前序投入已在台上，不能再顺带拿整批原料，也不能把当前步骤拿两遍。
+        List<Need> toTake = wasPending ? List.of(this.pendingNeed) : planNeeds();
         for (Need need : toTake) {
             takeFromChest(chest, need);
         }
@@ -1288,13 +1303,14 @@ public class AlchemistGoal extends Goal {
                     LOGGER.info("[BmfTown][炼金] {} 连续 {} 次没起酿，整台回收重凑",
                             this.resident.getName().getString(), this.stallRetries);
                     salvageStand(stand);
+                    this.pendingNeed = null; // 全量重凑，不再是台上有瓶的定点补料
                     this.stepIndex = 0;
                     this.stallRetries = 0;
                     this.retryCooldown = IDLE_RETRY_TICKS;
                     this.phase = Phase.FETCH_GO;
                     return;
                 }
-                this.phase = Phase.LOAD;
+                this.phase = this.pendingNeed == null ? Phase.LOAD : Phase.FETCH_GO;
             }
             return;
         }

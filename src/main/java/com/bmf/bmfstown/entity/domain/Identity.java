@@ -257,30 +257,14 @@ public final class Identity {
     /**
      * 记录入镇（<b>只写一次</b>，之后换镇不重写）。
      *
-     * <p>唯一调用点：{@code Wanderers.onAdopted}（过人被领养的那一刻）。
-     * 刷怪蛋/命令刷出的居民不走那里，{@code arrivalDay} 会留在 -1——
+     * <p>唯一调用点：{@code Wanderers.onAdopted}（过客被领养的那一刻）。
+     * 刷怪蛋/命令刷出的居民不走那里，{@code arrivalDay} 会留在未知值——
      * 这时履历显示"未知"、碑文不写"在此 N 年"，<b>不许拿 today 冒充</b>
      * （会让所有老居民变成"享年 47 岁、在此 0 年"）。
      */
     public void markArrival(long today) {
         if (this.arrivalDay == AgingRolls.UNKNOWN_DAY) {
             this.arrivalDay = today;
-        }
-    }
-
-    /**
-     * 从过客标记里把入镇日补出来（{@code clearWanderer()} <b>之前</b>调用）。
-     *
-     * <p><b>为什么不用现成的 {@code wandererSince}</b>：它记的是 dayTime
-     * （{@code Wanderers:206} 就是拿 dayTime 和 {@code 24000×天数} 比），
-     * 而 {@code arrivalDay} 要的是天。这里统一换算，别在两个口径之间来回。
-     *
-     * <p><b>必须在 {@code clearWanderer()} 之前</b>：那句会把
-     * {@code wandererSince} 清零，顺序反了就拿不到时间了（用例 32 守）。
-     */
-    public void markArrivalFromWanderer() {
-        if (this.arrivalDay == AgingRolls.UNKNOWN_DAY && this.wandererSince > 0) {
-            this.arrivalDay = this.wandererSince / AgingRolls.TICKS_PER_DAY;
         }
     }
 

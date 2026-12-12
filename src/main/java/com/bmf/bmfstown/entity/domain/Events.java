@@ -113,6 +113,9 @@ public final class Events {
     public static boolean happenWith(Resident resident, ServerLevel level, EventType type,
                                      Double moodBase, Args args) {
         EventSpec spec = EventSpecs.of(type);
+        if (moodBase != null && !spec.allowsOverride()) {
+            throw new IllegalArgumentException("Event " + type + " does not allow a mood override");
+        }
         var reward = spec.skillReward();
         SkillType rewardSkill = reward == null || reward.skill() == null ? args.skill() : reward.skill();
         if (reward != null && rewardSkill == null) {

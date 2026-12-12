@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.ModSounds;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Config;
@@ -103,6 +104,7 @@ public final class TavernSong {
         return this.zone.id().equals(zone.id()) && holds(this.lead);
     }
 
+    @Occurrence(value="tavern.perform", resumes="tavern.song", topic="tavern.singing")
     boolean tick(ServerLevel level, TownZone currentZone) {
         if (!this.zone.equals(currentZone) || !active(level)) {
             stop();

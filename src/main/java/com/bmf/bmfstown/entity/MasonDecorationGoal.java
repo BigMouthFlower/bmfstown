@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.domain.EventType;
@@ -55,6 +56,7 @@ final class MasonDecorationGoal extends Goal {
     }
 
     @Override
+    @Occurrence("mason.swing")
     public void tick() {
         if (!(resident.level() instanceof ServerLevel level) || job == null
                 || !MasonDecorationJobs.get(level.getServer()).available()) {

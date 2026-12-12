@@ -67,12 +67,7 @@ public final class BookPoolState extends SavedData {
         Set<String> pool = remaining.computeIfAbsent(townId, k -> new HashSet<>());
         Set<String> done = drawn.computeIfAbsent(townId, k -> new HashSet<>());
 
-        // 新登记的书自动入池（既不在剩余也不在已抽 → 登记表新增）
-        for (String id : SpecialBookRegistry.all().keySet()) {
-            if (!pool.contains(id) && !done.contains(id)) {
-                pool.add(id);
-            }
-        }
+        syncPublishable(pool, done, SpecialBookRegistry.all().keySet());
         if (pool.isEmpty()) {
             return null; // 全抽完：只能写闲书
         }
@@ -82,6 +77,22 @@ public final class BookPoolState extends SavedData {
         done.add(picked);
         this.setDirty();
         return picked;
+    }
+
+    /**
+     * 两条抽取路径共用登记结果。旧池可能仍留有现已转为仅调试的书，只撤回其剩余资格；
+     * 不改已抽、发现、成书及手稿，也不清理无法识别的旧键。
+     */
+    private void syncPublishable(Set<String> pool, Set<String> done, Set<String> publishable) {
+        boolean changed = pool.removeIf(id -> !publishable.contains(id) && SpecialBookRegistry.byId(id) != null);
+        for (String id : publishable) {
+            if (!done.contains(id) && pool.add(id)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            setDirty();
+        }
     }
 
     /** 该镇已抽出的书（图鉴/调试查询用）。 */
@@ -111,11 +122,7 @@ public final class BookPoolState extends SavedData {
         // 先补登记（与 draw 同口径）：新登记的书先入剩余池
         Set<String> pool = remaining.computeIfAbsent(townId, k -> new HashSet<>());
         Set<String> done = drawn.computeIfAbsent(townId, k -> new HashSet<>());
-        for (String id : all) {
-            if (!pool.contains(id) && !done.contains(id)) {
-                pool.add(id);
-            }
-        }
+        syncPublishable(pool, done, all);
         String picked = all.stream().skip(random.nextInt(all.size())).findFirst().orElseThrow();
         if (pool.contains(picked)) {
             // 还没写过：照常出池
@@ -147,20 +154,23 @@ public final class BookPoolState extends SavedData {
         this.setDirty();
     }
 
+    /** 秘传的奖池键和成书键指向同一书目。首次发现和文案都用成书键。 */
+    static String discoveryId(SpecialBookRegistry.SpecialBook book) {
+        return book.draft() instanceof BookDraft.Unlock unlock ? unlock.unlockId() : book.id();
+    }
+
     /**
      * 标记一本书为"已发现"（写出成书的瞬间）：首次返回 true——
      * 调用方据此发一次性的发现广播（永久闩锁，同镇不重播）。
      */
-    public boolean markDiscovered(UUID townId, String bookId) {
-        if (bookId == null) {
-            return false;
-        }
-        boolean first = discovered.computeIfAbsent(townId, k -> new HashSet<>())
-                .add(bookId);
-        if (first) {
-            this.setDirty();
-        }
-        return first;
+    boolean markDiscovered(UUID townId, String bookId) {
+        var book = SpecialBookRegistry.byId(bookId);
+        if (book == null) return false;
+        Set<String> known = discovered.computeIfAbsent(townId, k -> new HashSet<>());
+        // 旧档可能只记了奖池键。只判重，不补写另一键，不迁移或删除旧记录。
+        if (known.contains(book.id()) || !known.add(discoveryId(book))) return false;
+        setDirty();
+        return true;
     }
 
     // ==========================================================
@@ -198,7 +208,7 @@ public final class BookPoolState extends SavedData {
         return tag;
     }
 
-    private static BookPoolState load(CompoundTag tag, HolderLookup.Provider registries) {
+    static BookPoolState load(CompoundTag tag, HolderLookup.Provider registries) {
         BookPoolState state = new BookPoolState();
         ListTag towns = tag.getList("Towns", Tag.TAG_COMPOUND);
         for (int i = 0; i < towns.size(); i++) {

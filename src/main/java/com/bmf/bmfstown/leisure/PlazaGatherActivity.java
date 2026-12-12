@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.SpecialBookRegistry;
@@ -310,14 +311,25 @@ final class PlazaGatherActivity implements LeisureActivity {
                     case SharedFact fact -> fact.line(listener, true);
                 };
                 if (reply != null) {
-                    if (!DialogEngine.sayDirect(listener, reply)) return false;
-                    this.lastSpeaker = listener.getUUID();
-                    Friendships.get(level).record(level, initiator, listener, day);
-                    return true;
+                    return completeReply(level, initiator, listener, day, reply);
                 }
             }
         }
-        // 没有可接续的话题时照常轮换。先定对象，优先谈双方都有的经历；独白不推进关系。
+        return openTopic(level, gathering, day, tick);
+    }
+
+    /** 只有听者真实开口，才算本轮交流完成；失败不在同一轮换人再试。 */
+    @Occurrence(value = "social.reply", resumes = "social.open", topic = "social.exchange")
+    private boolean completeReply(ServerLevel level, Resident initiator, Resident listener, long day, Component reply) {
+        if (!DialogEngine.sayDirect(listener, reply)) return false;
+        this.lastSpeaker = listener.getUUID();
+        Friendships.get(level).record(level, initiator, listener, day);
+        return true;
+    }
+
+    /** 没有可接续的话题时照常轮换。先定对象，优先谈双方都有的经历；独白不推进关系。 */
+    @Occurrence(value = "social.open", topic = "social.exchange")
+    private boolean openTopic(ServerLevel level, List<Resident> gathering, long day, long tick) {
         Resident firstAvailable = null;
         int start = level.random.nextInt(gathering.size());
         for (int i = 0; i < gathering.size(); i++) {
@@ -484,10 +496,13 @@ final class PlazaGatherActivity implements LeisureActivity {
         var lines = DialogRegistry.matching(topic, variant, speaker);
         if (lines.isEmpty()) return null; // 当地天气或偏好不适配，不能向空池抽签。
         var line = DialogRegistry.pick(lines, level.random);
-        if (!line.withItem()) return Component.translatable(line.key());
+        // 天气已核过本人的当下现场；其他话题来自往事，不能改口宣称现在正挨饿、缺觉或吃东西。
+        String key = topic == EventType.WEATHER_NEUTRAL ? line.key() : line.recollectionKey();
+        if (key == null) return null;
+        if (!line.withItem()) return Component.translatable(key);
         ResourceLocation item = ResourceLocation.tryParse(subject.item());
         if (item != null && BuiltInRegistries.ITEM.containsKey(item)) {
-            return Component.translatable(line.key(), BuiltInRegistries.ITEM.get(item).getDescription());
+            return Component.translatable(key, BuiltInRegistries.ITEM.get(item).getDescription());
         }
         return null;
     }

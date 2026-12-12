@@ -51,6 +51,24 @@ public class TownSaveData extends SavedData {
         setDirty();
     }
 
+    /** 投料完成：记入所属城镇的经验账本，不能依赖后续其他操作触发存盘。 */
+    public void putBrewXpDebt(UUID townId, BlockPos keg, UUID brewer, long startedAt, long pouredAt) {
+        Town town = towns.get(townId);
+        if (town != null && town.putBrewXpDebt(keg, new Town.BrewXpDebt(brewer, startedAt, pouredAt))) {
+            setDirty();
+        }
+    }
+
+    /** 正常结算、空桶或拆桶都先取走唯一的账目。没有账目不能结算。 */
+    public Town.BrewXpDebt takeBrewXpDebt(UUID townId, BlockPos keg) {
+        Town town = towns.get(townId);
+        Town.BrewXpDebt debt = town == null ? null : town.takeBrewXpDebt(keg);
+        if (debt != null) {
+            setDirty();
+        }
+        return debt;
+    }
+
     /**
      * 删除：zoneIdText 为 null 删整个城镇；否则按 zoneId 在全部城镇里找
      * 那一条子区域删掉（不依赖 townIdText——手册可能只传了区域 ID）。

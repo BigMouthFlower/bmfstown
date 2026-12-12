@@ -135,34 +135,86 @@ public final class JobKit {
         return best;
     }
 
-    /** 容器是否装得下这种物品（空槽或可合并的未满堆）。 */
+    /** 按物品粗筛入库点，排除只读结果槽和已到实际容量上限的槽位。 */
     public static boolean hasSpaceFor(Container c, Item item) {
+        ItemStack sample = null;
         for (int i = 0; i < c.getContainerSize(); i++) {
             ItemStack slot = c.getItem(i);
-            if (slot.isEmpty() || (slot.is(item) && slot.getCount() < slot.getMaxStackSize())) {
+            if (slot.isEmpty()) {
+                if (sample == null) {
+                    sample = new ItemStack(item);
+                }
+                if (c.canPlaceItem(i, sample) && c.getMaxStackSize(sample) > 0) {
+                    return true;
+                }
+            } else if (slot.is(item) && slot.getCount() < Math.min(slot.getMaxStackSize(), c.getMaxStackSize(slot))
+                    && c.canPlaceItem(i, slot)) {
                 return true;
             }
         }
         return false;
     }
 
-    /** 合并插入：先叠同类，再进空槽（插不完的留在 stack 里，调用方处理）。 */
-    public static void storeItem(Container container, ItemStack stack) {
-        for (int i = 0; i < container.getContainerSize() && !stack.isEmpty(); i++) {
-            ItemStack slot = container.getItem(i);
-            if (slot.isEmpty()) {
-                container.setItem(i, stack.copy());
-                stack.setCount(0);
-            } else if (ItemStack.isSameItemSameComponents(slot, stack)) {
-                int space = slot.getMaxStackSize() - slot.getCount();
-                if (space > 0) {
-                    int move = Math.min(space, stack.getCount());
-                    slot.grow(move);
-                    stack.shrink(move);
-                }
+    /** 熔炉结果槽能取不能退，先按镇民背包的空槽和同组件余量限量取料。返回实取数。 */
+    static int takeIntoBag(Resident resident, Container source, int slot, int requested) {
+        var bag = resident.getInventory();
+        ItemStack sample = source.getItem(slot);
+        int wanted = Math.min(requested, sample.getCount());
+        int capacity = 0;
+        for (int i = 0; i < bag.getContainerSize() && capacity < wanted; i++) {
+            ItemStack have = bag.getItem(i);
+            if (have.isEmpty()) {
+                capacity += sample.getMaxStackSize();
+            } else if (ItemStack.isSameItemSameComponents(have, sample)) {
+                capacity += Math.max(0, have.getMaxStackSize() - have.getCount());
             }
         }
-        if (!stack.isEmpty()) {
+        int take = Math.min(wanted, capacity);
+        if (take <= 0) {
+            return 0;
+        }
+        // removeItem 的返回值才是实际拆出的物品。若取出回调另改了背包，兜底保留实物。
+        ItemStack grabbed = source.removeItem(slot, take);
+        if (grabbed.isEmpty()) {
+            return 0;
+        }
+        int moved = grabbed.getCount(); // 原槽实扣数，外部回调触发兜底掉落时不代表全部入包
+        stowOrDrop(resident, grabbed);
+        return moved;
+    }
+
+    /** 按既有槽序入库，未收下的留在 stack 里（调用方处理）。 */
+    public static void storeItem(Container container, ItemStack stack) {
+        for (int i = 0; i < container.getContainerSize() && !stack.isEmpty(); i++) {
+            storeInSlot(container, i, stack);
+        }
+    }
+
+    /** 旧背包可能保存了超栈水瓶。空槽写入也要遵守容量，只扣实际到账数。 */
+    static void storeInSlot(Container container, int i, ItemStack stack) {
+        int limit = Math.min(stack.getMaxStackSize(), container.getMaxStackSize(stack));
+        ItemStack slot = container.getItem(i);
+        if (!slot.isEmpty() && !ItemStack.isSameItemSameComponents(slot, stack)) {
+            return;
+        }
+        int offered = Math.min(limit - slot.getCount(), stack.getCount());
+        if (offered <= 0) {
+            return;
+        }
+        ItemStack sample = offered == stack.getCount() ? stack : stack.copyWithCount(offered);
+        if (!container.canPlaceItem(i, sample)) {
+            return;
+        }
+        if (slot.isEmpty()) {
+            container.setItem(i, sample == stack ? stack.copy() : sample);
+            ItemStack placed = container.getItem(i);
+            if (ItemStack.isSameItemSameComponents(placed, stack)) {
+                stack.shrink(Math.min(offered, placed.getCount()));
+                container.setChanged();
+            }
+        } else {
+            slot.grow(offered);
+            stack.shrink(offered);
             container.setChanged();
         }
     }

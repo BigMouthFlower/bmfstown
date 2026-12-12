@@ -1209,7 +1209,7 @@ public class FireworksmanGoal extends Goal {
     private BlockPos nearestContainerWithSpaceForAny(ServerLevel level) {
         // #68 收编：锚点=工作站（无岗时退自身）
         return JobKit.nearest(level, validContainers(level), this.tablePos, this.resident,
-                c -> hasSpaceForAny(c));
+                c -> hasSpaceForAny(c, this.resident.getInventory(), this.phase == Phase.STORE_GO));
     }
 
     // ==========================================================
@@ -1363,10 +1363,26 @@ public class FireworksmanGoal extends Goal {
         return total;
     }
 
-    private static boolean hasSpaceForAny(Container container) {
+    /** 保留仅选空槽的规则：入库只看成品/盈余星，理货则看全部余料。 */
+    static boolean hasSpaceForAny(Container container, Container bag, boolean productsOnly) {
         for (int i = 0; i < container.getContainerSize(); i++) {
-            if (container.getItem(i).isEmpty()) {
-                return true;
+            if (!container.getItem(i).isEmpty()) {
+                continue;
+            }
+            boolean hasCargo = false;
+            for (int j = 0; j < bag.getContainerSize(); j++) {
+                ItemStack stack = bag.getItem(j);
+                if (stack.isEmpty() || (productsOnly && !stack.is(Items.FIREWORK_ROCKET)
+                        && !stack.is(Items.FIREWORK_STAR))) {
+                    continue;
+                }
+                hasCargo = true;
+                if (container.canPlaceItem(i, stack) && container.getMaxStackSize(stack) > 0) {
+                    return true;
+                }
+            }
+            if (!hasCargo) {
+                return true; // 提前收工时可能没有成品，按原来的空槽条件继续收尾
             }
         }
         return false;
@@ -1415,15 +1431,10 @@ public class FireworksmanGoal extends Goal {
                     continue;
                 }
                 int take = Math.min(want, stack.getCount());
-                ItemStack grab = chest.removeItem(i, take);
-                if (grab.isEmpty()) {
-                    continue;
-                }
-                want -= take;
-                ItemStack leftover = inv.addItem(grab);
-                if (!leftover.isEmpty()) {
-                    storeItem(chest, leftover);
-                    return; // 背包满了：本箱到此为止
+                int moved = JobKit.takeIntoBag(this.resident, chest, i, take);
+                want -= moved;
+                if (moved < take) {
+                    return; // 背包已满，余料留在原槽
                 }
             }
         }

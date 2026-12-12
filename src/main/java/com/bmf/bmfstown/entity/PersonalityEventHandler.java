@@ -1,6 +1,8 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -8,7 +10,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.level.ExplosionEvent;
 
 import java.util.List;
@@ -16,9 +17,9 @@ import java.util.List;
 /**
  * 性格事件处理器（v0.8.1）：把"世界级事件"翻译给有对应性格的镇民。
  *
- * <h2>为什么用事件总线而不是镇民自己的 tick 扫描</h2>
+ * <h2>为什么用即时通知而不是镇民自己的 tick 扫描</h2>
  * 死亡和爆炸都是<b>瞬时事件</b>——镇民每 5 秒扫一轮世界（tickSenses），
- * 根本赶不上看。挂 NeoForge 事件总线，事件发生的那一 tick 精确送达，
+ * 根本赶不上看。死亡由确认入口同步送达，爆炸由 NeoForge 通知，
  * 一点都不漏，也不用任何轮询开销。
  *
  * <h2>覆盖范围</h2>
@@ -42,13 +43,13 @@ public final class PersonalityEventHandler {
      * 被怪杀、被玩家杀、战士击杀、甚至和平主义者自己作为战士出手——
      * 死亡点 16 格内的和平主义者一律受影响。死亡者本人除外。
      */
-    @SubscribeEvent
-    public static void onLivingDeath(LivingDeathEvent event) {
-        if (!(event.getEntity().level() instanceof ServerLevel level)) {
+    @Occurrence(value = "life.death.observation", topic = "life.death")
+    public static void onLivingDeath(LivingEntity victim, DamageSource source) {
+        if (!(victim.level() instanceof ServerLevel level)) {
             return; // 客户端侧的事件直接忽略
         }
         // ---- 过客死在半路（决策 #61）：世界级新闻，全镇可见 ----
-        if (event.getEntity() instanceof Resident dead) {
+        if (victim instanceof Resident dead) {
             com.bmf.bmfstown.town.Wanderers.onWandererDied(dead, level);
             // ---- 死者名册（2026-11-28）：<b>必须在这里写，不能延后</b>----
             // 这一刻实体还在，名字/职业/段位/终身统计全读得到；
@@ -58,13 +59,13 @@ public final class PersonalityEventHandler {
             // 用 townId 判——没入镇的人 townId 是 null。
             if (dead.getIdentity().townId() != null) {
                 com.bmf.bmfstown.town.GraveyardData.get(level)
-                        .record(dead, level, event.getSource());
+                        .record(dead, level, source);
             }
         }
-        AABB box = event.getEntity().getBoundingBox().inflate(NOTICE_RADIUS);
+        AABB box = victim.getBoundingBox().inflate(NOTICE_RADIUS);
         List<Resident> residents = level.getEntitiesOfClass(Resident.class, box);
         for (Resident resident : residents) {
-            if (resident == event.getEntity() || !resident.isAlive()) {
+            if (resident == victim || !resident.isAlive()) {
                 continue; // 死者本人 / 已死亡实体不处理
             }
             resident.getStatus().noteDeathNearby(resident, level);

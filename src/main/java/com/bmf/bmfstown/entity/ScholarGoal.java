@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
 
 import com.bmf.bmfstown.book.BookContent;
@@ -520,6 +521,7 @@ public class ScholarGoal extends Goal {
         return false;
     }
 
+    @Occurrence(value = "book.publish", topic = "book.publication")
     private void publish(ServerLevel level, BlockPos shelf) {
         ItemStack wip = activeWip();
         BookContent content = wip.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
@@ -533,7 +535,7 @@ public class ScholarGoal extends Goal {
         }
         setActiveWip(ItemStack.EMPTY);
         this.resident.setScholarVisual(false);
-        grantCompletionXp(content, level);
+        settlePublication(content, level);
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.BOOKS_WRITTEN, 1);
         this.resident.syncClient();
@@ -671,7 +673,7 @@ public class ScholarGoal extends Goal {
         if (skill == null) {
             return false;
         }
-        if (this.resident.getGrowth().skillTier(skill) >= SkillTiers.PERK_TIERS[2]) {
+        if (this.resident.getGrowth().skillTier(skill) >= SkillTiers.MAX_TIER) {
             return true;
         }
         for (var other : level.getEntitiesOfClass(Resident.class,
@@ -682,7 +684,7 @@ public class ScholarGoal extends Goal {
             if (townId != null && !townId.equals(other.getIdentity().townId())) {
                 continue;
             }
-            if (other.getGrowth().skillTier(skill) >= SkillTiers.PERK_TIERS[2]) {
+            if (other.getGrowth().skillTier(skill) >= SkillTiers.MAX_TIER) {
                 return true; // 传奇在场口述，学者代笔
             }
         }
@@ -704,7 +706,7 @@ public class ScholarGoal extends Goal {
                 continue;
             }
             if (legend == null && skill != null
-                    && other.getGrowth().skillTier(skill) >= SkillTiers.PERK_TIERS[2]) {
+                    && other.getGrowth().skillTier(skill) >= SkillTiers.MAX_TIER) {
                 legend = other;
             }
             if (anyone == null) {
@@ -731,12 +733,13 @@ public class ScholarGoal extends Goal {
 
 
     /**
-     * 成书经验结算（决策 #40 提配置）：闲书 = scholar.xpPerIdleBook（默认 100）、
+     * 写作与抄写共用的出版后结算：先检查首次发现，再发经验，最后处理解锁书。
+     * 经验档位（决策 #40 提配置）：闲书 = scholar.xpPerIdleBook（默认 100）、
      * 特殊书（perk 技能书/隐藏解锁书）= scholar.xpPerSpecialBook（默认 200）；
      * <b>辩证法</b> perk 下 perk 书对应职业经验同样 +特殊书档（双涨——原"实践"并入辩证法）。
      * 注意走 {@code resident.addSkillXp}：分工锁涨在这里统一拦截。
      */
-    private void grantCompletionXp(BookContent content, ServerLevel level) {
+    private void settlePublication(BookContent content, ServerLevel level) {
         // 发现广播（永久闩锁，同镇只播一次）：强化书首次写出成书。
         // 解锁书的发现即解锁本身（unlockIfNew 自带公告），不在这重播。
         if (content.draft() instanceof BookDraft.Perk p) {

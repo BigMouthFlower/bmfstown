@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.chronicle;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.SkillType;
@@ -72,6 +73,7 @@ public final class Milestones {
     /**
      * 某技能首次练到最高段位：城镇与个人各记一条，按技能分别去重。
      */
+    @Occurrence("growth.legendary")
     public static void maxTier(ServerLevel level, Resident resident, SkillType skill) {
         if (level == null || resident == null || skill == null) {
             return;
@@ -93,13 +95,14 @@ public final class Milestones {
 
     /**
      * 两人初识 / 结友：双方各铭记一次、城镇一条，并向本镇公告一次。
+     * 包内投影；只有 {@link Friendships#record} 能决定本次交流是否达成。
      *
      * <p>用稳定排序的 UUID 组 key，所以 {@code social(a, b)} 与 {@code social(b, a)}
      * 是同一件事；初识与结友各占一个 key，先后发生互不覆盖。
      *
      * @param friends true = 结为朋友；false = 初次相识
      */
-    public static void social(ServerLevel level, Resident a, Resident b, boolean friends) {
+    static void social(ServerLevel level, Resident a, Resident b, boolean friends) {
         if (level == null || a == null || b == null || a == b) {
             return;
         }

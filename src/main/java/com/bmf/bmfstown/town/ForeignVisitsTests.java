@@ -182,6 +182,12 @@ public final class ForeignVisitsTests {
             }
             helper.assertTrue(ResidentSnapshot.load(ResidentSnapshot.defaults().save()).foreignOrigin() == null,
                     "普通居民快照不应被标为访客");
+            com.bmf.bmfstown.gametest.AcceptedDeathTests.cancelOnly(first, net.neoforged.bus.api.EventPriority.LOWEST,
+                    () -> first.hurt(level.damageSources().genericKill(), Float.MAX_VALUE));
+            helper.assertTrue(first.getHealth() == 0F && !data.factions.get(route.factionId()).deceased()
+                    && visit.remaining().containsKey(first.getUUID()), "取消死亡不得归档或释放活动访客");
+            first.setHealth(first.getMaxHealth());
+            first.invulnerableTime = 0;
             first.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
             helper.assertTrue(data.factions.get(route.factionId()).deceased(), "现场死亡必须留在人物档案");
             helper.assertTrue(!visit.remaining().containsKey(first.getUUID()), "死者不能占用出访名额");

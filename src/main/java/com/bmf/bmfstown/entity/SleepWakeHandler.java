@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
@@ -78,6 +79,7 @@ public final class SleepWakeHandler {
      * 本方法只管"谁在附近、够不够早、谁最近"。
      */
     @SubscribeEvent
+    @Occurrence("ambient.wake")
     public static void onPlayerWakeUp(PlayerWakeUpEvent event) {
         if (!(event.getEntity() instanceof ServerPlayer player)
                 || !(player.level() instanceof ServerLevel level)) {

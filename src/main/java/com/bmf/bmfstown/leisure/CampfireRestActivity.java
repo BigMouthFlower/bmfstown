@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Speeds;
@@ -210,8 +211,7 @@ public final class CampfireRestActivity implements LeisureActivity {
             }
             return true;
         }
-        if (Events.happen(resident, level, EventType.CAMPFIRE_REST)) {
-            PreferenceActivities.observed(resident, PreferenceActivities.CAMPFIRE);
+        if (tryCampfireRest(resident, level)) {
             return true;
         }
         if (!isLit(level)
@@ -221,6 +221,14 @@ public final class CampfireRestActivity implements LeisureActivity {
             return false;
         }
         return tryAnotherSeat(resident, level, "已到位但落座结算未通过");
+    }
+
+    /** 同一次落座先结算围火；偏好有独立的每日额度，不随另一堆火重新发放。 */
+    @Occurrence("leisure.campfire")
+    private static boolean tryCampfireRest(Resident resident, ServerLevel level) {
+        if (!Events.happen(resident, level, EventType.CAMPFIRE_REST)) return false;
+        PreferenceActivities.observed(resident, PreferenceActivities.CAMPFIRE);
+        return true;
     }
 
     private boolean tryAnotherSeat(Resident resident, ServerLevel level, String reason) {

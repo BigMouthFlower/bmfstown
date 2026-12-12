@@ -457,6 +457,7 @@ public final class SocialActivityTests {
             ((net.minecraft.world.entity.ai.goal.RandomStrollGoal) stroll.getGoal()).trigger();
             second.goalSelector.tick();
             helper.assertTrue(stroll.isRunning() && !second.getNavigation().isDone(), "测试前应有正在运行的普通闲逛");
+            Path oldStroll = second.getNavigation().getPath();
             level.getServer().getCommands().performPrefixedCommand(source, "bmfstown socialtest spar");
             helper.assertTrue(firstGoal.canUse(), "指令应为第一人安排前往广场");
             second.goalSelector.tick();
@@ -464,15 +465,23 @@ public final class SocialActivityTests {
             helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring(), "应预订同一场比武");
             firstGoal.tick();
             secondGoal.tick();
-            helper.assertTrue(spot.equals(first.getNavigation().getTargetPos())
-                    && spot.equals(second.getNavigation().getTargetPos()), "双方应实际寻路前往同一广场");
+            // 普通闲逛若恰巧指向中心，原版导航会复用终点偏一格的路径。
+            // 精确落点筛选可以改选广场内的邻格；要验证接管和赴约，而非强求同一格。
+            BlockPos secondSpot = second.getNavigation().getTargetPos();
+            Path approach = second.getNavigation().getPath();
+            helper.assertTrue(spot.equals(first.getNavigation().getTargetPos()) && !first.getNavigation().isDone()
+                    && secondSpot != null && plaza.contains(secondSpot) && approach != null
+                    && approach != oldStroll && !approach.isDone() && approach.canReach()
+                    && approach.getEndNode() != null && plaza.contains(approach.getEndNode().asBlockPos()),
+                    "双方应实际寻路前往同一广场，不能沿用闲逛路径");
             first.moveTo(spot.getBottomCenter());
             for (int i = 0; i < 45; i++) {
                 firstGoal.tick();
             }
             helper.assertTrue(firstGoal.gatheringIn(plaza) && first.getGrowth().skillXp(SkillType.COMBAT) == 0
                     && firstGoal.isSparring(), "先到的人应该等候，不能结算或取消");
-            second.moveTo(spot.getBottomCenter().add(1.2, 0, 0));
+            second.moveTo(spot.equals(secondSpot) ? spot.getBottomCenter().add(1.2, 0, 0)
+                    : secondSpot.getBottomCenter());
             secondGoal.tick();
             helper.assertTrue(secondGoal.gatheringIn(plaza), "第二人到齐后才可以开打");
             for (int i = 0; i < 40; i++) {
@@ -504,7 +513,7 @@ public final class SocialActivityTests {
 
     @GameTest(template = TEMPLATE)
     public static void songCalendarAndPhraseBoundaries(GameTestHelper helper) {
-        var rules = EventSpecs.TAVERN_SONG_RULES;
+        var rules = LeisureReactions.TAVERN_SONG_RULES;
         helper.assertTrue(EventSpecs.of(EventType.TAVERN_SONG).hasBehavior(), "独唱或合唱没有登记行为");
         helper.assertTrue(rules.canStartOnDay(Long.MIN_VALUE, 10) && !rules.canStartOnDay(10, 10)
                 && !rules.canStartOnDay(10, 11) && rules.canStartOnDay(10, 12), "同一城镇应至少空出一个游戏日");
@@ -540,7 +549,7 @@ public final class SocialActivityTests {
         patron.getIdentity().setTownId(townId);
         neighbor.getIdentity().markForeignVisit(java.util.UUID.randomUUID(), townId);
         try {
-            var rules = EventSpecs.TAVERN_SONG_RULES;
+            var rules = LeisureReactions.TAVERN_SONG_RULES;
             var visit = new TavernVisitActivity();
             BlockPos musicBox = new BlockPos(0, 0, 0);
             helper.setBlock(musicBox, Blocks.JUKEBOX);

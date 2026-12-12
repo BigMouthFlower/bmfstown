@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.NavOps;
@@ -70,6 +71,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
     }
 
     @Override
+    @Occurrence(value="teaching.attempt", topic="teaching.lesson")
     public boolean tick(Resident teacher, ServerLevel level) {
         long day = TownCalendar.absoluteDay(level);
         var town = teacher.boundTown();
@@ -103,6 +105,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
         return false;
     }
 
+    @Occurrence(value="teaching.complete", topic="teaching.lesson")
     static void completeLesson(Resident teacher, Resident student, ServerLevel level, SkillType skill, long day) {
         teacher.getStatus().markTeach(day);
         PreferenceActivities.observed(teacher, PreferenceActivities.TEACHING);

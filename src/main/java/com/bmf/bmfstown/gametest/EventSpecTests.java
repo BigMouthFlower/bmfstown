@@ -22,11 +22,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
 /**
  * 事件系统·声明表契约测试（决策 #116，第二批全量）。
  *
- * <p>测"声明 vs 实际"，不测数值合理性：24 条声明完整性 + lang key 存在（坑49 防线）、
+ * <p>测"声明 vs 实际"，不测数值合理性：全部声明完整性 + lang key 存在（坑49 防线）、
  * 日限/间隔限流、样板事件真正走 {@link Events} 入口、"颜色=意图方向"（封顶不改定性、
  * 知识金色）、swing 文案分 _pos/_neg、HOPE 乘区覆盖到固定事件。
  */
@@ -290,7 +291,7 @@ public class EventSpecTests {
 
         // 读书：moodOverride 传 6（≠ 默认 5），证明调用方覆盖生效；clamp NONE 直加
         s.setMood(50);
-        s.readEnjoyed(r, level, 123L, 6);
+        Events.happen(r, level, EventType.READING, 6.0, "idle:123");
         c.eq(56, s.mood(), "读书 +6（override）");
         var read = s.thoughts().getLast();
         c.eq("mood.bmfstown.thought.reading", read.key(), "读书想法 key");
@@ -318,7 +319,7 @@ public class EventSpecTests {
         Status s = r.getStatus();
 
         s.setMood(42);
-        s.skillBookLearned(r, level, "some_book");
+        Events.happen(r, level, EventType.LEARNED, null, "book:some_book");
         c.eq(42, s.mood(), "学书不改心情");
         var learned = s.thoughts().getLast();
         c.eq("mood.bmfstown.thought.learned", learned.key(), "学书想法 key");
@@ -338,7 +339,7 @@ public class EventSpecTests {
         // 心情已满：实际 +0，但"读书"对这位居民仍定性为正面 → 想法仍绿
         // （颜色看意图方向，不看落账；封顶不该把开心事变灰）
         s.setMood(Status.MAX_MOOD);
-        s.readEnjoyed(r, level, 999L, 5);
+        Events.happen(r, level, EventType.READING, 5.0, "idle:999");
         c.eq(Status.MAX_MOOD, s.mood(), "心情封顶不变");
         var thought = s.thoughts().getLast();
         c.eq(Status.TONE_POSITIVE, thought.tone(), "封顶不改定性：读书仍是绿");
@@ -411,5 +412,67 @@ public class EventSpecTests {
         c.eq(47, s.mood(), "间隔未过第二次无效果（interval 闸）");
 
         c.throwIfAny(helper, "intervalGatesSecondHit");
+    }
+
+    /** 只断言彩蛋的结算契约；嘴忙、相位等表现过滤不等于触发失败。 */
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void ambientFeedbackIsTownScopedAndFrozen(GameTestHelper helper) {
+        Checks c = new Checks();
+        ServerLevel level = helper.getLevel();
+        Resident a = spawnResident(helper, new BlockPos(2, 1, 2));
+        Resident b = spawnResident(helper, new BlockPos(4, 1, 2));
+        UUID town = UUID.randomUUID();
+        a.getIdentity().setTownId(town);
+        b.getIdentity().setTownId(town);
+        int mood = a.getStatus().mood();
+        int thoughts = a.getStatus().thoughts().size();
+
+        c.isTrue(Events.happen(a, level, EventType.KNEE_ARROW), "第一人可触发膝盖彩蛋");
+        if (EventSpecs.of(EventType.KNEE_ARROW).townCooldownTicks() > 0) {
+            c.isTrue(!Events.happen(b, level, EventType.KNEE_ARROW), "同镇共享该彩蛋冷却");
+        }
+        c.isTrue(Events.happen(a, level, EventType.WOKE_UP), "另一类彩蛋不共用冷却");
+        c.isTrue(!Events.happen(b, level, EventType.WOKE_UP), "睡醒彩蛋同镇限流");
+        b.getIdentity().setTownId(UUID.randomUUID());
+        c.isTrue(Events.happen(b, level, EventType.WOKE_UP), "跨镇独立冷却");
+        c.eq(mood, a.getStatus().mood(), "纯表达不改心情");
+        c.eq(thoughts, a.getStatus().thoughts().size(), "纯表达不写想法");
+        try {
+            EventSpecs.of(EventType.WOKE_UP).bubble("wake");
+            c.isTrue(false, "运行中不得改写反应声明");
+        } catch (IllegalStateException expected) {
+            // 已冻结。
+        }
+        c.throwIfAny(helper, "ambientFeedbackIsTownScopedAndFrozen");
+    }
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void thoughtSnapshotDoesNotWriteBack(GameTestHelper helper) {
+        Checks c = new Checks();
+        Resident reader = spawnResident(helper, new BlockPos(2, 1, 2));
+        Status status = reader.getStatus();
+        Events.happen(reader, helper.getLevel(), EventType.READING, 6.0, "idle:73");
+        var snapshot = status.thoughts();
+        var thought = snapshot.getLast();
+        snapshot.clear();
+        c.eq(1, status.thoughts().size(), "清空快照不应清空想法日志");
+        status.loadFrom(status.save());
+        c.isTrue(status.thoughts().contains(thought), "想法及其参数读档后仍完整");
+        c.throwIfAny(helper, "thoughtSnapshotDoesNotWriteBack");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void rejectUndeclaredMoodBeforeCooldown(GameTestHelper helper) {
+        Checks c = new Checks();
+        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
+        ServerLevel level = helper.getLevel();
+        try {
+            Events.happen(r, level, EventType.WOKE_UP, 12.0);
+            c.isTrue(false, "不能给纯表达事件注入未声明的心情");
+        } catch (IllegalArgumentException expected) {
+            c.isTrue(expected.getMessage().contains("WOKE_UP"), "错误信息需指出事件");
+        }
+        c.eq(50, r.getStatus().mood(), "拒绝后心情不应改变");
+        c.isTrue(Events.happen(r, level, EventType.WOKE_UP), "拒绝不应提前消费冷却");
+        c.throwIfAny(helper, "rejectUndeclaredMoodBeforeCooldown");
     }
 }

@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.eerie;
 
+import com.bmf.bmfstown.event.Occurrence;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -148,6 +149,7 @@ public final class HorrorLineState extends SavedData {
     }
 
     @Nullable
+    @Occurrence(value = "horror.progress", topic = "horror")
     private Advance advance(ServerLevel level, UUID townId, RandomSource random,
                             boolean ignoreDailyCap, @Nullable String forcedLineId) {
         TownState st = this.towns.computeIfAbsent(townId, k -> new TownState());

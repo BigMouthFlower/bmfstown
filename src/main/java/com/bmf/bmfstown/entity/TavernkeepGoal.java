@@ -9,6 +9,7 @@ import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.leisure.TavernSong;
 import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownSaveData;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
@@ -1768,7 +1769,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         // 记镇级与菜单板同源；同桶新批次顶旧账，凿桶销账不发（防白嫖）。
         Town xpTown = boundTown();
         if (xpTown != null) {
-            xpTown.putBrewXpDebt(this.kegPos, this.resident.getUUID(),
+            TownSaveData.get(level).putBrewXpDebt(xpTown.id(), this.kegPos, this.resident.getUUID(),
                     this.brewStartedAtGameTime, level.getGameTime());
         }
         long labor = level.getGameTime() - this.brewStartedAtGameTime;
@@ -3014,6 +3015,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             return;
         }
         int xp = Config.TAVERN_XP_PER_HARVEST.get();
+        TownSaveData data = TownSaveData.get(level);
         // 快照遍历（2026-11-21 22:07 崩溃实锤）：销账就在循环里改账本，
         // 直接遍历原 map=ConcurrentModificationException。先拷快照，
         // 改动落在真 map 上；多酒保同 tick 串行跑也各用各的快照，安全。
@@ -3023,7 +3025,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             net.minecraft.world.level.block.entity.BlockEntity be =
                     level.getBlockEntity(pos);
             if (be == null) {
-                town.takeBrewXpDebt(pos); // 桶没了：销账不发（凿桶防白嫖）
+                data.takeBrewXpDebt(town.id(), pos); // 桶没了：销账不发（凿桶防白嫖）
                 continue;
             }
             net.minecraft.nbt.CompoundTag root =
@@ -3050,11 +3052,14 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             boolean hasProduct = snap != null && (snap.fluid() != null
                     || (snap.slots().length > 5 && !snap.slots()[5].isEmpty()));
             if (!hasProduct) {
-                town.takeBrewXpDebt(pos); // 批次糟蹋/被舀净：销账不发
+                data.takeBrewXpDebt(town.id(), pos); // 批次糟蹋/被舀净：销账不发
                 continue;
             }
-            Town.BrewXpDebt debt = town.takeBrewXpDebt(pos);
-            java.util.UUID owner = debt == null ? null : debt.brewer();
+            Town.BrewXpDebt debt = data.takeBrewXpDebt(town.id(), pos);
+            if (debt == null) {
+                continue; // 其他侦测者已销账；仅投料人缺席时才由当前酒保兜底。
+            }
+            java.util.UUID owner = debt.brewer();
             Resident earner = this.resident; // 兜底：侦测者
             if (owner != null
                     && level.getEntity(owner) instanceof Resident brewed) {
@@ -3066,9 +3071,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             // 全部先格式化成字符串再进占位符——%.1f 吃 long 会崩 tick
             // （2026-11-21 22:00 实锤 crash，日志格式化包 try-catch 防再犯）。
             long now = level.getGameTime();
-            long laborSec = debt == null ? -1
-                    : (debt.pouredAt() - debt.startedAt()) / 20L;
-            long fermSec = debt == null ? -1 : (now - debt.pouredAt()) / 20L;
+            long laborSec = (debt.pouredAt() - debt.startedAt()) / 20L;
+            long fermSec = (now - debt.pouredAt()) / 20L;
             int nominalSec = KegAccess.fermentTotalTicks(root) / 20;
             try {
                 LOGGER.info("[BmfTown][酒保] {} 酿造完成（桶 {}，投料 {}s，"

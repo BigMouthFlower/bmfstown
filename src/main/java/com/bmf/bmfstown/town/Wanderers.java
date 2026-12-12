@@ -1,7 +1,9 @@
 package com.bmf.bmfstown.town;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.Resident;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -195,6 +197,7 @@ public final class Wanderers {
     // ==========================================================
 
     /** 扫描全部过客：超期未领养 → 移除 + 播报。GameTest 可直接驱动。 */
+    @Occurrence(value = "wanderer.departure", topic = "wanderer", resumes = "wanderer.arrival")
     public static void expireScan(ServerLevel level) {
         long now = level.getDayTime();
         List<Resident> all = wanderers(level);
@@ -253,19 +256,28 @@ public final class Wanderers {
 
         RandomSource random = level.getRandom();
         int count = GROUP_MIN + random.nextInt(GROUP_MAX - GROUP_MIN + 1);
+        if (arrive(level, spot, count) == 0) {
+            BmfTown.LOGGER.info("[BmfTown][过客] 落点 {} 找到了但 {} 个生成全部失败", spot.toShortString(), count);
+        }
+    }
+
+    /** 已通过选址和掷点。其他模组仍可取消入图，公告只统计真正进入世界的过客。 */
+    @Occurrence(value = "wanderer.arrival", topic = "wanderer")
+    static int arrive(ServerLevel level, BlockPos spot, int count) {
+        int arrived = 0;
         StringJoiner names = new StringJoiner("、");
         for (int i = 0; i < count; i++) {
             Resident r = spawnOne(level, spot);
             if (r != null) {
+                arrived++;
                 names.add(r.getName().getString());
             }
         }
-        if (names.length() == 0) {
-            BmfTown.LOGGER.info("[BmfTown][过客] 落点 {} 找到了但 {} 个生成全部失败", spot.toShortString(), count);
-            return;
+        if (arrived != 0) {
+            broadcast(level, Component.translatable(
+                    "msg.bmfstown.wanderers.arrived", arrived, names.toString()));
         }
-        broadcast(level, Component.translatable(
-                "msg.bmfstown.wanderers.arrived", count, names.toString()));
+        return arrived;
     }
 
     /** 最近一轮落点尝试的拒绝原因统计（诊断日志用，非线程安全——仅主世界主线程）。 */
@@ -339,8 +351,7 @@ public final class Wanderers {
                 MobSpawnType.MOB_SUMMONED, null);
         r.getIdentity().markWanderer(level.getDayTime());
         r.syncClient();
-        level.addFreshEntity(r);
-        return r;
+        return level.addFreshEntity(r) ? r : null;
     }
 
     // ==========================================================
@@ -351,15 +362,13 @@ public final class Wanderers {
      * 玩家给过客赋了城镇归属：当场删标记（单向）+ 自动寻路进镇 + 上限检查。
      * 非过客调用是纯空判（普通镇民换镇不触发任何行为）。
      */
+    @Occurrence(value = "wanderer.adoption", topic = "town.membership", resumes = "wanderer.arrival")
     public static void onAdopted(Resident resident, ServerLevel level) {
         if (!resident.getIdentity().isWanderer()) {
             return;
         }
-        // 入镇日（2026-11-28）：<b>必须在 clearWanderer 之前</b>——那句会把
-        // wandererSince 清零，顺序反了就拿不到时间了（用例 32 守）。
-        // 记的是"被领养的那天"而不是"野外刷出那天"：过客能游荡 2~8 天，
-        // 按刷出算会让履历凭空多出他不在镇上的那些天（§3.8.6）。
-        resident.getIdentity().markArrivalFromWanderer();
+        // 游荡计时从生成开始；履历只记第一次正式领养当天，与入镇纪事同一口径。
+        resident.getIdentity().markArrival(TownCalendar.absoluteDay(level));
         resident.getIdentity().clearWanderer();
         resident.syncClient();
 
@@ -386,6 +395,7 @@ public final class Wanderers {
     // ==========================================================
 
     /** 领养/每日掷点时检查：满员且开关还开着 → 自动关 + 播报一次。公开供 GameTest 驱动。 */
+    @Occurrence(value = "wanderer.cap", topic = "wanderer")
     public static void checkCap(ServerLevel level, Town town) {
         WandererState state = WandererState.get(level);
         if (!state.isEnabled(town.id())) {
@@ -439,6 +449,7 @@ public final class Wanderers {
     // ==========================================================
 
     /** 过客死在半路：播"倒在了途中"。非过客不吭声（死亡系统另算）。 */
+    @Occurrence(value = "life.death.wanderer", topic = "life.death", resumes = "wanderer.arrival")
     public static void onWandererDied(Resident dead, ServerLevel level) {
         if (dead.getIdentity().isWanderer()) {
             broadcast(level, Component.translatable(

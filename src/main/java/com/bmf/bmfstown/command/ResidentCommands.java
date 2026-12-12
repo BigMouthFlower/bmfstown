@@ -136,7 +136,7 @@ public final class ResidentCommands {
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("value", IntegerArgumentType.integer(
                                         0, com.bmf.bmfstown.entity.profile.SkillTiers
-                                                .XP_THRESHOLDS[com.bmf.bmfstown.entity.profile.SkillTiers.MAX_TIER]))
+                                                .floorXp(com.bmf.bmfstown.entity.profile.SkillTiers.MAX_TIER)))
                                 .executes(ctx -> setSkillXp(
                                         ctx,
                                         EntityArgument.getEntities(ctx, "targets"),
@@ -744,7 +744,7 @@ public final class ResidentCommands {
         if (book == null) {
             ctx.getSource().sendFailure(Component.literal(
                     "登记表里没有这本书：" + bookId + "（可用：" +
-                    String.join("、", com.bmf.bmfstown.book.SpecialBookRegistry.all().keySet()) + "）"));
+                    String.join("、", com.bmf.bmfstown.book.SpecialBookRegistry.allRegistered().keySet()) + "）"));
             return 0;
         }
         int changed = 0;

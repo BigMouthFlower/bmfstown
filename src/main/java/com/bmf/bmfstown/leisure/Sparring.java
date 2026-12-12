@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.NavOps;
@@ -111,6 +112,7 @@ final class Sparring {
         }
     }
 
+    @Occurrence("leisure.spar")
     static void perform(Resident first, Resident second, ServerLevel level, long day, boolean firstWins) {
         Resident winner = firstWins ? first : second;
         Resident loser = firstWins ? second : first;

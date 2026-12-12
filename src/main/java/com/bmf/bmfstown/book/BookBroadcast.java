@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.book;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.unlock.UnlockNotices;
@@ -30,27 +31,29 @@ public final class BookBroadcast {
     }
 
     /** 发现广播：同镇首次返回 true 并公告，否则静默。 */
+    @Occurrence(value = "book.discovery", topic = "book.publication")
     public static boolean discovered(ServerLevel level, UUID townId, String bookId) {
-        if (townId == null || bookId == null
-                || SpecialBookRegistry.byId(bookId) == null) {
-            return false;
-        }
+        var book = SpecialBookRegistry.byId(bookId);
+        if (townId == null || book == null) return false;
         if (!BookPoolState.get(level).markDiscovered(townId, bookId)) {
             return false; // 已发现过：永久闩锁，不重播
         }
-        UnlockNotices.gained(level, townId, "book",
-                Component.translatable("book.bmfstown.special." + bookId + ".name"), true);
-        Chronicle.add(level, townId, "book:" + bookId, "解锁",
-                "镇上第一次出现了《" + ChronicleNames.bookName(bookId) + "》", null, null);
+        String id = BookPoolState.discoveryId(book);
+        UnlockNotices.gained(level, townId, "book", title(book), true);
+        Chronicle.add(level, townId, "book:" + id, "解锁",
+                "镇上第一次出现了《" + ChronicleNames.bookName(id) + "》", null, null);
         return true;
     }
 
     /** 学会广播：谁学成都有（无闩锁）。 */
+    @Occurrence(value = "book.learning.notice", topic = "book.study")
     public static void learned(ServerLevel level, UUID townId, String learnerName, String bookId) {
-        if (bookId == null || SpecialBookRegistry.byId(bookId) == null) {
-            return;
-        }
-        UnlockNotices.learned(level, townId, learnerName,
-                Component.translatable("book.bmfstown.special." + bookId + ".name"));
+        var book = SpecialBookRegistry.byId(bookId);
+        if (book == null) return;
+        UnlockNotices.learned(level, townId, learnerName, title(book));
+    }
+
+    static Component title(SpecialBookRegistry.SpecialBook book) {
+        return Component.translatable("book.bmfstown.special." + BookPoolState.discoveryId(book) + ".name");
     }
 }

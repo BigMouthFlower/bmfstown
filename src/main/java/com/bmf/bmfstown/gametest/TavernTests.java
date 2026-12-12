@@ -10,6 +10,7 @@ import com.bmf.bmfstown.entity.KegAccess;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.TavernkeepGoal;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.town.TownSaveData;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
@@ -443,8 +444,11 @@ public class TavernTests {
                     if (!"minecraft:water".equals(snap.fluid().fluidId())) {
                         helper.fail("流体 id 异常：" + snap.fluid().fluidId());
                     }
-                    if (countItem(s.chest(helper), Items.BUCKET) < 1) {
-                        helper.fail("续倒完的空桶没回窖（余料归还失效）");
+                })
+                // 投料完毕后酒保才会端着空桶回窖，等到 STORE 阶段再核对，不跳过余料守恒。
+                .thenWaitUntil(() -> {
+                    if (countItem(s.chest(helper), Items.BUCKET) != 1) {
+                        throw new GameTestAssertException("等待酒保将唯一的续桶余料空桶送回酒窖");
                     }
                 })
                 .thenSucceed();
@@ -453,9 +457,7 @@ public class TavernTests {
     /**
      * 排空入窖（2026-11-18 用户拍板"桶里有多少就取多少"）：酒桶里有酿好的
      * 酒（直接写啤酒流体 1000mB=4 杯）→ 酒保整杯全接入窖（受空杯数限制）。
-     * 守恒断言：窖瓶 + 桶剩整杯数 == 4——不关心脚手架有几个空杯、酒保搬到
-     * 哪一步，任何静止时刻都成立（搬运途中瓶子在货列里，窗口瞬时，等到
-     * 守恒式成立即可）。
+     * 酒窖预置四个 BAC 酒杯。等待全部搬运完，酒窖四杯啤酒、零空杯、酒桶不剩酒。
      */
     @GameTest(template = "room11x4x11", timeoutTicks = 12000)
     public static void keeperDrainsKegIntoCellar(GameTestHelper helper) {
@@ -468,6 +470,14 @@ public class TavernTests {
             return;
         }
         var level = helper.getLevel();
+        // #83：啤酒必须用 BAC 酒杯接，通用炼金脚手架并不提供酒杯。
+        Item cup = BuiltInRegistries.ITEM.getOptional(
+                ResourceLocation.fromNamespaceAndPath("brewinandchewin", "tankard")).orElseThrow();
+        var cellar = s.chest(helper);
+        for (int i = 0; i < 4; i++) {
+            cellar.setItem(i, new ItemStack(cup));
+        }
+        cellar.setChanged();
         // 直接写一整桶啤酒流体（1000mB = 4 杯量）
         if (!com.bmf.bmfstown.entity.KegAccess.pourBaseFluid(level, kegAbs,
                 "brewinandchewin:beer",
@@ -479,8 +489,8 @@ public class TavernTests {
 
         helper.startSequence()
                 .thenWaitUntil(() -> {
-                    if (countItem(s.chest(helper), beer) < 3) {
-                        throw new GameTestAssertException("等待酒保排空接瓶入窖（啤酒 ≥3）");
+                    if (countItem(cellar, beer) != 4 || countItem(cellar, cup) != 0) {
+                        throw new GameTestAssertException("等待酒保用四个空酒杯接完四杯啤酒并放回酒窖");
                     }
                 })
                 .thenWaitUntil(() -> {
@@ -489,14 +499,8 @@ public class TavernTests {
                         helper.fail("酒桶 BE 读取失败");
                         return;
                     }
-                    long left = snap.fluid() == null ? 0
-                            : snap.fluid().droplets()
-                                    / com.bmf.bmfstown.entity.KegAccess.TANKARD_DROPLETS;
-                    long inCellar = countItem(s.chest(helper), beer);
-                    if (inCellar + left != 4) {
-                        // 搬运途中瓶子在货列里，守恒式暂时不成立——继续等静止
-                        throw new GameTestAssertException("排空守恒未定：窖 " + inCellar
-                                + " + 桶剩 " + left + " ≠ 4");
+                    if (snap.fluid() != null && snap.fluid().droplets() != 0) {
+                        helper.fail("四杯啤酒已入窖，酒桶不应还有残留流体");
                     }
                 })
                 .thenSucceed();
@@ -956,19 +960,27 @@ public class TavernTests {
         var keg = helper.absolutePos(new net.minecraft.core.BlockPos(1, 1, 1));
         var a = java.util.UUID.randomUUID();
         var b = java.util.UUID.randomUUID();
-        town.putBrewXpDebt(keg, a, 100L, 200L);
-        if (!town.brewXpDebts().containsKey(keg.asLong())) {
-            helper.fail("记账后应有账");
-        }
-        town.putBrewXpDebt(keg, b, 300L, 400L); // 同桶新批次顶旧账
-        var taken = town.takeBrewXpDebt(keg);
+        var data = new TownSaveData(); // 独立存储，不借其他城镇的脏标记，也不清真实世界的脏标记。
+        data.add(town);
+        data.setDirty(false);
+        data.putBrewXpDebt(town.id(), keg, a, 100L, 200L);
+        helper.assertTrue(data.isDirty() && town.brewXpDebts().containsKey(keg.asLong()), "记账必须标脏");
+        data.setDirty(false);
+        data.putBrewXpDebt(town.id(), keg, b, 300L, 400L); // 同桶新批次顶旧账
+        helper.assertTrue(data.isDirty(), "覆盖新批次必须标脏");
+        var registries = helper.getLevel().registryAccess();
+        var loaded = TownSaveData.load(data.save(new net.minecraft.nbt.CompoundTag(), registries), registries);
+        loaded.setDirty(false);
+        var taken = loaded.takeBrewXpDebt(town.id(), keg);
+        helper.assertTrue(loaded.isDirty(), "销账必须独立标脏");
         if (taken == null || !b.equals(taken.brewer())
                 || taken.startedAt() != 300L || taken.pouredAt() != 400L) {
             helper.fail("同桶顶账应归新批次投料人且时间戳随之覆盖，实际 " + taken);
         }
-        if (town.takeBrewXpDebt(keg) != null) {
-            helper.fail("销账后不应再有账");
-        }
+        var again = TownSaveData.load(loaded.save(new net.minecraft.nbt.CompoundTag(), registries), registries);
+        again.setDirty(false);
+        helper.assertTrue(again.takeBrewXpDebt(town.id(), keg) == null && !again.isDirty(),
+                "读档后不得再次销账或无变更标脏");
         helper.succeed();
     }
 
@@ -1042,7 +1054,8 @@ public class TavernTests {
         var tankard = BuiltInRegistries.ITEM.getOptional(
                 ResourceLocation.fromNamespaceAndPath("brewinandchewin", "tankard"));
         if (tankard.isEmpty()) {
-            helper.succeed(); // BAC 未加载：口径用例无从验证，跳过
+            BmfTown.LOGGER.info("[TavernTests] BAC 酒杯未加载，接酒容器用例跳过");
+            helper.succeed();
             return;
         }
         if (com.bmf.bmfstown.entity.KegAccess.containerForFluid("brewinandchewin:beer")

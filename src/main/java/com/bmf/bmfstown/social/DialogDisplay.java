@@ -37,6 +37,7 @@ public class DialogDisplay extends Display.TextDisplay {
         data.putString("text",
                 Component.Serializer.toJson(text, this.registryAccess()));
         data.putString("billboard", "center");
+        data.putString("alignment", "center"); // 1.21.1 无条件解码此字段；显式沿用默认居中。
         data.putInt("line_width", 160);
         data.putInt("teleport_duration", TELEPORT_INTERPOLATION_TICKS);
         this.readAdditionalSaveData(data);

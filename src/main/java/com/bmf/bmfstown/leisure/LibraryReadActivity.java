@@ -313,24 +313,8 @@ public class LibraryReadActivity implements LeisureActivity {
             // ---- 技能书：逐 tick 累计（批注本 1.5 倍速），学成即结算 ----
             double gain = this.heldBook.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get())
                     .annotated() ? 1.5D : 1.0D;
-            if (resident.getKnowledge().progressSkillBook(this.skillBookId, gain)) {
-                if (resident.getKnowledge().onSkillBookFinished(
-                        this.skillBookId, Config.LEISURE_LITERACY_COST.get())) {
-                    resident.getStatus().skillBookLearned(resident, level, this.skillBookId);
-                    com.bmf.bmfstown.entity.domain.EventSpecs.onBookLearned(level, resident, this.skillBookId);
-                    // 学会广播（每次都播）+ 发现兜底（管理员刷书等未走过的边缘）
-                    com.bmf.bmfstown.book.BookBroadcast.discovered(
-                            level, resident.getIdentity().townId(), this.skillBookId);
-                    com.bmf.bmfstown.book.BookBroadcast.learned(
-                            level, resident.getIdentity().townId(), resident.getName().getString(), this.skillBookId);
-                    // 隐藏解锁书：学成即触发该镇解锁广播（与学者写成同一路径）
-                    var book = com.bmf.bmfstown.book.SpecialBookRegistry.byId(this.skillBookId);
-                    if (book != null && book.draft() instanceof com.bmf.bmfstown.book.BookDraft.Unlock u) {
-                        com.bmf.bmfstown.unlock.UnlockState.get(level).unlockIfNew(
-                                level, resident.getIdentity().townId(), u.unlockId());
-                    }
-                    return finishReading(resident, level);
-                }
+            if (ReadingCompletion.advanceSkillBook(resident, level, this.skillBookId, gain)) {
+                return finishReading(resident, level);
             }
             return true; // 没读完：继续读到窗口关闭（进度已按 tick 落档）
         }
@@ -344,8 +328,7 @@ public class LibraryReadActivity implements LeisureActivity {
             if (content.annotated()) {
                 mood = Math.max(1, Math.round(mood * 1.5F)); // 批注本 1.5 倍（+5 → +8）
             }
-            resident.getStatus().readEnjoyed(resident, level, idle.seed(), mood);
-            resident.getKnowledge().onIdleBookFinished(idle.seed()); // 学识+1 + 总阅读数+1 + 记入"读过"
+            ReadingCompletion.finishIdleBook(resident, level, idle.seed(), mood);
         }
         return finishReading(resident, level);
     }

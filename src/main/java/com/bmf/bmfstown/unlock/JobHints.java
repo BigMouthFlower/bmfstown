@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.unlock;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.social.TownEvent;
 import com.bmf.bmfstown.social.TownEventBus;
@@ -120,6 +121,7 @@ public final class JobHints {
      * 不解锁、可重复；频率按**城镇 × 玩家**记账（5 分钟），
      * 气泡内容随携带者不同而不同；嘴忙锁兜底防撞嘴。
      */
+    @Occurrence("unlock.redstoneHint")
     private static void tryAmbientHint(Resident resident, ServerLevel level) {
         java.util.UUID townId = resident.getIdentity().townId();
         if (townId == null) {
@@ -173,6 +175,7 @@ public final class JobHints {
         TownEventBus.dispatch(TownEvent.redstoneAmbient(resident, found));
     }
 
+    @Occurrence("unlock.workerHint")
     private static void tryWorkerHint(Resident resident, ServerLevel level) {
         java.util.UUID townId = resident.getIdentity().townId();
         if (townId == null) {

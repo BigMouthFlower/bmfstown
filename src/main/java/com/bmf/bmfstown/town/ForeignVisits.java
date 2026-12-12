@@ -1,11 +1,13 @@
 package com.bmf.bmfstown.town;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -15,12 +17,10 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.phys.AABB;
-import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
-import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
@@ -116,6 +116,7 @@ public final class ForeignVisits {
                         zone -> center(zone).closerThan(player.blockPosition(), PLAYER_RANGE)));
     }
 
+    @Occurrence(value = "visit.arrival", topic = "visit")
     static boolean beginVisit(ForeignVisitsData data, ServerLevel level, Town host,
                               ForeignVisitsData.Route route, long now) {
         ForeignVisitsData.Faction faction = data.factions.get(route.factionId());
@@ -271,6 +272,7 @@ public final class ForeignVisits {
         return faction == null ? "" : faction.name();
     }
 
+    @Occurrence(value = "visit.departure", topic = "visit", resumes = "visit.arrival")
     static void tickGuest(ForeignVisitsData data, Resident guest, ServerLevel level, long now) {
         if (!guest.isAlive()) {
             return;
@@ -291,9 +293,9 @@ public final class ForeignVisits {
         }
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
-    public static void onGuestDeath(LivingDeathEvent event) {
-        if (event.getEntity() instanceof Resident guest && guest.level() instanceof ServerLevel level
+    @Occurrence(value = "life.death.guest", topic = "life.death", resumes = "visit.arrival")
+    public static void onGuestDeath(LivingEntity victim) {
+        if (victim instanceof Resident guest && guest.level() instanceof ServerLevel level
                 && guest.getIdentity().isForeignVisitor()) {
             ForeignVisitsData data = ForeignVisitsData.get(level);
             ForeignVisitsData.Visit visit = activeVisit(data, guest);
@@ -313,6 +315,7 @@ public final class ForeignVisits {
         }
     }
 
+    @Occurrence(value = "visit.checkpoint", topic = "visit", resumes = "visit.arrival")
     static void checkpointGuest(ForeignVisitsData data, Resident guest) {
         ForeignVisitsData.Visit visit = data.visits.get(guest.getIdentity().foreignVisitId());
         if (visit != null && Boolean.TRUE.equals(visit.remaining().get(guest.getUUID()))) {
@@ -346,6 +349,7 @@ public final class ForeignVisits {
         return null;
     }
 
+    @Occurrence(value = "visit.expiry", topic = "visit", resumes = "visit.arrival")
     static void expireVisits(ForeignVisitsData data, ServerLevel level, long now) {
         for (ForeignVisitsData.Visit visit : List.copyOf(data.visits.values())) {
             if (now < visit.endsAt()) {
@@ -362,7 +366,7 @@ public final class ForeignVisits {
         }
     }
 
-    /** 由 EventSpecs 的表现声明调用。 */
+    /** 仅在来访或最后一名活访客离场的表现阶段调用。 */
     public static void announce(Resident guest, String key) {
         if (!(guest.level() instanceof ServerLevel level)) {
             return;

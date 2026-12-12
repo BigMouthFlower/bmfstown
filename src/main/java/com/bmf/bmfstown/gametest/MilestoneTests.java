@@ -3,14 +3,20 @@ package com.bmf.bmfstown.gametest;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.chronicle.Chronicle;
+import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.chronicle.Milestones;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
+import com.bmf.bmfstown.entity.domain.Growth;
+import com.bmf.bmfstown.entity.domain.Identity;
 import com.bmf.bmfstown.entity.domain.MemoryState;
+import com.bmf.bmfstown.entity.profile.Perks;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillTiers;
 import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownMembership;
 import com.bmf.bmfstown.town.TownSaveData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
@@ -77,6 +83,34 @@ public class MilestoneTests {
     // ==========================================================
     //  一、首次入镇 / 重入 / 老档不伪造
     // ==========================================================
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void membershipCommitsOnlyOnActualChange(GameTestHelper helper) {
+        Checks c = new Checks();
+        ServerLevel level = helper.getLevel();
+        Town first = newTown(level, "原镇");
+        Town other = newTown(level, "新镇");
+        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
+        var player = helper.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
+        c.isTrue(TownMembership.join(level, r, first, player), "首次入镇");
+        UUID housing = UUID.randomUUID();
+        r.getIdentity().setHousing(housing, 123L);
+        c.isTrue(!TownMembership.join(level, r, first, player), "重复入镇不成立");
+        c.eq(housing, r.getIdentity().housingZoneId(), "同镇不清空住宅");
+        c.isTrue(TownMembership.join(level, r, other, player), "换镇");
+        c.isTrue(r.getIdentity().housingZoneId() == null, "换镇时清空住宅");
+        c.isTrue(TownMembership.leave(r, player), "退镇");
+        c.isTrue(!TownMembership.leave(r, player), "重复退镇不成立");
+        c.isTrue(TownMembership.join(level, r, first, player), "重入原镇");
+        c.eq(2, r.experiences().size(), "每镇仅首次经历");
+        c.eq(1, Chronicle.entries(level, first.id()).size(), "原镇不重记");
+        c.eq(1, Chronicle.entries(level, other.id()).size(), "新镇保留独立历史");
+        TownSaveData.get(level).remove(other.id().toString(), null);
+        c.isTrue(!TownMembership.join(level, r, other, player), "已删除城镇不能再入镇");
+        c.eq(first.id(), r.getIdentity().townId(), "失败保留原归属");
+        TownSaveData.get(level).remove(first.id().toString(), null);
+        c.throwIfAny(helper, "membershipCommitsOnlyOnActualChange");
+    }
 
     @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
     public static void joinOnceAndRejoinNoDuplicate(GameTestHelper helper) {
@@ -151,7 +185,7 @@ public class MilestoneTests {
         r.getStatus().setMood(50);
 
         // 差 1 点经验到传奇：本次加满正好跨到最高段位
-        r.getGrowth().setSkillXp(SkillType.CRAFTING, SkillTiers.XP_THRESHOLDS[SkillTiers.MAX_TIER] - 1);
+        r.getGrowth().setSkillXp(SkillType.CRAFTING, SkillTiers.floorXp(SkillTiers.MAX_TIER) - 1);
         r.addSkillXp(SkillType.CRAFTING, 1);
 
         c.eq(SkillTiers.MAX_TIER, r.getGrowth().skillTier(SkillType.CRAFTING), "经验到顶即最高段位");
@@ -281,19 +315,28 @@ public class MilestoneTests {
         a.getIdentity().setTownId(town.id());
         b.getIdentity().setTownId(town.id());
 
-        Milestones.social(level, a, b, false);
+        Friendships relations = Friendships.get(level);
+        c.isTrue(relations.record(level, a, b, 10), "第一次有效交流");
         c.eq(1, a.experiences().size(), "甲方记 1 条初识");
         c.eq(1, b.experiences().size(), "乙方记 1 条初识");
         c.eq(a.experiences().getFirst().key(), b.experiences().getFirst().key(), "双方 key 一致");
         c.eq(1, Chronicle.entries(level, town.id()).size(), "城镇记 1 条初识");
 
-        // 反序调用 = 同一件事：不重复
-        Milestones.social(level, b, a, false);
+        // 同日反序不算新的一天。独立的空关系账本再报初识，也须被个人和镇志原键拦住。
+        c.isTrue(!relations.record(level, b, a, 10), "同日反向不推进");
+        c.isTrue(!relations.bond(a.getUUID(), b.getUUID()).bothInitiated(), "当日反向不算新发起日");
+        c.isTrue(new Friendships().record(level, b, a, 10), "重建关系时检验反序纪事键");
         c.eq(1, a.experiences().size(), "反序调用不重复个人经历");
         c.eq(1, Chronicle.entries(level, town.id()).size(), "反序调用不重复城镇纪事");
 
-        // 结友是另一条事实
-        Milestones.social(level, a, b, true);
+        // 结友是另一条事实，门槛与双向发起缺一不可。
+        c.isTrue(relations.record(level, a, b, 11), "第二天");
+        c.isTrue(relations.record(level, a, b, 12), "第三天");
+        c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "单向三天不成友");
+        c.eq(1, Chronicle.entries(level, town.id()).size(), "未结友不写结友史");
+        c.isTrue(relations.record(level, b, a, 13), "第四天逆向发起");
+        c.isTrue(relations.areFriends(a.getUUID(), b.getUUID()), "双向有效日后成友");
+        c.isTrue(!relations.record(level, a, b, 14), "已经结友不重复");
         c.eq(2, a.experiences().size(), "结友另记一条（甲方）");
         c.eq(2, b.experiences().size(), "结友另记一条（乙方）");
         c.eq(2, Chronicle.entries(level, town.id()).size(), "结友另记一条（城镇）");
@@ -331,5 +374,70 @@ public class MilestoneTests {
         c.isTrue(loaded.hasFirmMemory(MemoryState.TYPE_STARVING), "铭记原样保留");
 
         c.throwIfAny(helper, "memoryStateNbtRoundTrip");
+    }
+
+    /** 兼容字段可读可写，但不再持有全局经验、天赋门槛的内部引用。 */
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @SuppressWarnings("deprecation")
+    public static void tierThresholdsAreNotMutableThroughLegacyFields(GameTestHelper helper) {
+        Checks c = new Checks();
+        int[] floors = {0, 100, 250, 500, 900, 1500, 2400, 3600, 5200, 7500};
+        int oldLegendary = SkillTiers.XP_THRESHOLDS[9];
+        int oldPerk = SkillTiers.PERK_TIERS[2];
+        try {
+            SkillTiers.XP_THRESHOLDS[9] = 7499;
+            SkillTiers.PERK_TIERS[2] = 8;
+            for (int tier = 0; tier < floors.length; tier++) {
+                int floor = floors[tier];
+                c.eq(floor, SkillTiers.floorXp(tier), "经验下限 " + tier);
+                c.eq(tier, SkillTiers.tierOf(floor), "恰好达到 " + tier);
+                if (tier > 0) {
+                    c.eq(tier - 1, SkillTiers.tierOf(floor - 1), "尚差一点 " + tier);
+                    c.eq(1, SkillTiers.xpToNext(floor - 1), "剩余经验 " + tier);
+                }
+                c.eq(tier / 3, SkillTiers.perksUnlocked(tier), "天赋名额 " + tier);
+            }
+        } finally {
+            SkillTiers.XP_THRESHOLDS[9] = oldLegendary;
+            SkillTiers.PERK_TIERS[2] = oldPerk;
+        }
+        c.throwIfAny(helper, "tierThresholdsAreNotMutableThroughLegacyFields");
+    }
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @SuppressWarnings("deprecation")
+    public static void perkSnapshotsCannotRedefineChoices(GameTestHelper helper) {
+        Checks c = new Checks();
+        for (ProfessionType profession : ProfessionType.values()) {
+            String[] nodes = Perks.nodesFor(profession);
+            String[][] branches = Perks.branchesFor(profession);
+            String node = nodes[0];
+            String branch = branches[0][0];
+            nodes[0] = "probe";
+            branches[0][0] = "probe";
+            c.eq(node, Perks.nodesFor(profession)[0], "节点快照独立 " + profession);
+            c.eq(branch, Perks.branchesFor(profession)[0][0], "分支快照内层独立 " + profession);
+        }
+
+        Identity id = new Identity();
+        id.setProfession(ProfessionType.WARRIOR);
+        Growth growth = new Growth();
+        growth.setSkillXp(SkillType.COMBAT, SkillTiers.floorXp(3));
+        String node = Perks.NODES[0];
+        String branch = Perks.BRANCHES[0][0];
+        int tier = Perks.UNLOCK_TIER[0];
+        try {
+            Perks.NODES[0] = "probe";
+            Perks.BRANCHES[0][0] = "probe";
+            Perks.UNLOCK_TIER[0] = 4;
+            c.isTrue(Perks.canChoose(id, growth, null, node, branch), "旧字段写入不影响合法选择");
+            c.isTrue(!Perks.canChoose(id, growth, null, "probe", "probe"), "旧字段不能创建新分支");
+            growth.setSkillXp(SkillType.COMBAT, SkillTiers.floorXp(3) - 1);
+            c.isTrue(!Perks.canChoose(id, growth, null, node, branch), "未达精通仍不开放");
+        } finally {
+            Perks.NODES[0] = node;
+            Perks.BRANCHES[0][0] = branch;
+            Perks.UNLOCK_TIER[0] = tier;
+        }
+        c.throwIfAny(helper, "perkSnapshotsCannotRedefineChoices");
     }
 }

@@ -202,6 +202,33 @@ public final class SocialPreferenceTests {
     }
 
     @GameTest(template = ROOM)
+    public static void recalledHardshipsUsePastTenseForBothSpeakers(GameTestHelper h) {
+        var level = h.getLevel();
+        for (String topic : List.of("starving", "sleepless")) {
+            UUID town = UUID.randomUUID();
+            Resident a = resident(h, 2, town), b = resident(h, 7, town);
+            var group = List.of(a, b);
+            var act = new PlazaGatherActivity();
+            for (Resident r : group) {
+                r.getStatus().setHunger(com.bmf.bmfstown.entity.domain.Status.MAX_HUNGER);
+                r.getMemoryState().addImpression(topic, 1, 35, "");
+            }
+            h.assertTrue(act.talk(level, group) && act.talk(level, group), "旧印象仍可发起并接话");
+            for (Resident r : group) {
+                var lines = level.getEntitiesOfClass(DialogDisplay.class, r.getBoundingBox().inflate(2))
+                        .stream().map(d -> d.saveWithoutId(new CompoundTag()).getString("text")).toList();
+                h.assertTrue(lines.stream().anyMatch(x -> x.contains("dialog.bmfstown.plaza.recall." + topic))
+                        && lines.stream().noneMatch(x -> x.contains("dialog.bmfstown." + topic)),
+                        "广场回忆不能复用即时台词：" + lines);
+                h.assertTrue(r.getMemoryState().impressions().size() == 1,
+                        "回应不能增加一次亲历");
+                r.discard();
+            }
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
     public static void foodReplySaysLikeNotConsumption(GameTestHelper h) {
         var level = h.getLevel();
         UUID town = UUID.randomUUID();

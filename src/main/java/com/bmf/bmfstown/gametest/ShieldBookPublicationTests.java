@@ -37,6 +37,10 @@ public class ShieldBookPublicationTests {
             helper.assertTrue(drawn != null && seen.add(drawn), "正常出版池必须不放回抽取");
         }
         helper.assertTrue(seen.containsAll(SHIELD_BOOKS.keySet()), "三本盾牌书都必须能从正常池抽出");
+        helper.assertTrue(!seen.contains("test_warrior") && !SpecialBookRegistry.all().containsKey("test_warrior"),
+                "试炼之卷不得从正常出版池抽出");
+        helper.assertTrue(SpecialBookRegistry.byId("test_warrior") != null,
+                "旧档、已学知识与调试命令必须仍能解析试炼之卷");
         helper.assertTrue(pool.draw(level, town, random) == null, "出版池抽空后不能重复出版");
         helper.succeed();
     }

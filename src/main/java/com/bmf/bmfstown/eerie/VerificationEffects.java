@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.eerie;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import net.minecraft.server.level.ServerLevel;
 
@@ -79,6 +80,7 @@ public final class VerificationEffects {
      * 非空但未登记 → 打 warn，说明故事线登记表的 id 写错了（配置错误，
      * 不是运行时故障）。
      */
+    @Occurrence(value = "horror.effect.attempt", topic = "horror")
     public static void run(String effectId, ServerLevel level, UUID townId,
                            @Nullable com.bmf.bmfstown.entity.Resident resident) {
         if (effectId == null || effectId.isEmpty()) {

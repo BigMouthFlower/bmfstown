@@ -1,7 +1,7 @@
 package com.bmf.bmfstown.menu;
 
 import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
-
+import com.bmf.bmfstown.town.TownMembership;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -435,14 +435,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         }
 
         if (id == BTN_UNASSIGN) {
-            if (this.resident.getIdentity().townId() == null) {
-                return true; // 本来就自由身，别刷屏
-            }
-            // 城镇解绑 → 住宅绑定同时失效（住宅区隶属于城镇）
-            this.resident.getIdentity().clearOwnership();
-            this.resident.syncClient();
-            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                    "msg.bmfstown.resident.unbound", this.resident.getName().getString()), true);
+            TownMembership.leave(this.resident, player);
             return true;
         }
 
@@ -610,27 +603,7 @@ public class ResidentMenu extends AbstractContainerMenu {
             if (index >= towns.size()) {
                 return true; // 列表刚变过，下标失效：忽略
             }
-            com.bmf.bmfstown.town.Town town = towns.get(index);
-            // 换城镇 → 原住宅失效（住宅区隶属于城镇），一并清掉
-            var previousTown = this.resident.getIdentity().townId();
-            if (town.id().equals(this.resident.getIdentity().townId())) {
-                return true;
-            }
-            this.resident.getIdentity().setTownId(town.id());
-            this.resident.getIdentity().setHousing(null, 0L);
-            // 过客领养（决策 #61）：赋归属即删过客标记（单向）+ 自动寻路进镇
-            if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-                com.bmf.bmfstown.town.Wanderers.onAdopted(this.resident, serverLevel);
-                // 正式入镇成功：只有城镇真的变了才落编年——老档已在镇者
-                // 重开面板点同一个镇不算"首次入镇"；退镇重入由稳定 key 去重。
-                if (!town.id().equals(previousTown)) {
-                    com.bmf.bmfstown.chronicle.Milestones.joined(serverLevel, this.resident);
-                }
-            }
-            this.resident.syncClient();
-            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                    "msg.bmfstown.resident.bound",
-                    this.resident.getName().getString(), town.name()), true);
+            TownMembership.join(level, this.resident, towns.get(index), player);
             return true;
         }
 

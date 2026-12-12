@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.KegAccess;
@@ -92,6 +93,8 @@ public class TavernVisitActivity implements LeisureActivity {
         this.requestedTestSong = requestedTestSong;
     }
 
+    private enum DrinkPath { VANILLA, IMMEDIATE }
+
     private enum Phase { GO_SEAT, ORDER_WAIT, GO_STOCK, DRINKING, RETURN_CUP, LINGER }
 
     /** 自有酒单 tag（内引 BAC 酒 tag，required:false——见 data/bmfstown/tags/item）。 */
@@ -162,6 +165,7 @@ public class TavernVisitActivity implements LeisureActivity {
         return this.phase == Phase.LINGER;
     }
 
+    @Occurrence(value="tavern.song", topic="tavern.singing")
     private boolean finishSongAttempt(Resident resident, ServerLevel level) {
         this.songAttempted = true;
         try {
@@ -602,6 +606,7 @@ public class TavernVisitActivity implements LeisureActivity {
      *  原版使用流程（举瓶仰头+按物品自己的咕咚声/粒子/时长——药水 32t、
      *  蜂蜜 40t、奶桶 32t，BAC 消耗品照各自定义），完成路径见 tickDrinking；
      *  不可饮物品（BAC 纯展示瓶等）落旧即饮兜底。 */
+    @Occurrence(value = "tavern.receive", topic = "tavern.drink")
     void receiveDrink(Resident resident, ServerLevel level, ItemStack stack) {
         this.drink = stack.copyWithCount(1);
         this.vanillaFinished=false;
@@ -654,25 +659,7 @@ public class TavernVisitActivity implements LeisureActivity {
     private void finishVanillaDrink(Resident resident, ServerLevel level) {
         pending.remove(resident);
         vanillaFinished=false;
-        recordPreferences(resident, level);
-        ItemStack hand = resident.getMainHandItem();
-        if (!vanillaConsumed && !hand.isEmpty() && ItemStack.isSameItemSameComponents(hand, this.drink)) {
-            hand.shrink(1); // 原版不消耗的补刀（药水）；已消耗的（奶/蜜）为空操作
-            if (hand.isEmpty()) {
-                resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-            }
-        }
-        // 蜂蜜/外部酒把杯（玻璃瓶等）塞进了主手：收走，交给还杯流程
-        if (!this.cup.isEmpty()
-                && ItemStack.isSameItemSameComponents(resident.getMainHandItem(), this.cup)) {
-            resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-        }
-        resident.getStatus().drankAtTavern(resident, level,
-                Config.TAVERN_MOOD_BONUS.get(), Config.TAVERN_DRINK_FOOD.get());
-        if (!(this.drink.getItem() instanceof net.minecraft.world.item.PotionItem)) {
-            KegAccess.applyPotionContentsOnly(level, resident, this.drink);
-        }
-        resident.getStatus().setLastTavernDay(level.getDayTime() / 24000L);
+        completeDrink(resident, level, DrinkPath.VANILLA);
         this.drink = ItemStack.EMPTY;
         toLingerOrReturnCup(resident, level);
     }
@@ -746,13 +733,41 @@ public class TavernVisitActivity implements LeisureActivity {
             }
         }
         if (!consumed) { this.cup=ItemStack.EMPTY; return; }
+        completeDrink(resident, level, DrinkPath.IMMEDIATE);
+    }
+
+    /** 仅在收到原版完成信号，或即时路径实际消耗了一杯后结算；保留两条路径各自的药效和声音。 */
+    @Occurrence(value = "tavern.drink", resumes = "tavern.receive", topic = "tavern.drink")
+    private void completeDrink(Resident resident, ServerLevel level, DrinkPath path) {
         recordPreferences(resident, level);
+        if (path == DrinkPath.VANILLA) {
+            reconcileVanillaHand(resident);
+        }
         resident.getStatus().drankAtTavern(resident, level,
                 Config.TAVERN_MOOD_BONUS.get(), Config.TAVERN_DRINK_FOOD.get());
-        KegAccess.applyConsumable(level, resident, this.drink);
-        level.playSound(null, resident.blockPosition(), SoundEvents.GENERIC_DRINK,
-                SoundSource.NEUTRAL, 1.0F, 1.0F);
+        if (path == DrinkPath.IMMEDIATE) {
+            KegAccess.applyConsumable(level, resident, this.drink);
+            level.playSound(null, resident.blockPosition(), SoundEvents.GENERIC_DRINK,
+                    SoundSource.NEUTRAL, 1.0F, 1.0F);
+        } else if (!(this.drink.getItem() instanceof net.minecraft.world.item.PotionItem)) {
+            KegAccess.applyPotionContentsOnly(level, resident, this.drink);
+        }
         resident.getStatus().setLastTavernDay(level.getDayTime() / 24000L);
+    }
+
+    private void reconcileVanillaHand(Resident resident) {
+        ItemStack hand = resident.getMainHandItem();
+        if (!vanillaConsumed && !hand.isEmpty() && ItemStack.isSameItemSameComponents(hand, this.drink)) {
+            hand.shrink(1); // 原版不消耗的补刀（药水）；已消耗的（奶/蜜）为空操作
+            if (hand.isEmpty()) {
+                resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+            }
+        }
+        // 蜂蜜/外部酒把杯（玻璃瓶等）塞进了主手：收走，交给还杯流程
+        if (!this.cup.isEmpty()
+                && ItemStack.isSameItemSameComponents(resident.getMainHandItem(), this.cup)) {
+            resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        }
     }
 
     /** 还杯：起身走到最近的酒吧容器 → 杯子放回（就近原则）→ 回座逗留。 */

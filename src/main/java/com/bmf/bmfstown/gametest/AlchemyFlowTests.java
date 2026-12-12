@@ -2,6 +2,7 @@ package com.bmf.bmfstown.gametest;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.AlchemistGoal;
+import com.bmf.bmfstown.entity.JobKit;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
@@ -188,6 +189,116 @@ public class AlchemyFlowTests {
                         "等待水瓶直酿 4 瓶盖章虚弱药水");
             }
         });
+    }
+
+    /** 直接走 Goal 的认领/中断路径，不等随机作息；单独批次，绝不改其他测试的时钟。 */
+    private static AlchemistGoal claimForTest(GameTestHelper helper, com.bmf.bmfstown.entity.Resident resident) {
+        resident.setNoAi(true);
+        var level = helper.getLevel();
+        long time = level.getDayTime();
+        try {
+            level.setDayTime(time + 1800); // 脚手架 2500 + 1800，覆盖最晚开工的镇民
+            var goal = new AlchemistGoal(resident);
+            helper.assertTrue(goal.canUse(), "应能认领酿造台");
+            return goal;
+        } finally {
+            level.setDayTime(time);
+        }
+    }
+
+    @GameTest(template = "multi13x4x11", batch = "alchemyCargo")
+    public static void interruptedAlchemyRefundKeepsLegacyWater(GameTestHelper helper) {
+        var s = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1), new BlockPos(11, 0, 9), 1);
+        var resident = AlchemyScaffold.spawnAlchemist(s, helper, "alch|minecraft:swiftness|splash",
+                s.chestRel().north());
+        var goal = claimForTest(helper, resident);
+        var water = PotionContents.createItemStack(Items.POTION, Potions.WATER);
+        water.setCount(3); // 旧 WorkCargo 中真实存在的一堆三瓶
+        resident.getWorkCargo().add(water);
+        resident.getJobState().setWorkerEnabled(false);
+        goal.stop();
+        helper.assertTrue(AlchemyScaffold.countInChest(s, helper, Items.POTION) == 3
+                        && resident.getWorkCargo().isEmpty() && resident.getInventory().isEmpty(),
+                "退给真实箱子必须三瓶齐全，货列和背包不留副本");
+        helper.succeed();
+    }
+
+    @GameTest(template = "multi13x4x11", batch = "alchemyCargo")
+    public static void oldInventoryWaterSurvivesPartialUnload(GameTestHelper helper) {
+        var s = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1), new BlockPos(11, 0, 9), 1);
+        var original = new com.bmf.bmfstown.entity.profile.ResidentInventory();
+        var water = PotionContents.createItemStack(Items.POTION, Potions.WATER);
+        water.setCount(3);
+        original.setItem(0, water);
+        var registries = helper.getLevel().registryAccess();
+        var loaded = new com.bmf.bmfstown.entity.profile.ResidentInventory();
+        loaded.load(original.save(registries), registries);
+        helper.assertTrue(loaded.getItem(0).getCount() == 3, "原有背包应确实载入超栈水瓶");
+        var chest = s.chest(helper);
+        for (int i = 1; i < chest.getContainerSize(); i++) {
+            chest.setItem(i, new ItemStack(Items.STONE));
+        }
+        JobKit.unloadInto(chest, loaded, stack -> true);
+        JobKit.unloadInto(chest, loaded, stack -> true); // 满箱重试仍不可扣料
+        helper.assertTrue(AlchemyScaffold.countInChest(s, helper, Items.POTION) == 1
+                        && loaded.getItem(0).getCount() == 2,
+                "只剩一格应入一留二");
+        chest.setItem(1, ItemStack.EMPTY);
+        chest.setItem(2, ItemStack.EMPTY);
+        JobKit.unloadInto(chest, loaded, stack -> true);
+        helper.assertTrue(AlchemyScaffold.countInChest(s, helper, Items.POTION) == 3 && loaded.isEmpty(),
+                "恢复空间后余量应无损入库");
+        helper.succeed();
+    }
+
+    @GameTest(template = "multi13x4x11", batch = "alchemyCargo")
+    public static void ordinaryCargoRespectsContainerLimits(GameTestHelper helper) {
+        var target = new net.minecraft.world.SimpleContainer(3) {
+            @Override public boolean canPlaceItem(int slot, ItemStack stack) {
+                return slot != 0;
+            }
+            @Override public int getMaxStackSize(ItemStack stack) {
+                return 8;
+            }
+        };
+        target.setItem(1, new ItemStack(Items.SUGAR, 7));
+        var sugar = new ItemStack(Items.SUGAR, 12);
+        JobKit.storeItem(target, sugar);
+        helper.assertTrue(target.getItem(0).isEmpty() && target.getItem(1).getCount() == 8
+                        && target.getItem(2).getCount() == 8 && sugar.getCount() == 3,
+                "禁槽不写，普通堆只补至容器上限，余量保留");
+        helper.succeed();
+    }
+
+    @GameTest(template = "multi13x4x11", batch = "alchemyCargo")
+    public static void alchemyResumeDoesNotTakeTheOtherBatch(GameTestHelper helper) {
+        var s = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1), new BlockPos(11, 0, 9), 1);
+        AlchemyScaffold.stockChest(s, helper, false, 1); // 另一位镇民的一套完整原料
+        s.chest(helper).setItem(13, new ItemStack(Items.SUGAR)); // 续作只差这一步
+        var stand = s.stands(helper).getFirst();
+        for (int i = 0; i < 3; i++) {
+            stand.setItem(i, PotionContents.createItemStack(Items.POTION, Potions.AWKWARD));
+        }
+        var resident = AlchemyScaffold.spawnAlchemist(s, helper, "alch|minecraft:swiftness|splash",
+                s.standRels().getFirst().north());
+        var goal = claimForTest(helper, resident);
+        goal.start();
+        goal.tick(); // 按台上三瓶粗制药水续作
+        goal.tick(); // 只缺糖
+        goal.tick(); // 找到柜子
+        resident.moveTo(helper.absolutePos(s.chestRel().north()).getBottomCenter());
+        for (int i = 0; i < 14; i++) {
+            goal.tick();
+        }
+        var cargo = resident.getWorkCargo();
+        helper.assertTrue(cargo.size() == 1 && cargo.getFirst().is(Items.SUGAR) && cargo.getFirst().getCount() == 1
+                        && AlchemyScaffold.countInChest(s, helper, Items.POTION) == 3
+                        && AlchemyScaffold.countInChest(s, helper, Items.SUGAR) == 1
+                        && AlchemyScaffold.countInChest(s, helper, Items.BLAZE_POWDER) == 1,
+                "补糖不得重复拿糖，或顺带拿走另一炉的原料");
+        resident.getJobState().setWorkerEnabled(false);
+        goal.stop();
+        helper.succeed();
     }
 
     private static String describeStand(

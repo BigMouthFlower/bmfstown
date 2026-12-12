@@ -44,7 +44,7 @@ import java.util.UUID;
  * <h2>写入必须在实体消失前</h2>
  * 名字、职业、段位、统计全在 {@code Resident} 实体上，<b>实体一移除就永远查不到</b>
  * （本项目没有任何逝者缓存）。所以 {@link #record} 必须挂在
- * {@code LivingDeathEvent} 里——那时实体还在。拖到 {@code afterDeath}
+ * 死亡确认入口——那时实体还在。拖到 {@code afterDeath}
  * 或下一 tick，名字就是空的（用例 12/21 守这个）。
  */
 public final class GraveyardData extends SavedData {
@@ -185,7 +185,7 @@ public final class GraveyardData extends SavedData {
     /**
      * 记录一个死者（<b>幂等</b>：同 UUID 只写一次）。
      *
-     * <p>必须在实体的 {@code LivingDeathEvent} 里调——那时名字/职业/统计都还在。
+     * <p>必须在死亡已确认、实体尚在时调用——那时名字/职业/统计都还在。
      *
      * @param sourceMsgId 伤害源的 {@code getMsgId()}（判死因用）
      */

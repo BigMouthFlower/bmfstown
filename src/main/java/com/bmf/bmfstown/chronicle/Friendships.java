@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.chronicle;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.entity.Resident;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -83,6 +84,7 @@ public final class Friendships extends SavedData {
      *
      * @return 本次是否真正推进了关系
      */
+    @Occurrence(value = "social.exchange.day", topic = "social.exchange")
     public boolean record(ServerLevel level, Resident initiator, Resident responder, long day) {
         if (initiator == null || responder == null || initiator.getUUID().equals(responder.getUUID())
                 || initiator.getIdentity().townId() == null
@@ -93,11 +95,7 @@ public final class Friendships extends SavedData {
         Pair pair = Pair.of(initiator.getUUID(), responder.getUUID());
         Bond bond = this.bonds.get(pair);
         if (bond == null) {
-            bond = new Bond();
-            bond.firstDay = day;
-            bond.lastDay = Long.MIN_VALUE;
-            this.bonds.put(pair, bond);
-            Milestones.social(level, initiator, responder, false);
+            bond = firstMeeting(level, pair, initiator, responder, day);
         }
         if (bond.friends || day <= bond.lastDay) {
             return false;
@@ -109,15 +107,31 @@ public final class Friendships extends SavedData {
         } else {
             bond.highInitiated = true;
         }
-        boolean becameFriends = bond.days >= FRIEND_DAYS && bond.lowInitiated && bond.highInitiated;
-        if (becameFriends) {
-            bond.friends = true;
-        }
-        this.setDirty();
-        if (becameFriends) {
-            Milestones.social(level, initiator, responder, true);
+        if (bond.days >= FRIEND_DAYS && bond.lowInitiated && bond.highInitiated) {
+            becomeFriends(level, bond, initiator, responder);
+        } else {
+            this.setDirty();
         }
         return true;
+    }
+
+    /** 初识先建立双方唯一关系并落下纪事，首个有效交流日随后由 record 结算。 */
+    @Occurrence(value = "social.first.meeting", topic = "social.exchange")
+    private Bond firstMeeting(ServerLevel level, Pair pair, Resident a, Resident b, long day) {
+        Bond bond = new Bond();
+        bond.firstDay = day;
+        bond.lastDay = Long.MIN_VALUE;
+        this.bonds.put(pair, bond);
+        Milestones.social(level, a, b, false);
+        return bond;
+    }
+
+    /** 只在本次交流刚好跨过结友条件时调用；先提交关系，再记录与公告。 */
+    @Occurrence(value = "social.friendship", topic = "social.exchange")
+    private void becomeFriends(ServerLevel level, Bond bond, Resident a, Resident b) {
+        bond.friends = true;
+        this.setDirty();
+        Milestones.social(level, a, b, true);
     }
 
     /** 关系快照；从未交流过返回 null。 */

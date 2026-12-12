@@ -1,9 +1,9 @@
 package com.bmf.bmfstown.chronicle;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.Resident;
-import com.bmf.bmfstown.entity.domain.EventSpecs;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -55,6 +55,7 @@ public final class FriendLosses {
      *
      * @param townId 死者所属城镇；好友同镇才送达
      */
+    @Occurrence(value = "life.death.losses", topic = "life.death")
     public static void onDeath(ServerLevel level, UUID townId, UUID deceased, String name) {
         if (level == null || townId == null || deceased == null) {
             return;
@@ -83,7 +84,7 @@ public final class FriendLosses {
                 pending.offer(friendId, new Loss(deceased, deceasedName, day, townId));
                 continue;
             }
-            EventSpecs.rememberLoss(friend, deceased, deceasedName, day);
+            rememberLoss(friend, deceased, deceasedName, day);
             pending.remove(friendId, deceased);
         }
     }
@@ -100,8 +101,9 @@ public final class FriendLosses {
      * 领取某位好友的全部待送达悼念。
      *
      * <p>同镇的送达并删除；已搬去别的镇的丢弃（跨镇别发）；出访副本不领，
-     * 留给本人。返回本次真正送达的条数。
+     * 留给本人。返回本次从队列领取的条数；相同事实已铭记时，不表示新增了记忆。
      */
+    @Occurrence(value = "life.loss.claim", topic = "life.death", resumes = "life.death.losses")
     public static int claim(ServerLevel level, Resident friend) {
         if (level == null || friend == null || !friend.isAlive() || friend.isRemoved()) {
             return 0;
@@ -115,9 +117,17 @@ public final class FriendLosses {
         }
         List<Loss> losses = Pending.get(level).drain(friend.getUUID(), townId);
         for (Loss loss : losses) {
-            EventSpecs.rememberLoss(friend, loss.deceased(), loss.name(), loss.day());
+            rememberLoss(friend, loss.deceased(), loss.name(), loss.day());
         }
         return losses.size();
+    }
+
+    /** 即时与延迟送达共用同一事实键。按获知日铭记，同时保存实际死亡日。 */
+    private static void rememberLoss(Resident friend, UUID deceased, String name, long day) {
+        if (friend.level() instanceof ServerLevel level) {
+            long learned = TownCalendar.absoluteDay(level);
+            friend.getMemoryState().remember("loss:" + deceased, learned, "好友「" + name + "」去世了。", day);
+        }
     }
 
     /** 在所有已加载维度里找活体，不做任何区块加载。 */

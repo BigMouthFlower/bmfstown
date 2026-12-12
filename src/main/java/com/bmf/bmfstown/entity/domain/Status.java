@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity.domain;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.WorkMode;
@@ -265,7 +266,7 @@ public final class Status {
 
     /** 想法日志快照（旧的在前，新的在后）。客户端面板用。 */
     public ArrayDeque<Thought> thoughts() {
-        return this.thoughts;
+        return this.thoughts.clone();
     }
 
     /** 缺口：距离吃饱还差多少点。 */
@@ -378,27 +379,10 @@ public final class Status {
     // ==========================================================
 
     /**
-     * 吃到了爱吃的食物（心情/想法/节流/印象记忆/气泡全部走声明表 {@link Events}）。
-     * 挂在 Resident.settleBite()；食物本身是运行时参数，由这里转交给声明表执行器。
-     *
-     * @param eaten 吃下去的那一格食物（供气泡模板名与印象的 itemId 使用）
-     */
-    public void ateFavored(Resident resident, ServerLevel level,
-                           net.minecraft.world.item.ItemStack eaten) {
-        if (eaten == null || eaten.isEmpty()) {
-            Events.happen(resident, level, EventType.ATE_FAVORED);
-            return;
-        }
-        String itemId = net.minecraft.core.registries.BuiltInRegistries.ITEM
-                .getKey(eaten.getItem()).toString();
-        Events.happenWith(resident, level, EventType.ATE_FAVORED, null,
-                Events.Args.ofBubbleMemory(null, eaten.getHoverName().getString(), itemId));
-    }
-
-    /**
      * 成功进食了（不管是不是爱吃的）：刷新挨饿递增基准日。
      * 旧"贪吃"词条的进食加分已随多轴改版降级到喜好层（决策 #44，二期承接）。
      */
+    @Occurrence(value="nutrition.fed", topic="nutrition.meal")
     public void noteFed(Resident resident, ServerLevel level) {
         ensureGenerated(resident, level);
         this.lastFedDay = currentDay(level);
@@ -409,6 +393,7 @@ public final class Status {
      * 全走声明表 {@link Events}；这里只算"挨饿天数递增 + 铭记罚分"的意图基准
      * 与三档文案 key（负值 = 受苦）。
      */
+    @Occurrence("nutrition.starving")
     public void starving(Resident resident, ServerLevel level) {
         int today = currentDay(level);
         int daysHungry = this.lastFedDay < 0 ? 1 : Math.max(1, today - this.lastFedDay);
@@ -436,6 +421,7 @@ public final class Status {
      * 好战轴：击杀生物。基准 = base·(v−50)/50（仅 v>50 生效），HOPE 乘区与
      * 每日上限走声明表；配额用完也刷新 lastKillDay（防连杀意外续上无杀计时）。
      */
+    @Occurrence(value="combat.kill", topic="combat.kills", resumes="life.death.accepted")
     public void noteKill(Resident resident, ServerLevel level) {
         this.lastKillDay = currentDay(level);
         double base = PersonalityFormulas.killBase(
@@ -468,6 +454,7 @@ public final class Status {
      * 死区外线性升到 ±base（仁慈难受、嗜血亢奋）。
      * 任何死亡都算（自己杀的也算），死者本人除外。
      */
+    @Occurrence(value="perception.death", topic="life.death")
     public void noteDeathNearby(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.violenceBase(
                 this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
@@ -480,6 +467,7 @@ public final class Status {
     /**
      * 暴力轴：附近发生爆炸（烟花不算爆炸源）。与死亡同一条死区曲线。
      */
+    @Occurrence("perception.explosion")
     public void noteExplosionNearby(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.violenceBase(
                 this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
@@ -492,6 +480,7 @@ public final class Status {
     /**
      * 暴力轴：附近有生物繁殖（新生命诞生）。与死亡镜像：仁慈欣喜、嗜血嫌吵。
      */
+    @Occurrence("perception.birth")
     public void noteBirthNearby(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.birthBase(
                 this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
@@ -505,6 +494,7 @@ public final class Status {
      * 嫉妒轴：看到玩家的好装备（由 {@link #senseGear} 调用）。
      * 心情惩罚仅 v>80 生效（v=80→0，v=100→满扣 −base），每天上限见配置。
      */
+    @Occurrence(value="perception.envy", topic="perception.gear")
     public void notePlayerGear(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.gearMoodBase(
                 this.axis(resident, level, PersonalityAxis.ENVY), Config.MOOD_TRAIT_VALUE.get());
@@ -549,7 +539,7 @@ public final class Status {
      * 寿终：年龄到了寿命那天走。<b>整个 mod 唯一的自然死因。</b>
      *
      * <h2>为什么走 hurt 而不是 setHealth(0) 或 discard()</h2>
-     * 走 {@code hurt} 才能触发原版 {@code LivingDeathEvent}——{@code WarriorCombatHandler}
+     * 走 {@code hurt} 才能通过原版死亡确认入口——{@code WarriorCombatHandler}
      * 的击杀入账、{@code PersonalityEventHandler.onLivingDeath} 的死者名册
      * 全都挂在那上面。直接 {@code discard()} 会让"他死了但名册里没有他"，
      * 那块碑就永远立不起来。
@@ -562,6 +552,7 @@ public final class Status {
      * 每日结算天然一天只跑一次，寿命判定本来就是"天"粒度的；
      * 挂在实体 tick 里等于每 tick 判一次同样的东西。
      */
+    @Occurrence(value="life.oldAge", topic="life.death")
     private void settleOldAge(Resident resident, ServerLevel level) {
         var identity = resident.getIdentity();
         if (identity.isForeignVisitor() || !identity.hasAging()) {
@@ -585,6 +576,7 @@ public final class Status {
     }
 
     /** 结算 2：好战轴——连续 N 天没击杀生物 → 负面（仅轴值>60 生效）。天数口径用绝对天。 */
+    @Occurrence(value="combat.noKills", topic="combat.kills")
     private void settleWarlike(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.noKillBase(
                 this.axis(resident, level, PersonalityAxis.WARLIKE), Config.MOOD_TRAIT_VALUE.get());
@@ -607,6 +599,7 @@ public final class Status {
     }
 
     /** 结算 3：勇气轴——一整天没被怪物吓过 → 正面（仅轴值<35 生效：能被吓到的人，悬着的心才会放下）。 */
+    @Occurrence(value="perception.safeDay", topic="perception.danger")
     private void settleCourageSafe(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.safeBase(
                 this.axis(resident, level, PersonalityAxis.COURAGE), Config.MOOD_TRAIT_VALUE.get());
@@ -628,6 +621,7 @@ public final class Status {
      * 中间 40–60 的人两种都不触发。<b>两个方向都只给正面反馈</b>——
      * 旧版让爱清静的人在人多时扣心情，等于性格决定的长期惩罚，玩家无法干预。
      */
+    @Occurrence("social.company")
     private void settleSocial(Resident resident, ServerLevel level) {
         int social = this.axis(resident, level, PersonalityAxis.SOCIAL);
         AABB box = resident.getBoundingBox().inflate(CROWD_RANGE);
@@ -661,7 +655,8 @@ public final class Status {
         com.bmf.bmfstown.entity.HomeMaterialScanManager.request(level, zone, resident, this);
     }
 
-    /** 住宅区扫描结果统一结算入口（HomeMaterialScanManager 完成时回调）。 */
+    /** 旧二元住宅偏好兼容入口；现行扫描按实际喜好 ID 结算，不应在其后再调用本方法。 */
+    @Occurrence("legacy.home")
     public void applyHomeMaterialResult(Resident resident, ServerLevel level,
                                         boolean blockHit, boolean colorHit) {
         if (blockHit) {
@@ -682,6 +677,7 @@ public final class Status {
     }
 
     /** 躺下睡觉的瞬间登记（Resident.lieDown 调用，不落当天心情账）。 */
+    @Occurrence(value="sleep.rested", topic="sleep.night")
     public void noteSlept(ServerLevel level) {
         this.lastSleptNightK = nightIndex(level.getDayTime());
     }
@@ -690,6 +686,7 @@ public final class Status {
      * 结算 8：昨晚睡了吗。每个完整结束的夜检查一次，漏夜逐个叠加惩罚；
      * 战士守夜豁免（不罚但账本推进）。
      */
+    @Occurrence(value="sleep.nightBalance", topic="sleep.night")
     private void settleSleep(Resident resident, ServerLevel level) {
         int noSleep = Config.MOOD_NO_SLEEP.get();
         if (noSleep <= 0) {
@@ -795,6 +792,7 @@ public final class Status {
      * 16 格内的敌对生物：生物厌恶（5 分钟一次）+ 胆小受惊（半天一次）。
      * 类过滤器用 Mob + Enemy 接口（Monster 会漏史莱姆/岩浆怪）。
      */
+    @Occurrence(value="perception.hostiles", topic="perception.danger")
     private void senseHostiles(Resident resident, ServerLevel level) {
         AABB box = resident.getBoundingBox().inflate(HOSTILE_RANGE);
         List<Mob> hostiles = level.getEntitiesOfClass(Mob.class, box);
@@ -830,6 +828,7 @@ public final class Status {
     }
 
     /** 天气变化：半天内最多一次，且天气变了才触发。 */
+    @Occurrence("perception.weather")
     private void senseWeather(Resident resident, ServerLevel level) {
         WeatherPref current = WeatherPref.experiencedAt(level, resident.blockPosition());
         if (current == null) return;
@@ -858,6 +857,7 @@ public final class Status {
      * {@code GEAR_ENVY}（仅 v&gt;80），台词走 {@code GEAR_SEEN}
      * （{@code .bubble} + {@code .daily} + {@code .townCooldown}）。
      */
+    @Occurrence(value="perception.gear", topic="perception.gear")
     private void senseGear(Resident resident, ServerLevel level) {
         double range = Config.AXIS_GEAR_RANGE.get();
         ItemStack hit = ItemStack.EMPTY;
@@ -909,6 +909,7 @@ public final class Status {
      * （{@code KNEE_ARROW}：个人每日 1 次 + 城镇冷却），本方法只做触发判断。
      * 台词本身带 {@code Resident::isWarrior} 条件，非战士即使误入也不会说。
      */
+    @Occurrence("ambient.knee")
     private void senseKneeArrow(Resident resident, ServerLevel level) {
         if (!resident.isWarrior()) {
             return;
@@ -1087,18 +1088,6 @@ public final class Status {
         return Thought.MARK_NONE;
     }
 
-    
-
-    /**
-     * 读闲书（v0.11 用户定稿）：心情 +5，想法唯一文案
-     * "他读了《XX》，感觉很有意思"（书名走参数，客户端现译）。
-     */
-    /** 读完闲书：心情加成由调用方按批注倍率折算（moodOverride），想法记书名（种子现译）。 */
-    public void readEnjoyed(Resident resident, ServerLevel level, long bookSeed, int moodGain) {
-        // arg 协议："idle:<种子>"——客户端按种子现译书名（双语自动）
-        Events.happen(resident, level, EventType.READING, (double) moodGain, "idle:" + bookSeed);
-    }
-
     /** 上次在酒馆喝到饮品是第几游戏日（每日一杯闸门读数）。 */
     public long lastTavernDay() {
         return this.lastTavernDay;
@@ -1135,6 +1124,7 @@ public final class Status {
      * 读书攒学识有价值，喝酒是纯消遣）+ 少量饥饿回复 + 想法留痕。
      * 药水效果（反胃）由活动侧另加——这里只管状态与心情。
      */
+    @Occurrence(value="tavern.refreshment", topic="tavern.drink")
     public void drankAtTavern(Resident resident, ServerLevel level, int moodGain, int foodGain) {
         if (foodGain > 0) {
             this.hunger = Math.min(MAX_HUNGER, this.hunger + foodGain);
@@ -1142,14 +1132,8 @@ public final class Status {
         Events.happen(resident, level, EventType.TAVERN, (double) moodGain, null);
     }
 
-    /** 学成一门特殊书（图书馆读完 learnTicks）：想法留名（无心情——收益是效果本身）。 */
-    public void skillBookLearned(Resident resident, ServerLevel level, String bookId) {
-        // arg 协议："book:<id>"——客户端按登记表 lang 键现译书名
-        Events.happen(resident, level, EventType.LEARNED, null, "book:" + bookId);
-    }
-
     /** 带参数的想法（如读书的种子）：客户端渲染时按协议现场生成书名填 %s。 */
-    public void addThought(ServerLevel level, int tone, String key, int marker, String arg) {
+    void addThought(ServerLevel level, int tone, String key, int marker, String arg) {
         this.thoughts.addLast(new Thought(currentDay(level), tone, key, marker, arg));
         while (this.thoughts.size() > MAX_THOUGHTS) {
             this.thoughts.pollFirst();

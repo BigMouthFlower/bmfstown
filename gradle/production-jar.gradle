@@ -1,0 +1,126 @@
+// NeoForge 1.21.1 在开发运行中扫描 main 的 @GameTestHolder。
+// 保留开发时的同包访问和 /test 发现；只在分发 JAR 上划分边界。
+// 识别的是编译后 class 的描述符，不把文件名中含 test 当作测试证据。
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipFile
+import groovy.json.JsonSlurper
+
+def gameTestOutputs = sourceSets.main.output.classesDirs
+def structures = fileTree('src/main/resources/data/bmfstown/structure') { include '**/*.nbt' }
+def fixtureRoot = 'data/bmfstown/structure/'
+def excludedPaths = layout.buildDirectory.file('reports/packaging/game-test-paths.txt')
+def holderDescriptor = 'Lnet/neoforged/neoforge/gametest/GameTestHolder;'
+def testDescriptor = 'Lnet/minecraft/gametest/framework/GameTest;'
+def helper = 'com/bmf/bmfstown/gametest/AlchemyScaffold'
+
+def boundary = tasks.register('gameTestPackagingBoundary') {
+    group = 'verification'
+    description = 'Identify compiled NeoForge test hosts, their nested classes and test structures.'
+    dependsOn tasks.named('classes')
+    inputs.files(gameTestOutputs).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(structures).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(excludedPaths)
+    doLast {
+        def classes = [:]
+        def holders = [:]
+        gameTestOutputs.each { dir ->
+            if (!dir.isDirectory()) return
+            dir.eachFileRecurse { f ->
+                if (!f.name.endsWith('.class')) return
+                def name = dir.toPath().relativize(f.toPath()).toString().replace(File.separator, '/')
+                classes[name] = f
+                if (name.contains('$')) return
+                def constants = new String(f.bytes, StandardCharsets.ISO_8859_1)
+                if (constants.contains(holderDescriptor)) {
+                    if (!constants.contains(testDescriptor) || !name.endsWith('Tests.class')) {
+                        throw new GradleException("Review unexpected GameTest host before excluding it: ${name}")
+                    }
+                    holders[name - '.class'] = constants
+                }
+            }
+        }
+        if (holders.isEmpty()) throw new GradleException('No compiled GameTest hosts: verify development discovery.')
+        if (!classes.containsKey(helper + '.class')) throw new GradleException("Missing test scaffold: ${helper}")
+        def owners = holders.keySet() + [helper]
+        def paths = classes.keySet().findAll { path -> owners.contains((path - '.class').split('\\$', 2)[0]) }.toSorted()
+        // 显式模板和默认的 <类名小写>.<模板名> 两种解析方式均保留开发运行所需的资源。
+        structures.visit { entry ->
+            if (entry.directory) return
+            def path = entry.relativePath.pathString
+            def key = path - '.nbt'
+            if (!(key ==~ /[a-z0-9_]+tests\..+/)) return
+            if (!holders.any { type, constants ->
+                def prefix = type.tokenize('/').last().toLowerCase(Locale.ROOT) + '.'
+                constants.contains(key) || (key.startsWith(prefix) && constants.contains(key.substring(prefix.length())))
+            }) throw new GradleException("Unowned test structure: ${path}. Check NeoForge template name.")
+            paths.add(fixtureRoot + path)
+        }
+        def manifest = excludedPaths.get().asFile
+        manifest.parentFile.mkdirs()
+        manifest.setText(paths.sort().join('\n') + '\n', 'UTF-8')
+        logger.lifecycle("GameTest packaging boundary: ${holders.size()} hosts, ${paths.count { it.endsWith('.class') }} classes, ${paths.count { it.endsWith('.nbt') }} fixtures")
+    }
+}
+
+def excluded = [] as Set
+def productionJar = tasks.named('jar', Jar) {
+    dependsOn boundary
+    inputs.file(excludedPaths)
+    doFirst {
+        excluded.clear()
+        excluded.addAll(excludedPaths.get().asFile.readLines('UTF-8'))
+    }
+    exclude { entry -> !entry.directory && excluded.contains(entry.relativePath.pathString) }
+}
+
+tasks.register('verifyProductionJar') {
+    group = 'verification'
+    description = 'Reject packaged GameTests, accidental production drops or dangling test-class references.'
+    dependsOn productionJar
+    inputs.file(productionJar.flatMap { it.archiveFile })
+    inputs.files(gameTestOutputs).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(excludedPaths)
+    doLast {
+        def omitted = excludedPaths.get().asFile.readLines('UTF-8') as Set
+        def owners = omitted.findAll { it.endsWith('.class') && !it.contains('$') }.collect { it - '.class' }
+        def failures = []
+        new ZipFile(productionJar.get().archiveFile.get().asFile).withCloseable { zip ->
+            def names = zip.entries().findAll { !it.directory }.collect { it.name } as Set
+            omitted.intersect(names).each { failures << "test output leaked: ${it}" }
+            gameTestOutputs.each { dir ->
+                if (!dir.isDirectory()) return
+                dir.eachFileRecurse { f ->
+                    if (!f.name.endsWith('.class')) return
+                    def path = dir.toPath().relativize(f.toPath()).toString().replace(File.separator, '/')
+                    if (!omitted.contains(path) && !names.contains(path)) failures << "missing production class: ${path}"
+                }
+            }
+            names.findAll { it.endsWith('.class') }.each { name ->
+                def constants = new String(zip.getInputStream(zip.getEntry(name)).bytes, StandardCharsets.ISO_8859_1)
+                if (constants.contains('net/minecraft/gametest/framework/')
+                        || constants.contains('net/neoforged/neoforge/gametest/')
+                        || name.startsWith('com/bmf/bmfstown/gametest/')
+                        || name.startsWith('com/bmf/bmfstown/tools/EventArchitecture')) {
+                    failures << "test framework or build tool in JAR: ${name}"
+                }
+                // 也查 Class.forName 形态的常量；可动态计算的名字仍需实机核查。
+                owners.each { owner ->
+                    if (constants.contains(owner) || constants.contains(owner.replace('/', '.')))
+                        failures << "production -> test class: ${name} -> ${owner}"
+                }
+            }
+            def mixinConfig = zip.getEntry('bmfstown.mixins.json')
+            if (!mixinConfig) throw new GradleException('Missing bmfstown.mixins.json')
+            def cfg = new JsonSlurper().parse(zip.getInputStream(mixinConfig))
+            ['mixins', 'client', 'server'].each { side ->
+                (cfg[side] ?: []).each { entry ->
+                    def type = (cfg['package'] + '.' + entry).replace('.', '/') + '.class'
+                    if (!names.contains(type)) failures << "missing Mixin class: ${type}"
+                }
+            }
+            if (!failures.isEmpty()) throw new GradleException(failures.unique().join('\n'))
+            logger.lifecycle("Production JAR verified: ${names.count { it.endsWith('.class') }} classes; no GameTest hosts, dependencies or identified fixtures.")
+        }
+    }
+}
+tasks.named('check') { dependsOn tasks.named('verifyProductionJar') }

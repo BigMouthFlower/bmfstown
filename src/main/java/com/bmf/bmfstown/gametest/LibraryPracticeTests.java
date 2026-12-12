@@ -10,7 +10,6 @@ import com.bmf.bmfstown.book.SpecialBookRegistry;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.config.Config;
-import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.PracticeObserver;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.ScholarGoal;
@@ -20,6 +19,7 @@ import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillTiers;
 import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.leisure.LibraryReadActivity;
+import com.bmf.bmfstown.leisure.ReadingCompletion;
 import com.bmf.bmfstown.town.TownZone;
 import com.bmf.bmfstown.town.TownWandMode;
 import net.minecraft.core.BlockPos;
@@ -112,7 +112,10 @@ public class LibraryPracticeTests {
                 memory.loadFrom(memory.save());
                 knowledge.loadFrom(knowledge.save());
                 reader.syncClient();
-                EventSpecs.onBookLearned(level, reader, id);
+                int beforeReplay = reader.getStatus().thoughts().size();
+                helper.assertTrue(!ReadingCompletion.advanceSkillBook(reader, level, id, book.learnTicks())
+                        && reader.getStatus().thoughts().size() == beforeReplay,
+                        "重读已掌握技能不可重复完成或重复产生想法");
                 helper.assertTrue(!new LibraryReadActivity().canStart(reader, level)
                         && !knowledge.onSkillBookFinished(id, 0) && reader.experiences().size() == count + 1
                         && reader.experiences().getLast().equals(experience), "读档、同步、重复结算不重记");
@@ -235,7 +238,7 @@ public class LibraryPracticeTests {
     public static void scholarUsesRetainedCombatExperienceAndShelvesBook(GameTestHelper helper) {
         Scene sc = scene(helper, true);
         Resident scholar = prepareTestManuscript(sc.resident());
-        int threshold = SkillTiers.floorXp(SkillTiers.PERK_TIERS[2]);
+        int threshold = SkillTiers.floorXp(SkillTiers.MAX_TIER);
         scholar.getGrowth().setSkillXp(SkillType.COMBAT, threshold - 1);
         ScholarGoal goal = new ScholarGoal(scholar);
         goal.start();

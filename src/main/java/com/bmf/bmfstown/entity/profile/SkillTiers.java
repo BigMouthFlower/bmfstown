@@ -18,7 +18,7 @@ package com.bmf.bmfstown.entity.profile;
  *   <li><b>段位是推导值，不落盘</b>。{@code ResidentProfile} 只存
  *       {@code skillXp}，段位靠 {@link #tierOf(int)} 现算。阈值一旦可调，
  *       老存档会在下次加载时<b>静默跳级或掉级</b>，玩家无从理解也无法回退。</li>
- *   <li><b>perk 名额绑在段位下标上</b>（{@link #PERK_TIERS}）。阈值变了，
+ *   <li><b>perk 名额绑在段位下标上</b>（{@link #PERK_UNLOCKS}）。阈值变了，
  *       有人可能凭空多出两个 perk 名额，或者本该到手的名额消失——
  *       已发放的东西不回收，状态会直接分裂。</li>
  *   <li><b>没有即时反馈</b>。改配置后所有面板的段位整体跳变，
@@ -36,7 +36,7 @@ public final class SkillTiers {
      * <p>发布后<b>只增不改</b>：允许在尾部追加更高段位，不允许调整已有数值——
      * 调整会让老存档段位回退。这是硬约束，不是风格建议。
      */
-    public static final int[] XP_THRESHOLDS = {
+    private static final int[] TIER_FLOORS = {
             0,      // 0 生疏
             100,    // 1 入门
             250,    // 2 熟练
@@ -58,7 +58,15 @@ public final class SkillTiers {
     public static final int MAX_TIER = TIER_ZH.length - 1;
 
     /** 解锁 perk 选择位的段位（精通 / 大师 / 传奇）。 */
-    public static final int[] PERK_TIERS = {3, 6, 9};
+    private static final int[] PERK_UNLOCKS = {3, 6, 9};
+
+    /** @deprecated 仅保留旧 Java 字段的初始快照，写入不再影响存档等级；请用 {@link #floorXp(int)}。 */
+    @Deprecated
+    public static final int[] XP_THRESHOLDS = TIER_FLOORS.clone();
+
+    /** @deprecated 仅保留旧 Java 字段的初始快照；请用 {@link #perksUnlocked(int)}。 */
+    @Deprecated
+    public static final int[] PERK_TIERS = PERK_UNLOCKS.clone();
 
     private SkillTiers() {
     }
@@ -71,8 +79,8 @@ public final class SkillTiers {
     /** 累计经验 → 当前段位。 */
     public static int tierOf(int xp) {
         int tier = 0;
-        for (int i = 1; i < XP_THRESHOLDS.length; i++) {
-            if (xp >= XP_THRESHOLDS[i]) {
+        for (int i = 1; i < TIER_FLOORS.length; i++) {
+            if (xp >= TIER_FLOORS[i]) {
                 tier = i;
             }
         }
@@ -91,7 +99,7 @@ public final class SkillTiers {
 
     /** 当前段位的经验下限（画进度条的起点）。 */
     public static int floorXp(int tier) {
-        return XP_THRESHOLDS[clampTier(tier)];
+        return TIER_FLOORS[clampTier(tier)];
     }
 
     /**
@@ -102,7 +110,7 @@ public final class SkillTiers {
         if (tier >= MAX_TIER) {
             return 0;
         }
-        return XP_THRESHOLDS[tier + 1] - xp;
+        return TIER_FLOORS[tier + 1] - xp;
     }
 
     /** 当前段位经验进度比例（0.0 ~ 1.0），UI 进度条用。 */
@@ -111,15 +119,20 @@ public final class SkillTiers {
         if (tier >= MAX_TIER) {
             return 0.0F;
         }
-        int floor = XP_THRESHOLDS[tier];
-        int ceil = XP_THRESHOLDS[tier + 1];
+        int floor = TIER_FLOORS[tier];
+        int ceil = TIER_FLOORS[tier + 1];
         return (float) (xp - floor) / (ceil - floor);
     }
 
-    /** 该段位已解锁的 perk 选择位数量（perk 系统占位）。 */
+    /** 按天赋节点顺序返回段位门槛快照，供面板和选择校验在初始化时取一次。 */
+    public static int[] perkUnlockTiers() {
+        return PERK_UNLOCKS.clone();
+    }
+
+    /** 该段位已解锁的天赋选择位数量。 */
     public static int perksUnlocked(int tier) {
         int count = 0;
-        for (int t : PERK_TIERS) {
+        for (int t : PERK_UNLOCKS) {
             if (tier >= t) {
                 count++;
             }

@@ -291,14 +291,13 @@ public class Town {
     private final java.util.Map<Long, BrewXpDebt> brewXpDebts =
             new java.util.LinkedHashMap<>();
 
-    /** 记账/顶账（同桶新批次覆盖旧账）。调用方负责标脏。 */
-    public void putBrewXpDebt(BlockPos pos, java.util.UUID brewer,
-            long startedAt, long pouredAt) {
-        this.brewXpDebts.put(pos.asLong(), new BrewXpDebt(brewer, startedAt, pouredAt));
+    /** 仅由 TownSaveData 写入；同桶新批次覆盖旧账，返回内容是否变化。 */
+    boolean putBrewXpDebt(BlockPos pos, BrewXpDebt debt) {
+        return !debt.equals(this.brewXpDebts.put(pos.asLong(), debt));
     }
 
     /** 销账（发了/桶没了/批次糟蹋了都走这里；返回账目，无账=null）。 */
-    public BrewXpDebt takeBrewXpDebt(BlockPos pos) {
+    BrewXpDebt takeBrewXpDebt(BlockPos pos) {
         return this.brewXpDebts.remove(pos.asLong());
     }
 

@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.eerie;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.book.BookContent;
@@ -241,6 +242,7 @@ public final class WanderEvents {
      * 这样"命令推出来的那本书"和"闲逛推出来的那本书"必然一致。任何在这
      * 里加的表现（比如以后要加音效）两条路自动都有。
      */
+    @Occurrence(value = "horror.volume", topic = "horror")
     private static void publishHorrorEvent(com.bmf.bmfstown.entity.Resident resident,
                                            ServerLevel level, UUID townId,
                                            HorrorLineState.Advance advance) {
@@ -365,10 +367,12 @@ public final class WanderEvents {
     }
 
     /**
-     * 应验派发的唯一实现：登记应验 + 公告 + 气泡 + 按线声明的效果。
+     * 应验派发的唯一实现：登记应验 + 公告 + 气泡 + 匿名纪事 + 尝试按线声明的效果。
+     * 排期出队即为本次派发，空效果、目标不在场或效果异常都不会撤销应验。
      *
      * @return 这次真正应验的线（调试命令要回显，生产路径丢弃返回值）
      */
+    @Occurrence(value = "horror.dispatch", topic = "horror", resumes = "horror.progress")
     private static List<HorrorLines.HorrorLine> pollVerificationsAndReport(
             com.bmf.bmfstown.entity.Resident resident, ServerLevel level, UUID townId) {
         List<HorrorLines.HorrorLine> due = HorrorLineState.get(level)

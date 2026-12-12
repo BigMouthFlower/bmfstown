@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.preference;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.*;
 import com.bmf.bmfstown.entity.profile.BlockMaterial;
@@ -119,6 +120,7 @@ public final class ResidentPreferences {
         return pending;
     }
 
+    @Occurrence(value="preference.meal", topic="nutrition.meal")
     public void noteMeal(Resident resident, ServerLevel level, Set<String> ids, ItemStack eaten) {
         long day = today(level);
         if (!state.pendingFood(day)) return;
@@ -135,10 +137,17 @@ public final class ResidentPreferences {
         if (ordinary || !specials.isEmpty()) {
             state.markFood(day);
             specials.forEach(id -> state.mark(day,id));
-            resident.getStatus().ateFavored(resident, level, eaten);
+            if (eaten == null || eaten.isEmpty()) {
+                Events.happen(resident, level, EventType.ATE_FAVORED);
+                return;
+            }
+            String itemId = BuiltInRegistries.ITEM.getKey(eaten.getItem()).toString();
+            Events.happenWith(resident, level, EventType.ATE_FAVORED, null,
+                    Events.Args.ofBubbleMemory(null, eaten.getHoverName().getString(), itemId));
         }
     }
 
+    @Occurrence("preference.match")
     public void note(Resident resident, ServerLevel level, String id) {
         if (id == null || category(id).equals("food") || SocialPreferences.CATEGORY.equals(category(id))) return;
         var hit = effective.get(id);
@@ -146,7 +155,7 @@ public final class ResidentPreferences {
         if (hit == null || !state.pending(day, id)) return;
         // Reserve before dispatch to keep event re-entry from awarding the same preference twice.
         state.mark(day, id);
-        EventType event = !hit.liked() ? EventType.PREFERENCE_DISLIKED
+        final EventType event = !hit.liked() ? EventType.PREFERENCE_DISLIKED
                 : id.startsWith("bmfstown:biome/") ? EventType.BIOME_LIKED : EventType.PREFERENCE_LIKED;
         Events.happen(resident, level, event);
     }

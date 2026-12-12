@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.entity.domain;
 
+import com.bmf.bmfstown.book.BookDraft;
+import com.bmf.bmfstown.book.SpecialBookRegistry;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
@@ -60,8 +62,23 @@ public class KnowledgeState {
     //  单选槽与已学
     // ==========================================================
 
+    /**
+     * 秘传书奖池键与成书键指向同一本书。既有已学/进度保留原键，新研读按成书键；
+     * 不重写整份旧档，也不允许换一个键再领一次。
+     */
+    private String readingKey(String id) {
+        var book = SpecialBookRegistry.byId(id);
+        if (book == null || !(book.draft() instanceof BookDraft.Unlock unlock)) {
+            return id;
+        }
+        if (this.learned.contains(book.id())) return book.id();
+        if (this.learned.contains(unlock.unlockId())) return unlock.unlockId();
+        return this.learnProgress.containsKey(book.id()) ? book.id() : unlock.unlockId();
+    }
+
     /** 选一本已学的书生效（知识页点击；未学过的 id 拒绝）。 */
     public void equip(String bookId) {
+        bookId = readingKey(bookId);
         if (bookId != null && this.learned.contains(bookId)) {
             this.equippedBookId = bookId;
         }
@@ -77,7 +94,7 @@ public class KnowledgeState {
     }
 
     public boolean isLearned(String bookId) {
-        return this.learned.contains(bookId);
+        return this.learned.contains(readingKey(bookId));
     }
 
     /** 已习得列表（UI 用，顺序不保证——展示侧排序）。 */
@@ -87,7 +104,7 @@ public class KnowledgeState {
 
     /** 某本书的研读进度（未读过的书返回 0——稀疏语义）。 */
     public long progressOf(String bookId) {
-        return this.learnProgress.getOrDefault(bookId, 0L);
+        return this.learnProgress.getOrDefault(readingKey(bookId), 0L);
     }
 
     // ==========================================================
@@ -119,6 +136,7 @@ public class KnowledgeState {
      * 返回 false = 学识不足（调用方应在开始读前校验，这里是最后防线）。
      */
     public boolean onSkillBookFinished(String bookId, int cost) {
+        bookId = readingKey(bookId);
         if (this.literacy < cost || this.learned.contains(bookId)) {
             return false;
         }
@@ -140,10 +158,11 @@ public class KnowledgeState {
      * @return 本次累计<b>刚好读完</b>时 true（调用方做学成结算）
      */
     public boolean progressSkillBook(String bookId, double gain) {
+        bookId = readingKey(bookId);
         if (bookId == null || this.learned.contains(bookId)) {
             return false; // 已学过的书再读没有收益
         }
-        var book = com.bmf.bmfstown.book.SpecialBookRegistry.byId(bookId);
+        var book = SpecialBookRegistry.byId(bookId);
         if (book == null) {
             return false; // 登记表没有（池子换版等）：进度保留但不推进
         }
@@ -182,7 +201,8 @@ public class KnowledgeState {
      * 图书馆阅读累计）。登记表外的 id 静默忽略。不扣学识（调试通路）。
      */
     public void forceLearn(String bookId) {
-        if (com.bmf.bmfstown.book.SpecialBookRegistry.byId(bookId) == null) {
+        bookId = readingKey(bookId);
+        if (SpecialBookRegistry.byId(bookId) == null) {
             return;
         }
         this.learned.add(bookId);
@@ -244,7 +264,7 @@ public class KnowledgeState {
             this.learnProgress.put(t.getString("Id"), t.getLong("Ticks"));
         }
         // 学过但进度残留（旧档/异常）：清掉（稀疏纪律）
-        this.learned.forEach(this.learnProgress::remove);
+        this.learnProgress.keySet().removeIf(this::isLearned);
         this.learnCarry = tag.getDouble("LearnCarry");
     }
 }

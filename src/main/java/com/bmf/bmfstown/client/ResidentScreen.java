@@ -7,7 +7,10 @@ import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.domain.PreferenceView;
 import com.bmf.bmfstown.entity.domain.Status;
 import com.bmf.bmfstown.menu.ResidentMenu;
+import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.SkillTiers;
 import com.bmf.bmfstown.network.ModNetworking;
 import javax.annotation.Nullable;
 import net.minecraft.ChatFormatting;
@@ -1915,12 +1918,28 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** perk 区可见行数（固定高——分支再多只滚动不撑高，给玩家背包让位）。 */
     private static final int PERK_VISIBLE_ROWS = 3;
 
+    private ProfessionType cachedPerkProfession;
+    private String[] cachedPerkNodes;
+    private String[][] cachedPerkBranches;
+
+    // 只在首次展开或切换职业时读取快照，避免每帧、每行分配数组。
+    private void refreshPerkIds() {
+        ProfessionType profession = currentProfession();
+        if (cachedPerkNodes == null || profession != cachedPerkProfession) {
+            cachedPerkNodes = Perks.nodesFor(profession);
+            cachedPerkBranches = Perks.branchesFor(profession);
+            cachedPerkProfession = profession;
+        }
+    }
+
     private String[] perkNodeIds() {
-        return com.bmf.bmfstown.entity.profile.Perks.nodesFor(currentProfession());
+        refreshPerkIds();
+        return cachedPerkNodes;
     }
 
     private String[][] perkBranchIds() {
-        return com.bmf.bmfstown.entity.profile.Perks.branchesFor(currentProfession());
+        refreshPerkIds();
+        return cachedPerkBranches;
     }
 
     /** 分支名/描述的语言键前缀（各职业一套文案）。 */
@@ -1944,8 +1963,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         return "gui.bmfstown.resident.perk.b";
     }
 
-    /** 节点解锁所需段位（与 {@code Perks.UNLOCK_TIER} 一致，避免每次跨类引用）。 */
-    private static final int[] PERK_NODE_TIERS = com.bmf.bmfstown.entity.profile.Perks.UNLOCK_TIER;
+    /** 与服务端使用同一权威门槛的快照。 */
+    private static final int[] PERK_NODE_TIERS = SkillTiers.perkUnlockTiers();
 
     /** perk 区顶（GUI 相对）：效率行下方留 2px。 */
     private int perkAreaTop() {

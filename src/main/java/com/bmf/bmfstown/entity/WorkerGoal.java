@@ -1031,7 +1031,7 @@ public class WorkerGoal extends Goal {
     /**
      * 逐箱取料：这箱里属于该配方的原料**见啥拿啥**——
      * 每种原料只拿到"补齐 batchTarget 套缺口"为止，不囤货。
-     * 背包装不下（leftover）就地停手，靠背包优先语义恢复。
+     * 背包装不下就地停手，靠背包优先语义恢复。
      */
     private void takeFromChest(Container chest, WorkshopCraft order) {
         var inv = this.resident.getInventory();
@@ -1044,17 +1044,10 @@ public class WorkerGoal extends Goal {
                     continue;
                 }
                 int take = Math.min(want, stack.getCount());
-                // 同炼金修复：removeItem 返回值 = 拆出的那一份（活引用 copy 在取整槽时
-                // 会拿到 EMPTY 单例，物品凭空消失——工人料 64 堆叠很少触发所以此前未暴露）
-                ItemStack grab = chest.removeItem(i, take);
-                if (grab.isEmpty()) {
-                    continue;
-                }
-                want -= take;
-                ItemStack leftover = this.resident.getInventory().addItem(grab);
-                if (!leftover.isEmpty()) {
-                    storeItem(chest, leftover);
-                    return; // 背包满了：本箱到此为止
+                int moved = JobKit.takeIntoBag(this.resident, chest, i, take);
+                want -= moved;
+                if (moved < take) {
+                    return; // 背包已满，余料留在原槽
                 }
             }
         }

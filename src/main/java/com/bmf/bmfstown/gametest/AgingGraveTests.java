@@ -248,39 +248,28 @@ public class AgingGraveTests {
         helper.succeed();
     }
 
-    /**
-     * 入镇日：从过客标记补出，且<b>必须在 clearWanderer 之前</b>。
-     *
-     * <p><b>必须调真实入口 {@code Wanderers.onAdopted}</b>，不能只测 Identity 上
-     * 那两个方法——只测方法的话，"onAdopted 里顺序写反"这个真 bug 照样绿
-     * （坑72：用例名里写的行为必须真测到）。
-     *
-     * <p>反向验证：把 onAdopted 里两行顺序对调 ⇒ 此条红（详见 §8）。
-     */
+    /** 真实领养入口：游荡数日与第 0 刻生成均按领养日记；不改动其他用例的时钟。 */
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void arrivalDaySurvivesClearWanderer(GameTestHelper helper) {
-        Scene s = scene(helper);
-        Resident r = s.resident();
         ServerLevel level = helper.getLevel();
-        java.util.UUID townId = s.town().id();
-
-        // 造一个"第 18 天刷出、现在被领养"的过客
-        level.setDayTime(18 * 24000L + 500L);
-        r.getIdentity().markWanderer(level.getDayTime());
-        r.getIdentity().setTownId(townId);
-
-        // 走真实入口
-        com.bmf.bmfstown.town.Wanderers.onAdopted(r, level);
-
-        if (r.getIdentity().isWanderer()) {
-            helper.fail("领养后不该还是过客");
-        }
-        if (r.getIdentity().wandererSince() != 0L) {
-            helper.fail("领养后 wandererSince 应清零，实测 " + r.getIdentity().wandererSince());
-        }
-        if (r.getIdentity().arrivalDay() != 18L) {
-            helper.fail("入镇日应为第 18 天，实测 " + r.getIdentity().arrivalDay()
-                    + "（onAdopted 里两行顺序写反会变成 -1）");
+        long previous = level.getDayTime();
+        try {
+            Scene s = scene(helper);
+            level.setDayTime(21 * 24000L + 300L);
+            for (long since : new long[] {18 * 24000L + 500L, 0L}) {
+                Resident r = since == 0L ? helper.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(),
+                        new BlockPos(4, 1, 4)) : s.resident();
+                r.setNoAi(true);
+                Identity id = r.getIdentity();
+                id.markWanderer(since);
+                id.setTownId(s.town().id());
+                com.bmf.bmfstown.town.Wanderers.onAdopted(r, level);
+                helper.assertTrue(!id.isWanderer() && id.wandererSince() == 0L, "领养应清空过客标记和计时");
+                helper.assertTrue(id.arrivalDay() == 21L && Identity.load(id.save(), false).arrivalDay() == 21L,
+                        "入镇日应为 21，生成时刻 " + since + "，实测 " + id.arrivalDay());
+            }
+        } finally {
+            level.setDayTime(previous);
         }
         helper.succeed();
     }

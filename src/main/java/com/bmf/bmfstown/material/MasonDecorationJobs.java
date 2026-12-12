@@ -1,11 +1,13 @@
 package com.bmf.bmfstown.material;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.JobKit;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -30,7 +32,6 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.attachment.AttachmentType;
-import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -170,9 +171,9 @@ public final class MasonDecorationJobs {
         return persist();
     }
 
-    @SubscribeEvent
-    public static void onDeath(LivingDeathEvent event) {
-        if (event.getEntity() instanceof Resident resident && resident.level() instanceof ServerLevel level) {
+    @Occurrence(value="life.death.mason", topic="life.death")
+    public static void onDeath(LivingEntity victim) {
+        if (victim instanceof Resident resident && resident.level() instanceof ServerLevel level) {
             var store = get(level.getServer());
             Job job = store.job(resident.getUUID());
             if (job != null) {

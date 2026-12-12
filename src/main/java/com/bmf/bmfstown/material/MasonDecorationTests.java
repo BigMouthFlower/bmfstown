@@ -193,6 +193,39 @@ public final class MasonDecorationTests {
         });
     }
 
+    @GameTest(template = TEMPLATE)
+    public static void onlyConfirmedMasonDeathCancelsJob(GameTestHelper helper) {
+        Town town = town(helper);
+        ServerLevel level = helper.getLevel();
+        for (int x = 0; x <= 6; x++) {
+            for (int z = 0; z <= 1; z++) {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+                helper.setBlock(new BlockPos(x, 1, z), Blocks.COBBLESTONE);
+            }
+        }
+        var plan = MasonDecoration.preview(level, town, MasonDecoration.Surface.STONE_ROAD,
+                absolute(helper, 0, 1, 0), absolute(helper, 6, 1, 1), Direction.UP, 67).stream()
+                .filter(candidate -> candidate.style().id().equals("old")).findFirst().orElseThrow();
+        var mason = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 6));
+        mason.getIdentity().setProfession(ProfessionType.STONEMASON);
+        mason.getIdentity().setTownId(town.id());
+        mason.syncClient();
+        var player = new ServerPlayer(level.getServer(), level,
+                new GameProfile(UUID.randomUUID(), "mason-death"), ClientInformation.createDefault());
+        var store = MasonDecorationJobs.get(level.getServer());
+        require(store.submit(player, mason, town, plan).equals("accepted"), "Mason refused the commission");
+        var job = store.job(mason.getUUID());
+        store.advance(level, job);
+        require(job.canWork(), "Work was not ready");
+        var damage = level.damageSources().genericKill();
+        com.bmf.bmfstown.gametest.AcceptedDeathTests.cancelOnly(mason, net.neoforged.bus.api.EventPriority.LOWEST,
+                () -> mason.hurt(damage, Float.MAX_VALUE));
+        require(mason.getHealth() == 0F && job.canWork(), "Canceled death stopped the commission");
+        mason.die(damage);
+        require(!job.canWork() && job.status().equals("settling"), "Confirmed death did not cancel work");
+        helper.succeed();
+    }
+
     private static Town town(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         var town = new Town(UUID.randomUUID(), "Mason samples", "test", level.dimension().location().toString(),

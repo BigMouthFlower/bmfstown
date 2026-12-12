@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.material;
 
+import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.Events;
@@ -178,6 +179,7 @@ public final class MasonMaterials {
         }
     }
 
+    @Occurrence("mason.discovery")
     private static boolean discover(Resident resident, ServerLevel level, UnlockState state, Town town,
             EnumSet<Family> discoveries, boolean fromContainer) {
         if (discoveries.isEmpty()) {

@@ -496,14 +496,4 @@ public final class BuildingSessions {
         SESSIONS.put(UUID.randomUUID(), s);
         return s;
     }
-
-    /** 供 GameTest：清掉所有会话。 */
-    static void clearAllForTest() {
-        SESSIONS.clear();
-    }
-
-    /** 供 GameTest/调试：某象限的格数统计（验证擦除真的只擦盒子里的）。 */
-    static Set<Long> snapshot(Session s) {
-        return new HashSet<>(s.work);
-    }
 }
