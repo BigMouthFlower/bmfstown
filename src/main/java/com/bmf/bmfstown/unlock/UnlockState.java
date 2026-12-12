@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.unlock;
 
+import com.bmf.bmfstown.chronicle.Chronicle;
+import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -119,6 +121,32 @@ public final class UnlockState extends SavedData {
         this.setDirty();
         broadcast();
         announce(level, townId, id);
+        chronicle(level, townId, id);
+    }
+
+    /**
+     * 真解锁记一条镇志。静默解锁（无展示名，含恐怖线的隐藏解锁）不记——
+     * 那些不是玩家看得见的解锁公告；迁移与调试锁定根本不走 {@link #record}。
+     */
+    private static void chronicle(ServerLevel level, UUID townId, String id) {
+        UnlockDefinition def = UnlockRegistry.byId(id);
+        if (def == null || def.displayNameKey() == null) {
+            return;
+        }
+        Chronicle.add(level, townId, "unlock:" + id, "解锁",
+                "镇上解锁了新的" + categoryName(def.category())
+                        + "「" + ChronicleNames.unlockName(def.displayNameKey(), id) + "」",
+                null, null);
+    }
+
+    private static String categoryName(String category) {
+        return switch (category) {
+            case "job" -> "职业";
+            case "material" -> "石材工艺";
+            case "alchemy_recipe" -> "秘传配方";
+            case "codex" -> "图鉴";
+            default -> "内容";
+        };
     }
 
     /** 事件型条件投喂：对"已武装 + 未解锁 + 事件型"定义跑谓词（带城镇空间）。 */

@@ -43,6 +43,32 @@ public class MemoryState {
     public record FirmMemory(String type, int day) {
     }
 
+    /**
+     * 个人经历（长期编年条目）：稳定 key + 世界绝对天数 + 中文事实。
+     *
+     * <p>与上面两层的关系：印象池会衰减、铭记是"受苦固化"，
+     * 而经历是<b>只增不减的编年流水</b>——入镇、结友、满级这类
+     * "一辈子就这一次"的事实。key 用来去重（同一事实永不重复落账），
+     * 日期用世界绝对天数（{@code TownCalendar.absoluteDay}）而不是相对天数，
+     * 读档/换镇都不会漂。
+     */
+    /** day 是本人知情日；occurredDay 是事实日。旧数据未另记事实日时保留原日期。 */
+    public record Experience(String key, long day, String text, long occurredDay) {
+        public Experience(String key, long day, String text) {
+            this(key, day, text, day);
+        }
+
+        public boolean friendLoss() {
+            return key.startsWith("loss:");
+        }
+
+        /** 已登记的经历型铭记。普通学成和未识别的旧经历不会自动成为铭记，也不改变受苦固化。 */
+        public boolean milestone() {
+            return friendLoss() || key.startsWith("join:") || key.startsWith("skill-max:")
+                    || key.startsWith("social:first:") || key.startsWith("social:friend:");
+        }
+    }
+
     /** 印象池上限：满了淘汰最旧的（P3 铭记引入后此池只保留谈资职能）。 */
     private static final int MAX_IMPRESSIONS = 16;
 
@@ -59,6 +85,16 @@ public class MemoryState {
     private final Map<String, Integer> formingLastDay = new HashMap<>();
     /** 铭记库（永久记忆）：固化后永不衰减。 */
     private final Map<String, FirmMemory> firm = new HashMap<>();
+
+    /**
+     * 个人经历（只增不减）：按 key 去重的编年流水。
+     *
+     * <p>用列表保序（UI 按发生顺序展示），另用一张 key → 下标表做 O(1) 去重；
+     * 两处必须同步维护，{@link #loadFrom} 也只经 {@link #remember} 写入，
+     * 所以读档时 NBT 里的重复 key 会被自然折叠。
+     */
+    private final List<Experience> experiences = new ArrayList<>();
+    private final Map<String, Integer> experienceIndex = new HashMap<>();
 
     public MemoryState() {
     }
@@ -163,6 +199,45 @@ public class MemoryState {
     }
 
     // ------------------------------------------------------------
+    //  个人经历（长期编年，v0.18）：按稳定 key 去重，只增不减
+    // ------------------------------------------------------------
+
+    /**
+     * 记一条个人经历：key 已存在 → 什么都不做并返回 false（幂等）。
+     *
+     * <p>key 必须由调用方给成<b>跨存档稳定</b>的串（如 {@code "join:<townId>"}、
+     * {@code "social:friend:<uuidA>:<uuidB>"}），不能用自增序号或时间戳——
+     * 否则读档后同一件事会再记一次。空 key / 空文本直接拒绝。
+     *
+     * @return 本次是否真的新增（调用方据此决定要不要发公告）
+     */
+    public boolean remember(String key, long day, String text) {
+        return remember(key, day, text, day);
+    }
+
+    public boolean remember(String key, long day, String text, long occurredDay) {
+        if (key == null || key.isBlank() || text == null || text.isBlank()) {
+            return false;
+        }
+        if (this.experienceIndex.containsKey(key)) {
+            return false;
+        }
+        this.experienceIndex.put(key, this.experiences.size());
+        this.experiences.add(new Experience(key, day, text, occurredDay));
+        return true;
+    }
+
+    /** 是否已记过该 key 的经历。 */
+    public boolean hasExperience(String key) {
+        return key != null && this.experienceIndex.containsKey(key);
+    }
+
+    /** 全部个人经历（按发生顺序；只读副本，供后续 UI 查询）。 */
+    public List<Experience> experiences() {
+        return List.copyOf(this.experiences);
+    }
+
+    // ------------------------------------------------------------
     //  序列化（新域：老档无此键 = 空仓默认，零迁移成本）
     // ------------------------------------------------------------
 
@@ -195,6 +270,18 @@ public class MemoryState {
             formingList.add(t);
         }
         tag.put("Forming", formingList);
+        ListTag experienceList = new ListTag();
+        for (Experience experience : this.experiences) {
+            CompoundTag t = new CompoundTag();
+            t.putString("Key", experience.key());
+            t.putLong("Day", experience.day());
+            t.putString("Text", experience.text());
+            if (experience.occurredDay() != experience.day()) {
+                t.putLong("OccurredDay", experience.occurredDay());
+            }
+            experienceList.add(t);
+        }
+        tag.put("Experiences", experienceList);
         return tag;
     }
 
@@ -222,6 +309,16 @@ public class MemoryState {
             String type = t.getString("Type");
             this.forming.put(type, t.getInt("Progress"));
             this.formingLastDay.put(type, t.getInt("Day"));
+        }
+        // 个人经历：老档无此键 = 空流水（零迁移）；重复 key 经 remember 折叠。
+        this.experiences.clear();
+        this.experienceIndex.clear();
+        ListTag experienceList = tag.getList("Experiences", Tag.TAG_COMPOUND);
+        for (int i = 0; i < experienceList.size(); i++) {
+            CompoundTag t = experienceList.getCompound(i);
+            long day = t.getLong("Day");
+            this.remember(t.getString("Key"), day, t.getString("Text"),
+                    t.contains("OccurredDay", Tag.TAG_LONG) ? t.getLong("OccurredDay") : day);
         }
     }
 }

@@ -24,6 +24,11 @@ public final class Identity {
 
     /** 所属城镇；null = 无城镇（野镇民）。 */
     private UUID townId;
+    // 旧存档只有当前镇籍，保留这一条已知事实，避免首次退镇重入时补造历史。
+    private UUID previousMembership;
+    public boolean alreadyResidentBeforeChronicle(UUID town) {
+        return town != null && town.equals(previousMembership);
+    }
     private UUID foreignVisitId;
     private UUID foreignHostTownId;
     /** 绑定的床（HEAD 坐标）；null = 没绑床。 */
@@ -284,6 +289,7 @@ public final class Identity {
         Identity loaded = load(tag, false);
         this.profession = loaded.profession;
         this.townId = loaded.townId;
+        this.previousMembership = loaded.previousMembership;
         this.foreignVisitId = loaded.foreignVisitId;
         this.foreignHostTownId = loaded.foreignHostTownId;
         this.homePos = loaded.homePos;
@@ -303,6 +309,8 @@ public final class Identity {
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
         tag.putString("Profession", this.profession.getSerializedName());
+        tag.putBoolean("ChronicleKnown", true);
+        if (previousMembership != null) tag.putUUID("PreChronicleTown", previousMembership);
         if (this.townId != null) {
             tag.putUUID("TownId", this.townId);
         }
@@ -335,6 +343,8 @@ public final class Identity {
         Identity id = new Identity();
         id.profession = ProfessionType.byName(tag.getString("Profession"));
         id.townId = tag.hasUUID("TownId") ? tag.getUUID("TownId") : null;
+        id.previousMembership = tag.hasUUID("PreChronicleTown") ? tag.getUUID("PreChronicleTown")
+                : tag.getBoolean("ChronicleKnown") ? null : id.townId;
         if (tag.hasUUID("ForeignVisit") && tag.hasUUID("ForeignHostTown")) {
             id.markForeignVisit(tag.getUUID("ForeignVisit"), tag.getUUID("ForeignHostTown"));
         }

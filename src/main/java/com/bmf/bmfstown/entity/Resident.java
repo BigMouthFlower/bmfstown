@@ -271,6 +271,15 @@ public class Resident extends PathfinderMob {
         if (level.getServer().isSameThread()) preferences.refresh(this, level);
     }
 
+    /** 服务端行为读取最新有效值，不等下一次面板同步；客户端只读档案。 */
+    public List<com.bmf.bmfstown.entity.domain.PreferenceView> effectivePreferenceViews() {
+        if (level() instanceof ServerLevel sl && sl.getServer().isSameThread()) {
+            refreshPreferences(sl);
+            return preferences.views();
+        }
+        return getArchive().preferenceViews();
+    }
+
     public boolean likesPreferenceAny(java.util.Set<String> ids) {
         if (!(level() instanceof ServerLevel sl)) return false;
         refreshPreferences(sl);
@@ -1008,6 +1017,20 @@ public class Resident extends PathfinderMob {
         return this.memoryState;
     }
 
+    /**
+     * 记一条个人经历（按稳定 key 去重，幂等）。
+     *
+     * <p>后续 UI 直接读 {@link #experiences()}；服务端专用。
+     */
+    public boolean remember(String key, long day, String text) {
+        return this.memoryState.remember(key, day, text);
+    }
+
+    /** 个人经历只读列表（按发生顺序；服务端专用，客户端实例为空）。 */
+    public List<com.bmf.bmfstown.entity.domain.MemoryState.Experience> experiences() {
+        return this.memoryState.experiences();
+    }
+
     /** 称号（第九域，v0.16 数据结构先行）。服务端专用（客户端实例为空壳）。 */
     public com.bmf.bmfstown.entity.domain.TitleState getTitleState() {
         return this.titleState;
@@ -1354,7 +1377,14 @@ public class Resident extends PathfinderMob {
         // 国富论（XP_BONUS）：装备已学时全技能经验获取加成
         amount = Math.max(1, Math.round(amount
                 * (1.0F + learnedEffectBonus(com.bmf.bmfstown.book.SpecialBookEffect.Type.XP_BONUS) / 100.0F)));
+        int beforeTier = com.bmf.bmfstown.entity.profile.SkillTiers
+                .tierOf(this.growth.skillXp(type));
         this.growth.addSkillXp(type, amount);
+        int afterTier = com.bmf.bmfstown.entity.profile.SkillTiers
+                .tierOf(this.growth.skillXp(type));
+        if (afterTier > beforeTier && this.level() instanceof ServerLevel level) {
+            SkillPromotion.afterExperience(level, this, type, beforeTier, afterTier);
+        }
         this.syncClient();
     }
 

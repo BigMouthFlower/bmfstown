@@ -612,11 +612,20 @@ public class ResidentMenu extends AbstractContainerMenu {
             }
             com.bmf.bmfstown.town.Town town = towns.get(index);
             // 换城镇 → 原住宅失效（住宅区隶属于城镇），一并清掉
+            var previousTown = this.resident.getIdentity().townId();
+            if (town.id().equals(this.resident.getIdentity().townId())) {
+                return true;
+            }
             this.resident.getIdentity().setTownId(town.id());
             this.resident.getIdentity().setHousing(null, 0L);
             // 过客领养（决策 #61）：赋归属即删过客标记（单向）+ 自动寻路进镇
             if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
                 com.bmf.bmfstown.town.Wanderers.onAdopted(this.resident, serverLevel);
+                // 正式入镇成功：只有城镇真的变了才落编年——老档已在镇者
+                // 重开面板点同一个镇不算"首次入镇"；退镇重入由稳定 key 去重。
+                if (!town.id().equals(previousTown)) {
+                    com.bmf.bmfstown.chronicle.Milestones.joined(serverLevel, this.resident);
+                }
             }
             this.resident.syncClient();
             player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -952,6 +961,24 @@ public class ResidentMenu extends AbstractContainerMenu {
     @Nullable
     public Resident getResident() {
         return this.resident;
+    }
+
+    /** 仅当前面板可按需读取履历。手册及其选人页免距离，但要重验手册可见性。 */
+    public boolean canReadLedger(net.minecraft.server.level.ServerPlayer player, Resident target) {
+        if (player.containerMenu != this || this.viewer != player || target == null
+                || this.resident != target || player.serverLevel().getEntity(target.getId()) != target
+                || !stillValid(player)) {
+            return false;
+        }
+        if (!this.fromHandbook) {
+            return true;
+        }
+        var townId = target.getIdentity().townId();
+        if (townId == null) {
+            return false;
+        }
+        var town = com.bmf.bmfstown.town.TownSaveData.get(player.serverLevel()).findTown(townId);
+        return town != null && town.isMember(player.getUUID());
     }
 
     /**

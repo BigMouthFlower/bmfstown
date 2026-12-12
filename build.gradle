@@ -229,3 +229,38 @@ idea {
         downloadJavadoc = true
     }
 }
+
+// Build only. No Minecraft bootstrap, runtime dependency or reflective listener discovery.
+sourceSets {
+    eventCheck
+}
+
+def eventSources = layout.projectDirectory.dir("src/main/java")
+def eventRules = layout.projectDirectory.file("src/eventCheck/event-boundaries.tsv")
+def eventReports = layout.buildDirectory.dir("reports/events")
+tasks.register("checkEventArchitecture", JavaExec) {
+    group = 'verification'
+    description = 'Check event registrations and guarded writes; generate the event index and test the guard.'
+    dependsOn tasks.named('compileJava'), tasks.named('eventCheckClasses')
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    classpath = sourceSets.eventCheck.runtimeClasspath
+    mainClass = 'com.bmf.bmfstown.tools.EventArchitecture'
+    maxHeapSize = '1g'
+    inputs.dir(eventSources)
+    inputs.file(eventRules)
+    inputs.files(sourceSets.main.compileClasspath).withNormalizer(ClasspathNormalizer)
+    outputs.dir(eventReports)
+    doFirst {
+        // Avoid passing a long Windows classpath on the process command line.
+        def cp = new File(temporaryDir, "analysis-classpath.txt")
+        cp.setText(sourceSets.main.compileClasspath.asPath, "UTF-8")
+        args eventSources.asFile, eventRules.asFile, eventReports.get().asFile, cp
+    }
+}
+
+tasks.register("eventCatalog") {
+    group = 'documentation'
+    description = 'Generate build/reports/events/catalog.md using the same validated event sources.'
+    dependsOn tasks.named('checkEventArchitecture')
+}
+tasks.named("check") { dependsOn tasks.named('checkEventArchitecture') }

@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.book;
 
+import com.bmf.bmfstown.chronicle.Chronicle;
+import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.unlock.UnlockNotices;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -38,6 +40,8 @@ public final class BookBroadcast {
         }
         UnlockNotices.gained(level, townId, "book",
                 Component.translatable("book.bmfstown.special." + bookId + ".name"), true);
+        Chronicle.add(level, townId, "book:" + bookId, "解锁",
+                "镇上第一次出现了《" + ChronicleNames.bookName(bookId) + "》", null, null);
         return true;
     }
 

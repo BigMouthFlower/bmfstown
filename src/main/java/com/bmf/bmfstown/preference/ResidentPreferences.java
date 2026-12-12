@@ -40,6 +40,7 @@ public final class ResidentPreferences {
     private static Map<String, String> categories() {
         var map = new HashMap<String, String>();
         for (var group : PreferenceState.GROUPS) map.put(group.pool(), group.category());
+        map.put(SocialPreferences.CATEGORY, SocialPreferences.CATEGORY);
         return Map.copyOf(map);
     }
 
@@ -73,6 +74,8 @@ public final class ResidentPreferences {
         state.resolve(modifiers).forEach((id, pref) -> {
             if (cowardly && id.equals(PreferenceContent.professionMatch(ProfessionType.WARRIOR))) return;
             String category = category(id);
+            // 欣赏与社交方式不产生“讨厌”；无效/撤销的方向也不改写基础层。
+            if (SocialPreferences.CATEGORY.equals(category) && !pref.liked()) return;
             var name = category.equals("food") ? foods.label(id) : PreferenceContent.name(level, id);
             if (category.isEmpty() || (category.equals("food") ? !foods.known(id) : !PreferenceContent.known(level, id))) return;
             resolved.put(id, pref);
@@ -137,7 +140,7 @@ public final class ResidentPreferences {
     }
 
     public void note(Resident resident, ServerLevel level, String id) {
-        if (id == null || category(id).equals("food")) return;
+        if (id == null || category(id).equals("food") || SocialPreferences.CATEGORY.equals(category(id))) return;
         var hit = effective.get(id);
         long day = today(level);
         if (hit == null || !state.pending(day, id)) return;

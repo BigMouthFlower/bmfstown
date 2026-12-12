@@ -2,6 +2,7 @@ package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
@@ -156,6 +157,18 @@ public final class ForeignVisits {
         data.setDirty();
         party.forEach(Resident::syncClient);
         Events.happen(party.getFirst(), level, EventType.FOREIGN_VISIT_ARRIVED);
+        // 镇志：整队落地才算真实来访；按 visitId 去重，同一场只记一次。
+        // 记队员姓名而不是人数——读档之后"3 人"看不出是谁来过。
+        List<String> memberNames = new ArrayList<>();
+        for (Resident guest : party) {
+            memberNames.add(guest.getName().getString());
+        }
+        // 实体 UUID 每趟重建，只有本趟确实在场的具名者能沿用长期编号。不要反推旧记录。
+        UUID leader = party.getFirst().getUUID();
+        UUID person = Boolean.TRUE.equals(roster.get(leader)) ? faction.personId() : leader;
+        Chronicle.addNamed(level, host.id(), "visit:" + visitId, "城镇",
+                "外镇使团抵达「" + host.name() + "」，来客：" + String.join("、", memberNames),
+                person, memberNames.getFirst(), null, "");
         return true;
     }
 

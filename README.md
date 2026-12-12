@@ -1,12 +1,12 @@
 # BMF's Town —— BMF的城镇
 
-当前开发版本：v0.19.1。详见[更新日志](CHANGELOG.md)与[玩家 Wiki](https://github.com/BigMouthFlower/bmfstown/wiki)。本版本不分发游戏 JAR。
+当前开发版本：v0.19.2。详见[更新日志](CHANGELOG.md)与[玩家 Wiki](https://github.com/BigMouthFlower/bmfstown/wiki)。本次仅同步源码与 Wiki，不分发游戏 JAR。
 
 让 NPC 镇民住进你的世界：他们吃掉你过剩的食物、替你站岗打怪、替你翻遍全城的箱子找东西——还有一整套会开心会闹脾气的喜好、性格与特性。
 
 - **mod id**：`bmfstown`　**包名**：`com.bmf.bmfstown`
 - **MC**：1.21.1　**NeoForge**：21.1.x
-- **当前版本**：v0.18.1
+- **当前开发版本**：v0.19.2
 
 ## 📖 文档
 

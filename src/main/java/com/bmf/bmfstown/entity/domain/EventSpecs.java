@@ -235,6 +235,34 @@ public final class EventSpecs {
                 .openingBubble("dialog.bmfstown.mason.material_discovery"));
         register(new EventSpec(EventType.MASON_DECORATION_SWING)
                 .presentation(resident -> resident.swing(net.minecraft.world.InteractionHand.MAIN_HAND)));
+
+        // ---- 成长（v0.18）：段位跨越 / 满级 ----
+        // 心情固定 +3（exactMood，不经 HOPE），想法带技能中文名（thoughtArg 运行时传）；
+        // 这里只管个人反应。成长完成与首次传奇落档由 entity.SkillPromotion 同步编排。
+        register(new EventSpec(EventType.SKILL_TIER_UP)
+                .exactMood(3).thought("skill_tier_up").positive().clamp(ClampPolicy.NONE));
+        register(new EventSpec(EventType.SKILL_MAXED)
+                .exactMood(3).thought("skill_maxed").positive().clamp(ClampPolicy.NONE));
+    }
+
+    /** 人生节点按事实唯一键固化，不走饥饿与缺觉的累计路径。 */
+    public static void rememberLoss(Resident friend, java.util.UUID deceased, String name, long day) {
+        if (friend.level() instanceof net.minecraft.server.level.ServerLevel level) {
+            long learned = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
+            friend.getMemoryState().remember("loss:" + deceased, learned, "好友「" + name + "」去世了。", day);
+        }
+    }
+
+    /** 只在图书馆结算成功后调用。学成属于读者本人，不是城镇首见或受苦铭记。 */
+    public static void onBookLearned(net.minecraft.server.level.ServerLevel level, Resident reader,
+                                     String bookId) {
+        var book = com.bmf.bmfstown.book.SpecialBookRegistry.byId(bookId);
+        if (book == null || !(book.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk perk)
+                || !"warrior".equals(perk.professionId()) || !reader.getKnowledge().isLearned(bookId)) {
+            return;
+        }
+        reader.remember("learned-book:" + bookId, com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level),
+                "学会了《" + com.bmf.bmfstown.chronicle.ChronicleNames.bookName(bookId) + "》。");
     }
 
     private static int sparMood(boolean won, int warlike, int courage) {

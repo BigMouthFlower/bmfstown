@@ -2,6 +2,7 @@ package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.domain.PreferenceView;
 import com.bmf.bmfstown.entity.domain.Status;
@@ -345,6 +346,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         this.perkExpandedNode = -1; // perk 节点全部收起
         this.perkScroll = 0; // perk 滚动回树顶（换职业树也靠这里兜底）
         this.perkScrollbarDragging = false; // 切页结束 perk 滚动条拖拽
+        this.statsExperienceMode = false; // 履历页回到"一生统计"视图
+        this.statsExperiencePage = 0; // 经历分页归零
+        this.statsModeBtnRel = null;
+        this.statsPrevBtnRel = null;
+        this.statsNextBtnRel = null;
 
         // 关键一步：把页码写回 menu 的静态状态，驱动 Slot.isActive()。
         //
@@ -660,7 +666,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         } else if (this.page == PAGE_WORK) {
             renderWorkPageText(gfx, mouseX, mouseY);
         } else if (this.page == PAGE_STATS) {
-            renderStatsPageText(gfx);
+            renderStatsPageText(gfx, mouseX, mouseY);
         } else if (this.page == PAGE_HOBBY) {
             renderHobbyPageText(gfx, mouseX, mouseY);
         } else if (this.page == PAGE_THOUGHTS) {
@@ -1150,7 +1156,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
      * 没拉到包之前显示一行"同步中"，**不显示 0**——0 和"还没拿到"是两件事，
      * 混起来玩家会以为这个人什么都没干过。
      */
-    private void renderStatsPageText(GuiGraphics gfx) {
+    private void renderStatsPageText(GuiGraphics gfx, int mouseX, int mouseY) {
         Resident resident = this.menu.getResident();
         if (resident == null) {
             return;
@@ -1159,8 +1165,25 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         int left = TEXT_PAD;
         int right = this.imageWidth - TEXT_PAD;
 
+        // ---- 标题右端的"经历"/"返回"文字按钮 ----
+        // 右对齐到面板内缘，名字先按可用宽度裁切——两人互不覆盖。
+        String modeLabel = this.statsExperienceMode
+                ? I18n.get("gui.bmfstown.resident.stats.back") : I18n.get("gui.bmfstown.resident.stats.history");
+        int modeW = this.font.width(modeLabel) + 8;
+        int modeH = 11;
+        int modeX = right - modeW;
+        int modeY = rowY - 1;
+        this.statsModeBtnRel = new int[]{modeX, modeY, modeW, modeH};
+        boolean modeHover = mouseX >= this.leftPos + modeX
+                && mouseX < this.leftPos + modeX + modeW
+                && mouseY >= this.topPos + modeY
+                && mouseY < this.topPos + modeY + modeH;
+        drawStatsMiniButton(gfx, modeX, modeY, modeW, modeH, modeLabel, modeHover, true);
+
         // ---- 第 0 行：名字（这一页不画标题，名字就是标题） ----
-        gfx.drawString(this.font, resident.getName(), left, rowY, 0xFFE0C878, false);
+        String name = this.font.plainSubstrByWidth(resident.getName().getString(),
+                Math.max(8, modeX - 4 - left));
+        gfx.drawString(this.font, name, left, rowY, 0xFFE0C878, false);
         // 用 ResidentMenu.STATS_ROW_H 而不是本类通用的 ROW_H：纵向的账
         // （STATS_GUI_HEIGHT）是按 STATS_ROW_H 算的，绘制必须同源，
         // 否则哪天有人调了 ROW_H，文字会溢出面板而高度断言照样绿。
@@ -1170,6 +1193,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         if (ledger == null) {
             gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
                     left, rowY, 0xFF9A9A9A, false);
+            return;
+        }
+
+        // ---- "经历"视图：同屏切换成按时间倒序的个人编年流水 ----
+        // 不另开 Screen，菜单/槽位/关闭回跳全部沿用履历页。
+        if (this.statsExperienceMode) {
+            renderStatsExperienceText(gfx, ledger, rowY, left, right, mouseX, mouseY);
             return;
         }
 
@@ -1251,6 +1281,143 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         gfx.drawString(this.font, value, right - this.font.width(value), rowY, 0xFFFFFFFF, false);
         // 与 STATS_GUI_HEIGHT 的算式同源（ResidentMenu.STATS_ROW_H）
         return rowY + ResidentMenu.STATS_ROW_H;
+    }
+
+    /**
+     * 履历页的"经历"视图：按日期倒序的个人编年流水。
+     *
+     * <p>数据只含服务端发来的当前页（至多
+     * {@link ModNetworking.LedgerRequestPayload#EXPERIENCE_PAGE_SIZE} 条），
+     * 日期已由服务端换算，长文本在这里换行，超两行的部分以省略号收尾。
+     */
+    private void renderStatsExperienceText(GuiGraphics gfx,
+            ModNetworking.LedgerDataPayload ledger, int rowY,
+            int left, int right, int mouseX, int mouseY) {
+        // 翻页期间不能用旧页内容冒充新页，也不让旧按钮继续叠发请求。
+        this.statsPrevBtnRel = null;
+        this.statsNextBtnRel = null;
+        if (ledger.experiencePage() != this.statsExperiencePage) {
+            gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
+                    left, rowY, 0xFF9A9A9A, false);
+            return;
+        }
+        if (ledger.experienceTotal() <= 0) {
+            gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.none"),
+                    left, rowY, 0xFF9A9A9A, false);
+            return;
+        }
+
+        int navTop = this.imageHeight - 18;
+        int maxBottom = navTop - 2;
+        int wrapW = right - left;
+        for (ModNetworking.LedgerExperienceRow row : ledger.experiences()) {
+            if (rowY + LINE > maxBottom) {
+                break;
+            }
+            var date = new TownCalendar.CalendarDate(row.year(), row.month(), row.day(), row.day() - 1);
+            String label = row.deathDate() != null ? "informed" : row.milestone() ? "milestone" : "event";
+            drawExperienceDate(gfx, label, date, left, rowY, wrapW, row.milestone() ? 0xFFE0C878 : 0xFF9EBCCE);
+            rowY += LINE;
+            if (row.deathDate() != null) {
+                drawExperienceDate(gfx, "died", row.deathDate(), left, rowY, wrapW, 0xFFB0B0B0);
+                rowY += LINE;
+            }
+
+            // 每条经历最多铺两行正文；再多就让服务端的 256 字上限 + 省略号兜底。
+            List<FormattedCharSequence> parts =
+                    this.font.split(Component.literal(row.text()), wrapW);
+            int lines = Math.min(2, parts.size());
+            for (int i = 0; i < lines; i++) {
+                if (rowY + LINE > maxBottom) {
+                    break;
+                }
+                gfx.drawString(this.font, parts.get(i), left, rowY, 0xFFE8E8E8, false);
+                rowY += LINE;
+            }
+            if (parts.size() > 2 && rowY > LINE) {
+                gfx.drawString(this.font, "…", right - this.font.width("…"),
+                        rowY - LINE, 0xFFB0B0B0, false);
+            }
+            rowY += 4;
+        }
+
+        drawStatsExperienceNav(gfx, mouseX, mouseY, ledger.experienceTotal());
+    }
+
+    private void drawExperienceDate(GuiGraphics gfx, String label, TownCalendar.CalendarDate date,
+                                    int left, int y, int width, int color) {
+        String text = I18n.get("gui.bmfstown.resident.stats." + label, TownCalendar.formatDate(date).getString());
+        float scale = Math.min(1.0F, (float) width / Math.max(1, this.font.width(text)));
+        if (scale == 1.0F) {
+            gfx.drawString(this.font, text, left, y, color, false);
+            return;
+        }
+        gfx.pose().pushPose();
+        gfx.pose().translate(left, y + 4 * (1 - scale), 0);
+        gfx.pose().scale(scale, scale, 1);
+        gfx.drawString(this.font, text, 0, 0, color, false);
+        gfx.pose().popPose();
+    }
+
+    /** 当前经历总条数对应的页数（至少 1 页，避免除零/负页码）。 */
+    private static int statsExperiencePages(int total) {
+        int pageSize = ModNetworking.LedgerRequestPayload.EXPERIENCE_PAGE_SIZE;
+        return Math.max(1, (total + pageSize - 1) / pageSize);
+    }
+
+    /** 上一页 / 下一页 + 页码。 */
+    private void drawStatsExperienceNav(GuiGraphics gfx, int mouseX, int mouseY, int total) {
+        if (total <= 0) {
+            this.statsPrevBtnRel = null;
+            this.statsNextBtnRel = null;
+            return;
+        }
+        int pages = statsExperiencePages(total);
+        this.statsExperiencePage = Mth.clamp(this.statsExperiencePage, 0, pages - 1);
+        int page = this.statsExperiencePage;
+
+        int buttonH = 11;
+        int buttonY = this.imageHeight - 17;
+        String prevLabel = I18n.get("gui.bmfstown.resident.stats.prev");
+        String nextLabel = I18n.get("gui.bmfstown.resident.stats.next");
+        int prevW = this.font.width(prevLabel) + 8;
+        int nextW = this.font.width(nextLabel) + 8;
+        int prevX = TEXT_PAD;
+        int nextX = this.imageWidth - TEXT_PAD - nextW;
+        this.statsPrevBtnRel = new int[]{prevX, buttonY, prevW, buttonH};
+        this.statsNextBtnRel = new int[]{nextX, buttonY, nextW, buttonH};
+
+        boolean prevOn = page > 0;
+        boolean nextOn = page < pages - 1;
+        boolean prevHover = prevOn && mouseX >= this.leftPos + prevX
+                && mouseX < this.leftPos + prevX + prevW
+                && mouseY >= this.topPos + buttonY
+                && mouseY < this.topPos + buttonY + buttonH;
+        boolean nextHover = nextOn && mouseX >= this.leftPos + nextX
+                && mouseX < this.leftPos + nextX + nextW
+                && mouseY >= this.topPos + buttonY
+                && mouseY < this.topPos + buttonY + buttonH;
+        drawStatsMiniButton(gfx, prevX, buttonY, prevW, buttonH,
+                prevLabel, prevHover, prevOn);
+        drawStatsMiniButton(gfx, nextX, buttonY, nextW, buttonH,
+                nextLabel, nextHover, nextOn);
+
+        String indicator = (page + 1) + " / " + pages;
+        int ix = (this.imageWidth - this.font.width(indicator)) / 2;
+        gfx.drawString(this.font, indicator, ix, buttonY + 2, 0xFFB0B0B0, false);
+    }
+
+    /** 面板内的小文字按钮（与原版风格一致的三层棱边）。 */
+    private void drawStatsMiniButton(GuiGraphics gfx, int x, int y, int w, int h,
+            String label, boolean hovered, boolean enabled) {
+        int fill = !enabled ? 0xFF4A4A4A : hovered ? 0xFF707070 : 0xFF5A5A5A;
+        gfx.fill(x, y, x + w, y + h, fill);
+        gfx.fill(x, y, x + 1, y + h, 0xFF909090);
+        gfx.fill(x, y, x + w, y + 1, 0xFF909090);
+        gfx.fill(x, y + h - 1, x + w, y + h, 0xFF2E2E2E);
+        gfx.fill(x + w - 1, y, x + w, y + h, 0xFF2E2E2E);
+        gfx.drawString(this.font, label, x + 4, y + 2,
+                enabled ? 0xFFE8E8E8 : 0xFF9A9A9A, false);
     }
 
     /** 想法页背景：整页深灰列表底 + 右缘滚动条。 */
@@ -3041,6 +3208,21 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** 爱好页 GATTACA"伪装"按钮热区（渲染时更新；null = 本帧无/不可用）。 */
     private int[] gattacaBtnRel;
 
+    // ---- 履历页"经历"视图（同一页内切换，不另开 Screen） ----
+
+    /** true = 履历页正在显示个人经历；false = 显示一生统计。 */
+    private boolean statsExperienceMode = false;
+
+    /** 当前经历页码（0 起；服务端回包会夹紧到有效范围）。 */
+    private int statsExperiencePage = 0;
+
+    /** "经历"/"返回"按钮热区（渲染时更新；null = 本帧无）。 */
+    private int[] statsModeBtnRel;
+
+    /** 经历翻页按钮热区。 */
+    private int[] statsPrevBtnRel;
+    private int[] statsNextBtnRel;
+
     private int practiceButtonX() {
         return this.imageWidth - 13 - this.font.width(I18n.get("gui.bmfstown.resident.practice_btn"));
     }
@@ -3440,11 +3622,50 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 && mouseY >= this.topPos + relY && mouseY < this.topPos + relY + 18;
     }
 
+    /** 点击是否落在履历页某个面板相对热区内。 */
+    private boolean statsButtonContains(int[] rel, double mouseX, double mouseY) {
+        return rel != null
+                && mouseX >= this.leftPos + rel[0] && mouseX < this.leftPos + rel[0] + rel[2]
+                && mouseY >= this.topPos + rel[1] && mouseY < this.topPos + rel[1] + rel[3];
+    }
+
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         // 页签在最上层：两页都要先判，点中就吞掉（下面不会有什么可点的东西）
         if (button == 0 && clickTab(mouseX, mouseY)) {
             return true;
+        }
+        // ---- 履历页：标题右端"经历"/"返回" + 经历翻页 ----
+        if (this.page == PAGE_STATS && button == 0) {
+            Resident r = this.menu.getResident();
+            if (r != null && statsButtonContains(this.statsModeBtnRel, mouseX, mouseY)) {
+                this.statsExperienceMode = !this.statsExperienceMode;
+                this.statsExperiencePage = 0;
+                // 去看经历 = 带页码的请求；返回 = 旧式统计请求（兼容既有链路）。
+                ModNetworking.sendToServer(this.statsExperienceMode
+                        ? new ModNetworking.LedgerRequestPayload(r.getId(), 0)
+                        : new ModNetworking.LedgerRequestPayload(r.getId()));
+                return true;
+            }
+            if (r != null && this.statsExperienceMode) {
+                ModNetworking.LedgerDataPayload ledger = ClientLedgerState.of(r.getId());
+                int pages = ledger == null ? 0
+                        : statsExperiencePages(ledger.experienceTotal());
+                if (statsButtonContains(this.statsPrevBtnRel, mouseX, mouseY)
+                        && this.statsExperiencePage > 0) {
+                    this.statsExperiencePage--;
+                    ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(
+                            r.getId(), this.statsExperiencePage));
+                    return true;
+                }
+                if (statsButtonContains(this.statsNextBtnRel, mouseX, mouseY)
+                        && this.statsExperiencePage < pages - 1) {
+                    this.statsExperiencePage++;
+                    ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(
+                            r.getId(), this.statsExperiencePage));
+                    return true;
+                }
+            }
         }
         // ---- 资料页：名字右侧的"重命名"按钮 ----
         if (this.page == PAGE_INFO && button == 0 && this.renameBtnRel != null) {

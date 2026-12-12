@@ -54,7 +54,9 @@ public class TownHandbookScreen extends Screen {
      * 所以点最左/最右那两个按钮实际触发的是翻页——
      * 用户原话："等级方块和等级建筑有点挡往前翻页"。
      *
-     * <p>现在按钮只允许待在两个卷角之间：{@code [+31, +225]}，共 195 像素。
+     * <p>现在按钮只允许待在两个卷角之间：{@code [+31, +225]}，共 194 像素。
+     * 城镇页五枚按钮（纪事/登记方块/建筑/重命名/删除）按文字实测宽度排布，
+     * 总宽 ~190 并居中，刚好完整落在这一段里（见 init() 城镇页分支）。
      */
     private static final int BTN_AREA_LEFT_OFF = 31;
     private static final int BTN_AREA_RIGHT_OFF = 225;
@@ -436,19 +438,42 @@ public class TownHandbookScreen extends Screen {
             Row target = currentTarget();
             boolean isTownTarget = target != null && target.targetId().startsWith("T:");
             if (isTownTarget) {
-                // 城镇本体：四个按钮，全部待在两个卷角之间（见 BTN_AREA_* 注释）。
-                // v0.17.8 把「登记建筑」挪进建筑子页，这里换成「建筑」入口——
-                // 建筑需要"看列表 / 改名 / 删除"，一个开关按钮装不下。
-                int baseX = bookX + BTN_AREA_LEFT_OFF;
-                int step = BTN_W_TIGHT + BTN_GAP;
-                buttons.add(new InkButton(baseX, bookY + BTN_ROW_Y, BTN_W_TIGHT,
-                        I18n.get("gui.bmfstown.handbook.register"), this::beginRegisterSession));
-                buttons.add(new InkButton(baseX + step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
-                        I18n.get("gui.bmfstown.handbook.buildings"), this::openBuildingPage));
-                buttons.add(new InkButton(baseX + 2 * step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
-                        I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
-                buttons.add(new InkButton(baseX + 3 * step, bookY + BTN_ROW_Y, BTN_W_TIGHT,
-                        I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
+                // 城镇本体：五个按钮，全部待在两个卷角之间（见 BTN_AREA_* 注释）。
+                //
+                // ⚠ 宽度按<b>文字实际宽度</b>算，不再硬压成 33px：老布局把
+                // 「登记方块」压到 33px，而四个汉字要 36px，drawInkButton 会裁成
+                // 「登记方」。现在每枚 = 文字宽 + 8，
+                // 下限 32（两字按钮），五枚总宽 ~190，仍落在 [+31,+225] 内并居中，
+                // 既完整显示又不会压到左右卷角/翻页区。
+                String[] labels = {
+                        "★纪事",
+                        I18n.get("gui.bmfstown.handbook.register"),
+                        I18n.get("gui.bmfstown.handbook.buildings"),
+                        I18n.get("gui.bmfstown.handbook.rename"),
+                        I18n.get("gui.bmfstown.handbook.delete")};
+                int gap = 3;
+                int[] widths = new int[labels.length];
+                int total = gap * (labels.length - 1);
+                for (int i = 0; i < labels.length; i++) {
+                    widths[i] = Math.max(32, this.font.width(labels[i]) + 8);
+                    total += widths[i];
+                }
+                int areaW = BTN_AREA_RIGHT_OFF - BTN_AREA_LEFT_OFF;
+                int x = bookX + BTN_AREA_LEFT_OFF + Math.max(0, (areaW - total) / 2);
+                buttons.add(new InkButton(x, bookY + BTN_ROW_Y, widths[0],
+                        labels[0], this::openChronicle, 0xFF8A6A20, 0xFF6A3E10));
+                x += widths[0] + gap;
+                buttons.add(new InkButton(x, bookY + BTN_ROW_Y, widths[1],
+                        labels[1], this::beginRegisterSession));
+                x += widths[1] + gap;
+                buttons.add(new InkButton(x, bookY + BTN_ROW_Y, widths[2],
+                        labels[2], this::openBuildingPage));
+                x += widths[2] + gap;
+                buttons.add(new InkButton(x, bookY + BTN_ROW_Y, widths[3],
+                        labels[3], this::beginRename));
+                x += widths[3] + gap;
+                buttons.add(new InkButton(x, bookY + BTN_ROW_Y, widths[4],
+                        labels[4], this::beginDelete));
             } else {
                 buttons.add(new InkButton(bookX + 58, bookY + 148, I18n.get("gui.bmfstown.handbook.rename"), this::beginRename));
                 buttons.add(new InkButton(bookX + 152, bookY + 148, I18n.get("gui.bmfstown.handbook.delete"), this::beginDelete));
@@ -681,6 +706,24 @@ public class TownHandbookScreen extends Screen {
         this.nameBox = null;
         this.clearWidgets();
         this.init();
+    }
+
+    /**
+     * 打开当前城镇的纪事屏。
+     *
+     * <p>把当前页码记进 {@link #restorePageIndex}：纪事屏关闭时会新建手册并
+     * 回到这一页。这里先清掉 {@code openScreen}——纪事打开期间服务端的
+     * 手册同步不该再往一个已经退出的屏上刷新。
+     */
+    private void openChronicle() {
+        TownHandbookClient.TownView town = currentTown();
+        if (town == null || this.minecraft == null) {
+            return;
+        }
+        restorePageIndex = this.pageIndex;
+        TownHandbookClient.screenClosed();
+        this.minecraft.setScreen(new ChronicleScreen(
+                town.id(), town.name(), this.pageIndex, true));
     }
 
     /** 从建筑子页返回城镇页。 */

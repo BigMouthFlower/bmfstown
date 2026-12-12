@@ -5,6 +5,8 @@ import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.FinishedBookItem;
+import com.bmf.bmfstown.chronicle.Chronicle;
+import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.social.DialogEngine;
 import com.bmf.bmfstown.unlock.UnlockState;
 import net.minecraft.core.BlockPos;
@@ -256,6 +258,13 @@ public final class WanderEvents {
         // 写分卷手记 → 登记图书馆寻架（#74：只认登记的图书馆，不扫野）
         placeVolumeNote(resident, level, townId, advance);
 
+        // 镇志：每发现一卷记一条（可重复）；整条线的收束等应验时再记
+        Chronicle.add(level, townId, "", "奇闻",
+                "「" + residentName + "」发现了《"
+                        + ChronicleNames.horrorVolumeTitle(advance.line().id(), advance.chapter())
+                        + "》手记",
+                resident.getUUID(), null);
+
         // 气泡（嘴忙锁拦下就算了——公告栏已经记了）
         DialogEngine.sayDirect(resident, Component.translatable(
                 "dialog.bmfstown.horror_spot.1"));
@@ -371,6 +380,10 @@ public final class WanderEvents {
                     line.id(), 0));
             DialogEngine.sayDirect(resident, Component.translatable(
                     "dialog.bmfstown.horror_verify.1"));
+            // 懒检查人不是异象当事人。poll 已消费本次排期；同线日后可再次写齐并实际应验。
+            Chronicle.add(level, townId, "", "奇闻",
+                    "《" + ChronicleNames.horrorTitle(line.id()) + "》记载的异象应验了",
+                    null, null);
             // 按线声明的效果 id 挂异象（空 = 只发公告；未登记 = 只 warn）
             VerificationEffects.run(line.effectId(), level, townId, resident);
         }

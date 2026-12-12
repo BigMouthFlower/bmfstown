@@ -4,6 +4,7 @@ import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.book.BookDraft;
+import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.eerie.HorrorLineState;
 import com.bmf.bmfstown.eerie.HorrorLines;
 import com.bmf.bmfstown.eerie.TownBulletinData;
@@ -370,6 +371,12 @@ public class EerieWanderTests {
         Scene scene = scene(helper, false); // 不需要书架：本用例只看派发
         UUID townId = scene.town().id();
         var finder = scene.resident();
+        var poller = helper.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(), new BlockPos(4, 1, 4));
+        poller.setNoAi(true);
+        poller.getIdentity().setTownId(townId);
+        poller.setCustomName(net.minecraft.network.chat.Component.literal("轮询者甲"));
+        int memories = finder.getMemoryState().experiences().size();
+        int pollerMemories = poller.getMemoryState().experiences().size();
         String id = "verify_probe";
         var old = HorrorLines.swapForTest(
                 java.util.List.of(new HorrorLines.HorrorLine(id, 2)));
@@ -388,7 +395,9 @@ public class EerieWanderTests {
                 helper.fail("应验日未到不应应验");
             }
             // 拉到今天并触发：必须经生产派发
-            var due = WanderEvents.debugVerifyNow(finder, level, id);
+            helper.assertTrue(Chronicle.page(level, townId, "奇闻", finder.getUUID(), Long.MAX_VALUE, 8).size() == 2,
+                    "真实发现两卷才关联发现者");
+            var due = WanderEvents.debugVerifyNow(poller, level, id);
             if (due.size() != 1 || !id.equals(due.get(0).id())) {
                 helper.fail("应触发 " + id + "，实际 " + due);
             }
@@ -406,6 +415,23 @@ public class EerieWanderTests {
             if (!WanderEvents.debugVerifyNow(finder, level, id).isEmpty()) {
                 helper.fail("已应验的线不该还能再应验");
             }
+            var records = Chronicle.page(level, townId, "奇闻", null, Long.MAX_VALUE, 8);
+            helper.assertTrue(records.size() == 3 && records.getFirst().first() == null
+                            && records.getFirst().second() == null && !records.getFirst().text().contains("轮询者甲")
+                            && records.getFirst().text().contains("应验"),
+                    "只有两次发现和一次真实应验，不能把懒检查人写成当事人");
+            helper.assertTrue(Chronicle.page(level, townId, "奇闻", poller.getUUID(), Long.MAX_VALUE, 8).isEmpty()
+                            && finder.getMemoryState().experiences().size() == memories
+                            && poller.getMemoryState().experiences().size() == pollerMemories,
+                    "轮询不进入人物筛选，发现及应验不写个人铭记");
+            // 同一线已没有待办时不会再写；新一轮确实写齐、再次排期则是新的事实。
+            WanderEvents.debugReset(level, townId);
+            WanderEvents.debugStep(finder, level, id);
+            WanderEvents.debugStep(finder, level, id);
+            helper.assertTrue(WanderEvents.debugVerifyNow(poller, level, id).size() == 1
+                            && WanderEvents.debugVerifyNow(poller, level, id).isEmpty()
+                            && Chronicle.page(level, townId, "奇闻", null, Long.MAX_VALUE, 8).size() == 6,
+                    "复验应只记新的真实结局，旧历史保留，同一排期不重记");
         } finally {
             HorrorLines.restoreAfterTest(old);
         }

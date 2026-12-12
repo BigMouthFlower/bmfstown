@@ -317,6 +317,7 @@ public class LibraryReadActivity implements LeisureActivity {
                 if (resident.getKnowledge().onSkillBookFinished(
                         this.skillBookId, Config.LEISURE_LITERACY_COST.get())) {
                     resident.getStatus().skillBookLearned(resident, level, this.skillBookId);
+                    com.bmf.bmfstown.entity.domain.EventSpecs.onBookLearned(level, resident, this.skillBookId);
                     // 学会广播（每次都播）+ 发现兜底（管理员刷书等未走过的边缘）
                     com.bmf.bmfstown.book.BookBroadcast.discovered(
                             level, resident.getIdentity().townId(), this.skillBookId);

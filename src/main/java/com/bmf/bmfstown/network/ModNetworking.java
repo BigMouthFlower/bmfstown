@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.network;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.town.TownManager;
 import com.bmf.bmfstown.town.TownWandItem;
@@ -1261,20 +1262,71 @@ public final class ModNetworking {
      * 履历是"打开时才需要"的按需数据，不该拖着每一次心情波动走。
      * 与 {@link CensusRequestPayload} 同一个思路（点开才拉）。
      */
-    public record LedgerRequestPayload(int entityId) implements CustomPacketPayload {
+    public record LedgerRequestPayload(int entityId, int experiencePage) implements CustomPacketPayload {
+
+        /** 履历"经历"分页每页条数：服务端只发当前页，绝不整表下发。 */
+        public static final int EXPERIENCE_PAGE_SIZE = 4; // 双日期及两行正文都能完整容纳
+
+        /** 旧调用（只要一生统计）：experiencePage = -1 表示不查个人经历。 */
+        public LedgerRequestPayload(int entityId) {
+            this(entityId, -1);
+        }
 
         public static final Type<LedgerRequestPayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "ledger_request"));
 
-        public static final StreamCodec<ByteBuf, LedgerRequestPayload> STREAM_CODEC =
-                StreamCodec.composite(
-                        ByteBufCodecs.VAR_INT, LedgerRequestPayload::entityId,
-                        LedgerRequestPayload::new);
+        public static final StreamCodec<ByteBuf, LedgerRequestPayload> STREAM_CODEC = StreamCodec.of(
+                (buf, payload) -> {
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.entityId());
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.experiencePage());
+                },
+                buf -> new LedgerRequestPayload(
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf)));
 
         @Override
         public Type<? extends CustomPacketPayload> type() {
             return TYPE;
         }
+    }
+
+    /** 一条个人经历（日期已由服务端换算成公元年月日，客户端不能自己换算）。 */
+    public record LedgerExperienceRow(int year, int month, int day, String text,
+                                      boolean milestone, @Nullable TownCalendar.CalendarDate deathDate) {
+        public LedgerExperienceRow(int year, int month, int day, String text) {
+            this(year, month, day, text, false, null);
+        }
+
+        public static final StreamCodec<ByteBuf, LedgerExperienceRow> STREAM_CODEC = StreamCodec.of(
+                (buf, row) -> {
+                    ByteBufCodecs.VAR_INT.encode(buf, row.year());
+                    ByteBufCodecs.VAR_INT.encode(buf, row.month());
+                    ByteBufCodecs.VAR_INT.encode(buf, row.day());
+                    ByteBufCodecs.STRING_UTF8.encode(buf, row.text());
+                    ByteBufCodecs.BOOL.encode(buf, row.milestone());
+                    var death = row.deathDate();
+                    ByteBufCodecs.BOOL.encode(buf, death != null);
+                    if (death != null) {
+                        ByteBufCodecs.VAR_INT.encode(buf, death.year());
+                        ByteBufCodecs.VAR_INT.encode(buf, death.month());
+                        ByteBufCodecs.VAR_INT.encode(buf, death.day());
+                    }
+                },
+                buf -> {
+                    int year = ByteBufCodecs.VAR_INT.decode(buf);
+                    int month = ByteBufCodecs.VAR_INT.decode(buf);
+                    int day = ByteBufCodecs.VAR_INT.decode(buf);
+                    String text = ByteBufCodecs.STRING_UTF8.decode(buf);
+                    boolean milestone = ByteBufCodecs.BOOL.decode(buf);
+                    TownCalendar.CalendarDate death = null;
+                    if (ByteBufCodecs.BOOL.decode(buf)) {
+                        int y = ByteBufCodecs.VAR_INT.decode(buf);
+                        int m = ByteBufCodecs.VAR_INT.decode(buf);
+                        int d = ByteBufCodecs.VAR_INT.decode(buf);
+                        death = new TownCalendar.CalendarDate(y, m, d, d - 1);
+                    }
+                    return new LedgerExperienceRow(year, month, day, text, milestone, death);
+                });
     }
 
     /**
@@ -1304,11 +1356,33 @@ public final class ModNetworking {
      * @param birthMonth 生日所在月（1~12）
      * @param birthDay 生日日号（1~8，= 月相序号 + 1）
      * @param hasBirthday 生日投影是否存在（老档居民没有；false 时三个生日字段都不画）
+     * @param experiencePage -1 = 只要统计；>=0 = 个人经历页码（0 起，服务端夹紧）
+     * @param experienceTotal 个人经历总条数
+     * @param experiences 当前页经历（最多 {@link LedgerRequestPayload#EXPERIENCE_PAGE_SIZE} 条）
+     *
+     * <p>{@code experiencePage = -1} 表示这次回包只含统计，{@code experiences} 为空；
+     * 否则 {@code experiences} 只含当页最多 {@link LedgerRequestPayload#EXPERIENCE_PAGE_SIZE} 条，
+     * {@code experienceTotal} 是总条数，供客户端算页码。
      */
     public record LedgerDataPayload(int entityId, int daysInTown,
             int ageYears, int birthYear, int birthMonth, int birthDay,
-            boolean hasBirthday, java.util.Map<String, Integer> stats)
+            boolean hasBirthday, java.util.Map<String, Integer> stats,
+            int experiencePage, int experienceTotal,
+            java.util.List<LedgerExperienceRow> experiences)
             implements CustomPacketPayload {
+
+        /** 旧调用（只有一生统计）保持源码兼容。 */
+        public LedgerDataPayload(int entityId, int daysInTown,
+                int ageYears, int birthYear, int birthMonth, int birthDay,
+                boolean hasBirthday, java.util.Map<String, Integer> stats) {
+            this(entityId, daysInTown, ageYears, birthYear, birthMonth, birthDay,
+                    hasBirthday, stats, -1, 0, java.util.List.of());
+        }
+
+        public LedgerDataPayload {
+            stats = java.util.Map.copyOf(stats);
+            experiences = java.util.List.copyOf(experiences);
+        }
 
         public static final Type<LedgerDataPayload> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "ledger_data"));
@@ -1329,6 +1403,11 @@ public final class ModNetworking {
                         ByteBufCodecs.STRING_UTF8.encode(buf, k);
                         ByteBufCodecs.VAR_INT.encode(buf, v);
                     });
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.experiencePage());
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.experienceTotal());
+                    ByteBufCodecs.VAR_INT.encode(buf, payload.experiences().size());
+                    payload.experiences().forEach(row ->
+                            LedgerExperienceRow.STREAM_CODEC.encode(buf, row));
                 },
                 buf -> {
                     int entityId = ByteBufCodecs.VAR_INT.decode(buf);
@@ -1344,9 +1423,21 @@ public final class ModNetworking {
                         String k = ByteBufCodecs.STRING_UTF8.decode(buf);
                         stats.put(k, ByteBufCodecs.VAR_INT.decode(buf));
                     }
+                    int experiencePage = ByteBufCodecs.VAR_INT.decode(buf);
+                    int experienceTotal = ByteBufCodecs.VAR_INT.decode(buf);
+                    int experienceSize = ByteBufCodecs.VAR_INT.decode(buf);
+                    if (experienceSize < 0 || experienceSize > LedgerRequestPayload.EXPERIENCE_PAGE_SIZE
+                            || experienceSize > experienceTotal) {
+                        throw new io.netty.handler.codec.DecoderException("Invalid ledger experience count");
+                    }
+                    java.util.List<LedgerExperienceRow> experiences =
+                            new java.util.ArrayList<>(experienceSize);
+                    for (int i = 0; i < experienceSize; i++) {
+                        experiences.add(LedgerExperienceRow.STREAM_CODEC.decode(buf));
+                    }
                     return new LedgerDataPayload(entityId, daysInTown, ageYears,
-                            birthYear, birthMonth, birthDay, hasBirthday,
-                            java.util.Map.copyOf(stats));
+                            birthYear, birthMonth, birthDay, hasBirthday, stats,
+                            experiencePage, experienceTotal, experiences);
                 });
 
         @Override
@@ -2126,7 +2217,7 @@ public final class ModNetworking {
         });
     }
 
-    /** 履历页：请求某个居民的一生统计（打开页面时发一次）。 */
+    /** 履历页：请求某个居民的一生统计（打开页面时）或个人经历某一页（点经历/翻页时）。 */
     private static void handleLedgerRequest(LedgerRequestPayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> {
             Player player = ctx.player();
@@ -2137,7 +2228,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            sendLedger(serverPlayer, resident);
+            sendLedger(serverPlayer, resident, payload.experiencePage());
         });
     }
 
@@ -2152,6 +2243,31 @@ public final class ModNetworking {
      */
     public static void sendLedger(ServerPlayer player,
             com.bmf.bmfstown.entity.Resident resident) {
+        sendLedger(player, resident, -1);
+    }
+
+    /**
+     * 履历回包（带可选个人经历分页）。
+     *
+     * @param experiencePage -1 = 只要一生统计；>=0 = 取"经历"第 N 页（0 起，服务端会夹紧）。
+     *                       经历按日期倒序，每次只发一页，绝不整表下发。
+     */
+    public static void sendLedger(ServerPlayer player,
+            com.bmf.bmfstown.entity.Resident resident, int experiencePage) {
+        var data = ledgerFor(player, resident, experiencePage);
+        if (data != null) {
+            player.connection.send(data);
+        }
+    }
+
+    /** 统计与经历共用面板校验；关闭、换人或失效的旧请求不再生成回包。 */
+    @org.jetbrains.annotations.Nullable
+    static LedgerDataPayload ledgerFor(ServerPlayer player,
+            com.bmf.bmfstown.entity.Resident resident, int experiencePage) {
+        if (!(player.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu)
+                || !menu.canReadLedger(player, resident)) {
+            return null;
+        }
         long today = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(
                 player.serverLevel());
         var identity = resident.getIdentity();
@@ -2201,9 +2317,55 @@ public final class ModNetworking {
         //      把"拆出的材料 3 / 击杀 1"挤到看不见。
         // 结论：天数是"时间"，不是"次数"。时间走表头那三行，统计区只放计数。
 
-        player.connection.send(new LedgerDataPayload(resident.getId(),
+        // ---- 个人经历：只在请求经历页时取当前页（按日期倒序，每页少量）----
+        // ⚠ 严禁把 memoryState 整仓发下去：印象池/铭记/经历会随年份增长，
+        // 客户端只需要玩家正在看的那一页。
+        int expPage = -1;
+        int expTotal = 0;
+        java.util.List<LedgerExperienceRow> expRows = java.util.List.of();
+        if (experiencePage >= 0) {
+            java.util.List<com.bmf.bmfstown.entity.domain.MemoryState.Experience> all =
+                    new java.util.ArrayList<>(resident.getMemoryState().experiences());
+            all.sort(java.util.Comparator
+                    .comparingLong(com.bmf.bmfstown.entity.domain.MemoryState.Experience::day)
+                    .reversed());
+            expTotal = all.size();
+            int pages = (expTotal + LedgerRequestPayload.EXPERIENCE_PAGE_SIZE - 1)
+                    / LedgerRequestPayload.EXPERIENCE_PAGE_SIZE;
+            expPage = pages == 0 ? 0 : Math.min(experiencePage, pages - 1);
+            int from = expPage * LedgerRequestPayload.EXPERIENCE_PAGE_SIZE;
+            int to = Math.min(expTotal, from + LedgerRequestPayload.EXPERIENCE_PAGE_SIZE);
+            if (from < to) {
+                // 日期必须由服务端换算：客户端没有主世界 SavedData，算不了公元年月日。
+                var calendar = com.bmf.bmfstown.calendar.TownCalendar.get(player.serverLevel());
+                long epochDay = calendar.epochDay(player.serverLevel());
+                java.util.List<LedgerExperienceRow> rows = new java.util.ArrayList<>(to - from);
+                for (int i = from; i < to; i++) {
+                    var exp = all.get(i);
+                    var date = com.bmf.bmfstown.calendar.TownCalendar.dateOf(epochDay, exp.day());
+                    var death = exp.friendLoss() ? TownCalendar.dateOf(epochDay, exp.occurredDay()) : null;
+                    rows.add(new LedgerExperienceRow(date.year(), date.month(), date.day(),
+                            truncateExperienceText(exp.text()), exp.milestone(), death));
+                }
+                expRows = java.util.List.copyOf(rows);
+            }
+        }
+
+        return new LedgerDataPayload(resident.getId(),
                 daysInTown, ageYears, birthYear, birthMonth, birthDom,
-                hasBirthday, stats));
+                hasBirthday, stats, expPage, expTotal, expRows);
+    }
+
+    /** 单条经历文本上限：按页发送，避免长文案把包体和无谓带宽撑大。 */
+    private static final int EXPERIENCE_TEXT_MAX = 256;
+
+    private static String truncateExperienceText(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= EXPERIENCE_TEXT_MAX
+                ? text
+                : text.substring(0, EXPERIENCE_TEXT_MAX) + "…";
     }
 
     private static void handleLedgerData(LedgerDataPayload payload, IPayloadContext ctx) {
@@ -3435,11 +3597,12 @@ public final class ModNetworking {
     // ==========================================================
 
     private static void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        // v0.18.1 adds a required efficiency snapshot; reject mixed protocols rather than displaying a guessed value.
-        PayloadRegistrar registrar = event.registrar("2");
+        // 履历请求和响应增加经历分页，旧客户端不能解码新版字段。
+        PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
         TownProductionNetwork.register(registrar);
         MasonDecorationNetwork.register(registrar);
+        ChroniclePackets.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);
         registrar.playToServer(WandPointPayload.TYPE, WandPointPayload.STREAM_CODEC,

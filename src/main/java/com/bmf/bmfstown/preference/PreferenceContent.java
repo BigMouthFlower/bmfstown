@@ -102,6 +102,7 @@ public final class PreferenceContent {
         }
         Index build(ServerLevel level,long epoch){
             var br=BuiltInRegistries.BLOCK;var er=BuiltInRegistries.ENTITY_TYPE;
+            SocialPreferences.register(names);
             for(var d:SpecialPreferences.ALL){
                 // A complete registered/displayable definition, deliberately not added to pools.
                 names.put(d.id(),d.name());

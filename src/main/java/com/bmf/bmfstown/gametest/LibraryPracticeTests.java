@@ -6,6 +6,11 @@ import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.book.BookDraft;
+import com.bmf.bmfstown.book.SpecialBookRegistry;
+import com.bmf.bmfstown.calendar.TownCalendar;
+import com.bmf.bmfstown.chronicle.Chronicle;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.PracticeObserver;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.ScholarGoal;
@@ -63,6 +68,61 @@ public class LibraryPracticeTests {
         r.getIdentity().setTownId(s.town().id());
         r.syncClient();
         return new Scene(r, shelf);
+    }
+
+    /** 两人从同一架取同一本书：进度预置到倒数两刻，其余走活动的取书、研读、结算与还书。 */
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void learnedBookIsPersonal(GameTestHelper helper) {
+        Scene sc = scene(helper, true);
+        var level = helper.getLevel();
+        UUID town = sc.resident().getIdentity().townId();
+        var other = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 5));
+        other.getIdentity().setTownId(town);
+        var readers = java.util.List.of(sc.resident(), other);
+        var titles = java.util.List.of("御矢术", "剑盾术", "盾阵战术");
+        int count = 0;
+        for (String id : java.util.List.of(SpecialBookRegistry.SHIELD_MISSILE_GUARD_ID,
+                SpecialBookRegistry.SHIELD_SWORD_AND_SHIELD_ID, SpecialBookRegistry.SHIELD_FORMATION_ID)) {
+            var book = SpecialBookRegistry.byId(id);
+            var stack = new ItemStack(ModItems.FINISHED_BOOK.get());
+            stack.set(ModDataComponents.BOOK_CONTENT.get(), new BookContent(town, java.util.List.of("作者"),
+                    book.draft(), 1000L, 1000L, true, false));
+            sc.shelf().setItem(0, stack);
+            for (Resident reader : readers) {
+                reader.getIdentity().setProfession(ProfessionType.WARRIOR);
+                reader.syncClient();
+                var knowledge = reader.getKnowledge();
+                for (int i = 0; i < Config.LEISURE_LITERACY_COST.get(); i++) {
+                    knowledge.onIdleBookFinished(knowledge.totalBooksRead());
+                }
+                knowledge.progressSkillBook(id, book.learnTicks() - 2);
+                var reading = new LibraryReadActivity();
+                helper.assertTrue(reading.start(reader, level) && reading.tick(reader, level)
+                        && !reader.getMainHandItem().isEmpty(), "应从书架取到技能书");
+                helper.assertTrue(reading.tick(reader, level) && !knowledge.isLearned(id)
+                        && reader.experiences().size() == count, "尚未学成不记经历");
+                helper.assertTrue(!reading.tick(reader, level) && knowledge.isLearned(id)
+                        && reader.experiences().size() == count + 1, "每人每本学成后各记一条");
+                var experience = reader.experiences().getLast();
+                helper.assertTrue(experience.text().equals("学会了《" + titles.get(count) + "》。")
+                        && experience.day() == TownCalendar.absoluteDay(level), "学成书名和日期");
+                var memory = reader.getMemoryState();
+                helper.assertTrue(memory.save().getList("Firm", net.minecraft.nbt.Tag.TAG_COMPOUND).isEmpty(),
+                        "学成不登记永久铭记");
+                memory.loadFrom(memory.save());
+                knowledge.loadFrom(knowledge.save());
+                reader.syncClient();
+                EventSpecs.onBookLearned(level, reader, id);
+                helper.assertTrue(!new LibraryReadActivity().canStart(reader, level)
+                        && !knowledge.onSkillBookFinished(id, 0) && reader.experiences().size() == count + 1
+                        && reader.experiences().getLast().equals(experience), "读档、同步、重复结算不重记");
+            }
+            count++;
+            helper.assertTrue(Chronicle.entries(level, town).size() == count
+                    && Chronicle.has(level, town, "book:" + id), "镇上仅新增一次首见，不登记个人学成");
+            sc.shelf().removeItem(0, 1);
+        }
+        helper.succeed();
     }
 
     /** 一本带 BOOK_CONTENT 的成书。 */

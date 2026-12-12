@@ -101,7 +101,14 @@ public enum EventType implements SpeakTrigger {
     MASON_DECORATION_SWING,
     PREFERENCE_LIKED,
     PREFERENCE_DISLIKED,
-    BIOME_LIKED;
+    BIOME_LIKED,
+
+    // —— 成长：段位跨越与满级，由 Resident.addSkillXp 触发 ——
+    /** 技能实际跨过一个段位：固定 +3 心情 + 想法（文案带技能中文名）。 */
+    SKILL_TIER_UP,
+    /** 某技能首次练到最高段位：+3 心情 + 想法，另由 Milestones 记城镇与个人编年。 */
+    SKILL_MAXED;
+
 
     @Override
     public String id() {

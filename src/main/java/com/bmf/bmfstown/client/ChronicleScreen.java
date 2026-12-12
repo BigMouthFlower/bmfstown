@@ -1,0 +1,805 @@
+package com.bmf.bmfstown.client;
+
+import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.calendar.TownCalendar;
+import com.bmf.bmfstown.network.ChroniclePackets;
+import com.bmf.bmfstown.network.ModNetworking;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.Mth;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+
+import javax.annotation.Nullable;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * 城镇纪事屏：独立的中文阅读界面。
+ *
+ * <h2>信息流</h2>
+ * 打开时向服务端要第一页（{@code before = Long.MAX_VALUE}），之后向下翻页时
+ * 把本页最后一条的 {@code id} 当 {@code before} 再要一页。服务端固定页大小，
+ * 客户端不能要求整份档案。
+ *
+ * <h2>旧响应</h2>
+ * 每次请求带一个全局递增的 token；回包 token 对不上直接丢弃。快速切
+ * "社交 → 成长 → 全部"时，晚到的旧页不会污染当前列表。
+ *
+ * <h2>筛选</h2>
+ * 分类由顶部页签切换；人物筛选靠<b>点条目旁的名字标签</b>完成——标签文字来自
+ * 服务端随条目带来的 {@code firstName/secondName}，没有名字时退回「当事人 /
+ * 同伴」。玩家永远看不到 UUID。筛选状态与「清除」并排显示在筛选行，
+ * 点击日期限当日，按箭头移动一天；日期、人物、里程碑和类别互不清除。
+ *
+ * <h2>返回</h2>
+ * 从城镇手册进来时保留当时的页码，关闭纪事回到同一页；快捷键直达时关闭
+ * 直接回到世界。
+ */
+@EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT,
+        bus = EventBusSubscriber.Bus.MOD)
+public class ChronicleScreen extends Screen {
+
+    // ---- 页签（与服务端允许的 kind 一一对应） ----
+    private static final String[] TABS = {
+            "全部", "故事", "社交", "解锁", "成长", "城镇", "奇闻"};
+    private static final String[] TAB_KINDS = {
+            "", "故事", "社交", "解锁", "成长", "城镇", "奇闻"};
+
+    /** 全局唯一请求序号：跨屏幕实例也不会撞号。 */
+    private static final AtomicInteger NEXT_TOKEN = new AtomicInteger();
+
+    private static final int INK = 0xFFEDE2C2;
+    private static final int INK_DIM = 0xFFBFAE8A;
+    private static final int INK_FAINT = 0xFF8E8066;
+    private static final int GOLD = 0xFFD6B36A;
+    private static final int PANEL_BG = 0xF21B1813;
+    private static final int PANEL_EDGE = 0xFF8A6A40;
+    private static final int ROW_HOVER = 0x28D6B36A;
+
+    private static final int PAD = 12;
+    /** 筛选行高：一行显示状态 + 右侧「清除」，尽量少占纵向空间。 */
+    private static final int FILTER_H = 14;
+    /** 人名标签的最大宽度；太长（复姓+长名）就截断，避免挤掉整行正文。 */
+    private static final int TAG_MAX_W = 82;
+
+    /** 快捷键：默认未绑定，玩家可在"按键设置 → 杂项"里自行指定。 */
+    public static final KeyMapping OPEN_KEY = new KeyMapping(
+            "城镇纪事", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(),
+            "key.categories.misc");
+
+    private final UUID townId;
+    private final String townName;
+    /** 从手册进来时的手册页码；-1 = 不回到手册。 */
+    private final int returnPage;
+    private final boolean returnToHandbook;
+
+    private int selectedTab;
+    /** 服务端筛选用的当事人 id；玩家只看见 {@link #personLabel}。 */
+    @Nullable
+    private UUID personFilter;
+    /** 筛选状态里显示的名字（点标签时记下；协议没带名字时为 null）。 */
+    @Nullable
+    private String personLabel;
+    @Nullable
+    private Long dayFilter;
+    private boolean milestonesOnly;
+    private long before = Long.MAX_VALUE;
+    private int token;
+    private boolean requested;
+    private boolean loading;
+    private boolean allowed = true;
+    private boolean hasMore;
+
+    private final List<ChroniclePackets.EntryRow> entries = new ArrayList<>();
+    private final List<Block> blocks = new ArrayList<>();
+    private final List<TabRect> tabs = new ArrayList<>();
+    private int scroll;
+    private int contentHeight;
+    private int maxScroll;
+
+    private int panelX;
+    private int panelY;
+    private int panelW;
+    private int panelH;
+    private int listX;
+    private int listTop;
+    private int listBottom;
+    private int textW;
+    private int footerY;
+    private int filterY;
+
+    private Rect closeRect;
+    private Rect backRect;
+    private Rect refreshRect;
+    @Nullable
+    private Rect moreRect;
+    private Rect clearRect;
+    private Rect milestoneRect;
+    private Rect previousDayRect;
+    private Rect dateRect;
+    private Rect nextDayRect;
+
+    // ---- 局部布局结构 ----
+
+    private record TabRect(int x, int y, int w, int h, int index) {
+        boolean contains(double mx, double my) {
+            return mx >= x && mx < x + w && my >= y && my < y + h;
+        }
+    }
+
+    private record Rect(int x, int y, int w, int h) {
+        boolean contains(double mx, double my) {
+            return mx >= x && mx < x + w && my >= y && my < y + h;
+        }
+    }
+
+    private record Tag(UUID person, String name, int relX, int relY, int width) {
+    }
+
+    private record Block(ChroniclePackets.EntryRow entry, String kindText, String dayText,
+                         int dayRelX, int top, int height, int textTop,
+                         List<Tag> tags, List<FormattedCharSequence> lines) {
+    }
+
+    public ChronicleScreen(UUID townId, String townName) {
+        this(townId, townName, -1, false);
+    }
+
+    public ChronicleScreen(UUID townId, String townName, int returnPage,
+                           boolean returnToHandbook) {
+        super(Component.literal("城镇纪事"));
+        this.townId = townId;
+        this.townName = townName == null ? "" : townName;
+        this.returnPage = returnPage;
+        this.returnToHandbook = returnToHandbook;
+    }
+
+    // ==========================================================
+    //  快捷入口（可配置按键）
+    // ==========================================================
+
+    /** 防止按键注册事件重复触发时把 tick 监听器挂两遍。 */
+    private static boolean tickHooked;
+
+    /**
+     * 按键注册走 MOD 总线；tick 监听在注册时手动挂到 GAME 总线。
+     *
+     * <p>这样只依赖一个明确的总线注解，不用猜 {@code @EventBusSubscriber}
+     * 的默认值，也不会因为嵌套类扫描策略变化而静默失效。
+     */
+    @SubscribeEvent
+    public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {
+        event.register(OPEN_KEY);
+        if (!tickHooked) {
+            tickHooked = true;
+            net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+                    (ClientTickEvent.Post tick) -> handleKeyPress());
+        }
+    }
+
+    private static void handleKeyPress() {
+        Minecraft mc = Minecraft.getInstance();
+        boolean pressed = false;
+        while (OPEN_KEY.consumeClick()) {
+            pressed = true;
+        }
+        if (!pressed) {
+            return;
+        }
+        // 任何界面打开中、或正在选区/登记时都不抢按键（不和选区干扰）。
+        if (mc.screen != null || mc.player == null || mc.level == null) {
+            return;
+        }
+        if (TownHandbookClient.isZoneSelecting() || BuildingPreviewClient.isSessionActive()) {
+            return;
+        }
+        TownHandbookClient.TownView town = townAt(mc.player);
+        if (town == null) {
+            mc.player.displayClientMessage(Component.literal("你不在任何城镇范围内"), true);
+            return;
+        }
+        mc.setScreen(new ChronicleScreen(town.id(), town.name(), -1, false));
+    }
+
+    @Nullable
+    private static TownHandbookClient.TownView townAt(LocalPlayer player) {
+        String dimension = player.level().dimension().location().toString();
+        BlockPos pos = player.blockPosition();
+        for (TownHandbookClient.TownView town
+                : TownHandbookClient.townsInDimension(dimension)) {
+            if (insideXZ(town.min(), town.max(), pos)) {
+                return town;
+            }
+            for (TownHandbookClient.ZoneView block : town.blocks()) {
+                if (insideXZ(block.min(), block.max(), pos)) {
+                    return town;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 与城镇"居民在城里"同口径：只看 XZ 足迹，不卡 Y。 */
+    private static boolean insideXZ(BlockPos min, BlockPos max, BlockPos pos) {
+        return pos.getX() >= min.getX() && pos.getX() <= max.getX()
+                && pos.getZ() >= min.getZ() && pos.getZ() <= max.getZ();
+    }
+
+    // ==========================================================
+    //  服务端回包
+    // ==========================================================
+
+    /** 由 {@link ChroniclePackets} 在客户端主线程调用。 */
+    public static void accept(ChroniclePackets.Response payload) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen instanceof ChronicleScreen screen
+                && screen.townId.toString().equals(payload.townId())) {
+            screen.onPage(payload);
+        }
+    }
+
+    private void onPage(ChroniclePackets.Response payload) {
+        if (!loading || payload.token() != token || payload.before() != before) {
+            return; // 丢弃过期回包及同一页的重复投递，避免重复追加。
+        }
+        // 拒绝包未必回显分类；权限失效时必须清空旧数据，不能被分类校验吞掉。
+        if (payload.allowed() && (!TAB_KINDS[selectedTab].equals(payload.kind())
+                || !java.util.Objects.equals(personFilter, payload.person()))) {
+            return;
+        }
+        loading = false;
+        if (!payload.allowed()) {
+            allowed = false;
+            hasMore = false;
+            entries.clear();
+            blocks.clear();
+            scroll = 0;
+            contentHeight = 0;
+            maxScroll = 0;
+            return;
+        }
+        allowed = true;
+        if (payload.before() == Long.MAX_VALUE) {
+            entries.clear();
+            blocks.clear();
+            scroll = 0;
+        }
+        entries.addAll(payload.entries());
+        if (!entries.isEmpty()) {
+            before = entries.get(entries.size() - 1).id();
+        }
+        hasMore = payload.hasMore();
+        layoutEntries();
+    }
+
+    // ==========================================================
+    //  生命周期
+    // ==========================================================
+
+    @Override
+    protected void init() {
+        this.clearWidgets();
+        this.tabs.clear();
+        this.blocks.clear();
+
+        panelW = Math.min(440, Math.max(240, this.width - 24));
+        panelH = Math.min(320, Math.max(210, this.height - 24));
+        panelX = (this.width - panelW) / 2;
+        panelY = (this.height - panelH) / 2;
+
+        closeRect = new Rect(panelX + panelW - 20, panelY + 7, 13, 13);
+
+        // ---- 页签：宽度不够就换行（自适应） ----
+        int tabX = panelX + PAD;
+        int tabY = panelY + 32;
+        for (int i = 0; i < TABS.length; i++) {
+            int w = this.font.width(TABS[i]) + 14;
+            if (tabX + w > panelX + panelW - PAD) {
+                tabX = panelX + PAD;
+                tabY += 18;
+            }
+            tabs.add(new TabRect(tabX, tabY, w, 16, i));
+            tabX += w + 4;
+        }
+        int tabsBottom = tabY + 16;
+
+        // ---- 列表与底栏几何先算：筛选状态行要用 listX / textW ----
+        listX = panelX + PAD;
+        textW = Math.max(50, panelW - PAD * 2 - 10);
+        footerY = panelY + panelH - 24;
+        listBottom = footerY - 6;
+
+        // ---- 人物筛选状态行：只显示"当前筛的是谁"，右侧「清除」 ----
+        // 不再提供输入框：UUID 既背不下来也不该出现在界面上，
+        // 筛人一律点条目旁的名字标签（见 drawList / mouseClicked）。
+        filterY = tabsBottom + 4;
+        clearRect = new Rect(panelX + panelW - PAD - 34, filterY + 1, 34, 12);
+        int y = filterY + FILTER_H + 2;
+        int right = panelX + panelW - PAD;
+        int tierWidth = Math.min((right - listX) / 3, Math.max(72, this.font.width(tr("milestones")) + 10));
+        milestoneRect = new Rect(right - tierWidth, y, tierWidth, 14);
+        previousDayRect = new Rect(listX, y, 14, 14);
+        nextDayRect = new Rect(milestoneRect.x() - 18, y, 14, 14);
+        dateRect = new Rect(listX + 16, y, nextDayRect.x() - listX - 18, 14);
+        listTop = y + 18;
+
+        backRect = new Rect(listX, footerY, 52, 18);
+        refreshRect = new Rect(listX + 58, footerY, 52, 18);
+        moreRect = new Rect(panelX + panelW - PAD - 72, footerY, 72, 18);
+
+        layoutEntries();
+        if (!requested) {
+            requested = true;
+            reload(true);
+        }
+    }
+
+    @Override
+    public void onClose() {
+        if (returnToHandbook) {
+            TownHandbookScreen.restorePageIndex = Math.max(0, returnPage);
+            if (this.minecraft != null) {
+                this.minecraft.setScreen(new TownHandbookScreen());
+            }
+            return;
+        }
+        super.onClose();
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    /** 自绘底板，禁用原版模糊/变暗层，免得盖住纸面。 */
+    @Override
+    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY,
+                                 float partialTick) {
+    }
+
+    // ==========================================================
+    //  请求
+    // ==========================================================
+
+    private void reload(boolean reset) {
+        if (reset) {
+            entries.clear();
+            blocks.clear();
+            scroll = 0;
+            contentHeight = 0;
+            maxScroll = 0;
+            before = Long.MAX_VALUE;
+            hasMore = false;
+        }
+        loading = true;
+        allowed = true;
+        token = NEXT_TOKEN.incrementAndGet();
+        ModNetworking.sendToServer(new ChroniclePackets.Request(
+                townId.toString(), TAB_KINDS[selectedTab], personFilter, before, token,
+                dayFilter, milestonesOnly));
+    }
+
+    private void loadMore() {
+        if (loading || !hasMore || entries.isEmpty()) {
+            return;
+        }
+        reload(false);
+    }
+
+    private void selectTab(int index) {
+        if (index < 0 || index >= TABS.length || index == selectedTab) {
+            return;
+        }
+        selectedTab = index;
+        reload(true);
+    }
+
+    /**
+     * 点条目旁的名字标签 = 只看这个人。
+     *
+     * <p>{@code label} 只用于筛选状态显示；真正发回服务端的仍是 UUID。
+     * 同一个人再点一次不重复请求（面板不闪）。
+     */
+    private void filterPerson(@Nullable UUID id, String label) {
+        if (id == null || id.equals(personFilter)) {
+            return;
+        }
+        personFilter = id;
+        personLabel = label;
+        reload(true);
+    }
+
+    private void clearPerson() {
+        if (personFilter == null) {
+            return;
+        }
+        personFilter = null;
+        personLabel = null;
+        reload(true);
+    }
+
+    // ==========================================================
+    //  布局
+    // ==========================================================
+
+    private void layoutEntries() {
+        blocks.clear();
+        int y = 2;
+        for (ChroniclePackets.EntryRow entry : entries) {
+            int top = y;
+            String kindText = "【" + (entry.kind() == null || entry.kind().isEmpty()
+                    ? "纪事" : entry.kind()) + "】";
+            String dayText = dayLabel(entry.day());
+            int dayRelX = this.font.width(kindText) + 8;
+            int metaW = dayRelX + this.font.width(dayText);
+
+            List<Tag> tags = new ArrayList<>();
+            int tagX = metaW + 8;
+            int tagY = 0;
+            tagX = addTag(entry.first(), personName(entry.firstName(), "当事人"),
+                    tagX, tagY, tags);
+            if (entry.second() != null && !entry.second().equals(entry.first())) {
+                // 第一枚标签可能已换行；第二枚要沿用它实际所在的行。
+                if (!tags.isEmpty()) tagY = tags.getLast().relY();
+                addTag(entry.second(), personName(entry.secondName(), "同伴"),
+                        tagX, tagY, tags);
+            }
+
+            int textTop = tags.isEmpty() ? 12 : tags.get(tags.size() - 1).relY() + 12;
+            List<FormattedCharSequence> lines = wrap(entry.text());
+            int height = textTop + lines.size() * 10 + 8;
+
+            blocks.add(new Block(entry, kindText, dayText, dayRelX,
+                    top, height, textTop, List.copyOf(tags), lines));
+            y += height;
+        }
+        contentHeight = y;
+        maxScroll = Math.max(0, contentHeight - Math.max(1, listBottom - listTop));
+        scroll = Mth.clamp(scroll, 0, maxScroll);
+    }
+
+    /** 返回更新后的 x；必要时换到下一行。标签只显示人名，不显示 UUID。 */
+    private int addTag(@Nullable UUID person, String name, int tagX, int tagY,
+                       List<Tag> out) {
+        if (person == null) {
+            return tagX;
+        }
+        String label = "·" + name;
+        if (this.font.width(label) > TAG_MAX_W) {
+            label = "·" + this.font.plainSubstrByWidth(name, TAG_MAX_W - 8);
+        }
+        int width = this.font.width(label) + 4;
+        if (tagX + width > textW) {
+            tagX = 0;
+            tagY += 10;
+        }
+        out.add(new Tag(person, label.substring(1), tagX, tagY, width));
+        return tagX + width + 6;
+    }
+
+    /** 协议给的名字可能为空：空则退回"当事人 / 同伴"。 */
+    private static String personName(@Nullable String raw, String fallback) {
+        String name = raw == null ? "" : raw.trim();
+        return name.isEmpty() ? fallback : name;
+    }
+
+    private List<FormattedCharSequence> wrap(@Nullable String text) {
+        List<FormattedCharSequence> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            return out;
+        }
+        for (String paragraph : text.split("\n", -1)) {
+            if (paragraph.isEmpty()) {
+                out.add(Component.empty().getVisualOrderText());
+            } else {
+                out.addAll(this.font.split(Component.literal(paragraph), textW));
+            }
+        }
+        return out;
+    }
+
+    // ==========================================================
+    //  渲染
+    // ==========================================================
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        graphics.fillGradient(0, 0, this.width, this.height, 0xB0100E0C, 0xB0100E0C);
+        graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, PANEL_BG);
+        graphics.renderOutline(panelX, panelY, panelW, panelH, PANEL_EDGE);
+
+        // 标题 + 关闭
+        String title = fit("城镇纪事 · " + townName, panelW - 44);
+        graphics.drawString(this.font, title, panelX + PAD, panelY + 10, INK, false);
+        boolean closeHover = closeRect.contains(mouseX, mouseY);
+        graphics.drawString(this.font, "✕", closeRect.x(), closeRect.y(),
+                closeHover ? 0xFFD05050 : INK_DIM, false);
+
+        drawTabs(graphics, mouseX, mouseY);
+        drawFilter(graphics, mouseX, mouseY);
+        drawList(graphics, mouseX, mouseY);
+        drawFooter(graphics, mouseX, mouseY);
+
+        // 不再有 EditBox；super.render() 只负责其它控件（当前为空）
+        super.render(graphics, mouseX, mouseY, partialTick);
+    }
+
+    private void drawTabs(GuiGraphics graphics, int mouseX, int mouseY) {
+        for (TabRect tab : tabs) {
+            boolean selected = tab.index() == selectedTab;
+            boolean hover = tab.contains(mouseX, mouseY);
+            graphics.fill(tab.x(), tab.y(), tab.x() + tab.w(), tab.y() + tab.h(),
+                    selected ? 0x80503C1E : hover ? ROW_HOVER : 0x28100800);
+            if (selected) {
+                graphics.fill(tab.x(), tab.y() + tab.h() - 2,
+                        tab.x() + tab.w(), tab.y() + tab.h(), GOLD);
+            }
+            graphics.drawCenteredString(this.font, TABS[tab.index()],
+                    tab.x() + tab.w() / 2, tab.y() + 4,
+                    selected ? 0xFFF0D898 : hover ? INK : INK_DIM);
+        }
+    }
+
+    private static String tr(String key) {
+        return Component.translatable("gui.bmfstown.chronicle." + key).getString();
+    }
+
+    private static String dayLabel(long day) {
+        return TownCalendar.formatDate(TownCalendar.dateOf(0L, day)).getString();
+    }
+
+    private void filterDay(@Nullable Long day) {
+        if (java.util.Objects.equals(day, dayFilter)) return;
+        dayFilter = day;
+        reload(true);
+    }
+
+    /** 人物和日期各自可清除；空结果依然可以切前后日或恢复全部。 */
+    private void drawFilter(GuiGraphics graphics, int mouseX, int mouseY) {
+        boolean filtering = personFilter != null;
+        String status = filtering
+                ? "人物：" + (personLabel == null || personLabel.isEmpty() ? "已筛选" : personLabel)
+                : "人物：全部（点记录旁的名字筛选）";
+        int statusMax = clearRect != null ? clearRect.x() - listX - 6 : textW;
+        graphics.drawString(this.font, fit(status, statusMax), listX, filterY + 3,
+                filtering ? GOLD : INK_FAINT, false);
+        if (filtering) {
+            drawButton(graphics, clearRect, "清除", mouseX, mouseY);
+        }
+        drawButton(graphics, milestoneRect, tr(milestonesOnly ? "milestones" : "all_levels"),
+                mouseX, mouseY);
+        if (milestonesOnly) {
+            graphics.renderOutline(milestoneRect.x(), milestoneRect.y(),
+                    milestoneRect.w(), milestoneRect.h(), GOLD);
+        }
+        if (dayFilter == null) {
+            graphics.drawString(this.font, fit(tr("day_hint"), milestoneRect.x() - listX - 4),
+                    listX, dateRect.y() + 3, INK_FAINT, false);
+        } else {
+            drawButton(graphics, previousDayRect, "<", mouseX, mouseY);
+            drawButton(graphics, nextDayRect, ">", mouseX, mouseY);
+            String day = dateRect.contains(mouseX, mouseY) ? tr("clear_day") : dayLabel(dayFilter);
+            drawButton(graphics, dateRect, day, mouseX, mouseY);
+        }
+    }
+
+    private Rect dayBounds(Block block, int baseY) {
+        int left = listX + block.dayRelX();
+        return new Rect(left, baseY, Math.min(this.font.width(block.dayText()),
+                textW - block.dayRelX()), 10);
+    }
+
+    private void drawList(GuiGraphics graphics, int mouseX, int mouseY) {
+        graphics.enableScissor(listX - 2, listTop, panelX + panelW - 6, listBottom);
+        for (Block block : blocks) {
+            int baseY = listTop - scroll + block.top();
+            if (baseY > listBottom || baseY + block.height() < listTop) {
+                continue;
+            }
+            int color = kindColor(block.entry().kind());
+            graphics.drawString(this.font, block.kindText(), listX, baseY, color, false);
+            Rect day = dayBounds(block, baseY);
+            boolean hoverDay = mouseY >= listTop && mouseY < listBottom && day.contains(mouseX, mouseY);
+            graphics.drawString(this.font, fit(block.dayText(), day.w()),
+                    day.x(), baseY, hoverDay || dayFilter != null ? GOLD : INK_FAINT, false);
+
+            for (Tag tag : block.tags()) {
+                int tx = listX + tag.relX();
+                int ty = baseY + tag.relY();
+                boolean active = tag.person().equals(personFilter);
+                boolean hover = mouseX >= tx && mouseX < tx + tag.width()
+                        && mouseY >= ty - 1 && mouseY < ty + 9
+                        && mouseY >= listTop && mouseY < listBottom;
+                graphics.fill(tx, ty - 1, tx + tag.width(), ty + 9,
+                        active ? 0x604C8AB0 : hover ? 0x503C6E8A : 0x303C6E8A);
+                graphics.drawString(this.font, "·" + tag.name(), tx + 2, ty,
+                        active ? 0xFFE8F4FF : hover ? 0xFFB8E0F4 : 0xFF9CC8E0, false);
+            }
+
+            int textY = baseY + block.textTop();
+            for (FormattedCharSequence line : block.lines()) {
+                if (textY > listBottom) {
+                    break;
+                }
+                graphics.drawString(this.font, line, listX, textY, 0xFFE6DCC4, false);
+                textY += 10;
+            }
+        }
+        graphics.disableScissor();
+
+        if (maxScroll > 0) {
+            int trackX = panelX + panelW - 6;
+            int trackH = listBottom - listTop;
+            graphics.fill(trackX, listTop, trackX + 3, listTop + trackH, 0x30201508);
+            int thumbH = Math.max(8, trackH * trackH / Math.max(1, contentHeight));
+            int thumbY = listTop + (trackH - thumbH) * scroll / maxScroll;
+            graphics.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, 0xFF8A7A55);
+        }
+
+        String message = null;
+        int messageColor = INK_DIM;
+        if (!allowed) {
+            message = "没有查看该城镇纪事的权限";
+            messageColor = 0xFFD05050;
+        } else if (loading && entries.isEmpty()) {
+            message = "读取中…";
+        } else if (!loading && entries.isEmpty()) {
+            message = "暂无纪事";
+        }
+        if (message != null) {
+            graphics.drawCenteredString(this.font, message,
+                    listX + (panelW - PAD * 2) / 2, listTop + 12, messageColor);
+        }
+    }
+
+    private void drawFooter(GuiGraphics graphics, int mouseX, int mouseY) {
+        drawButton(graphics, backRect, "返回", mouseX, mouseY);
+        drawButton(graphics, refreshRect, "刷新", mouseX, mouseY);
+
+        String status = "已载入 " + entries.size() + " 条";
+        int statusX = refreshRect.x() + refreshRect.w() + 10;
+        int statusMax = moreRect == null ? panelW - PAD * 2 : moreRect.x() - statusX - 6;
+        if (statusMax > 0) {
+            graphics.drawString(this.font, fit(status, statusMax),
+                    statusX, footerY + 5, INK_FAINT, false);
+        }
+
+        if (hasMore) {
+            drawButton(graphics, moreRect, loading ? "读取中…" : "加载更多",
+                    mouseX, mouseY);
+        }
+    }
+
+    private void drawButton(GuiGraphics graphics, Rect rect, String label,
+                            int mouseX, int mouseY) {
+        boolean hover = rect.contains(mouseX, mouseY) && !loading;
+        graphics.fill(rect.x(), rect.y(), rect.x() + rect.w(), rect.y() + rect.h(),
+                hover ? 0x604A3A22 : 0x303A2E1A);
+        graphics.renderOutline(rect.x(), rect.y(), rect.w(), rect.h(), 0xFF8A6A40);
+        String text = this.font.width(label) <= rect.w() - 4
+                ? label : this.font.plainSubstrByWidth(label, rect.w() - 6);
+        graphics.drawCenteredString(this.font, text,
+                rect.x() + rect.w() / 2, rect.y() + (rect.h() - 8) / 2,
+                hover ? 0xFFF0D898 : INK_DIM);
+    }
+
+    private String fit(String text, int width) {
+        return this.font.width(text) <= width
+                ? text : this.font.plainSubstrByWidth(text, Math.max(1, width));
+    }
+
+    private static int kindColor(@Nullable String kind) {
+        if (kind == null) {
+            return INK;
+        }
+        return switch (kind) {
+            case "故事" -> 0xFFF2B45A;
+            case "社交" -> 0xFF7EC8E3;
+            case "解锁" -> 0xFF9DD274;
+            case "成长" -> 0xFFC79CE8;
+            case "城镇" -> 0xFFE88A7A;
+            case "奇闻" -> 0xFFE8D06A;
+            default -> INK;
+        };
+    }
+
+    // ==========================================================
+    //  输入
+    // ==========================================================
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button != 0) {
+            return super.mouseClicked(mouseX, mouseY, button);
+        }
+        if (closeRect.contains(mouseX, mouseY)) {
+            onClose();
+            return true;
+        }
+        for (TabRect tab : tabs) {
+            if (tab.contains(mouseX, mouseY)) {
+                selectTab(tab.index());
+                return true;
+            }
+        }
+        // 「清除」只在筛选状态下存在；未筛选时 clearRect 不可点
+        if (personFilter != null && clearRect.contains(mouseX, mouseY)) {
+            clearPerson();
+            return true;
+        }
+        if (milestoneRect.contains(mouseX, mouseY)) {
+            milestonesOnly = !milestonesOnly;
+            reload(true);
+            return true;
+        }
+        if (dayFilter != null) {
+            if (dateRect.contains(mouseX, mouseY)) {
+                filterDay(null);
+                return true;
+            }
+            if (previousDayRect.contains(mouseX, mouseY) || nextDayRect.contains(mouseX, mouseY)) {
+                filterDay(dayFilter + (previousDayRect.contains(mouseX, mouseY) ? -1L : 1L));
+                return true;
+            }
+        }
+        if (backRect.contains(mouseX, mouseY)) {
+            onClose();
+            return true;
+        }
+        if (refreshRect.contains(mouseX, mouseY)) {
+            reload(true);
+            return true;
+        }
+        if (hasMore && moreRect != null && moreRect.contains(mouseX, mouseY)) {
+            loadMore();
+            return true;
+        }
+        // 点条目旁的名字标签 = 只看这个人
+        for (Block block : blocks) {
+            int baseY = listTop - scroll + block.top();
+            if (baseY + block.height() < listTop || baseY > listBottom) {
+                continue;
+            }
+            if (mouseY >= listTop && mouseY < listBottom && dayBounds(block, baseY).contains(mouseX, mouseY)) {
+                filterDay(block.entry().day());
+                return true;
+            }
+            for (Tag tag : block.tags()) {
+                int tx = listX + tag.relX();
+                int ty = baseY + tag.relY();
+                if (mouseX >= tx && mouseX < tx + tag.width()
+                        && mouseY >= ty - 1 && mouseY < ty + 9
+                        && mouseY >= listTop && mouseY < listBottom) {
+                    filterPerson(tag.person(), tag.name());
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY,
+                                 double dx, double dy) {
+        if (mouseX >= listX - 2 && mouseX < panelX + panelW - 4
+                && mouseY >= listTop && mouseY < listBottom) {
+            scroll -= (int) Math.signum(dy) * 24;
+            scroll = Mth.clamp(scroll, 0, maxScroll);
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, dx, dy);
+    }
+}

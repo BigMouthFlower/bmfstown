@@ -2,6 +2,7 @@ package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.domain.EventType;
@@ -71,6 +72,7 @@ public final class ForeignVisitsTests {
                     "访客拥有独立接待地身份");
             helper.assertTrue(Identity.load(firstGuest.getIdentity().save(), false).foreignHostTownId().equals(host.id()),
                     "接待地必须随实体存档");
+            String firstName = firstGuest.getName().getString();
             firstGuest.setCustomName(Component.literal("GameTest guest"));
             firstGuest.getInventory().setItem(0, new ItemStack(Items.BOOK, 4));
             data = reload(data, level);
@@ -98,6 +100,12 @@ public final class ForeignVisitsTests {
             helper.assertTrue(data.factions.get(route.factionId()).personId().equals(personId),
                     "跨趟人物编号改变");
             helper.assertTrue(returning.getName().getString().equals("GameTest guest"), "应恢复修改后的名字");
+            var visits = Chronicle.page(level, host.id(), "城镇", personId, Long.MAX_VALUE, 3);
+            helper.assertTrue(visits.size() == 2 && visits.getFirst().firstName().equals("GameTest guest")
+                            && visits.getLast().firstName().equals(firstName),
+                    "按长期人物编号可回看两趟，姓名保留当趟快照，重载不重记");
+            helper.assertTrue(Chronicle.page(level, host.id(), "城镇", firstGuest.getUUID(), Long.MAX_VALUE, 3).isEmpty(),
+                    "具名访客不应再绑定短期实体编号");
             ItemStack item = returning.getInventory().getItem(0);
             helper.assertTrue(item.is(Items.BOOK) && item.getCount() == 4, "应恢复修改后的背包");
             helper.assertTrue(second.remaining().keySet().stream().noneMatch(firstRoster::contains),
@@ -183,6 +191,8 @@ public final class ForeignVisitsTests {
             }
             var next = start(helper, data, host, route, data.nextVisit.get(route));
             helper.assertTrue(!next.remaining().containsValue(true), "下次出访不能复活已故人物");
+            helper.assertTrue(Chronicle.page(level, host.id(), "城镇", template.personId(), Long.MAX_VALUE, 3).size() == 1,
+                    "普通随员接任领队，不能继承已故人物的来访记录");
             discard(level, next);
         } finally {
             data.visits.values().removeIf(visit -> visit.route().equals(route));
