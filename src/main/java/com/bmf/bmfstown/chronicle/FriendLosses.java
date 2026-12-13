@@ -30,7 +30,7 @@ import java.util.UUID;
  * <p>由 {@link ChronicleDeaths} 在死亡事件里调用，知情时按死亡时的关系阶段出现想法和心情，每日合计最多一次，不出气泡。
  * 送达分两条路：
  * <ul>
- *   <li><b>已加载</b>的同镇活好友当场铭记；跨镇不送，也不替他排队；</li>
+ *   <li><b>已加载</b>的同镇活好友或本镇在访的具名好友当场铭记；跨镇不送，也不替他排队；</li>
  *   <li><b>未加载</b>的好友按 UUID 记在主世界 SavedData（{@link Pending}）里，
  *       等他回到同镇、实体成功入图后的首个有效 tick 领取。全程只用
  *       {@code level.getEntity} 找活体，绝不为了送达强载区块。</li>
@@ -78,6 +78,7 @@ public final class FriendLosses {
             Loss loss = new Loss(deceased, deceasedName, day, townId, episode,
                     relations.bond(deceased, friendId).stage().name());
             Resident friend = loadedResident(server, friendId);
+            if (friend == null) friend = com.bmf.bmfstown.town.ForeignVisits.visitingFriend(level, townId, friendId);
             if (friend == null) {
                 pending.offer(friendId, loss);
                 continue;
@@ -85,13 +86,8 @@ public final class FriendLosses {
             if (!friend.isAlive() || friend.isRemoved()) {
                 continue; // 已加载但不在活体状态：当场送不到，也不留成死账
             }
-            if (!townId.equals(friend.getIdentity().townId())) {
+            if (!townId.equals(Friendships.meetingTown(friend))) {
                 continue; // 好友已搬去别的镇：跨镇别发
-            }
-            if (friend.getIdentity().isForeignVisitor()) {
-                // 眼前的是出访副本，本人还在本镇；排队等本人回镇入图再领
-                pending.offer(friendId, loss);
-                continue;
             }
             Loss prior = pending.remove(friendId, episode);
             rememberLoss(friend, prior == null ? loss : prior);
@@ -101,22 +97,18 @@ public final class FriendLosses {
     /**
      * 领取某位好友的全部待送达悼念。
      *
-     * <p>同镇的送达并删除；已搬去别的镇的丢弃（跨镇别发）；出访副本不领，
-     * 留给本人。返回本次从队列领取的条数；相同事实已铭记时，不表示新增了记忆。
+     * <p>同镇的送达并删除；已搬去别的镇的丢弃（跨镇别发）；在访具名者只领当前接待地消息，不清理别镇待领记录。返回本次从队列领取的条数；相同事实已铭记时，不表示新增了记忆。
      */
     @Occurrence(value = "life.loss.claim", topic = "life.death", resumes = "life.death.losses")
     public static int claim(ServerLevel level, Resident friend) {
         if (level == null || friend == null || !friend.isAlive() || friend.isRemoved()) {
             return 0;
         }
-        if (friend.getIdentity().isForeignVisitor()) {
-            return 0; // 访客副本不是本人，等本人回镇
-        }
-        UUID townId = friend.getIdentity().townId();
+        UUID townId = Friendships.meetingTown(friend);
         if (townId == null) {
             return 0; // 无镇不送；排队保留，等他重新入镇
         }
-        List<Loss> losses = Pending.get(level).drain(friend.getUUID(), townId);
+        List<Loss> losses = Pending.get(level).drain(Friendships.socialId(friend), townId, friend.getIdentity().isForeignVisitor());
         for (Loss loss : losses) {
             rememberLoss(friend, loss);
         }
@@ -130,7 +122,7 @@ public final class FriendLosses {
         long learned = TownCalendar.absoluteDay(level);
         // 地点为好友实际获知消息的位置，非假定的目击地点。
         var town = TownSaveData.get(level).findTown(loss.town());
-        var evidence = new MemoryState.Evidence(friend.getUUID(), friend.getName().getString(),
+        var evidence = new MemoryState.Evidence(Friendships.socialId(friend), friend.getName().getString(),
                 loss.deceased(), loss.name(), loss.town(), town == null ? "" : town.name(),
                 level.dimension().location().toString(), friend.blockPosition().asLong(), 1, 1);
         if (!friend.getMemoryState().remember(loss.key(), learned,
@@ -140,7 +132,7 @@ public final class FriendLosses {
         double base = loss.stage().equals(Friendships.Stage.CLOSE.name()) ? -6.0 : -3.0;
         // 入图前后可能跨过 Status 的错峰结算，不能用它的每日计数器代替自然日。
         Pending pending = Pending.get(level);
-        UUID id = friend.getUUID();
+        UUID id = Friendships.socialId(friend);
         if (pending.canReact(id, learned)
                 && Events.happenWith(friend, level, EventType.FRIEND_LOSS, base,
                         Events.Args.person(null, loss.deceased(), loss.name()))) {
@@ -235,7 +227,7 @@ public final class FriendLosses {
         /**
          * 取出该好友可送达的悼念：同镇送达并删除，异镇直接丢弃；无镇时保留。
          */
-        private List<Loss> drain(UUID friend, UUID townId) {
+        private List<Loss> drain(UUID friend, UUID townId, boolean visiting) {
             Map<UUID, Loss> losses = this.byFriend.get(friend);
             if (losses == null || townId == null) {
                 return List.of();
@@ -249,7 +241,7 @@ public final class FriendLosses {
                     out.add(loss);
                     it.remove();
                     changed = true;
-                } else {
+                } else if (!visiting) {
                     it.remove(); // 已搬去别的镇：跨镇别发，也不留成死账
                     changed = true;
                 }

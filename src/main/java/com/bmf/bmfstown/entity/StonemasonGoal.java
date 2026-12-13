@@ -201,7 +201,7 @@ public class StonemasonGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（#91b）
         }
         if (this.resident.getProfession() != ProfessionType.STONEMASON
@@ -247,7 +247,7 @@ public class StonemasonGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false;
         }
         ServerLevel level = serverLevel();

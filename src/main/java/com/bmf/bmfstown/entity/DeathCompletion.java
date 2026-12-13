@@ -25,6 +25,7 @@ public final class DeathCompletion {
         WarriorCombatHandler.onLivingDeath(victim, source);
         MasonDecorationJobs.onDeath(victim);
         ChronicleDeaths.onLivingDeath(victim);
+        com.bmf.bmfstown.pet.Companions.onDeath(victim);
         ForeignVisits.onGuestDeath(victim);
         // 近战日账在攻击返回后消费；来源为镇民的间接击杀仍按原口径只计战绩。
         if (source.getEntity() instanceof Resident killer) killer.confirmMeleeKill(victim, source);

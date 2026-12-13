@@ -178,7 +178,8 @@ public final class ThoughtText {
                 case "drink", "food", "meal" -> kind;
                 default -> null;
             };
-            case "tavern", "weather_neutral", "gear_envy", "timid_scared", "kill",
+            case "pet_adopted", "pet_lost", "pet_favorite", "pet_together", "animal_interaction",
+                    "tavern", "weather_neutral", "gear_envy", "timid_scared", "kill",
                     "death_nearby_pos", "death_nearby_neg", "birth_nearby_pos", "birth_nearby_neg" -> type;
             default -> null;
         };

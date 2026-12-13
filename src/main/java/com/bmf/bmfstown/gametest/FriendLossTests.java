@@ -33,7 +33,7 @@ public final class FriendLossTests {
     private record Scene(UUID town, Resident dead, Resident friend) {
     }
 
-    /** 镇 + 已加载的死者 + 未加载的好友；三天双向交流后结友。 */
+    /** 镇 + 已加载的死者 + 未加载的好友；四天双向同好交流后结友。 */
     private static Scene scene(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         UUID town = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1),
@@ -48,11 +48,12 @@ public final class FriendLossTests {
         friend.getIdentity().setTownId(town);
 
         Friendships friendships = Friendships.get(level);
+        friendships.record(level, friend, dead, 99L, true);
         friendships.record(level, dead, friend, 100L, true);
         friendships.record(level, friend, dead, 101L, true);
         friendships.record(level, dead, friend, 102L, true);
         if (!friendships.areFriends(dead.getUUID(), friend.getUUID())) {
-            helper.fail("前置失败：三天双向交流后应结为好友");
+            helper.fail("前置失败：四天双向同好交流后应结为好友");
         }
         return new Scene(town, dead, friend);
     }
@@ -270,6 +271,7 @@ public final class FriendLossTests {
                 Resident other = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(6 + i, 1, 6));
                 other.getIdentity().setTownId(s.town());
                 var bonds = Friendships.get(level);
+                bonds.record(level, friend, other, 99, true);
                 bonds.record(level, other, friend, 100, true);
                 bonds.record(level, friend, other, 101, true);
                 bonds.record(level, other, friend, 102, true);

@@ -414,7 +414,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         if (player.level().isClientSide || !(player.level() instanceof net.minecraft.server.level.ServerLevel level)) {
             return true;
         }
-        // 访客开放面板和物品交互。菜单按钮会改镇籍、住宅或职业等本地管理状态。
+        // 访客面板只读，物品交换经商队服务受控执行。菜单按钮会改镇籍、住宅或职业等本地管理状态。
         if (this.resident.getIdentity().isForeignVisitor()) {
             return false;
         }
@@ -974,6 +974,17 @@ public class ResidentMenu extends AbstractContainerMenu {
     //  快速移动（Shift + 点击）
     // ==========================================================
 
+    private boolean readOnlyGuest() {
+        return resident != null && (resident.getIdentity().isForeignVisitor()
+                || resident.getArchive().foreignOrigin() != null);
+    }
+
+    /** 一律拦住访客容器交互，包括数字键、双击收集、拖拽和快速移动。 */
+    @Override
+    public void clicked(int slotId, int button, net.minecraft.world.inventory.ClickType type, Player player) {
+        if (!readOnlyGuest()) super.clicked(slotId, button, type, player);
+    }
+
     /**
      * Shift+左键点击时，把那一格的物品搬到"另一区"。
      *
@@ -988,6 +999,7 @@ public class ResidentMenu extends AbstractContainerMenu {
      */
     @Override
     public ItemStack quickMoveStack(Player player, int index) {
+        if (readOnlyGuest()) return ItemStack.EMPTY;
         Slot slot = this.slots.get(index);
         if (!slot.hasItem()) {
             return ItemStack.EMPTY;

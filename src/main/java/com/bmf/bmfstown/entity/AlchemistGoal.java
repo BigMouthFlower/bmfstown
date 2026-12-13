@@ -176,7 +176,7 @@ public class AlchemistGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         if (this.resident.getProfession() != ProfessionType.ALCHEMIST
@@ -296,7 +296,7 @@ public class AlchemistGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (this.resident.jobSuspended() || this.standUnreachable) {
+        if (this.resident.localDutyBlocked() || this.standUnreachable) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         ServerLevel level = serverLevel();

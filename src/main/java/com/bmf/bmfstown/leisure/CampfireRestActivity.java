@@ -4,6 +4,10 @@ import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Speeds;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.chronicle.Friendships;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.SeatEntity;
@@ -42,6 +46,33 @@ public final class CampfireRestActivity implements LeisureActivity {
     private int totalWalkTicks;
     private int travelAllowance;
     private int restTicks;
+    private final LeisureConversation conversation = new LeisureConversation(Friendships.Venue.CAMPFIRE);
+    private UUID place;
+
+    /** 两人赶到同一处营火后各自找空座。选座不发放收益。 */
+    static CampfireRestActivity at(Resident resident, ServerLevel level, BlockPos fire, BlockPos exclude) {
+        var visit = new CampfireRestActivity();
+        visit.town = resident.boundTown();
+        visit.fire = fire;
+        if (visit.town == null || !visit.town.contains(fire) || !visit.isLit(level)
+                || resident.getStatus().visitedCampfire(TownCalendar.absoluteDay(level), fire)) return null;
+        if (exclude != null) visit.triedSeats.add(exclude);
+        visit.spot = visit.chooseSeat(resident, level, fire);
+        return visit.spot == null ? null : visit;
+    }
+
+    BlockPos seatSpot() {
+        return spot;
+    }
+
+    static BlockPos sharedFire(ServerLevel level, Resident a, Resident b) {
+        long day = TownCalendar.absoluteDay(level);
+        var town = a.boundTown();
+        return OutingDestination.nearbyBlocks(level, a, pos -> OutingDestination.inRange(pos, a, b)
+                && town.contains(pos) && CampfireBlock.isLitCampfire(level.getBlockState(pos))
+                && !a.getStatus().visitedCampfire(day, pos) && !b.getStatus().visitedCampfire(day, pos))
+                .stream().findFirst().orElse(null);
+    }
 
     public CampfireRestActivity() {
         this(false);
@@ -176,13 +207,14 @@ public final class CampfireRestActivity implements LeisureActivity {
             return false;
         }
         if (this.seat != null) {
-            if (resident.getVehicle() != this.seat || --this.restTicks <= 0) {
+            if (resident.getVehicle() != this.seat || !isLit(level) || --this.restTicks <= 0) {
                 trace(resident, this.restTicks <= 0 ? "坐满时长" : "座位已失效");
                 abort(resident, level);
                 return false;
             }
             resident.getLookControl().setLookAt(this.fire.getX() + .5, this.fire.getY() + .5, this.fire.getZ() + .5);
             this.seat.ping();
+            if (level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0) converse(resident, level);
             return true;
         }
         if (++this.totalWalkTicks > TOTAL_WALK_LIMIT + this.travelAllowance) {
@@ -221,6 +253,30 @@ public final class CampfireRestActivity implements LeisureActivity {
             return false;
         }
         return tryAnotherSeat(resident, level, "已到位但落座结算未通过");
+    }
+
+    boolean stillSeated(Resident r, ServerLevel level, BlockPos target) {
+        return target.equals(fire) && seat != null && seat.isAlive() && r.getVehicle() == seat
+                && r.isAlive() && !r.isSleeping() && !r.isUnderThreat() && restTicks > 0
+                && town == r.boundTown() && (town == null || town.contains(fire)) && isLit(level);
+    }
+
+    /** 主持权属于同一堆火旁实际在座且 UUID 最小的镇民。每轮重新查座位，不沿用上轮名单。 */
+    boolean converse(Resident resident, ServerLevel level) {
+        var group = level.getEntitiesOfClass(Resident.class, new AABB(fire).inflate(4),
+                other -> (other == resident || Resident.isSameTown(resident, other))
+                        && other.getLeisureGoal().currentVisit() instanceof CampfireRestActivity visit
+                        && visit.stillSeated(other, level, fire));
+        if (group.size() < 2 || !group.contains(resident)
+                || group.stream().anyMatch(other -> other.getUUID().compareTo(resident.getUUID()) < 0)) {
+            conversation.interrupt();
+            return false;
+        }
+        if (place == null) {
+            String key = "fire/" + level.dimension().location() + "/" + resident.getIdentity().townId() + "/" + fire.asLong();
+            place = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+        }
+        return conversation.talkAt(level, group, place);
     }
 
     /** 同一次落座先结算围火；偏好有独立的每日额度，不随另一堆火重新发放。 */
@@ -296,6 +352,7 @@ public final class CampfireRestActivity implements LeisureActivity {
 
     @Override
     public void abort(Resident resident, ServerLevel level) {
+        conversation.reset();
         if (this.seat != null) {
             this.seat.evict();
             this.seat = null;

@@ -219,6 +219,11 @@ public final class Status {
     /** 上次成功进食是第几天——挨饿递增的基准。 */
     private int lastFedDay = -1;
 
+    // 区块是否真的在跑以本人的服务端 AI 心跳为准，不按玩家数量或整镇做推断。
+    private long lastSimulationTick = Long.MIN_VALUE;
+    private long lastSimulationTime = Long.MIN_VALUE;
+    private int pausedFoodDays;
+
     /** 上次在酒馆喝到饮品是第几游戏日——每日一杯闸门（决策 #64）。 */
     private long lastTavernDay = -1;
     private long lastPlazaDay = Long.MIN_VALUE;
@@ -391,6 +396,7 @@ public final class Status {
     public void noteFed(Resident resident, ServerLevel level) {
         ensureGenerated(resident, level);
         this.lastFedDay = currentDay(level);
+        this.pausedFoodDays = 0;
     }
 
     /**
@@ -401,7 +407,7 @@ public final class Status {
     @Occurrence("nutrition.starving")
     public void starving(Resident resident, ServerLevel level) {
         int today = currentDay(level);
-        int daysHungry = this.lastFedDay < 0 ? 1 : Math.max(1, today - this.lastFedDay);
+        int daysHungry = this.lastFedDay < 0 ? 1 : Math.max(1, today - this.lastFedDay - this.pausedFoodDays);
         int base = Config.MOOD_STARVING.get();
         int delta;
         String key;
@@ -528,6 +534,43 @@ public final class Status {
     // ==========================================================
     //  每日结算（Resident.customServerAiStep 每 tick 调，内部自挡）
     // ==========================================================
+
+    /**
+     * 回到模拟距离只对齐跨过的日界，不为缺席时间伪造吃饭、睡眠或任何结算。
+     * 绝对生日与寿命不动；下次实际的个人日界才再判断寿终。连续模拟时跳夜
+     * 仍按原逻辑执行。返回漏掉的日照刻，用于保留暂停前已经走过的挨饿宽限。
+     */
+    public long beginSimulationStep(ServerLevel level) {
+        long tick = level.getGameTime();
+        long previousTick = lastSimulationTick;
+        long previousTime = lastSimulationTime;
+        long now = level.getDayTime();
+        lastSimulationTick = tick;
+        lastSimulationTime = now;
+        boolean legacy = previousTick == Long.MIN_VALUE;
+        if (!legacy && tick >= previousTick && tick - previousTick <= 1L) return 0L;
+
+        int today = (int) ((now + settleOffset) / 24000L);
+        // 旧档没有心跳，只有已结算且跨过个人日界时才保守消除积压。
+        if (legacy && (lastSettledDay < 0 || today <= lastSettledDay)) return 0L;
+        if (lastSettledDay >= 0 && today != lastSettledDay) {
+            lastSettledDay = today;
+            eventCountToday.clear();
+            dailyDelta = 0;
+            sleptBadToday = false;
+        }
+        long skippedDays = legacy ? 0L : now / 24000L - previousTime / 24000L;
+        if (legacy || skippedDays > 0L) {
+            // 只移动结算游标，不能伪造 lastSleptNightK 或 lastFedDay。
+            lastChargedNightK = (int) Math.floorDiv(now, 24000L) - 1;
+            if (lastFedDay >= 0) {
+                int elapsed = Math.max(0, currentDay(level) - lastFedDay);
+                pausedFoodDays = legacy ? elapsed
+                        : (int) Math.min(elapsed, pausedFoodDays + skippedDays);
+            }
+        }
+        return legacy || now <= previousTime ? 0L : now - previousTime - 1L;
+    }
 
     /**
      * 每 tick 的换天检查 + 一天一次的结算。
@@ -901,7 +944,7 @@ public final class Status {
         notePlayerGear(resident, level, hit);
         // 台词：走声明表，过闸后才轮到 DialogRegistry 选句、RULES 查投递策略
         Events.happenWith(resident, level, EventType.GEAR_SEEN, null,
-                Events.Args.ofBubble(null, hit.getHoverName().getString()));
+                Events.Args.ofBubble(null, hit.getHoverName()));
     }
 
     /** 6 个槽位里第一件"好装备"；没有 = null。 */
@@ -1064,6 +1107,11 @@ public final class Status {
         return actual;
     }
 
+    /** 只预检当前日额度，最终扣次仍由 Events 在成功时处理。 */
+    public boolean hasDailyRoom(EventType type) {
+        return allowsDaily(type, EventSpecs.of(type).dailyLimit());
+    }
+
     /** 每日触发上限：0 表示不限。 */
     boolean allowsDaily(EventType type, int limit) {
         return limit <= 0 || this.eventCountToday.getOrDefault(type, 0) < limit;
@@ -1181,6 +1229,11 @@ public final class Status {
         tag.putInt("LastSettledDay", this.lastSettledDay);
         tag.putInt("SettleOffset", this.settleOffset);
         tag.putInt("LastFedDay", this.lastFedDay);
+        if (lastSimulationTick != Long.MIN_VALUE) {
+            tag.putLong("LastSimulationTick", lastSimulationTick);
+            tag.putLong("LastSimulationTime", lastSimulationTime);
+        }
+        if (pausedFoodDays > 0) tag.putInt("PausedFoodDays", pausedFoodDays);
         tag.putInt("DailyDelta", this.dailyDelta);
         // 限流计数也要落档：不落的话读档即重置，"存读档刷心情"就成立了
         CompoundTag counterTag = new CompoundTag();
@@ -1259,6 +1312,11 @@ public final class Status {
         s.settleOffset = tag.contains("SettleOffset")
                 ? tag.getInt("SettleOffset") : RandomSource.create().nextInt(24000);
         s.lastFedDay = tag.contains("LastFedDay") ? tag.getInt("LastFedDay") : -1;
+        if (tag.contains("LastSimulationTick", Tag.TAG_LONG) && tag.contains("LastSimulationTime", Tag.TAG_LONG)) {
+            s.lastSimulationTick = tag.getLong("LastSimulationTick");
+            s.lastSimulationTime = tag.getLong("LastSimulationTime");
+        }
+        s.pausedFoodDays = Math.max(0, tag.getInt("PausedFoodDays"));
         // 每日一杯闸门也要落档：不落的话读档即重置，"存读档多喝一杯"就成立了
         s.lastTavernDay = tag.contains("LastTavernDay") ? tag.getLong("LastTavernDay") : -1;
         s.lastPlazaDay = tag.contains("LastPlazaDay") ? tag.getLong("LastPlazaDay") : Long.MIN_VALUE;
@@ -1353,6 +1411,9 @@ public final class Status {
         this.lastSettledDay = other.lastSettledDay;
         this.settleOffset = other.settleOffset;
         this.lastFedDay = other.lastFedDay;
+        this.lastSimulationTick = other.lastSimulationTick;
+        this.lastSimulationTime = other.lastSimulationTime;
+        this.pausedFoodDays = other.pausedFoodDays;
         this.lastTavernDay = other.lastTavernDay;
         this.lastPlazaDay = other.lastPlazaDay;
         this.lastTeachDay = other.lastTeachDay;

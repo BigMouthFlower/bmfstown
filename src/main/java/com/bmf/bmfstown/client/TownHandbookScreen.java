@@ -235,6 +235,7 @@ public class TownHandbookScreen extends Screen {
 
     @Override
     protected void init() {
+        pageIndex = TownHandbookClient.preferredTown(pageIndex);
         TownHandbookClient.screenOpened(this);
         // ⚠ 会话进行中打开手册，必须直接落在建筑页（2026-11-29 用户实测报障）。
         //
@@ -260,6 +261,7 @@ public class TownHandbookScreen extends Screen {
             this.pageIndex = Mth.clamp(restorePageIndex, 0,
                     Math.max(0, TownHandbookClient.towns().size() - 1));
             restorePageIndex = -1; // 用后即清
+            rememberCurrentTown();
         }
         bookX = (this.width - BOOK_W) / 2;
         bookY = Math.max(2, (this.height - BOOK_H) / 2);
@@ -438,6 +440,13 @@ public class TownHandbookScreen extends Screen {
             Row target = currentTarget();
             boolean isTownTarget = target != null && target.targetId().startsWith("T:");
             if (isTownTarget) {
+                String diplomacy = DiplomacyScreen.tr("title").getString();
+                String selection = DiplomacyScreen.tr("choose_town").getString();
+                int dw = font.width(diplomacy) + 10;
+                int sw = font.width(selection) + 10;
+                int navX = bookX + (BOOK_W - dw - sw - 8) / 2;
+                buttons.add(new InkButton(navX, bookY + 163, dw, diplomacy, this::openDiplomacy));
+                buttons.add(new InkButton(navX + dw + 8, bookY + 163, sw, selection, this::chooseTown));
                 // 城镇本体：五个按钮，全部待在两个卷角之间（见 BTN_AREA_* 注释）。
                 //
                 // ⚠ 宽度按<b>文字实际宽度</b>算，不再硬压成 33px：老布局把
@@ -652,6 +661,29 @@ public class TownHandbookScreen extends Screen {
         return pageIndex > 0;
     }
 
+    private void rememberCurrentTown() {
+        var town = currentTown();
+        if (town != null) TownHandbookClient.rememberTown(town.id());
+    }
+
+    private void chooseTown() {
+        var town = currentTown();
+        if (town == null || minecraft == null) return;
+        TownHandbookClient.screenClosed();
+        minecraft.setScreen(new HandbookTownSelection(town.id(), selectedTown -> {
+            if (selectedTown != null) TownHandbookClient.rememberTown(selectedTown.id());
+            minecraft.setScreen(new TownHandbookScreen());
+        }));
+    }
+
+    private void openDiplomacy() {
+        var town = currentTown();
+        if (town == null || minecraft == null) return;
+        TownHandbookClient.rememberTown(town.id());
+        TownHandbookClient.screenClosed();
+        minecraft.setScreen(new DiplomacyScreen(town));
+    }
+
     private boolean hasNext() {
         return pageIndex < TownHandbookClient.towns().size() - 1;
     }
@@ -659,6 +691,7 @@ public class TownHandbookScreen extends Screen {
     private void flip(int delta) {
         pageIndex = Math.max(0, Math.min(TownHandbookClient.towns().size() - 1,
                 pageIndex + delta));
+        rememberCurrentTown();
         zonePage = -1; // 换城镇 = 整页翻过去，子页与区块页跟着合上
         blockPage = false;
         selectedBlockId = null;

@@ -341,6 +341,12 @@ public final class GraveyardData extends SavedData {
     //  碑位
     // ==========================================================
 
+    /** 只返回已绑定的墓位。调用方仍须核对维度、区块和实际方块。 */
+    @Nullable public BlockPos burialSite(UUID deathId) {
+        for (var slot : slots.entrySet()) if (slot.getValue().equals(deathId)) return slot.getKey();
+        return null;
+    }
+
     /** 立碑：绑定 pos → 逝者。 */
     public void bindSlot(BlockPos pos, UUID who) {
         this.slots.put(pos.immutable(), who);

@@ -155,7 +155,7 @@ public final class ResidentPreferences {
                     : FoodPreferenceIndex.get(level).label(cause)) : PreferenceContent.name(level, specials.getFirst());
             Events.happenWith(resident, level, EventType.ATE_FAVORED, null,
                     new Events.Args(null, ThoughtText.meal(eaten, reason), null,
-                            eaten.getHoverName().getString(), itemId));
+                            eaten.getHoverName(), itemId));
         }
     }
 
@@ -164,7 +164,8 @@ public final class ResidentPreferences {
         if (id == null || category(id).equals("food") || SocialPreferences.CATEGORY.equals(category(id))) return;
         var hit = effective.get(id);
         long day = today(level);
-        if (hit == null || !state.pending(day, id)) return;
+        if (hit == null || !state.pending(day, id)
+                || (hit.liked() && id.startsWith("bmfstown:animal/"))) return;
         // Reserve before dispatch to keep event re-entry from awarding the same preference twice.
         state.mark(day, id);
         final EventType event = !hit.liked() ? EventType.PREFERENCE_DISLIKED

@@ -47,6 +47,36 @@ public class LibraryReadActivity implements LeisureActivity {
 
     private Phase phase;
     private BlockPos sourceShelf;
+    private int pairedSlot = -1;
+
+    /** 在同一书架上寻找两本各自能读的书；不预取、不锁书，抵达时仍须重验。 */
+    static List<LibraryReadActivity> pairAt(ServerLevel level, BlockPos pos, Resident a, Resident b) {
+        if (!level.hasChunkAt(pos) || !(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) {
+            return List.of();
+        }
+        var first = new LibraryReadActivity();
+        var second = new LibraryReadActivity();
+        int left = first.pickSlot(shelf, a);
+        int right = second.pickSlot(shelf, b);
+        if (left < 0 || right < 0) return List.of();
+        if (left == right) {
+            right = second.alternative(shelf, b, left);
+            if (right < 0) {
+                right = left;
+                left = first.alternative(shelf, a, right);
+            }
+        }
+        if (left < 0) return List.of();
+        first.sourceShelf = second.sourceShelf = pos.immutable();
+        first.pairedSlot = left;
+        second.pairedSlot = right;
+        return List.of(first, second);
+    }
+
+    private int alternative(ChiseledBookShelfBlockEntity shelf, Resident r, int except) {
+        int skill = skillSlot(shelf, r, except);
+        return skill >= 0 ? skill : idleSlot(shelf, r, except);
+    }
     private ItemStack heldBook = ItemStack.EMPTY;
     /** 手里这本书是否为技能书（特殊书）；闲书 false。 */
     private boolean skillBook;
@@ -84,7 +114,7 @@ public class LibraryReadActivity implements LeisureActivity {
         }
         for (TownZone zone : town.zones(TownWandMode.WORK)) {
             for (BlockPos pos : TownZone.iterate(zone)) {
-                if (level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity) {
+                if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity) {
                     out.add(pos.immutable());
                 }
             }
@@ -97,11 +127,16 @@ public class LibraryReadActivity implements LeisureActivity {
      * 无则 -1。
      */
     private int skillSlot(ChiseledBookShelfBlockEntity shelf, Resident resident) {
+        return skillSlot(shelf, resident, -1);
+    }
+
+    private int skillSlot(ChiseledBookShelfBlockEntity shelf, Resident resident, int except) {
         var knowledge = resident.getKnowledge();
         int cost = Config.LEISURE_LITERACY_COST.get();
         int bestSkill = -1;
         long bestProgress = -1L;
         for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
+            if (slot == except) continue;
             ItemStack stack = shelf.getItem(slot);
             var content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
             if (content == null) {
@@ -125,8 +160,13 @@ public class LibraryReadActivity implements LeisureActivity {
 
     /** 书架上第一本"没读过的闲书"槽位；无则 -1（读过的不再取）。 */
     private int idleSlot(ChiseledBookShelfBlockEntity shelf, Resident resident) {
+        return idleSlot(shelf, resident, -1);
+    }
+
+    private int idleSlot(ChiseledBookShelfBlockEntity shelf, Resident resident, int except) {
         var knowledge = resident.getKnowledge();
         for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
+            if (slot == except) continue;
             ItemStack stack = shelf.getItem(slot);
             var content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
             if (content != null && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Idle idle
@@ -186,6 +226,10 @@ public class LibraryReadActivity implements LeisureActivity {
 
     @Override
     public boolean start(Resident resident, ServerLevel level) {
+        if (pairedSlot >= 0) {
+            phase = Phase.WALK_TO_SHELF;
+            return level.hasChunkAt(sourceShelf) && resident.blockPosition().closerThan(sourceShelf, 2.5D);
+        }
         // ---- 全馆两遍扫描（v0.10.4.1 修复）：技能书优先于**全馆**，而不是
         // "最近的架子优先"——旧逻辑在最近的书架上拿到闲书就直接读，
         // 特殊书放在稍远的架子时永远轮不到（用户 20:54 实测踩中）。
@@ -248,11 +292,12 @@ public class LibraryReadActivity implements LeisureActivity {
     }
 
     private boolean tickWalkToShelf(Resident resident, ServerLevel level) {
-        if (!(level.getBlockEntity(this.sourceShelf)
+        if (!level.hasChunkAt(this.sourceShelf) || !(level.getBlockEntity(this.sourceShelf)
                 instanceof ChiseledBookShelfBlockEntity shelf)) {
             return false; // 书架没了：本段换事
         }
         if (!resident.blockPosition().closerThan(this.sourceShelf, 2.5D)) {
+            if (pairedSlot >= 0) return false;
             if (resident.getNavigation().isDone()) {
                 resident.getNavigation().moveTo(
                         this.sourceShelf.getX() + 0.5D, this.sourceShelf.getY(),
@@ -264,6 +309,10 @@ public class LibraryReadActivity implements LeisureActivity {
         // ---- 取书：走原版 removeItem（自带 updateState，架上外观同步）----
         // 到达时重选（书可能刚被别人取走/学成状态变了）
         int slot = pickSlot(shelf, resident);
+        if (pairedSlot >= 0 && slot != pairedSlot) {
+            if (slot < 0 || alternative(shelf, resident, slot) != pairedSlot) return false;
+            slot = pairedSlot;
+        }
         if (slot < 0) {
             return false; // 没书可取：本段换事
         }
@@ -380,7 +429,7 @@ public class LibraryReadActivity implements LeisureActivity {
             if (id != null) {
                 Component line = Component.translatable("dialog.bmfstown.reading.study",
                         Component.translatable("book.bmfstown.special." + id + ".name"));
-                com.bmf.bmfstown.social.DialogEngine.sayRaw(resident, line.getString());
+                com.bmf.bmfstown.social.DialogEngine.sayRaw(resident, line);
             }
             return;
         }
@@ -399,7 +448,7 @@ public class LibraryReadActivity implements LeisureActivity {
             default -> Component.translatable("dialog.bmfstown.reading.line.5",
                     words.word(0), words.word(1), words.word(2));
         };
-        com.bmf.bmfstown.social.DialogEngine.sayRaw(resident, line.getString());
+        com.bmf.bmfstown.social.DialogEngine.sayRaw(resident, line);
     }
 
     /**
@@ -451,7 +500,7 @@ public class LibraryReadActivity implements LeisureActivity {
         }
         for (com.bmf.bmfstown.town.TownZone zone : town.zones(com.bmf.bmfstown.town.TownWandMode.WORK)) {
             for (BlockPos pos : com.bmf.bmfstown.town.TownZone.iterate(zone)) {
-                if (!(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) {
+                if (!level.hasChunkAt(pos) || !(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) {
                     continue;
                 }
                 boolean hasSpace = false;
@@ -477,6 +526,12 @@ public class LibraryReadActivity implements LeisureActivity {
     /** 是否正处于阅读中（书在手里）——孤儿清扫的守卫用。 */
     public boolean isReading() {
         return this.phase == Phase.READ;
+    }
+
+    boolean readingAt(Resident resident, BlockPos shelf) {
+        return pairedSlot >= 0 && shelf.equals(sourceShelf) && isReading()
+                && !heldBook.isEmpty() && resident.getMainHandItem() == heldBook
+                && resident.blockPosition().closerThan(shelf, 2.5D);
     }
 
     @Override

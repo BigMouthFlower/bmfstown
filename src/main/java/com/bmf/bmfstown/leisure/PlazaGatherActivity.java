@@ -87,7 +87,7 @@ final class PlazaGatherActivity implements LeisureActivity {
         var random = resident.getRandom();
         BlockPos around = center.offset(random.nextInt(5) - 2, 0, random.nextInt(5) - 2);
         this.spot = NavOps.findStandable(level, around, 6, this.zone.min().getY(), this.zone.max().getY(),
-                null, this.zone::contains);
+                null, pos -> level.hasChunkAt(pos) && this.zone.contains(pos));
         return this.spot != null;
     }
 
@@ -259,7 +259,9 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     private void converse(Resident resident, ServerLevel level) {
         List<Resident> gathering = participants(resident, level);
-        gathering.sort(Comparator.comparing(Resident::getUUID));
+        // 访客可接话或主动交谈，主持和比武仍由本镇实际参加广场活动的人承担。
+        gathering.sort(Comparator.comparing((Resident r) -> r.getIdentity().isForeignVisitor())
+                .thenComparing(Resident::getUUID));
         if (!gathering.contains(resident) || !maySpeak(gathering.size()) || gathering.getFirst() != resident) {
             this.conversation.interrupt();
             return;
@@ -274,8 +276,12 @@ final class PlazaGatherActivity implements LeisureActivity {
     private List<Resident> participants(Resident resident, ServerLevel level) {
         return level.getEntitiesOfClass(Resident.class, AABB.encapsulatingFullBlocks(this.zone.min(), this.zone.max()),
                 // isSameTown 有意排除自身；参与者集合则必须包含本轮主持人。
-                other -> (other == resident || Resident.isSameTown(resident, other)) && other.isAlive()
-                        && containsResident(this.zone, other) && other.getLeisureGoal().gatheringIn(this.zone, level.getGameTime()));
+                other -> other.isAlive() && containsResident(this.zone, other)
+                        && (other.getIdentity().isForeignVisitor()
+                            ? !other.isSleeping() && !other.isPassenger() && other.getTarget() == null
+                                && Friendships.compatible(resident, other)
+                            : (other == resident || Resident.isSameTown(resident, other))
+                                && other.getLeisureGoal().gatheringIn(this.zone, level.getGameTime())));
     }
 
     boolean testTalk(Resident resident, ServerLevel level) {
@@ -322,7 +328,7 @@ final class PlazaGatherActivity implements LeisureActivity {
     }
 
     private boolean canSpar(Resident resident) {
-        return Sparring.eligible(resident, this.visitDay) && !resident.getLeisureGoal().isSparring();
+        return !resident.getIdentity().isForeignVisitor() && Sparring.eligible(resident, this.visitDay) && !resident.getLeisureGoal().isSparring();
     }
 
     private static void startSpar(Resident first, Resident second) {
@@ -337,6 +343,11 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     boolean gatheringIn(TownZone zone, long tick) {
         return this.gathered && this.leaveAt > tick && this.zone.equals(zone);
+    }
+
+    boolean attending(Resident resident, ServerLevel level, TownZone destination) {
+        return gatheringIn(destination, level.getGameTime()) && !isSparring()
+                && level.hasChunkAt(spot) && arrivedAtGathering(resident, level, destination, spot);
     }
 
     boolean isSparring() {

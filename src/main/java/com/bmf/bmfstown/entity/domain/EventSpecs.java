@@ -3,6 +3,7 @@ package com.bmf.bmfstown.entity.domain;
 import com.bmf.bmfstown.entity.GrowthReactions;
 import com.bmf.bmfstown.leisure.LeisureReactions;
 import com.bmf.bmfstown.material.MasonReactions;
+import com.bmf.bmfstown.pet.PetReactions;
 import com.bmf.bmfstown.preference.PreferenceReactions;
 import com.bmf.bmfstown.social.AmbientReactions;
 import com.bmf.bmfstown.town.VisitReactions;
@@ -28,6 +29,7 @@ public final class EventSpecs {
         PreferenceReactions.declare(registry);
         AmbientReactions.declare(registry);
         LeisureReactions.declare(registry);
+        PetReactions.declare(registry);
         GrowthReactions.declare(registry);
         MasonReactions.declare(registry);
         VisitReactions.declare(registry);

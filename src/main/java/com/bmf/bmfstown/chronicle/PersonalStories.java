@@ -90,6 +90,12 @@ public final class PersonalStories {
     public static Component eventText(UUID subject, Experience fact, HistoryNames names) {
         if (!dated(fact)) throw new IllegalArgumentException("A habit has no event date");
         var e = fact.evidence();
+        if (e != null && subject.equals(e.actor()) && "pet".equals(e.topicCategory()) && e.topicName() != null) {
+            if (fact.key().equals("pet:adopted:" + e.topicId()))
+                return Component.translatableWithFallback("story.bmfstown.pet_adopted", "收养了%s。", e.topicName());
+            if (fact.key().equals("pet:lost:" + e.topicId()))
+                return Component.translatableWithFallback("story.bmfstown.pet_lost", "得知自己的%s离世了。", e.topicName());
+        }
         if (fact.key().startsWith("join:")) {
             try {
                 UUID town = stableId(fact.key().substring("join:".length()));
@@ -129,6 +135,8 @@ public final class PersonalStories {
             return Component.translatableWithFallback("story.bmfstown.lesson", "%s和%s一起上过几回课，一人教，一人学。", a, b);
         if (key.startsWith("social:habit:plaza:"))
             return Component.translatableWithFallback("story.bmfstown.plaza", "%s和%s在广场上聊过好几回。", a, b);
+        if (key.startsWith("social:habit:campfire:"))
+            return Component.translatableWithFallback("story.bmfstown.campfire", "%s和%s坐在营火旁聊过好几回。", a, b);
         if (key.startsWith("social:habit:tavern:"))
             return Component.translatableWithFallback("story.bmfstown.tavern", "%s和%s在酒馆里聊过好几回。", a, b);
         if (key.startsWith("social:habit:like:") && e.topicName() != null && !e.topicId().isBlank())

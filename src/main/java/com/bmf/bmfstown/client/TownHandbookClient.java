@@ -85,6 +85,18 @@ public final class TownHandbookClient {
     }
 
     private static volatile List<TownView> towns = List.of();
+    private static UUID lastTown;
+
+    static void rememberTown(UUID townId) {
+        lastTown = townId;
+    }
+
+    static int preferredTown(int fallback) {
+        for (int i = 0; i < towns.size(); i++) {
+            if (towns.get(i).id().equals(lastTown)) return i;
+        }
+        return Math.max(0, Math.min(fallback, towns.size() - 1));
+    }
     private static TownHandbookScreen openScreen;
     /** 空手→手册选区会话进行中（服务端 ZoneSelectSync 同步；手册右键选点时不打开手册）。 */
     private static volatile boolean zoneSelecting;

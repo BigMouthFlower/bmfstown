@@ -10,6 +10,7 @@ import com.mojang.authlib.GameProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
@@ -83,15 +84,37 @@ public final class SocialNoticeTests {
             var data = Friendships.get(level);
             data.record(level, a, b, 1);
             data.record(level, b, a, 1);
-            data.record(level, b, a, 2);
-            audience.forEach(player -> player.check(h, 1, 0));
+            audience.forEach(player -> player.check(h, 0, 0));
             unrelated.check(h, 0, 0);
-            data.record(level, a, b, 3);
-            data.record(level, b, a, 4);
-            audience.forEach(player -> player.check(h, 1, 1));
+            h.assertTrue(Chronicle.entries(level, town.id()).isEmpty()
+                    && a.experiences().size() == 1 && b.experiences().size() == 1
+                    && data.bond(a.getUUID(), b.getUUID()).depth() == 1, "初识仅记双方故事，照常推进友谊");
+
+            // 模拟旧档已有的初识镇史。升级后不得删除，也不得妨碍正式结友。
+            String firstKey = a.experiences().getFirst().key();
+            h.assertTrue(Chronicle.add(level, town.id(), firstKey, "社交", "旧档初识", a.getUUID(), b.getUUID()),
+                    "注入旧档初识");
+            for (int day = 2; day <= 5; day++) data.record(level, a, b, day);
+            audience.forEach(player -> player.check(h, 0, 0));
+            data.record(level, b, a, 6);
+            audience.forEach(player -> player.check(h, 0, 1));
+            unrelated.check(h, 0, 0);
+
+            // 读回已结友的关系；再用独立空账本反序重放跨线，单验镇史键对公告的保护。
+            var lookup = level.registryAccess();
+            var restored = Friendships.load(data.save(new CompoundTag(), lookup), lookup);
+            h.assertTrue(restored.areFriends(b.getUUID(), a.getUUID()), "读档反序仍是朋友");
+            restored.record(level, a, b, 7);
+            var replay = new Friendships();
+            for (int day = 1; day <= 5; day++) replay.record(level, b, a, day);
+            replay.record(level, a, b, 6);
+            h.assertTrue(replay.areFriends(a.getUUID(), b.getUUID()), "反序重放确实达到结友条件");
+            audience.forEach(player -> player.check(h, 0, 1));
             unrelated.check(h, 0, 0);
             h.assertTrue(Chronicle.entries(level, town.id()).size() == 2
-                    && a.experiences().size() == 2 && b.experiences().size() == 2, "每个节点一条镇志、两份个人记忆");
+                    && Chronicle.testOnlyHasAfterReload(level, town.id(), firstKey)
+                    && a.experiences().size() == 2 && b.experiences().size() == 2,
+                    "保留旧初识，仅新增一次结友镇史和双方故事");
         } finally {
             audience.forEach(player -> level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED));
             level.removePlayerImmediately(unrelated, Entity.RemovalReason.DISCARDED);

@@ -217,6 +217,324 @@ public final class ForeignVisitsTests {
         helper.succeed();
     }
 
+    @GameTest(template = TEMPLATE)
+    public static void hostCooldownAndSafety(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ForeignVisitsData data = data(helper);
+        Town host = town(helper);
+        plaza(helper, host);
+        var first = route(data, host);
+        data.nextVisit.put(first, START);
+        for (int x = 0; x < 3; x++) for (int z = 0; z < 3; z++) {
+            helper.setBlock(new BlockPos(x, 0, z), Blocks.MAGMA_BLOCK);
+        }
+        helper.assertTrue(!ForeignVisits.beginVisit(data, level, host, first, START, 1),
+                "不能在岩浆块上抵达");
+        helper.setBlock(new BlockPos(1, 0, 1), Blocks.STONE);
+        helper.assertTrue(ForeignVisits.beginVisit(data, level, host, first, START, 1), "单人来访只需一个安全落脚点");
+        var visit = data.visits.values().iterator().next();
+        var guest = namedGuest(level, visit);
+        helper.assertTrue(guest.getInventory().getItems().stream().anyMatch(i -> i.is(Items.BREAD)), "来访者自带口粮");
+        discard(level, visit);
+        ForeignVisits.expireVisits(data, level, START + ForeignVisits.STAY);
+        var wandering = new ForeignVisitsData.Route(ForeignVisits.WANDERER, host.id());
+        helper.assertTrue(!ForeignVisits.beginVisit(data, level, host, wandering, START + ForeignVisits.STAY, 1),
+                "另一来源也必须服从接待镇冷却");
+        data = reload(data, level);
+        helper.assertTrue(ForeignVisits.beginVisit(data, level, host, wandering, data.hostDue.get(host.id()), 1),
+                "冷却后流浪者可来访");
+        visit = data.visits.values().iterator().next();
+        helper.assertTrue(reload(data, level).visits.containsKey(visit.id()) && !visit.remaining().containsValue(true),
+                "无籍流浪者存读后仍保留本趟身份，不虚构外镇");
+        discard(level, visit);
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void hostileIntentAndPartySampling(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var data = data(helper);
+        var host = town(helper);
+        ForeignVisits.warning(data, level, host, true);
+        helper.assertTrue(data.alerts.get(host.id()) == -1, "无责任成员在场时只登记意图，不消耗预警");
+        data.observeTime(START + 300 * ForeignVisits.DAY);
+        data = reload(data, level);
+        helper.assertTrue(data.alerts.get(host.id()) == -1, "跨月和重载不能跳过预警");
+        data.alerts.put(host.id(), 120);
+        ForeignVisits.warning(data, level, host, true);
+        helper.assertTrue(data.alerts.get(host.id()) == 72000, "全员离开应留足三个模拟日");
+        ForeignVisits.warning(data, level, host, false);
+        helper.assertTrue(!data.alerts.containsKey(host.id()), "敌意解除应清除待办");
+        var id = new UUID(123, 456);
+        var kinds = new java.util.HashSet<Integer>();
+        for (int i = 0; i < 50; i++) kinds.add(ForeignVisits.partyKind(id, START + i * ForeignVisits.DAY));
+        helper.assertTrue(kinds.size() == 8, "按整天递增的预约不得锁死队伍种类");
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void guestSocialIdentityAndDeath(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var data = ForeignVisitsData.get(level);
+        var host = town(helper);
+        plaza(helper, host);
+        var source = data(helper).factions.values().iterator().next();
+        data.factions.put(source.id(), source);
+        var route = new ForeignVisitsData.Route(source.id(), host.id());
+        var towns = TownSaveData.get(level);
+        towns.add(host);
+        long start = level.getServer().overworld().getDayTime();
+        try {
+            var visit = start(helper, data, host, route, start);
+            var guest = namedGuest(level, visit);
+            Resident companion = (Resident) level.getEntity(visit.remaining().keySet().stream()
+                    .filter(id -> !id.equals(guest.getUUID())).findFirst().orElseThrow());
+            var local = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(0, 1, 0));
+            local.getIdentity().setTownId(host.id());
+            var bonds = com.bmf.bmfstown.chronicle.Friendships.get(level);
+            helper.assertTrue(!bonds.record(level, local, companion, 100, true), "随员不得升格");
+            helper.assertTrue(!ForeignVisits.canSettle(guest) && !ForeignVisits.canSettle(companion),
+                    "普通访客和随员均不可招募");
+            bonds.record(level, local, guest, 100, true);
+            bonds.record(level, guest, local, 101, true);
+            bonds.record(level, local, guest, 102, true);
+            helper.assertTrue(!ForeignVisits.friends(guest, local), "跨镇交往也不能提前结友");
+            bonds.record(level, guest, local, 103, true);
+            helper.assertTrue(ForeignVisits.friends(guest, local)
+                    && !bonds.areFriends(guest.getUUID(), local.getUUID()), "跨镇关系按长期人物身份且不改变镇籍");
+            for (UUID id : Set.copyOf(visit.remaining().keySet())) {
+                ForeignVisits.tickGuest(data, (Resident) level.getEntity(id), level, visit.endsAt());
+            }
+            var next = start(helper, data, host, route, data.nextVisit.get(route));
+            var returning = namedGuest(level, next);
+            helper.assertTrue(ForeignVisits.friends(returning, local) && returning.getIdentity().townId() == null,
+                    "更换实体后仍可探友，无本地管理权限");
+            returning.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
+            helper.assertTrue(local.getMemoryState().hasExperience("loss:" + source.personId()),
+                    "当场获知死讯按长期身份铭记");
+            ForeignVisits.onGuestDeath(returning);
+            helper.assertTrue(data.factions.get(source.id()).deceased() && !data.personIsAway(source.id()),
+                    "在访死亡只结束一次");
+        } finally {
+            for (var visit : List.copyOf(data.visits.values())) if (visit.route().equals(route)) {
+                discard(level, visit);
+                data.visits.remove(visit.id());
+            }
+            data.nextVisit.remove(route);
+            data.hostDue.remove(host.id());
+            data.factions.remove(source.id());
+            towns.remove(host.id().toString(), null);
+            data.setDirty();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void guestBooksAreClosedByDefault(GameTestHelper helper) {
+        ItemStack stack = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
+        helper.assertTrue(!GuestStay.idle(stack) && !GuestStay.idle(new ItemStack(Items.BOOK)), "未知书拒绝");
+        var key = com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
+        stack.set(key, com.bmf.bmfstown.book.BookContent.startWriting(UUID.randomUUID(), "Test",
+                new com.bmf.bmfstown.book.BookDraft.Unlock("test"), 1).withProgressAdded(1));
+        helper.assertTrue(!GuestStay.idle(stack), "解锁书不允许带走");
+        stack.set(key, com.bmf.bmfstown.book.BookContent.startWriting(UUID.randomUUID(), "Test",
+                new com.bmf.bmfstown.book.BookDraft.Perk("test","test",0,0), 1).withProgressAdded(1));
+        helper.assertTrue(!GuestStay.idle(stack), "技能或秘传书不允许带走");
+        var idle = com.bmf.bmfstown.book.BookContent.startWriting(UUID.randomUUID(), "Test",
+                new com.bmf.bmfstown.book.BookDraft.Idle(123), 1);
+        stack.set(key, idle);
+        helper.assertTrue(!GuestStay.idle(stack), "未完成的书稿不允许带走");
+        stack.set(key, idle.withProgressAdded(1));
+        helper.assertTrue(GuestStay.idle(stack), "完成的闲书可交换");
+        helper.succeed();
+    }
+
+    private static net.neoforged.neoforge.common.util.FakePlayer viewer(ServerLevel level, BlockPos pos) {
+        var player = new net.neoforged.neoforge.common.util.FakePlayer(level,
+                new com.mojang.authlib.GameProfile(UUID.randomUUID(), "VisitAudit"));
+        player.setPos(pos.getBottomCenter());
+        return player;
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void soloExileSettlementAndReadOnlyBag(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var data = ForeignVisitsData.get(level);
+        Town host = town(helper);
+        plaza(helper, host);
+        var source = data(helper).factions.values().iterator().next();
+        data.factions.put(source.id(), source);
+        var route = new ForeignVisitsData.Route(source.id(), host.id());
+        var geo = new ForeignGeography(host.dimension(), host.min().getX()+3000, host.min().getZ(), List.of(), List.of());
+        var place = new ForeignWorld.Place(source.id(), geo, 0, 0, 0, 0);
+        place.fallen = true;
+        data.world.places.put(source.id(), place);
+        var towns = TownSaveData.get(level);
+        towns.add(host);
+        long now = level.getServer().overworld().getDayTime();
+        data.nextVisit.put(route, now);
+        try {
+            helper.assertTrue(!ForeignVisits.beginVisit(data, level, host, route, now, 3), "覆灭后不再发出商队");
+            helper.assertTrue(ForeignVisits.beginVisit(data, level, host, route, now, 1), "流亡者可单独抵达");
+            var visit = data.visits.values().stream().filter(v -> v.route().equals(route)).findFirst().orElseThrow();
+            var guest = namedGuest(level, visit);
+            var player = viewer(level, guest.blockPosition());
+            var menu = new com.bmf.bmfstown.menu.ResidentMenu(1, player.getInventory(), guest);
+            guest.getInventory().setItem(4, new ItemStack(Items.DIAMOND, 3));
+            int index = com.bmf.bmfstown.menu.ResidentMenu.BAG_START + 4;
+            menu.clicked(index, 0, net.minecraft.world.inventory.ClickType.PICKUP, player);
+            menu.clicked(index, 0, net.minecraft.world.inventory.ClickType.SWAP, player);
+            helper.assertTrue(menu.quickMoveStack(player, index).isEmpty() && menu.getCarried().isEmpty()
+                    && guest.getInventory().getItem(4).getCount() == 3, "访客背包无法拿取或快速转移");
+            host.addMember(UUID.randomUUID(), "Owner");
+            helper.assertTrue(ForeignVisits.canSettle(guest) && !ForeignVisits.settle(player, guest),
+                    "无权者不能批准定居");
+            host.addMember(player.getUUID(), "Staff");
+            helper.assertTrue(ForeignVisits.settle(player, guest) && !ForeignVisits.settle(player, guest),
+                    "同一申请只能批准一次");
+            var local = (Resident)level.getEntity(source.personId());
+            helper.assertTrue(guest.isRemoved() && local != null && local.getIdentity().townId().equals(host.id())
+                    && !local.getIdentity().isForeignVisitor() && local.getInventory().getItem(4).getCount() == 3
+                    && !data.personIsAway(source.id()) && ForeignWorld.absent(data, source.id())
+                    && !ForeignWorld.exileAvailable(reload(data, level), host, source.id()), "原籍履历随定居者保留且不再重刷");
+            local.discard();
+        } finally {
+            for (var visit : List.copyOf(data.visits.values())) if (visit.route().equals(route)) {
+                discard(level, visit);
+                data.visits.remove(visit.id());
+            }
+            data.nextVisit.remove(route);
+            data.hostDue.remove(host.id());
+            data.world.places.remove(source.id());
+            data.factions.remove(source.id());
+            towns.remove(host.id().toString(), null);
+            data.setDirty();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void scholarVisitReadsAndWrites(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var host = town(helper);
+        plaza(helper, host);
+        var zone = new TownZone(UUID.randomUUID(), "Library", host.min(), host.max());
+        host.addZone(TownWandMode.WORK, zone);
+        var towns = TownSaveData.get(level);
+        towns.add(host);
+        var pos = new BlockPos(1, 1, 1);
+        helper.setBlock(pos, Blocks.CHISELED_BOOKSHELF);
+        var shelf = (net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)level.getBlockEntity(helper.absolutePos(pos));
+        var sample = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
+        var key = com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
+        var idle = com.bmf.bmfstown.book.BookContent.startWriting(host.id(), "Test",
+                new com.bmf.bmfstown.book.BookDraft.Idle(1234), 1).withProgressAdded(1);
+        sample.set(key, idle);
+        shelf.setItem(0, sample);
+        var guest = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(1, 1, 0));
+        guest.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+        guest.getIdentity().markForeignVisit(UUID.randomUUID(), host.id());
+        var player = viewer(level, guest.blockPosition());
+        try {
+            var state = new CompoundTag();
+            guest.tickCount = 200;
+            helper.assertTrue(!GuestStay.study(level, guest, host, state), "默认不开放");
+            helper.assertTrue(ForeignVisits.setLibraryOpen(player, host.id(), true)
+                    && reload(ForeignVisitsData.get(level), level).libraries.contains(host.id()), "图书馆开关须持久");
+            for (int i=0; i<29; i++) GuestStay.study(level, guest, host, state);
+            helper.assertTrue(!guest.getKnowledge().hasReadSeed(1234L), "不提前学成");
+            GuestStay.study(level, guest, host, state);
+            helper.assertTrue(guest.getKnowledge().hasReadSeed(1234L) && !state.getBoolean("Applied"), "读完不等于写完");
+            for (int i=0; i<60; i++) GuestStay.study(level, guest, host, state);
+            helper.assertTrue(state.getBoolean("Applied") && GuestStay.idle(shelf.getItem(0))
+                    && !shelf.getItem(0).get(key).equals(idle)
+                    && guest.getInventory().getItems().stream().anyMatch(i -> idle.equals(i.get(key))), "留下一册新作，带走读过的闲书");
+            helper.assertTrue(!GuestStay.study(level, guest, host, state) && guest.getKnowledge().totalBooksRead()==1,
+                    "同次活动不能重复结算");
+        } finally {
+            ForeignVisits.setLibraryOpen(player, host.id(), false);
+            towns.remove(host.id().toString(), null);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void visitorBedIsTemporary(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var host = town(helper);
+        plaza(helper, host);
+        var zone = new TownZone(UUID.randomUUID(), "Beds", host.min(), host.max());
+        host.addZone(TownWandMode.HOUSING, zone);
+        var head = helper.absolutePos(new BlockPos(1, 1, 1));
+        var bed = Blocks.WHITE_BED.defaultBlockState().setValue(net.minecraft.world.level.block.BedBlock.FACING,
+                net.minecraft.core.Direction.NORTH);
+        var part = net.minecraft.world.level.block.BedBlock.PART;
+        int flags = net.minecraft.world.level.block.Block.UPDATE_CLIENTS | net.minecraft.world.level.block.Block.UPDATE_KNOWN_SHAPE;
+        level.setBlock(head.south(), bed.setValue(part, net.minecraft.world.level.block.state.properties.BedPart.FOOT), flags);
+        level.setBlock(head, bed.setValue(part, net.minecraft.world.level.block.state.properties.BedPart.HEAD), flags);
+        var guest = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(0, 1, 1));
+        guest.getIdentity().markForeignVisit(UUID.randomUUID(), host.id());
+        var local = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 1));
+        local.getIdentity().setTownId(host.id());
+        local.getIdentity().setHousing(zone.id(), 1);
+        GuestStay.findBed(level, guest, host);
+        helper.assertTrue(!guest.isSleeping(), "未躺下的已分房住户也要预留床位");
+        local.getIdentity().setHousing(null, 0);
+        local.startSleeping(head);
+        GuestStay.findBed(level, guest, host);
+        helper.assertTrue(!guest.isSleeping() && local.isSleeping(), "不得挤走已睡下的住户");
+        local.stopSleeping();
+        GuestStay.findBed(level, guest, host);
+        helper.assertTrue(guest.isSleeping() && guest.getIdentity().housingZoneId() == null, "仅临时使用空床");
+        helper.assertTrue(!GuestStay.yieldBed(level, guest, host), "没有等待的本地住户可继续睡");
+        local.getIdentity().setHousing(zone.id(), 2);
+        helper.assertTrue(GuestStay.yieldBed(level, guest, host), "住户回来后应让床");
+        GuestStay.release(guest);
+        helper.assertTrue(!guest.isSleeping() && !HousingZones.isBedOccupied(level, head)
+                && !level.getBlockState(head).getValue(net.minecraft.world.level.block.BedBlock.OCCUPIED), "离场释放床位");
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "visitor_warning")
+    public static void visitorWarningRequiresHost(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var host = town(helper);
+        var data = data(helper);
+        var passer = viewer(level, host.min().above());
+        var member = new net.neoforged.neoforge.common.util.FakePlayer(level,
+                new com.mojang.authlib.GameProfile(UUID.randomUUID(), "HostMember")) {
+            int warnings;
+            @Override public void displayClientMessage(Component message, boolean overlay) {
+                if (message.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents text
+                        && text.getKey().equals("town.bmfstown.foreign.warning")) warnings++;
+            }
+        };
+        member.setPos(host.min().above().getBottomCenter());
+        try {
+            level.addNewPlayer(passer);
+            ForeignVisits.warning(data, level, host, true);
+            helper.assertTrue(data.alerts.get(host.id()) == -1, "仅有无关玩家路过不能消耗预警");
+            host.setOwnerId(member.getUUID());
+            level.addNewPlayer(member);
+            ForeignVisits.warning(data, level, host, true);
+            helper.assertTrue(member.warnings == 1 && data.alerts.get(host.id()) == 72000, "责任人首次回镇预警一次");
+            ForeignVisits.warning(data, level, host, true);
+            helper.assertTrue(data.alerts.get(host.id()) == 71960, "每轮只扣实际模拟刻");
+            member.setPos(host.min().offset(10, 1, 0).getBottomCenter());
+            ForeignVisits.warning(data, level, host, true);
+            member.setPos(host.min().above().getBottomCenter());
+            data = reload(data, level);
+            ForeignVisits.warning(data, level, host, true);
+            helper.assertTrue(member.warnings == 1 && data.alerts.get(host.id()) == 71960, "跨界和重载不重复提示");
+            for (int i = 1; i < 1800; i++) ForeignVisits.warning(data, level, host, true);
+            helper.assertTrue(data.alerts.get(host.id()) == 0 && data.visits.isEmpty(), "期满不实施未定义的袭扰");
+        } finally {
+            level.removePlayerImmediately(member, Entity.RemovalReason.DISCARDED);
+            level.removePlayerImmediately(passer, Entity.RemovalReason.DISCARDED);
+        }
+        helper.succeed();
+    }
+
     private static ForeignVisitsData data(GameTestHelper helper) {
         ForeignVisitsData data = new ForeignVisitsData();
         ForeignVisits.createFaction(data, helper.getLevel(), helper.absolutePos(new BlockPos(0, 1, 0)), START);

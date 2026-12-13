@@ -32,7 +32,7 @@ import java.util.UUID;
  * 里程碑与个人经历契约（v0.18）。
  *
  * <p>测四件事：入镇只记一次（重入不重复、老档不伪造）、满级跨段位、
- * 社交双人各记一条且城镇只有一条、个人经历 NBT 读档幂等且旧累计记忆不丢。
+ * 初识只记双方，结友另记一条镇史、个人经历 NBT 读档幂等且旧累计记忆不丢。
  */
 @GameTestHolder(BmfTown.MOD_ID)
 @PrefixGameTestTemplate(false)
@@ -302,7 +302,7 @@ public class MilestoneTests {
     }
 
     // ==========================================================
-    //  三、社交：双方各一条、城镇一条、禁止重复
+    //  三、社交：初识不公开，正式结友只公开一次
     // ==========================================================
 
     @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
@@ -320,26 +320,35 @@ public class MilestoneTests {
         c.eq(1, a.experiences().size(), "甲方记 1 条初识");
         c.eq(1, b.experiences().size(), "乙方记 1 条初识");
         c.eq(a.experiences().getFirst().key(), b.experiences().getFirst().key(), "双方 key 一致");
-        c.eq(1, Chronicle.entries(level, town.id()).size(), "城镇记 1 条初识");
+        String firstKey = a.experiences().getFirst().key();
+        c.isTrue(firstKey.startsWith("social:first:"), "初识沿用旧个人键");
+        c.eq(0, Chronicle.entries(level, town.id()).size(), "初识只留在双方个人故事");
 
-        // 同日反序不算新的一天。独立的空关系账本再报初识，也须被个人和镇志原键拦住。
+        // 同日反序不算新的一天。独立的空关系账本再报初识，个人经历仍按原键去重。
         c.isTrue(!relations.record(level, b, a, 10), "同日反向不推进");
         c.isTrue(relations.bond(a.getUUID(), b.getUUID()).bothInitiated(), "当日反向保留证据但不增加天数");
-        c.isTrue(new Friendships().record(level, b, a, 10), "重建关系时检验反序纪事键");
+        c.isTrue(new Friendships().record(level, b, a, 10), "重建关系时检验反序个人键");
         c.eq(1, a.experiences().size(), "反序调用不重复个人经历");
-        c.eq(1, Chronicle.entries(level, town.id()).size(), "反序调用不重复城镇纪事");
+        c.eq(0, Chronicle.entries(level, town.id()).size(), "反序初识也不记镇史");
 
         // 结友是另一条事实，门槛与双向发起缺一不可。
         c.isTrue(relations.record(level, a, b, 11), "第二天");
         c.isTrue(relations.record(level, a, b, 12), "第三天");
-        c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "普通交流三天尚未达到四点");
-        c.eq(1, Chronicle.entries(level, town.id()).size(), "未结友不写结友史");
         c.isTrue(relations.record(level, b, a, 13), "第四天逆向发起");
+        c.isTrue(relations.record(level, a, b, 14), "第五天");
+        c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "普通交流五天尚未达到六点");
+        c.eq(0, Chronicle.entries(level, town.id()).size(), "未结友不写镇史");
+        c.isTrue(relations.record(level, b, a, 15), "第六天逆向发起");
         c.isTrue(relations.areFriends(a.getUUID(), b.getUUID()), "双向有效日后成友");
-        c.isTrue(relations.record(level, a, b, 14), "结友后继续计日但不重复结友");
+        c.isTrue(relations.record(level, a, b, 16), "结友后继续计日但不重复结友");
         c.eq(2, a.experiences().size(), "结友另记一条（甲方）");
         c.eq(2, b.experiences().size(), "结友另记一条（乙方）");
-        c.eq(2, Chronicle.entries(level, town.id()).size(), "结友另记一条（城镇）");
+        c.eq(1, Chronicle.entries(level, town.id()).size(), "只有正式结友进入镇史");
+        String friendKey = firstKey.replace("social:first:", "social:friend:");
+        c.isTrue(a.experiences().stream().anyMatch(e -> e.key().equals(friendKey))
+                && b.experiences().stream().anyMatch(e -> e.key().equals(friendKey)), "结友沿用同一对人的稳定顺序");
+        c.isTrue(Chronicle.testOnlyHasAfterReload(level, town.id(), friendKey), "镇史重载仍保留结友去重键");
+        c.isTrue(!Chronicle.testOnlyHasAfterReload(level, town.id(), firstKey), "重载不补写初识镇史");
 
         TownSaveData.get(level).remove(town.id().toString(), null);
         c.throwIfAny(helper, "socialPairRecordsBothAndTownOnce");

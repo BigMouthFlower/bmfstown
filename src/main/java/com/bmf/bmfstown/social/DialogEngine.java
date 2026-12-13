@@ -3,18 +3,21 @@ package com.bmf.bmfstown.social;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.network.SpeechPackets;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.SpeakTrigger;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Display;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
-import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,10 +27,8 @@ import java.util.function.IntSupplier;
 /**
  * 台词引擎（v0.9.1 表达层）：决定"谁、在什么时候、说哪句"。
  *
- * <p>展示方式：原版 {@code text_display} 实体——命名牌同款观感
- * （公告牌朝向 + 半透明背景板 + 自动换行），渲染完全由原版维护。
- * 生成时打上 {@link #DISPLAY_TAG} 标记，到期 discard；重进世界若有孤儿
- * （服务重启没来得及回收的）由定期清扫按标记 + 年龄回收。
+ * <p>先按服务器游戏刻判定并记账，后由 SpeechPackets 按发言瞬间的位置单次分发。
+ * 客户端决定如何展示；无听众也算开口。旧世界的孤立展示实体只在加载时清理。
  *
  * <p><b>两个入口（v0.16.8）</b>：
  * <ul>
@@ -40,7 +41,7 @@ import java.util.function.IntSupplier;
  * <p><b>策略集中在 {@link #RULES}</b>（相位筛选 / 错峰 / 冷却），不在结算层。
  * 嘴忙锁只影响表现不影响结算——心情照加、想法照记，只是话没说出口。
  *
- * <p>冷却记账：镇民 × 冷却组（P1 无定向型台词，多人分账 P2 引入）。
+ * <p>冷却记账：镇民 × 冷却组，不分听众。
  * 运行态不落档。
  */
 @EventBusSubscriber(modid = BmfTown.MOD_ID)
@@ -49,24 +50,14 @@ public final class DialogEngine {
     private DialogEngine() {
     }
 
-    /** 台词展示实体的标记（重进世界后清孤儿用）。 */
+    /** 只用于识别历史存档中的残留台词，绝不回收其他文字实体。 */
     public static final String DISPLAY_TAG = "bmfstown_dialog";
-    /** 展示实体最长寿命（tick）：超过即视为孤儿回收（展示时长 200 + 冗余）。 */
-    private static final int DISPLAY_MAX_AGE_TICKS = 600;
-    /** 孤儿清扫间隔（tick）。 */
-    private static final int SWEEP_INTERVAL_TICKS = 400;
-    /** 单句展示时长（tick）：10 秒——关键信息要让人看得全（用户 2026-10-30 定稿）。 */
-    private static final int DISPLAY_TICKS = 200;
-    /** "嘴忙锁"冷却组：镇民头顶还有字没消完时，其他台词全部跳过，防止两条字叠同人。 */
+    /** 保持原服务器嘴忙锁长度；不再等同于客户端展示时长。 */
+    private static final int BUSY_TICKS = 200;
     private static final String GROUP_BUSY = "busy";
 
-    /** 错峰队列：到点才生成展示实体（带模板参数与到点冷却，延迟期间参数不丢）。 */
-    private record ScheduledSay(Resident resident, DialogRegistry.DialogLine line,
-                                String[] args, long cooldownTicks, long dueTick) {
-    }
-
-    /** 回收队列：到点 discard 展示实体（附带镇民引用，存活期内每 tick 跟随头顶）。 */
-    private record PendingDiscard(Resident resident, DialogDisplay display, long dueTick) {
+    private record ScheduledSay(Resident resident, ServerLevel origin, DialogRegistry.DialogLine line,
+                                Component[] args, long cooldownTicks, long dueTick) {
     }
 
     /**
@@ -89,15 +80,13 @@ public final class DialogEngine {
     private record SayRule(IntSupplier oneInN, IntSupplier staggerTicks, IntSupplier cooldownTicks) {
     }
 
-    private static final List<ScheduledSay> SCHEDULED = new ArrayList<>();
-    private static final List<PendingDiscard> DISCARDS = new ArrayList<>();
+    private static final ArrayDeque<ScheduledSay> SCHEDULED = new ArrayDeque<>();
+    private static long lastConversationId;
     /** 冷却记账：镇民 UUID → (冷却组 → 禁言到 gameTime)。 */
     private static final Map<UUID, Map<String, Long>> COOLDOWNS = new HashMap<>();
 
     /** 触发键 → 说话策略。未登记的触发键一律不开口（防新事件忘配策略静默乱说）。 */
     private static final Map<SpeakTrigger, SayRule> RULES = new HashMap<>();
-
-    private static int sweepCooldown = 0;
 
     static {
         // 纯表达世界事件（职业线索）仍走总线；心情事件已由 Events 直调 speak
@@ -137,31 +126,32 @@ public final class DialogEngine {
     //  公开入口（命令/测试用）
     // ==========================================================
 
-    /** 让镇民说一句**原文**（不走 lang key，调试命令用）。 */
+    /** 命令原文；不按服务端语言展开可翻译的业务台词。 */
     public static void sayRaw(Resident resident, String text) {
-        if (!(resident.level() instanceof ServerLevel level) || text.isEmpty()) {
-            return;
-        }
-        spawnDisplay(level, resident, Component.literal(text));
-        BmfTown.LOGGER.info("[BmfTown][台词] {} →「{}」（命令）",
-                resident.getName().getString(), text);
+        if (text != null && !text.isEmpty()) sayRaw(resident, Component.literal(text));
     }
 
-    /**
-     * 外部自带节流的组件台词直发（v0.14 嫉妒装备评判用）：
-     * 调用方负责自己的频率控制（全镇冷却/每日上限），这里只查"嘴忙锁"
-     * 防止两条字叠同人。头顶还有字没消完时静默跳过。
-     *
-     * @return true = 真的说出来了（调用方可据此记账）；false = 嘴忙被拦。
-     */
-    public static boolean sayDirect(Resident resident, net.minecraft.network.chat.Component text) {
-        if (!(resident.level() instanceof ServerLevel level) || text == null) {
-            return false;
+    /** 沿用原有强制发言语义：命令、读书和写作卡点由各自入口控制触发，不额外受嘴忙拦截。 */
+    public static void sayRaw(Resident resident, Component text) {
+        if (resident.level() instanceof ServerLevel level && text != null) {
+            utter(level, resident, text, 0);
         }
-        if (!cooldownOk(resident, GROUP_BUSY, level.getGameTime())) {
-            return false;
-        }
-        return spawnDisplay(level, resident, text);
+    }
+
+    /** 单个服务端会话内唯一，0 专供未配对的单句。只在服务端主线程调用。 */
+    public static long newConversationId() {
+        return ++lastConversationId;
+    }
+
+    public static boolean sayDirect(Resident resident, Component text) {
+        return sayDirect(resident, text, 0);
+    }
+
+    /** 返回是否实际开口；客户端显示、连接数、后续是否接话均不决定本次发言是否成功。 */
+    public static boolean sayDirect(Resident resident, Component text, long conversationId) {
+        if (!(resident.level() instanceof ServerLevel level) || text == null
+                || !cooldownOk(resident, GROUP_BUSY, level.getGameTime())) return false;
+        return utter(level, resident, text, conversationId);
     }
 
     /**
@@ -174,8 +164,8 @@ public final class DialogEngine {
      * @param variant 变体（天气 = {@code WeatherPref.name()}，如 {@code "CLEAR"}）；null = 不限
      * @param args    模板参数（物品名等），可空
      */
-    public static void speak(Resident subject, SpeakTrigger trigger, String variant, String... args) {
-        if (!(subject.level() instanceof ServerLevel level)) {
+    public static void speak(Resident subject, SpeakTrigger trigger, String variant, Component... args) {
+        if (!(subject.level() instanceof ServerLevel level) || !subject.isAlive()) {
             return;
         }
         SayRule rule = RULES.get(trigger);
@@ -194,7 +184,7 @@ public final class DialogEngine {
         if (oneIn > 1 && subject.getStatus().phaseOffset() % oneIn != 0) {
             return;
         }
-        // 2. 嘴忙锁：头顶有字就不开口（只影响表现，不影响已完成的结算）
+        // 2. 嘴忙锁：固定服务器间隔内不开口（只影响表现，不影响已完成的结算）
         if (!cooldownOk(subject, GROUP_BUSY, now)) {
             return;
         }
@@ -205,15 +195,15 @@ public final class DialogEngine {
             return;
         }
 
-        String[] clean = args == null ? new String[0]
-                : Arrays.stream(args).filter(Objects::nonNull).toArray(String[]::new);
+        Component[] clean = args == null ? new Component[0]
+                : Arrays.stream(args).filter(Objects::nonNull).toArray(Component[]::new);
         long cooldown = rule.cooldownTicks().getAsInt();
 
         // 4. 错峰：全城同时感知到的事情（天气）按个人相位延迟开口
         long stagger = rule.staggerTicks().getAsInt();
         if (stagger > 0) {
             long delay = subject.getStatus().phaseOffset() % stagger;
-            SCHEDULED.add(new ScheduledSay(subject, line, clean, cooldown, now + delay));
+            SCHEDULED.add(new ScheduledSay(subject, level, line, clean, cooldown, now + delay));
             return;
         }
         say(level, subject, line, clean);
@@ -230,137 +220,70 @@ public final class DialogEngine {
         switch (event.type) {
             case JOB_HINT -> speak(event.subject, event.type, null,
                     event.items.stream()
-                            .map(s -> s.getHoverName().getString())
-                            .toArray(String[]::new));
+                            .map(s -> s.getHoverName())
+                            .toArray(Component[]::new));
             case REDSTONE_AMBIENT -> speak(event.subject, event.type, null,
-                    event.item.getHoverName().getString());
+                    event.item.getHoverName());
         }
     }
 
     // ==========================================================
-    //  每 tick：错峰到点生成 + 回收到期展示 + 孤儿清扫
+    //  每 tick：处理本轮队列快照。执行中追加的新发言归下一轮，不在遍历中改迭代器。
     // ==========================================================
 
     @SubscribeEvent
     public static void onServerTick(ServerTickEvent.Post event) {
-        // 1. 错峰队列到点 → 生成展示
-        //    requeue 模式：遍历中绝不往原列表写（哪怕 it.remove 后 add 也会触发 CME），
-        //    未到点的条目先收进暂存列表，遍历结束后统一放回。
-        if (!SCHEDULED.isEmpty()) {
-            List<ScheduledSay> requeue = null;
-            Iterator<ScheduledSay> it = SCHEDULED.iterator();
-            while (it.hasNext()) {
-                ScheduledSay say = it.next();
-                it.remove();
-                Resident resident = say.resident();
-                if (!resident.isAlive()
-                        || !(resident.level() instanceof ServerLevel level)) {
-                    continue; // 人没了/换了维度：这趟台词作废
-                }
-                if (level.getGameTime() < say.dueTick()) {
-                    if (requeue == null) {
-                        requeue = new ArrayList<>();
-                    }
-                    requeue.add(say); // 还没到点：先暂存，遍历完统一放回
-                    continue;
-                }
-                long now = level.getGameTime();
-                if (cooldownOk(resident, GROUP_BUSY, now)
-                        && cooldownOk(resident, say.line().group(), now)) {
-                    say(level, resident, say.line(), say.args());
-                    if (say.cooldownTicks() > 0) {
-                        markCooldown(resident, say.line().group(), now, say.cooldownTicks());
-                    }
-                }
+        for (int remaining = SCHEDULED.size(); remaining > 0; remaining--) {
+            ScheduledSay say = SCHEDULED.removeFirst();
+            Resident resident = say.resident();
+            ServerLevel level = say.origin();
+            if (!resident.isAlive() || resident.level() != level || level.getServer() != event.getServer()) continue;
+            long now = level.getGameTime();
+            if (now < say.dueTick()) {
+                SCHEDULED.addLast(say);
+                continue;
             }
-            if (requeue != null) {
-                SCHEDULED.addAll(requeue);
+            if (cooldownOk(resident, GROUP_BUSY, now) && cooldownOk(resident, say.line().group(), now)) {
+                say(level, resident, say.line(), say.args());
+                if (say.cooldownTicks() > 0) markCooldown(resident, say.line().group(), now, say.cooldownTicks());
             }
         }
-
-        // 2. 到期展示实体回收（同样走 requeue 模式）；存活期内每 tick 跟随镇民头顶
-        if (!DISCARDS.isEmpty()) {
+        if (event.getServer().getTickCount() % 400 == 0) {
             long now = event.getServer().overworld().getGameTime();
-            List<PendingDiscard> requeue = null;
-            Iterator<PendingDiscard> it = DISCARDS.iterator();
-            while (it.hasNext()) {
-                PendingDiscard pending = it.next();
-                it.remove();
-                if (now < pending.dueTick()) {
-                    if (requeue == null) {
-                        requeue = new ArrayList<>();
-                    }
-                    requeue.add(pending); // 还没到回收时刻：暂存
-                    continue;
-                }
-                if (pending.display().isAlive()) {
-                    pending.display().discard();
-                }
-            }
-            if (requeue != null) {
-                // 先跟随、后放回：text_display 位置 updateInterval=1 每 tick 同步，
-                // 配合 teleport_duration 客户端插值，走动平滑不抽搐
-                for (PendingDiscard pending : requeue) {
-                    Resident resident = pending.resident();
-                    if (resident.isAlive()
-                            && pending.display().isAlive()
-                            && pending.display().level() == resident.level()) {
-                        pending.display().setPos(resident.getX(),
-                                resident.getY() + resident.getBbHeight() + 0.55F,
-                                resident.getZ());
-                    }
-                }
-                DISCARDS.addAll(requeue);
-            }
-        }
-
-        // 3. 孤儿清扫（重启没来得及回收的展示实体）：定期按标记 + 年龄扫一遍
-        if (++sweepCooldown >= SWEEP_INTERVAL_TICKS) {
-            sweepCooldown = 0;
-            for (ServerLevel level : event.getServer().getAllLevels()) {
-                for (var entity : level.getEntities().getAll()) {
-                    if (entity.getTags().contains(DISPLAY_TAG)
-                            && entity.tickCount > DISPLAY_MAX_AGE_TICKS) {
-                        entity.discard();
-                    }
-                }
-            }
+            COOLDOWNS.values().removeIf(groups -> {
+                groups.values().removeIf(until -> until <= now);
+                return groups.isEmpty();
+            });
         }
     }
 
-    // ==========================================================
-    //  生成展示实体 + 冷却
-    // ==========================================================
+    @SubscribeEvent
+    public static void onServerStopped(ServerStoppedEvent event) {
+        SCHEDULED.clear();
+        COOLDOWNS.clear();
+        lastConversationId = 0;
+    }
+
+    @SubscribeEvent
+    public static void onLegacyDisplayLoad(EntityJoinLevelEvent event) {
+        if (event.loadedFromDisk() && event.getLevel() instanceof ServerLevel
+                && event.getEntity() instanceof Display.TextDisplay display
+                && display.getTags().contains(DISPLAY_TAG)) {
+            event.setCanceled(true);
+        }
+    }
 
     private static void say(ServerLevel level, Resident resident,
-                            DialogRegistry.DialogLine line, String... args) {
-        Component text;
-        if (line.withItem() && args.length > 0) {
-            Component[] filled = new Component[args.length];
-            for (int i = 0; i < args.length; i++) {
-                filled[i] = Component.literal(args[i]);
-            }
-            text = Component.translatable(line.key(), (Object[]) filled);
-        } else {
-            text = Component.translatable(line.key());
-        }
-        spawnDisplay(level, resident, text);
-        BmfTown.LOGGER.debug("[BmfTown][台词] {} →「{}」",
-                resident.getName().getString(), text.getString());
+                            DialogRegistry.DialogLine line, Component... args) {
+        Component text = line.withItem() && args.length > 0
+                ? Component.translatable(line.key(), (Object[]) args) : Component.translatable(line.key());
+        utter(level, resident, text, 0);
     }
 
-    private static boolean spawnDisplay(ServerLevel level, Resident resident, Component text) {
-        DialogDisplay display = new DialogDisplay(level);
-        display.setPos(resident.getX(),
-                resident.getY() + resident.getBbHeight() + 0.55F, resident.getZ());
-        display.loadText(text);
-        display.addTag(DISPLAY_TAG);
-        if (!level.addFreshEntity(display)) return false;
-
-        // 展示时长：固定 10 秒（用户定稿：关键信息要看得全）
-        DISCARDS.add(new PendingDiscard(resident, display, level.getGameTime() + DISPLAY_TICKS));
-        // 嘴忙锁：字没消完之前，这个镇民的其他台词全部跳过
-        markCooldown(resident, GROUP_BUSY, level.getGameTime(), DISPLAY_TICKS);
+    private static boolean utter(ServerLevel level, Resident resident, Component text, long conversationId) {
+        if (!resident.isAlive() || resident.level() != level || text.equals(Component.empty())) return false;
+        markCooldown(resident, GROUP_BUSY, level.getGameTime(), BUSY_TICKS);
+        SpeechPackets.deliver(level, resident, text, conversationId);
         return true;
     }
 

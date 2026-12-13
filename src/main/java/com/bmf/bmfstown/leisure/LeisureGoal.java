@@ -41,6 +41,9 @@ public class LeisureGoal extends Goal {
     @javax.annotation.Nullable
     private LeisureActivity current;
     private TavernSong tavernChorus;
+    private FriendOuting queuedOuting;
+    private FriendOuting sharedVisit;
+    private long nextOuting;
     private SocialTest requestedTestActivity;
     private PlazaGatherActivity requestedSparPlaza;
     private long testRequestExpires;
@@ -119,6 +122,15 @@ public class LeisureGoal extends Goal {
         if (level == null) {
             return false;
         }
+        if (queuedOuting != null) {
+            var outing = queuedOuting;
+            queuedOuting = null;
+            if (outing.awaiting(level.getGameTime()) && availableDuringOuting(level) && current == null) {
+                beginOuting(outing);
+                return true;
+            }
+            outing.cancel();
+        }
         if (this.requestedSparPlaza != null) {
             PlazaGatherActivity plaza = this.requestedSparPlaza;
             boolean expired = level.getGameTime() > this.testRequestExpires;
@@ -155,6 +167,7 @@ public class LeisureGoal extends Goal {
             // 上次竞争落选的残留活动：优先级竞争失败后 Goal 没跑起来，
             // 旧的 start 残留（寻路等）在这里补 abort，绝不带着旧状态开新段
             this.current.abort(this.resident, level);
+            clearSharedVisit();
             this.current = null;
         }
         return pick(level);
@@ -217,7 +230,7 @@ public class LeisureGoal extends Goal {
             default -> {
             }
         }
-        if (this.current != null || hasPendingSocialTest(level.getGameTime())) {
+        if (this.current != null || hasQueuedOuting() || hasPendingSocialTest(level.getGameTime())) {
             return TestResult.BUSY;
         }
         if (!testActivity(test).canStart(this.resident, level)) {
@@ -280,7 +293,7 @@ public class LeisureGoal extends Goal {
     }
 
     private PlazaGatherActivity planSparPlaza(ServerLevel level, TownZone zone) {
-        if (!availableForSocialTest(level) || hasPendingSocialTest(level.getGameTime())) {
+        if (!availableForSocialTest(level) || hasQueuedOuting() || hasPendingSocialTest(level.getGameTime())) {
             return null;
         }
         if (this.current instanceof PlazaGatherActivity plaza) {
@@ -302,6 +315,67 @@ public class LeisureGoal extends Goal {
     public boolean hasQueuedSpar() {
         return this.requestedSparPlaza != null && this.resident.level().getGameTime() <= this.testRequestExpires
                 && this.requestedSparPlaza.hasLiveReservation();
+    }
+
+    /** 普通闲逛应让位给有效预约，工作、避险和正常作息仍会抢占。 */
+    public boolean hasQueuedLeisure() {
+        return hasQueuedSpar() || hasQueuedOuting();
+    }
+
+    private boolean hasQueuedOuting() {
+        return queuedOuting != null && queuedOuting.awaiting(resident.level().getGameTime());
+    }
+
+    boolean availableDuringOuting(ServerLevel level) {
+        return !resident.isPassenger() && eligibleForVisit(level);
+    }
+
+    // 围火、酒馆的正常座位也是载具，交接后由具体活动核验座位身份。
+    boolean eligibleForVisit(ServerLevel level) {
+        return resident.level() == level && !resident.isRemoved() && resident.isAlive()
+                && !resident.isNoAi() && !resident.isSleeping()
+                && !resident.isUnderThreat() && resident.hurtTime == 0 && !resident.isOnFire()
+                && !resident.getIdentity().isForeignVisitor() && !resident.jobSuspended() && windowOpen(level);
+    }
+
+    boolean availableForOuting(ServerLevel level) {
+        return current == null && !hasQueuedOuting() && level.getGameTime() >= nextOuting
+                && !hasPendingSocialTest(level.getGameTime()) && availableDuringOuting(level);
+    }
+
+    void reserveOuting(FriendOuting outing, long retry) {
+        if (outing.inviter(resident)) beginOuting(outing);
+        else queuedOuting = outing;
+        nextOuting = retry;
+    }
+
+    void beginOuting(FriendOuting outing) {
+        if (!outing.start(resident, (ServerLevel) resident.level())) {
+            outing.cancel();
+            return;
+        }
+        current = outing;
+        wanderObservationUntil = Long.MIN_VALUE;
+    }
+
+    void arriveTogether(LeisureActivity activity) {
+        clearSharedVisit();
+        current = activity;
+    }
+
+    void shareVisit(FriendOuting outing) {
+        sharedVisit = outing;
+    }
+
+    boolean sharingVisit(FriendOuting outing) {
+        return sharedVisit == outing;
+    }
+
+    private void clearSharedVisit() {
+        if (sharedVisit != null) {
+            sharedVisit.cancel();
+            sharedVisit = null;
+        }
     }
 
     boolean hasSparReservation(Sparring bout, long now) {
@@ -397,6 +471,7 @@ public class LeisureGoal extends Goal {
 
     @Override
     public void stop() {
+        clearSharedVisit();
         if (this.current != null) {
             ServerLevel level = this.resident.level() instanceof ServerLevel sl ? sl : null;
             if (level != null) {
@@ -419,10 +494,14 @@ public class LeisureGoal extends Goal {
         if (level == null || this.current == null) {
             return;
         }
+        var shared = sharedVisit;
         if (!this.current.tick(this.resident, level)) {
             // 活动完成：段间歇后重新决策
+            clearSharedVisit();
             this.current = null;
             this.breakCooldown = this.randomBreak();
+        } else if (shared != null && shared == sharedVisit && !shared.observeVisit(resident, level)) {
+            clearSharedVisit();
         }
     }
 
@@ -435,9 +514,14 @@ public class LeisureGoal extends Goal {
             (goal, level) -> Config.TAVERN_VISIT_CHANCE.get() > 0 && goal.tryStart(new TavernVisitActivity(), level),
             (goal, level) -> Config.PLAZA_WEIGHT.get() > 0 && goal.tryStart(new PlazaGatherActivity(), level),
             (goal, level) -> Config.LEISURE_CAMPFIRE_ENABLED.get() && goal.tryStart(new CampfireRestActivity(), level),
+            (goal, level) -> goal.tryStart(new com.bmf.bmfstown.pet.PetActivity(), level),
             (goal, level) -> Config.LEISURE_WANDER_CHANCE.get() > 0 && goal.wanderOff(level));
 
     private boolean pick(ServerLevel level) {
+        if (level.getGameTime() >= nextOuting) {
+            if (FriendOuting.seek(resident, level)) return true;
+            nextOuting = level.getGameTime() + FriendOuting.SEARCH_INTERVAL;
+        }
         if (Config.PLAZA_WEIGHT.get() > 0 && level.getGameTime() >= this.nextPlazaOpportunity) {
             this.nextPlazaOpportunity = level.getGameTime() + 200;
             var nearby = PlazaGatherActivity.joinNearby(this.resident, level, TownCalendar.absoluteDay(level));

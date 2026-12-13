@@ -22,6 +22,10 @@ public final class ForeignVisitsData extends SavedData {
     final Map<UUID, Faction> factions = new LinkedHashMap<>();
     final Map<Route, Long> nextVisit = new LinkedHashMap<>();
     final Map<UUID, Visit> visits = new LinkedHashMap<>();
+    final ForeignWorld world = new ForeignWorld();
+    final Map<UUID, Long> hostDue = new LinkedHashMap<>();
+    final Map<UUID, Integer> alerts = new LinkedHashMap<>();
+    final java.util.Set<UUID> libraries = new java.util.HashSet<>();
     long nextFounding = Long.MIN_VALUE;
     long lastClock = Long.MIN_VALUE;
 
@@ -64,6 +68,7 @@ public final class ForeignVisitsData extends SavedData {
     void observeTime(long now) {
         if (this.lastClock != Long.MIN_VALUE && now < this.lastClock) {
             long delta = now - this.lastClock;
+            this.hostDue.replaceAll((host, due) -> due + delta);
             this.nextVisit.replaceAll((route, due) -> due + delta);
             this.visits.replaceAll((id, visit) -> new Visit(
                     id, visit.route(), visit.endsAt() + delta, visit.remaining()));
@@ -104,6 +109,7 @@ public final class ForeignVisitsData extends SavedData {
             if (faction != null) {
                 this.factions.put(faction.id(), new Faction(faction.id(), faction.name(), faction.personId(),
                         archive == null ? faction.person() : archive, died));
+                ForeignWorld.returned(this, visit, died, lastClock);
             }
         }
         if (visit.remaining().isEmpty()) {
@@ -114,6 +120,20 @@ public final class ForeignVisitsData extends SavedData {
 
     @Override
     public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
+        world.save(root);
+        ListTag hosts = new ListTag();
+        var ids = new java.util.LinkedHashSet<>(hostDue.keySet());
+        ids.addAll(libraries);
+        ids.addAll(alerts.keySet());
+        for (UUID id : ids) {
+            CompoundTag entry = new CompoundTag();
+            entry.putUUID("Host", id);
+            if (hostDue.containsKey(id)) entry.putLong("Next", hostDue.get(id));
+            if (alerts.containsKey(id)) entry.putInt("Warning", alerts.get(id));
+            if (libraries.contains(id)) entry.putBoolean("Library", true);
+            hosts.add(entry);
+        }
+        root.put("Receptions", hosts);
         root.putLong("NextFounding", this.nextFounding);
         root.putLong("LastClock", this.lastClock);
         ListTag factionsTag = new ListTag();
@@ -187,7 +207,7 @@ public final class ForeignVisitsData extends SavedData {
         for (Tag item : root.getList("Visits", Tag.TAG_COMPOUND)) {
             CompoundTag tag = (CompoundTag) item;
             Route route = loadRoute(tag);
-            if (route == null || !tag.hasUUID("Id") || !data.factions.containsKey(route.factionId())) {
+            if (route == null || !tag.hasUUID("Id") || (!data.factions.containsKey(route.factionId()) && !ForeignVisits.WANDERER.equals(route.factionId()))) {
                 continue;
             }
             Map<UUID, Boolean> members = new LinkedHashMap<>();
@@ -202,6 +222,15 @@ public final class ForeignVisitsData extends SavedData {
                 data.visits.put(id, new Visit(id, route, tag.getLong("EndsAt"), members));
             }
         }
+        for (Tag item : root.getList("Receptions", Tag.TAG_COMPOUND)) {
+            CompoundTag entry = (CompoundTag) item;
+            if (!entry.hasUUID("Host")) continue;
+            UUID host = entry.getUUID("Host");
+            if (entry.contains("Next")) data.hostDue.put(host, entry.getLong("Next"));
+            if (entry.contains("Warning")) data.alerts.put(host, Math.max(-1, entry.getInt("Warning")));
+            if (entry.getBoolean("Library")) data.libraries.add(host);
+        }
+        data.world.load(root);
         return data;
     }
 }

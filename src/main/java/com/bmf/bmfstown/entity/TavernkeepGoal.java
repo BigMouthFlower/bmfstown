@@ -193,7 +193,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     @Override
     public boolean canUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         if (this.resident.getProfession() != ProfessionType.TAVERNKEEP
@@ -215,7 +215,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         ServerLevel level = serverLevel();

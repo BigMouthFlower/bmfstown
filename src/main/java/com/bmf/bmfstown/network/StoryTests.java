@@ -55,6 +55,11 @@ public final class StoryTests {
             var id = b.getUUID();
             com.bmf.bmfstown.chronicle.Milestones.joined(level, a);
             Friendships.get(level).record(level, a, b, 1);
+            var pair = Friendships.Pair.of(a.getUUID(), b.getUUID());
+            var oldMeeting = "social:first:" + pair.low() + ":" + pair.high();
+            h.assertTrue(Chronicle.entries(level, town.id()).size() == 1,
+                    "新初识只留下个人经历，不增加城镇事实");
+            Chronicle.add(level, town.id(), oldMeeting, "社交", "同名和同名初次相识。", pair.low(), pair.high());
             com.bmf.bmfstown.chronicle.Milestones.maxTier(level, b,
                     com.bmf.bmfstown.entity.profile.SkillType.COMBAT);
             Chronicle.add(level, town.id(), "", "奇闻", "「同名」发现了《同名》手记", id, null);
@@ -201,7 +206,10 @@ public final class StoryTests {
             f.record(level, b, a, 3);
             f.record(level, a, b, 4);
             for (long d = 5; d <= 8; d++) f.jointActivity(level, a, b, d, Friendships.JointActivity.SPARRING);
-            h.assertTrue(Chronicle.entries(level, town.id()).size() == 2, "初识与结友外不记普通共同活动");
+            var pair = Friendships.Pair.of(a.getUUID(), b.getUUID());
+            h.assertTrue(Chronicle.entries(level, town.id()).size() == 1
+                    && Chronicle.has(level, town.id(), "social:friend:" + pair.low() + ":" + pair.high()),
+                    "四日交谈再加四日切磋达到六点，镇史只记正式结友");
             var left = a.experiences().stream().filter(e -> e.key().startsWith("social:habit:")).toList();
             var right = b.experiences().stream().filter(e -> e.key().startsWith("social:habit:")).toList();
             h.assertTrue(left.size() == 1 && right.size() == 1 && left.getFirst().key().equals(right.getFirst().key()),

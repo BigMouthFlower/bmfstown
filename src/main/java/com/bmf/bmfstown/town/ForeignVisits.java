@@ -8,6 +8,10 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.server.level.ServerPlayer;
+import com.bmf.bmfstown.chronicle.FriendLosses;
+import com.bmf.bmfstown.chronicle.Friendships;
+import com.bmf.bmfstown.trade.CaravanTrade;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -37,7 +41,7 @@ public final class ForeignVisits {
     static final long DAY = 24_000L;
     static final long STAY = 3 * DAY;
     private static final int PARTY_SIZE = 3;
-    private static final int FACTION_LIMIT = 3;
+    static final UUID WANDERER = new UUID(0L, 0L);
     private static final int PLAYER_RANGE = 96;
 
     private ForeignVisits() {}
@@ -54,9 +58,7 @@ public final class ForeignVisits {
             return;
         }
         List<Town> towns = TownSaveData.get(level).allTowns();
-        if (!towns.isEmpty() && data.factions.size() < FACTION_LIMIT && now >= data.nextFounding) {
-            createFaction(data, level, level.getSharedSpawnPos(), now);
-        }
+        ForeignWorld.tick(data, level, towns, now);
         expireVisits(data, level, now);
         schedule(data, level, towns, now);
     }
@@ -79,26 +81,83 @@ public final class ForeignVisits {
 
     static void schedule(ForeignVisitsData data, ServerLevel level, List<Town> towns, long now) {
         List<Town> hosts = towns.stream().filter(town -> !town.zones(TownWandMode.PLAZA).isEmpty()).toList();
-        if (data.nextVisit.keySet().removeIf(route -> hosts.stream().noneMatch(t -> t.id().equals(route.townId())))) {
-            data.setDirty();
-        }
+        var activeHosts = new java.util.HashSet<UUID>();
+        hosts.forEach(host -> activeHosts.add(host.id()));
+        if (data.nextVisit.keySet().removeIf(route -> !activeHosts.contains(route.townId()))) data.setDirty();
+        if (data.hostDue.keySet().removeIf(id -> !activeHosts.contains(id))) data.setDirty();
+        if (data.alerts.keySet().removeIf(id -> !activeHosts.contains(id))) data.setDirty();
         for (Town host : hosts) {
             ServerLevel hostLevel = dimension(level, host);
-            if (hostLevel == null) {
-                continue;
-            }
-            boolean ready = !data.hostHasVisitors(host.id(), now) && playerNearPlaza(hostLevel, host);
-            for (ForeignVisitsData.Faction faction : data.factions.values()) {
-                ForeignVisitsData.Route route = new ForeignVisitsData.Route(faction.id(), host.id());
-                Long due = data.nextVisit.get(route);
-                if (due == null) {
+            if (hostLevel == null) continue;
+            boolean hostile = false;
+            List<ForeignVisitsData.Route> options = new ArrayList<>();
+            for (var faction : data.factions.values()) {
+                if (data == ForeignVisitsData.get(level) && !ForeignWorld.hasProfile(data, faction.id())) continue;
+                if (ForeignWorld.hasProfile(data, faction.id()) && !ForeignWorld.eligible(data, host, faction.id())
+                        && !ForeignWorld.exileAvailable(data, host, faction.id())) {
+                    if (!hostile && ForeignWorld.nearby(data, host, faction.id())
+                            && ForeignWorld.relation(data, faction.id(), host.id()) <= -50) hostile = true;
+                    continue;
+                }
+                var route = new ForeignVisitsData.Route(faction.id(), host.id());
+                if (!data.nextVisit.containsKey(route)) {
                     data.nextVisit.put(route, now + interval(level.getRandom()));
                     data.setDirty();
-                } else if (ready && now >= due && beginVisit(data, hostLevel, host, route, now)) {
-                    ready = false;
                 }
+                if (now >= data.nextVisit.get(route) && !data.personIsAway(faction.id())) options.add(route);
+            }
+            warning(data, hostLevel, host, hostile);
+            if (data.hostHasVisitors(host.id(), now) || !playerNearPlaza(hostLevel, host)) continue;
+            if (!data.hostDue.containsKey(host.id())) {
+                long next = data.nextVisit.entrySet().stream().filter(e -> e.getKey().townId().equals(host.id()))
+                        .mapToLong(Map.Entry::getValue).min().orElseGet(() -> now + interval(level.getRandom()));
+                data.hostDue.put(host.id(), next);
+                data.setDirty();
+            }
+            long due = data.hostDue.get(host.id());
+            if (now < due) continue;
+            // 出发类型以本镇和预约日为种子；没有落脚点或区块未加载时重试不重抽。
+            int kind = partyKind(host.id(), due);
+            if (kind == 0 || options.isEmpty()) {
+                beginVisit(data, hostLevel, host, new ForeignVisitsData.Route(WANDERER, host.id()), now, 1);
+            } else {
+                var origin = options.get(level.random.nextInt(options.size()));
+                boolean solo = kind <= 2 || ForeignWorld.extinct(data, origin.factionId());
+                beginVisit(data, hostLevel, host, origin, now, solo ? 1 : PARTY_SIZE);
             }
         }
+    }
+
+    static int partyKind(UUID host, long due) {
+        return RandomSource.create(host.getMostSignificantBits() ^ host.getLeastSignificantBits() ^ due).nextInt(8);
+    }
+
+    /** 仅对镇主或明确登记成员在场的实际模拟刻计时。没有袭扰逻辑，时间跳跃不折算。 */
+    @Occurrence(value = "visit.warning", topic = "visit")
+    static void warning(ForeignVisitsData data, ServerLevel level, Town host, boolean hostile) {
+        if (!hostile) {
+            if (data.alerts.remove(host.id()) != null) data.setDirty();
+            return;
+        }
+        Integer remaining = data.alerts.get(host.id());
+        var present = level.players().stream().filter(p -> p.isAlive() && !p.isSpectator()
+                && (p.getUUID().equals(host.ownerId()) || host.members().containsKey(p.getUUID()))
+                && host.containsEntity(p.blockPosition())).toList();
+        if (present.isEmpty()) {
+            if (remaining == null || remaining > 0 && remaining != 3 * DAY) {
+                data.alerts.put(host.id(), remaining == null ? -1 : (int)(3 * DAY));
+                data.setDirty();
+            }
+            return;
+        }
+        if (remaining != null && remaining == 0) return;
+        if (remaining == null || remaining < 0) {
+            for (var p : present) p.displayClientMessage(Component.translatable("town.bmfstown.foreign.warning", host.name()), false);
+            data.alerts.put(host.id(), (int)(3 * DAY));
+        } else {
+            data.alerts.put(host.id(), Math.max(0, remaining - 40));
+        }
+        data.setDirty();
     }
 
     private static ServerLevel dimension(ServerLevel level, Town town) {
@@ -116,31 +175,43 @@ public final class ForeignVisits {
                         zone -> center(zone).closerThan(player.blockPosition(), PLAYER_RANGE)));
     }
 
-    @Occurrence(value = "visit.arrival", topic = "visit")
     static boolean beginVisit(ForeignVisitsData data, ServerLevel level, Town host,
                               ForeignVisitsData.Route route, long now) {
+        return beginVisit(data, level, host, route, now, PARTY_SIZE);
+    }
+
+    @Occurrence(value = "visit.arrival", topic = "visit")
+    static boolean beginVisit(ForeignVisitsData data, ServerLevel level, Town host,
+                              ForeignVisitsData.Route route, long now, int count) {
         ForeignVisitsData.Faction faction = data.factions.get(route.factionId());
-        if (faction == null || !route.townId().equals(host.id())
+        boolean wanderer = WANDERER.equals(route.factionId());
+        boolean exile = count == 1 && !wanderer && ForeignWorld.exileAvailable(data, host, route.factionId());
+        if (count != 1 && count != PARTY_SIZE || (wanderer && count != 1)
+                || (!wanderer && (faction == null
+                    || !exile && ForeignWorld.hasProfile(data, faction.id()) && !ForeignWorld.eligible(data, host, faction.id())))
+                || !route.townId().equals(host.id())
                 || !host.dimension().equals(level.dimension().location().toString())
-                || now < data.nextVisit.getOrDefault(route, Long.MAX_VALUE)
-                || data.hostHasVisitors(host.id(), now) || data.personIsAway(faction.id())) {
+                || now < data.hostDue.getOrDefault(host.id(), Long.MIN_VALUE)
+                || !wanderer && now < data.nextVisit.getOrDefault(route, Long.MAX_VALUE)
+                || data.hostHasVisitors(host.id(), now) || !wanderer && data.personIsAway(faction.id())) {
             return false;
         }
-        List<BlockPos> positions = spawnPositions(level, host);
-        if (positions.size() < PARTY_SIZE) {
+        List<BlockPos> positions = spawnPositions(level, host, count);
+        if (positions.size() < count) {
             return false;
         }
         UUID visitId = UUID.randomUUID();
         List<Resident> party = new ArrayList<>();
         Map<UUID, Boolean> roster = new LinkedHashMap<>();
-        for (int i = 0; i < PARTY_SIZE; i++) {
-            boolean named = i == 0 && !faction.deceased();
+        for (int i = 0; i < count; i++) {
+            boolean named = i == 0 && !wanderer && !ForeignWorld.absent(data, faction.id());
             Resident guest = newResident(level, positions.get(i), named ? faction.person() : null);
             if (guest == null) {
                 return false;
             }
             guest.getIdentity().markForeignVisit(visitId, host.id());
             guest.setPersistenceRequired();
+            GuestStay.prepare(guest, named, host, level, route.factionId());
             party.add(guest);
             roster.put(guest.getUUID(), named);
         }
@@ -154,7 +225,16 @@ public final class ForeignVisits {
         }
         long endsAt = now + STAY;
         data.visits.put(visitId, new ForeignVisitsData.Visit(visitId, route, endsAt, roster));
-        data.nextVisit.put(route, endsAt + interval(level.getRandom()));
+        long next = endsAt + interval(level.getRandom());
+        data.hostDue.put(host.id(), next);
+        if (!wanderer) data.nextVisit.put(route, next);
+        if (!wanderer) ForeignWorld.arrival(data, host.id(), faction.id(), visitId, now);
+        if (roster.containsValue(true)) {
+            FriendLosses.claim(level, party.getFirst());
+        }
+        if (!wanderer && !exile && data == ForeignVisitsData.get(level) && ForeignWorld.hasProfile(data, faction.id())) {
+            CaravanTrade.arrive(level, host, party.getFirst(), route.factionId());
+        }
         data.setDirty();
         party.forEach(Resident::syncClient);
         Events.happen(party.getFirst(), level, EventType.FOREIGN_VISIT_ARRIVED);
@@ -174,7 +254,7 @@ public final class ForeignVisits {
             guests.add(new Chronicle.Guest(id, guest.getName().getString()));
         }
         Chronicle.addNamed(level, host.id(), "visit:" + visitId, "城镇",
-                "外镇使团抵达「" + host.name() + "」，来客：" + String.join("、", memberNames),
+                (wanderer ? "流浪者抵达「" : exile ? "流亡者抵达「" : count == 1 ? "外镇访客抵达「" : "外镇使团抵达「") + host.name() + "」，来客：" + String.join("、", memberNames),
                 person, memberNames.getFirst(), null, "", guests);
         return true;
     }
@@ -184,7 +264,7 @@ public final class ForeignVisits {
                 zone.min().getY(), zone.min().getZ() + (zone.max().getZ() - zone.min().getZ()) / 2);
     }
 
-    private static List<BlockPos> spawnPositions(ServerLevel level, Town host) {
+    private static List<BlockPos> spawnPositions(ServerLevel level, Town host, int count) {
         for (TownZone zone : host.zones(TownWandMode.PLAZA)) {
             List<BlockPos> positions = new ArrayList<>();
             BlockPos center = center(zone);
@@ -199,14 +279,14 @@ public final class ForeignVisits {
                 for (int y = center.getY(); y <= top; y++) {
                     BlockPos feet = column.atY(y);
                     BlockPos floor = feet.below();
-                    if (level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)
+                    if (GuestStay.safeFloor(level, floor) && level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)
                             && level.isEmptyBlock(feet) && level.isEmptyBlock(feet.above())
                             && level.getEntities(null, new AABB(feet).expandTowards(0, 1, 0)).isEmpty()) {
                         positions.add(feet.immutable());
                         break;
                     }
                 }
-                if (positions.size() == PARTY_SIZE) {
+                if (positions.size() == count) {
                     return positions;
                 }
             }
@@ -214,14 +294,16 @@ public final class ForeignVisits {
         return List.of();
     }
 
-    private static Resident newResident(ServerLevel level, BlockPos pos, CompoundTag archive) {
+    static Resident newResident(ServerLevel level, BlockPos pos, CompoundTag archive) {
         Resident resident = ModEntities.RESIDENT.get().create(level);
         if (resident == null) {
             return null;
         }
         if (archive == null) {
             resident.moveTo(pos.getBottomCenter());
-            resident.finalizeSpawn(level, level.getCurrentDifficultyAt(pos), MobSpawnType.MOB_SUMMONED, null);
+            var difficulty = level.hasChunkAt(pos) ? level.getCurrentDifficultyAt(pos)
+                    : new net.minecraft.world.DifficultyInstance(level.getDifficulty(), level.getDayTime(), 0L, 0);
+            resident.finalizeSpawn(level, difficulty, MobSpawnType.MOB_SUMMONED, null);
             resident.getStatus().ensureGenerated(resident, level);
         } else {
             resident.load(archive.copy());
@@ -230,12 +312,16 @@ public final class ForeignVisits {
         return resident;
     }
 
-    private static CompoundTag archive(Resident resident) {
+    static CompoundTag archive(Resident resident) {
         CompoundTag tag = resident.saveWithoutId(new CompoundTag());
         for (String field : List.of("UUID", "Pos", "Motion", "Rotation", "FallDistance", "PortalCooldown",
                 "leash", "Leash", "Passengers")) {
             tag.remove(field);
         }
+        tag.remove("SleepingX");
+        tag.remove("SleepingY");
+        tag.remove("SleepingZ");
+        tag.getCompound("NeoForgeData").remove(GuestStay.KEY);
         CompoundTag identity = tag.getCompound("Domains").getCompound("Identity");
         identity.remove("ForeignVisit");
         identity.remove("ForeignHostTown");
@@ -257,7 +343,15 @@ public final class ForeignVisits {
     public static void onLoadedGuest(EntityJoinLevelEvent event) {
         if (event.loadedFromDisk() && event.getEntity() instanceof Resident guest
                 && event.getLevel() instanceof ServerLevel level && guest.getIdentity().isForeignVisitor()
-                && activeVisit(ForeignVisitsData.get(level), guest) == null) {
+                && !current(level, guest.getIdentity().foreignVisitId(), guest.getUUID())) {
+            // 旧实体不入图。仅清理仍由该失效访客占用、现场没有其他睡眠者的空床。
+            guest.getSleepingPos().ifPresent(bed -> level.getServer().tell(new net.minecraft.server.TickTask(
+                    level.getServer().getTickCount() + 1, () -> {
+                if (level.hasChunkAt(bed) && !HousingZones.isBedOccupied(level, bed)
+                        && level.getBlockState(bed).getBlock() instanceof net.minecraft.world.level.block.BedBlock) {
+                    guest.stopSleeping();
+                }
+            })));
             event.setCanceled(true);
         }
     }
@@ -265,6 +359,135 @@ public final class ForeignVisits {
     private static ForeignVisitsData.Visit activeVisit(ForeignVisitsData data, Resident guest) {
         ForeignVisitsData.Visit visit = data.visits.get(guest.getIdentity().foreignVisitId());
         return visit != null && visit.remaining().containsKey(guest.getUUID()) ? visit : null;
+    }
+
+    /** 商队和交易会话必须同时验证出访单、有效期限和现场成员。 */
+    public static boolean current(ServerLevel level, UUID visitId, UUID entityId) {
+        var visit = ForeignVisitsData.get(level).visits.get(visitId);
+        return visit != null && level.getServer().overworld().getDayTime() < visit.endsAt()
+                && visit.remaining().containsKey(entityId);
+    }
+
+    /** 当事人、实际来源及防卫例外已经过交易领域核实。 */
+    @Occurrence(value = "visit.incident", topic = "visit", resumes = "visit.arrival")
+    public static void incident(ServerLevel level, UUID visitId, UUID attacker, boolean robbery) {
+        var data = ForeignVisitsData.get(level);
+        var visit = data.visits.get(visitId);
+        long now = level.getServer().overworld().getDayTime();
+        if (attacker == null || visit == null || now >= visit.endsAt()
+                || WANDERER.equals(visit.route().factionId())) return;
+        ForeignWorld.adjust(data, visit.route().factionId(), visit.route().townId(), robbery ? -30 : -10, now);
+    }
+
+    public static Town host(Resident guest) {
+        if (!(guest.level() instanceof ServerLevel level) || !guest.isAlive() || guest.isRemoved()
+                || !guest.getIdentity().isForeignVisitor()) return null;
+        var visit = activeVisit(ForeignVisitsData.get(level), guest);
+        if (visit == null || !visit.route().townId().equals(guest.getIdentity().foreignHostTownId())
+                || level.getServer().overworld().getDayTime() >= visit.endsAt()) return null;
+        Town host = TownSaveData.get(level).findTown(visit.route().townId());
+        return host != null && host.dimension().equals(level.dimension().location().toString()) ? host : null;
+    }
+
+    /** 现场实体编号每次不同。仅长期外镇人物可进入好友账本。死亡完成也需要查询。 */
+    public static UUID personId(Resident guest) {
+        if (!(guest.level() instanceof ServerLevel level) || !guest.getIdentity().isForeignVisitor()) return null;
+        var data = ForeignVisitsData.get(level);
+        var visit = activeVisit(data, guest);
+        if (visit == null || !Boolean.TRUE.equals(visit.remaining().get(guest.getUUID()))) return null;
+        var faction = data.factions.get(visit.route().factionId());
+        return faction == null ? null : faction.personId();
+    }
+
+    /** 只查真实在场的本人，不加载区块。 */
+    public static Resident visitingFriend(ServerLevel level, UUID host, UUID person) {
+        var data = ForeignVisitsData.get(level);
+        for (var visit : data.visits.values()) {
+            if (!host.equals(visit.route().townId())) continue;
+            var faction = data.factions.get(visit.route().factionId());
+            if (faction == null || !person.equals(faction.personId())) continue;
+            for (var member : visit.remaining().entrySet()) {
+                if (member.getValue() && level.getEntity(member.getKey()) instanceof Resident guest
+                        && person.equals(personId(guest)) && host(guest) != null) return guest;
+            }
+        }
+        return null;
+    }
+
+    public static boolean friends(Resident guest, Resident local) {
+        var host = host(guest);
+        return host != null && local != null && local.level() == guest.level() && local.isAlive()
+                && host.id().equals(local.getIdentity().townId())
+                && Friendships.get((ServerLevel)guest.level()).areFriends(personId(guest), local.getUUID());
+    }
+
+    public static boolean libraryOpen(ServerLevel level, UUID hostId) {
+        return ForeignVisitsData.get(level).libraries.contains(hostId);
+    }
+
+    private static boolean authorized(ServerPlayer player, Town host) {
+        return host != null && player.isAlive() && !player.isSpectator()
+                && host.dimension().equals(player.level().dimension().location().toString())
+                && (host.isMember(player.getUUID()) || player.getUUID().equals(host.ownerId()));
+    }
+
+    public static boolean canSetLibraryOpen(ServerPlayer player, UUID hostId) {
+        Town host = TownSaveData.get(player.serverLevel()).findTown(hostId);
+        return authorized(player, host) && !host.zones(TownWandMode.WORK).isEmpty();
+    }
+
+    public static boolean setLibraryOpen(ServerPlayer player, UUID hostId, boolean open) {
+        if (!canSetLibraryOpen(player, hostId)) return false;
+        var data = ForeignVisitsData.get(player.serverLevel());
+        if (open ? data.libraries.add(hostId) : data.libraries.remove(hostId)) data.setDirty();
+        return true;
+    }
+
+    public static boolean canSettle(Resident guest) {
+        Town town = host(guest);
+        if (town == null || !town.containsEntity(guest.blockPosition())) return false;
+        var data = ForeignVisitsData.get((ServerLevel)guest.level());
+        UUID faction = activeVisit(data, guest).route().factionId();
+        return WANDERER.equals(faction) || personId(guest) != null
+                && (ForeignWorld.extinct(data, faction) || GuestStay.applied(guest));
+    }
+
+    /** 自愿定居时把长期编号转为真实本地实体编号；旧出访实体结束，不迁移账本键。 */
+    @Occurrence(value = "visit.settle", topic = "visit", resumes = "visit.arrival")
+    public static boolean settle(ServerPlayer player, Resident guest) {
+        if (!canSettle(guest) || player.level() != guest.level() || !player.isCloseEnough(guest, 8.0D)
+                || guest.isSleeping() || guest.isPassenger() || guest.isVehicle()) return false;
+        ServerLevel level = player.serverLevel();
+        Town town = host(guest);
+        if (!authorized(player, town) || level.getEntity(guest.getUUID()) != guest) return false;
+        var data = ForeignVisitsData.get(level);
+        var visit = activeVisit(data, guest);
+        UUID id = personId(guest);
+        Resident local;
+        if (id == null) {
+            local = guest;
+            local.getIdentity().endForeignVisit();
+        } else {
+            if (loadedGuest(level, id) != null || !ForeignWorld.hasProfile(data, visit.route().factionId())) return false;
+            local = newResident(level, guest.blockPosition(), archive(guest));
+            if (local == null) return false;
+            local.setUUID(id);
+            local.getIdentity().endForeignVisit();
+            local.moveTo(guest.getX(), guest.getY(), guest.getZ(), guest.getYRot(), guest.getXRot());
+            if (!level.addFreshEntity(local)) return false;
+        }
+        local.getIdentity().markArrival(com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level));
+        if (!TownMembership.join(level, local, town, player)) {
+            if (local != guest) local.discard();
+            else local.getIdentity().markForeignVisit(visit.id(), town.id());
+            return false;
+        }
+        if (id != null) ForeignWorld.settled(data, visit.route().factionId(), town.id(), id,
+                level.getServer().overworld().getDayTime());
+        data.returnMember(visit, guest.getUUID(), null, false);
+        GuestStay.release(guest);
+        if (local != guest) guest.discard();
+        return true;
     }
 
     /** 返回用于客户端快照的来源编号。没有来访记录时仍保留访客身份。 */
@@ -275,6 +498,7 @@ public final class ForeignVisits {
         ForeignVisitsData data = ForeignVisitsData.get(level);
         ForeignVisitsData.Visit visit = activeVisit(data, guest);
         ForeignVisitsData.Faction faction = visit == null ? null : data.factions.get(visit.route().factionId());
+        if (visit != null && WANDERER.equals(visit.route().factionId())) return "bmfstown:wanderer";
         return faction == null ? "" : faction.name();
     }
 
@@ -285,6 +509,7 @@ public final class ForeignVisits {
         }
         ForeignVisitsData.Visit visit = activeVisit(data, guest);
         if (visit == null) {
+            GuestStay.release(guest);
             guest.discard();
             return;
         }
@@ -293,9 +518,12 @@ public final class ForeignVisits {
             if (visit.remaining().size() == 1) {
                 Events.happen(guest, level, EventType.FOREIGN_VISIT_DEPARTED);
             }
+            GuestStay.release(guest);
             CompoundTag updated = Boolean.TRUE.equals(visit.remaining().get(guest.getUUID())) ? archive(guest) : null;
             data.returnMember(visit, guest.getUUID(), updated, false);
             guest.discard();
+        } else if (guest.tickCount % 20 == 0) {
+            GuestStay.tick(level, guest, host, Boolean.TRUE.equals(visit.remaining().get(guest.getUUID())));
         }
     }
 
@@ -307,6 +535,9 @@ public final class ForeignVisits {
             ForeignVisitsData.Visit visit = activeVisit(data, guest);
             if (visit != null) {
                 CompoundTag updated = Boolean.TRUE.equals(visit.remaining().get(guest.getUUID())) ? archive(guest) : null;
+                UUID person = personId(guest);
+                if (person != null) FriendLosses.onDeath(level, visit.route().townId(), person, guest.getName().getString());
+                GuestStay.release(guest);
                 data.returnMember(visit, guest.getUUID(), updated, true);
             }
         }
@@ -384,10 +615,12 @@ public final class ForeignVisits {
         }
         Town host = TownSaveData.get(level).findTown(visit.route().townId().toString());
         ForeignVisitsData.Faction faction = data.factions.get(visit.route().factionId());
-        if (host == null || faction == null) {
+        if (host == null || faction == null && !WANDERER.equals(visit.route().factionId())) {
             return;
         }
-        Component message = Component.translatable(key,
+        Component message = faction == null ? Component.translatable(
+                "town.bmfstown.foreign.wanderer." + (key.endsWith("arrived") ? "arrived" : "departed"), host.name())
+                : Component.translatable(key,
                 Component.translatable("town.bmfstown.foreign.faction", faction.name()), host.name());
         for (var player : level.players()) {
             if (host.containsEntity(player.blockPosition())

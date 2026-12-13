@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** 广场与酒馆共用的一轮问答。场所负责到场和空闲判定；只有同一段活动里的实际接话才能结算。 */
+/** 广场、酒馆与围火共用的一轮问答。场所负责到场和空闲判定；只有同一段活动里的实际接话才能结算。 */
 final class LeisureConversation {
     private static final double PARTNER_REACH = 8.0;
     private final Friendships.Venue venue;
@@ -118,10 +118,14 @@ final class LeisureConversation {
     private record Candidate(Subject subject, TopicFamily family, Component line) {}
 
     private record Pending(UUID speaker, UUID partner, UUID town, Subject topic, long day, long tick,
-                           TownZone zone, LeisureActivity openingVisit, LeisureActivity replyingVisit) {
+                           UUID place, LeisureActivity openingVisit, LeisureActivity replyingVisit, long conversationId) {
     }
 
     boolean talk(ServerLevel level, List<Resident> gathering, TownZone zone) {
+        return talkAt(level, gathering, zone == null ? null : zone.id());
+    }
+
+    boolean talkAt(ServerLevel level, List<Resident> gathering, UUID place) {
         // 只有紧接的一轮可以回应上一句。离场、换日、比武、沉默或发声失败均不能积攒待结算关系。
         Pending question = this.pending;
         this.pending = null;
@@ -132,8 +136,8 @@ final class LeisureConversation {
                 && tick - question.tick() <= Config.PLAZA_TALK_INTERVAL.get()) {
             Resident initiator = find(gathering, question.speaker());
             Resident listener = find(gathering, question.partner());
-            if (initiator != null && listener != null && question.town().equals(initiator.getIdentity().townId())
-                    && java.util.Objects.equals(question.zone(), zone)
+            if (initiator != null && listener != null && question.town().equals(Friendships.meetingTown(initiator))
+                    && java.util.Objects.equals(question.place(), place)
                     && initiator.getLeisureGoal().currentVisit() == question.openingVisit()
                     && listener.getLeisureGoal().currentVisit() == question.replyingVisit()
                     && canExchange(initiator, listener)) {
@@ -154,26 +158,26 @@ final class LeisureConversation {
                     }
                     // 晴天仍可形成正常交往日；不能用几句天气寒暄拼出一段共同生活。
                     boolean weather = question.topic() instanceof Topic memory && memory.type() == EventType.WEATHER_NEUTRAL;
-                    return completeReply(level, initiator, listener, day, reply, interest, weather ? null : zone);
+                    return completeReply(level, initiator, listener, day, reply, interest, weather ? null : place, question.conversationId());
                 }
             }
         }
-        return openTopic(level, gathering, day, tick, zone);
+        return openTopic(level, gathering, day, tick, place);
     }
 
     /** 只有听者真实开口，才算本轮交流完成；失败不在同一轮换人再试。 */
     @Occurrence(value = "social.reply", resumes = "social.open", topic = "social.exchange")
     private boolean completeReply(ServerLevel level, Resident initiator, Resident listener, long day,
-                                  Component reply, PreferenceView interest, TownZone zone) {
-        if (!DialogEngine.sayDirect(listener, reply)) return false;
+                                  Component reply, PreferenceView interest, UUID place, long conversationId) {
+        if (!DialogEngine.sayDirect(listener, reply, conversationId)) return false;
         // 下一轮先给上次的回应者主动开话题的机会。
-        Friendships.get(level).recordReply(level, initiator, listener, day, venue, zone == null ? null : zone.id(), interest);
+        Friendships.get(level).recordReply(level, initiator, listener, day, venue, place, interest);
         return true;
     }
 
     /** 先找能接话的真实题目；仅当所有候选都无接话题目时，才允许只说个人往事。 */
     @Occurrence(value = "social.open", topic = "social.exchange")
-    private boolean openTopic(ServerLevel level, List<Resident> gathering, long day, long tick, TownZone zone) {
+    private boolean openTopic(ServerLevel level, List<Resident> gathering, long day, long tick, UUID place) {
         Resident solo = null;
         Candidate soloTopic = null;
         List<Resident> openers = new ArrayList<>(gathering);
@@ -198,7 +202,7 @@ final class LeisureConversation {
                 }
                 var chosen = pickTopic(level, topics, tick);
                 if (chosen != null) {
-                    return speak(level, speaker, partner, chosen, day, tick, zone);
+                    return speak(level, speaker, partner, chosen, day, tick, place);
                 }
             }
             if (soloTopic == null && !memories.isEmpty()) {
@@ -206,20 +210,21 @@ final class LeisureConversation {
                 soloTopic = pickTopic(level, memories, tick);
             }
         }
-        if (soloTopic != null) return speak(level, solo, null, soloTopic, day, tick, zone);
+        if (soloTopic != null) return speak(level, solo, null, soloTopic, day, tick, place);
         this.lastOpeningSpeaker = null;
         return false;
     }
 
     private boolean speak(ServerLevel level, Resident speaker, Resident partner,
-                          Candidate chosen, long day, long tick, TownZone zone) {
-        if (!DialogEngine.sayDirect(speaker, chosen.line())) return false;
+                          Candidate chosen, long day, long tick, UUID place) {
+        long conversationId = partner == null ? 0 : DialogEngine.newConversationId();
+        if (!DialogEngine.sayDirect(speaker, chosen.line(), conversationId)) return false;
         this.lastOpeningSpeaker = speaker.getUUID();
         this.recentlySpoken.put(chosen.subject(), tick);
         if (partner != null) {
-            this.pending = new Pending(this.lastOpeningSpeaker, partner.getUUID(), speaker.getIdentity().townId(),
-                    chosen.subject(), day, tick, zone,
-                    speaker.getLeisureGoal().currentVisit(), partner.getLeisureGoal().currentVisit());
+            this.pending = new Pending(this.lastOpeningSpeaker, partner.getUUID(), Friendships.meetingTown(speaker),
+                    chosen.subject(), day, tick, place,
+                    speaker.getLeisureGoal().currentVisit(), partner.getLeisureGoal().currentVisit(), conversationId);
         }
         return true;
     }
@@ -302,7 +307,7 @@ final class LeisureConversation {
                 continue;
             }
             double weight = partnerWeight(speaker, other, views, liked);
-            var existing = Friendships.get(level).bond(speaker.getUUID(), other.getUUID());
+            var existing = Friendships.get(level).bond(Friendships.socialId(speaker), Friendships.socialId(other));
             if (existing != null && existing.stage().ordinal() >= Friendships.Stage.FRIEND.ordinal()) {
                 weight *= existing.reunionDue(day) ? 1.75 : 1.5;
             }
@@ -335,18 +340,14 @@ final class LeisureConversation {
         return Math.min(1, willingness);
     }
 
-    /** 同组、非比武、距离合适、双方都有正式同镇 townId。 */
+    /** 同组、非比武、距离合适、同镇或具名来访者与其接待镇镇民。 */
     static boolean eligiblePartner(Resident speaker, Resident other) {
         if (other.getUUID().equals(speaker.getUUID()) || !speaker.isAlive() || !other.isAlive()
                 || speaker.getLeisureGoal().isSparring()
                 || other.getLeisureGoal().isSparring()) {
             return false;
         }
-        if (speaker.getIdentity().isForeignVisitor() || other.getIdentity().isForeignVisitor()) {
-            return false;
-        }
-        UUID townId = speaker.getIdentity().townId();
-        return townId != null && townId.equals(other.getIdentity().townId())
+        return Friendships.compatible(speaker, other)
                 && speaker.distanceToSqr(other) <= PARTNER_REACH * PARTNER_REACH;
     }
 

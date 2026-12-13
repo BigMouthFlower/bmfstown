@@ -9,7 +9,7 @@ import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.material.MasonMaterials;
 import com.bmf.bmfstown.material.MasonRecycling;
-import com.bmf.bmfstown.social.DialogDisplay;
+import com.bmf.bmfstown.gametest.SpeechTests.Ear;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
 import com.bmf.bmfstown.unlock.UnlockState;
@@ -101,7 +101,7 @@ public final class MasonWorkflowTests {
         };
         player.setPos(scene.post().getX() + 0.5, scene.post().getY(), scene.post().getZ() + 0.5);
         level.addNewPlayer(player);
-        try {
+        try (var ear = new Ear(level, scene.mason().position())) {
             player.getInventory().setItem(15, new ItemStack(Items.BASALT));
             com.bmf.bmfstown.unlock.JobHints.sense(scene.mason(), level);
             var unlocks = UnlockState.get(level);
@@ -109,13 +109,13 @@ public final class MasonWorkflowTests {
             helper.assertTrue(unlocks.isUnlocked(scene.town().id(), family), "Sample in unselected inventory slot is noticed");
             helper.assertTrue(!unlocks.isUnlocked(UUID.randomUUID(), family), "Discovery is town-local");
             helper.assertTrue(player.getInventory().getItem(15).getCount() == 1, "Sample must remain in inventory");
-            helper.assertTrue(countDiscoveryBubbles(scene, helper) == 1 && notices[0] == 1 && notices[1] == 1,
-                    "A material discovery shows a mason bubble, chat announcement and unlock chime together");
-            helper.assertTrue(discoveryBubbles(scene, helper).getFirst()
+            helper.assertTrue(discoveries(scene, ear).size() == 1 && notices[0] == 1 && notices[1] == 1,
+                    "A material discovery sends a mason line, chat announcement and unlock chime together");
+            helper.assertTrue(discoveries(scene, ear).getFirst()
                     .contains("dialog.bmfstown.mason.material_discovery.basalt\""),
                     "The backpack discovery uses the basalt line addressed to the player");
             com.bmf.bmfstown.unlock.JobHints.sense(scene.mason(), level);
-            helper.assertTrue(countDiscoveryBubbles(scene, helper) == 1 && notices[0] == 1 && notices[1] == 1,
+            helper.assertTrue(discoveries(scene, ear).size() == 1 && notices[0] == 1 && notices[1] == 1,
                     "A known family must not announce again");
             var chest = box(helper, FIRST);
             chest.setItem(0, new ItemStack(Items.TUFF));
@@ -135,13 +135,15 @@ public final class MasonWorkflowTests {
         chest.setItem(0, new ItemStack(Items.BLACKSTONE_SLAB));
         chest.setItem(1, new ItemStack(Items.TUFF));
         var level = helper.getLevel();
-        helper.assertTrue(MasonMaterials.inspectContainer(level, scene.mason(), helper.absolutePos(FIRST), chest),
-                "A mason can announce samples found in the crate");
-        var unlocks = UnlockState.get(level);
-        helper.assertTrue(countDiscoveryBubbles(scene, helper) == 1
-                && unlocks.isUnlocked(scene.town().id(), MasonMaterials.Family.BLACKSTONE.unlockId())
-                && unlocks.isUnlocked(scene.town().id(), MasonMaterials.Family.TUFF.unlockId()),
-                "New families from the same inspection share a bubble and unlock together");
+        try (var ear = new Ear(level, scene.mason().position())) {
+            helper.assertTrue(MasonMaterials.inspectContainer(level, scene.mason(), helper.absolutePos(FIRST), chest),
+                    "A mason can announce samples found in the crate");
+            var unlocks = UnlockState.get(level);
+            helper.assertTrue(discoveries(scene, ear).size() == 1
+                    && unlocks.isUnlocked(scene.town().id(), MasonMaterials.Family.BLACKSTONE.unlockId())
+                    && unlocks.isUnlocked(scene.town().id(), MasonMaterials.Family.TUFF.unlockId()),
+                    "New families from the same inspection share a spoken line and unlock together");
+        }
         helper.succeed();
     }
 
@@ -151,23 +153,20 @@ public final class MasonWorkflowTests {
         var chest = box(helper, FIRST);
         chest.setItem(0, new ItemStack(Items.POLISHED_BASALT));
         var level = helper.getLevel();
-        helper.assertTrue(MasonMaterials.inspectContainer(level, scene.mason(), helper.absolutePos(FIRST), chest)
-                && UnlockState.get(level).isUnlocked(scene.town().id(), MasonMaterials.Family.BASALT.unlockId()),
-                "A polished basalt sample unlocks the basalt family");
-        var bubbles = discoveryBubbles(scene, helper);
-        helper.assertTrue(bubbles.size() == 1 && bubbles.getFirst()
-                .contains("dialog.bmfstown.mason.material_discovery.basalt_container\""),
-                "A crate discovery uses the basalt line referring to the material itself");
+        try (var ear = new Ear(level, scene.mason().position())) {
+            helper.assertTrue(MasonMaterials.inspectContainer(level, scene.mason(), helper.absolutePos(FIRST), chest)
+                    && UnlockState.get(level).isUnlocked(scene.town().id(), MasonMaterials.Family.BASALT.unlockId()),
+                    "A polished basalt sample unlocks the basalt family");
+            var bubbles = discoveries(scene, ear);
+            helper.assertTrue(bubbles.size() == 1 && bubbles.getFirst()
+                    .contains("dialog.bmfstown.mason.material_discovery.basalt_container\""),
+                    "A crate discovery uses the basalt line referring to the material itself");
+        }
         helper.succeed();
     }
 
-    private static long countDiscoveryBubbles(Scene scene, GameTestHelper helper) {
-        return discoveryBubbles(scene, helper).size();
-    }
-
-    private static java.util.List<String> discoveryBubbles(Scene scene, GameTestHelper helper) {
-        return helper.getLevel().getEntitiesOfClass(DialogDisplay.class, scene.mason().getBoundingBox().inflate(2))
-                .stream().map(display -> display.saveWithoutId(new CompoundTag()).getString("text"))
+    private static java.util.List<String> discoveries(Scene scene, Ear ear) {
+        return ear.linesFrom(scene.mason()).stream()
                 .filter(text -> text.contains("dialog.bmfstown.mason.material_discovery")).toList();
     }
 

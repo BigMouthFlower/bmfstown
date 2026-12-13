@@ -74,7 +74,8 @@ public class MemoryState {
         public boolean milestone() {
             return friendLoss() || key.startsWith("join:") || key.startsWith("skill-max:")
                     || key.startsWith("social:first:") || key.startsWith("social:friend:")
-                    || key.startsWith("social:close:");
+                    || key.startsWith("social:close:") || key.startsWith("pet:adopted:")
+                    || key.startsWith("pet:lost:");
         }
     }
 

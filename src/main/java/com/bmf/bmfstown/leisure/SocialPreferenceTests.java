@@ -20,7 +20,7 @@ import com.bmf.bmfstown.entity.profile.WeatherPref;
 import com.bmf.bmfstown.preference.PreferenceContent;
 import com.bmf.bmfstown.preference.PreferenceState;
 import com.bmf.bmfstown.preference.SocialPreferences;
-import com.bmf.bmfstown.social.DialogDisplay;
+import com.bmf.bmfstown.gametest.SpeechTests.Ear;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -299,16 +299,21 @@ public final class SocialPreferenceTests {
                 r.getStatus().setHunger(com.bmf.bmfstown.entity.domain.Status.MAX_HUNGER);
                 r.getMemoryState().addImpression(topic, 1, 35, "");
             }
-            h.assertTrue(act.talk(level, group) && act.talk(level, group), "旧印象仍可发起并接话");
-            for (Resident r : group) {
-                var lines = level.getEntitiesOfClass(DialogDisplay.class, r.getBoundingBox().inflate(2))
-                        .stream().map(d -> d.saveWithoutId(new CompoundTag()).getString("text")).toList();
-                h.assertTrue(lines.stream().anyMatch(x -> x.contains("dialog.bmfstown.plaza.recall." + topic))
-                        && lines.stream().noneMatch(x -> x.contains("dialog.bmfstown." + topic)),
-                        "广场回忆不能复用即时台词：" + lines);
-                h.assertTrue(r.getMemoryState().impressions().size() == 1,
-                        "回应不能增加一次亲历");
-                r.discard();
+            try (var ear = new Ear(level, a.position())) {
+                h.assertTrue(act.talk(level, group) && act.talk(level, group), "旧印象仍可发起并接话");
+                var heard = ear.lines();
+                h.assertTrue(heard.size() == 2 && heard.getFirst().paired() && heard.getLast().paired()
+                        && heard.getFirst().conversationId() == heard.getLast().conversationId()
+                        && heard.getFirst().conversationId() > 0, "真实两人对话的开口与回复须关联且不重复投递");
+                for (Resident r : group) {
+                    var lines = ear.linesFrom(r);
+                    h.assertTrue(lines.stream().anyMatch(x -> x.contains("dialog.bmfstown.plaza.recall." + topic))
+                            && lines.stream().noneMatch(x -> x.contains("dialog.bmfstown." + topic)),
+                            "广场回忆不能复用即时台词：" + lines);
+                    h.assertTrue(r.getMemoryState().impressions().size() == 1,
+                            "回应不能增加一次亲历");
+                    r.discard();
+                }
             }
         }
         h.succeed();
@@ -323,15 +328,16 @@ public final class SocialPreferenceTests {
         a.getMemoryState().addImpression("eat_favored", 1, 35, "minecraft:bread");
         var act = new PlazaGatherActivity();
         var group = List.of(a, b);
-        h.assertTrue(act.talk(level, group) && act.talk(level, group), "真实爱好可以接上面包话题");
-        var lines = level.getEntitiesOfClass(DialogDisplay.class, b.getBoundingBox().inflate(2))
-                .stream().map(d -> d.saveWithoutId(new CompoundTag()).getString("text")).toList();
-        h.assertTrue(lines.stream().anyMatch(x -> x.contains("dialog.bmfstown.plaza.like"))
-                && lines.stream().noneMatch(x -> x.contains("dialog.bmfstown.eat_favored")),
-                "回应者不能凭喜好评价口味 " + lines);
-        h.assertTrue(b.getMemoryState().impressions().isEmpty()
-                && b.getPrefs().preferenceState().pendingFood(Math.floorDiv(level.getDayTime(), 24000L)),
-                "不能补进餐印象或占用进餐奖励");
+        try (var ear = new Ear(level, a.position())) {
+            h.assertTrue(act.talk(level, group) && act.talk(level, group), "真实爱好可以接上面包话题");
+            var lines = ear.linesFrom(b);
+            h.assertTrue(lines.stream().anyMatch(x -> x.contains("dialog.bmfstown.plaza.like"))
+                    && lines.stream().noneMatch(x -> x.contains("dialog.bmfstown.eat_favored")),
+                    "回应者不能凭喜好评价口味 " + lines);
+            h.assertTrue(b.getMemoryState().impressions().isEmpty()
+                    && b.getPrefs().preferenceState().pendingFood(Math.floorDiv(level.getDayTime(), 24000L)),
+                    "不能补进餐印象或占用进餐奖励");
+        }
         h.succeed();
     }
 }

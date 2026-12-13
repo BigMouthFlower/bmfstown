@@ -15,7 +15,8 @@ public final class PreferenceSenses {
             if(biome!=null && nat.contains(biome))resident.notePreference(biome);
         }
         var aes=resident.pendingPreferences("aesthetic");
-        boolean animal=nat.stream().anyMatch(k->k.startsWith("bmfstown:animal/"));
+        // Positive animal preferences now require an actual leisure interaction.
+        boolean animal=nat.stream().anyMatch(k->k.startsWith("bmfstown:animal/") && resident.dislikesPreference(k));
         boolean decor=aes.stream().anyMatch(k->k.startsWith("bmfstown:decoration/")&&PreferenceContent.entityObservable(level,k));
         var special=new java.util.HashSet<>(resident.pendingPreferences("special"));
         if(!special.isEmpty()){
@@ -38,7 +39,7 @@ public final class PreferenceSenses {
             if(!special.isEmpty() && entity instanceof net.minecraft.world.entity.item.ItemEntity drop)
                 observeStack(resident,special,drop.getItem(),com.bmf.bmfstown.preference.food.FoodPreferenceIndex.get(level));
             for(String id:PreferenceContent.entityMatches(level,entity.getType()))
-                if((animal&&nat.contains(id))||(decor&&aes.contains(id)))resident.notePreference(id);
+                if((animal&&nat.contains(id)&&resident.dislikesPreference(id))||(decor&&aes.contains(id)))resident.notePreference(id);
         }
     }
     private static void observeStack(Resident r,Set<String> pending,net.minecraft.world.item.ItemStack stack,

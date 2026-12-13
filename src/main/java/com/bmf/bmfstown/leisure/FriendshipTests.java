@@ -118,13 +118,20 @@ public final class FriendshipTests {
             level.setDayTime(base + 24000L * 202 + 6000);
             Friendships.get(level).record(level, first, second, com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level), true);
             Friendships data = Friendships.get(level);
-            helper.assertTrue(data.areFriends(a, b), "三日聊到共同爱好且双方主动后应结友");
+            helper.assertTrue(!data.areFriends(a, b) && data.bond(a, b).depth() == 4.5, "三天均有同好仍不足六点");
+
+            level.setDayTime(base + 24000L * 203 + 6000);
+            long day = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
+            data.record(level, second, first, day);
+            helper.assertTrue(!data.areFriends(a, b) && data.bond(a, b).depth() == 5.5, "五点半不能提前结友");
+            helper.assertTrue(data.record(level, first, second, day, true)
+                    && data.areFriends(a, b) && data.bond(a, b).depth() == 6, "同日补足半点时才结友");
             helper.assertTrue(data.bond(a, b).bothInitiated(), "双方主动标记丢失");
             helper.assertTrue(data.friendCount(a) == 1 && data.friendCount(b) == 1, "朋友数不对");
 
             Friendships loaded = Friendships.load(
                     data.save(new CompoundTag(), level.registryAccess()), level.registryAccess());
-            helper.assertTrue(loaded.areFriends(a, b) && loaded.days(a, b) == 3, "读档丢失朋友关系");
+            helper.assertTrue(loaded.areFriends(a, b) && loaded.days(a, b) == 4, "读档丢失朋友关系");
 
             level.setDayTime(base + 24000L * 260 + 6000);
             helper.assertTrue(Friendships.get(level).areFriends(a, b), "长期无交流不应被动衰减");
@@ -267,11 +274,11 @@ public final class FriendshipTests {
         h.assertTrue(!f.record(l, b, a, 9), "时间回拨不能补发奖励");
         h.assertTrue(thoughts > 0 && a.getStatus().thoughts().size() == thoughts
                 && a.getStatus().mood() == mood, "初识有原因，重复不刷想法或心情");
-        for (int day=11; day<=12; day++) f.record(l, a, b, day);
-        h.assertTrue(!f.areFriends(x,y), "普通三日不足四点");
-        f.record(l, a, b, 13);
+        for (int day = 11; day <= 14; day++) f.record(l, a, b, day);
+        h.assertTrue(!f.areFriends(x,y), "普通五日不足六点");
+        f.record(l, a, b, 15);
         h.assertTrue(f.areFriends(x,y), "同日反向证据可用于以后结友");
-        for(int day=14; day<150; day++) f.record(l, a, b, day);
+        for (int day = 16; day < 150; day++) f.record(l, a, b, day);
         h.assertTrue(f.days(x,y) == 140 && f.bond(x,y).depth() == 140,
                 "结友后持续积累，不维护第二套分数");
         h.assertTrue(f.bond(x,y).stage() == Friendships.Stage.CLOSE, "再久也不能自动进入最高档");
@@ -302,11 +309,19 @@ public final class FriendshipTests {
         f.record(l,b,a,2,true);
         h.assertTrue(!f.areFriends(x,y), "不足三日");
         f.record(l,a,b,3,true);
-        h.assertTrue(f.areFriends(x,y) && f.bond(x,y).depth()==4.5, "真同好三日成友");
+        h.assertTrue(!f.areFriends(x,y) && f.bond(x,y).depth()==4.5, "真同好三日不再成友");
         h.assertTrue(!f.jointActivity(l, a, c, 3, spar), "无关对象不入账");
         for(int i=4;i<=10;i++) {
             f.record(l,a,b,i,false);
+            if (i == 10) {
+                var before = f.bond(x, y);
+                h.assertTrue(before.depth() == 14.5 && before.stage() == Friendships.Stage.FRIEND,
+                        "已有共同活动但十四点半仍是普通朋友");
+                f = Friendships.load(f.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
+                h.assertTrue(before.equals(f.bond(y, x)), "新档读回不能套用旧亲密门槛");
+            }
             h.assertTrue(f.jointActivity(l,a,b,i,spar), "已参与的共同活动");
+            if (i == 4) h.assertTrue(f.areFriends(x, y) && f.bond(x, y).depth() == 6, "活动补足六点也应结友");
             h.assertTrue(!f.jointActivity(l,b,a,i,spar), "完成事件反向重放无效");
             f.record(l,b,a,i,true);
         }
@@ -347,6 +362,70 @@ public final class FriendshipTests {
         h.assertTrue(restored.record(l,a,b,31) && restored.days(x,y)==4, "旧档结友后继续累计");
         h.succeed();
     }
+
+    @GameTest(template = TEMPLATE)
+    public static void pointsCannotReplaceConversationOrJointDays(GameTestHelper h) {
+        var level = h.getLevel();
+        Resident a = resident(h, 1, 1), b = resident(h, 2, 1), c = resident(h, 1, 2);
+        sameTown(a, b, c);
+        var ledger = new Friendships();
+        var spar = Friendships.JointActivity.SPARRING;
+        ledger.record(level, a, b, 1, true);
+        ledger.record(level, b, a, 2, true);
+        for (int d = 3; d <= 8; d++) ledger.jointActivity(level, a, b, d, spar);
+        var pair = ledger.bond(a.getUUID(), b.getUUID());
+        h.assertTrue(pair.depth() == 6 && pair.days() == 2 && pair.bothInitiated() && !pair.friends(),
+                "活动累积六点不能代替第三个交谈日");
+        ledger.record(level, a, b, 9);
+        h.assertTrue(ledger.areFriends(a.getUUID(), b.getUUID()), "第三个交谈日补足后应结友");
+
+        for (int d = 1; d <= 10; d++) ledger.record(level, a, c, d, true);
+        ledger.record(level, c, a, 10);
+        ledger.jointActivity(level, a, c, 10, spar);
+        var other = ledger.bond(a.getUUID(), c.getUUID());
+        h.assertTrue(other.depth() == 15 && other.jointDays() == 1 && other.stage() == Friendships.Stage.FRIEND,
+                "满十五点、十日交谈但只共同活动一天不能成为亲密朋友");
+        ledger.record(level, a, c, 11);
+        h.assertTrue(ledger.bond(a.getUUID(), c.getUUID()).stage() == Friendships.Stage.FRIEND,
+                "十一日尚未达到长期交谈条件");
+        ledger.record(level, a, c, 12);
+        h.assertTrue(ledger.bond(a.getUUID(), c.getUUID()).stage() == Friendships.Stage.CLOSE,
+                "十二个交谈日可代替两日共同活动");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void oldCloseStageSurvivesWithoutPromotingOtherBonds(GameTestHelper h) {
+        var level = h.getLevel();
+        Resident a = resident(h, 1, 1), b = resident(h, 2, 1);
+        sameTown(a, b);
+        UUID x = a.getUUID(), y = b.getUUID();
+        var ledger = new Friendships();
+        for (int d = 1; d <= 7; d++) ledger.record(level, a, b, d, d <= 6);
+        ledger.record(level, b, a, 7);
+        var old = ledger.save(new CompoundTag(), level.registryAccess());
+        var row = old.getList("Bonds", Tag.TAG_COMPOUND).getCompound(0);
+        row.remove("LegacyClose");
+        row.remove("LastJointCreditDay");
+        var regular = Friendships.load(old, level.registryAccess());
+        h.assertTrue(regular.bond(x, y).stage() == Friendships.Stage.FRIEND,
+                "旧档十点但缺共同活动与长期交流，不能凭空晋级");
+        row.putInt("JointDays", 2);
+        row.putLong("LastJointDay", 6);
+        var oldClose = Friendships.load(old, level.registryAccess());
+        var before = oldClose.bond(x, y);
+        h.assertTrue(before.stage() == Friendships.Stage.CLOSE && before.depth() == 10,
+                "旧档十点且满足活动条件，保持亲密朋友且不改分");
+        var again = Friendships.load(oldClose.save(new CompoundTag(), level.registryAccess()), level.registryAccess());
+        h.assertTrue(again.bond(y, x).equals(before), "旧档二次存读也不降级");
+        int left = a.experiences().size(), right = b.experiences().size();
+        again.record(level, b, a, 8);
+        h.assertTrue(again.bond(x, y).stage() == Friendships.Stage.CLOSE
+                && a.experiences().size() == left && b.experiences().size() == right,
+                "读档后继续来往不重放亲密经历");
+        h.succeed();
+    }
+
     @GameTest(template = TEMPLATE)
     public static void jointCreditHasNoOrderingBias(GameTestHelper h) {
         var l = h.getLevel();
@@ -356,11 +435,13 @@ public final class FriendshipTests {
             Friendships f = new Friendships();
             f.record(l,a,b,1,true);
             f.record(l,b,a,2,false);
-            if (activityFirst) f.jointActivity(l,a,b,3,Friendships.JointActivity.TEACHING);
             f.record(l,a,b,3,false);
-            if (!activityFirst) f.jointActivity(l,a,b,3,Friendships.JointActivity.TEACHING);
+            f.record(l,a,b,4,false);
+            if (activityFirst) f.jointActivity(l,a,b,5,Friendships.JointActivity.TEACHING);
+            f.record(l,a,b,5,false);
+            if (!activityFirst) f.jointActivity(l,a,b,5,Friendships.JointActivity.TEACHING);
             var relation = f.bond(a.getUUID(), b.getUUID());
-            h.assertTrue(relation.days()==3 && relation.friends() && relation.depth()==4,
+            h.assertTrue(relation.days()==5 && relation.friends() && relation.depth()==6,
                     "活动与对话顺序不改变达标结果 " + activityFirst);
         }
         h.succeed();
@@ -390,12 +471,14 @@ public final class FriendshipTests {
                 for (int i = 0; i < 9; i++) {
                     f.recordReply(l, b, a, day, Friendships.Venue.PLAZA, plaza, day == 2 ? apple : bread);
                     f.recordReply(l, a, b, day, Friendships.Venue.TAVERN, day == 2 ? otherShop : tavern, bread);
+                    f.recordReply(l, a, b, day, Friendships.Venue.CAMPFIRE, plaza, null);
                 }
                 h.assertTrue(f.bond(a.getUUID(), b.getUUID()).depth() == day * 1.5
                         && f.bond(a.getUUID(), b.getUUID()).jointDays() == 0, "说话不能另作共同活动重复计分");
                 f = Friendships.load(f.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
                 f.recordReply(l, b, a, day, Friendships.Venue.PLAZA, plaza, day == 2 ? apple : bread);
                 h.assertTrue(habits(a, "plaza") == (day == 3 ? 1 : 0) && habits(a, "tavern") == 0
+                        && habits(a, "campfire") == (day == 3 ? 1 : 0)
                         && habits(a, "like") == 0, "回档、同日重复、不同店和不同话题不能混算成习惯");
             }
             l.setDayTime(24000L + 6000);
@@ -565,6 +648,177 @@ public final class FriendshipTests {
             h.assertTrue(data.days(a.getUUID(), b.getUUID()) == 1, "同店真实回复后才计交往");
         } finally {
             towns.remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    private static final String OUTING_ROOM = "fireworkstests.room13x6x11";
+
+    private static Town outingTown(GameTestHelper h, Resident... residents) {
+        sameTown(residents);
+        for (int x = 1; x <= 11; x++) {
+            for (int z = 1; z <= 8; z++) {
+                h.setBlock(new BlockPos(x, 0, z), net.minecraft.world.level.block.Blocks.STONE);
+                for (int y = 1; y <= 3; y++) h.setBlock(new BlockPos(x, y, z), net.minecraft.world.level.block.Blocks.AIR);
+            }
+        }
+        var level = h.getLevel();
+        var town = new Town(residents[0].getIdentity().townId(), "Outing", "GameTest",
+                level.dimension().location().toString(), h.absolutePos(new BlockPos(1, 0, 1)),
+                h.absolutePos(new BlockPos(11, 3, 8)));
+        TownSaveData.get(level).add(town);
+        for (Resident resident : residents) {
+            resident.setNoAi(false);
+            // 同 tick 新生成的实体还未做落地检测；石质平地上初始化正常寻路条件。
+            resident.setOnGround(true);
+        }
+        return town;
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void campfireExchangeNeedsTwoRealSeats(GameTestHelper h) {
+        campfireRound(h, "seated");
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void campfireLosesReplyWhenFireGoesOut(GameTestHelper h) {
+        campfireRound(h, "out");
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void campfireLosesReplyOnDismount(GameTestHelper h) {
+        campfireRound(h, "left");
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void separateCampfiresDoNotExchange(GameTestHelper h) {
+        campfireRound(h, "separate");
+    }
+
+    private static void campfireRound(GameTestHelper h, String mode) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident a = resident(h, 4, 4), b = resident(h, mode.equals("separate") ? 8 : 6, 4);
+        var town = outingTown(h, a, b);
+        try {
+            level.setDayTime(6000);
+            var fire = new BlockPos(5, 1, 4);
+            h.setBlock(fire, net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            if (mode.equals("separate")) h.setBlock(fire.east(2), net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            for (var r : List.of(a,b)) {
+                var goal = r.getLeisureGoal();
+                r.getMemoryState().addImpression("starving", 1, 35, "");
+                h.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.CAMPFIRE, level) == LeisureGoal.TestResult.QUEUED
+                        && goal.canUse(), "围火预检与启动");
+                var activity = (CampfireRestActivity) goal.currentVisit();
+                r.moveTo(activity.seatSpot().getBottomCenter());
+                h.assertTrue(!activity.converse(r, level), "站在座位旁不算落座");
+                h.assertTrue(activity.takeSeat(r, level, 600, 1200), "应实际骑乘座位实体");
+            }
+            Resident host = a.getUUID().compareTo(b.getUUID()) < 0 ? a : b;
+            Resident guest = host == a ? b : a;
+            var chat = (CampfireRestActivity)host.getLeisureGoal().currentVisit();
+            var other = (CampfireRestActivity)guest.getLeisureGoal().currentVisit();
+            h.assertTrue(!other.converse(guest, level), "同场不能由两人分别主持");
+            boolean open = chat.converse(host, level);
+            h.assertTrue(open != mode.equals("separate"), "只有同一处营火且都已落座才可开场");
+            var data = Friendships.get(level);
+            h.assertTrue(!data.hasMet(a.getUUID(), b.getUUID()), "只开口不记关系");
+            if (mode.equals("out")) h.setBlock(fire, net.minecraft.world.level.block.Blocks.AIR);
+            if (mode.equals("left")) guest.stopRiding();
+            boolean valid = mode.equals("seated");
+            h.assertTrue(chat.converse(host, level) == valid && data.hasMet(a.getUUID(), b.getUUID()) == valid,
+                    "只有仍在同一堆燃烧营火旁的回应才记关系");
+        } finally {
+            a.getLeisureGoal().stop();
+            b.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    private static void befriend(net.minecraft.server.level.ServerLevel l, Resident a, Resident b) {
+        var data = Friendships.get(l);
+        data.record(l, b, a, 0, true);
+        data.record(l, a, b, 1, true);
+        data.record(l, b, a, 2, true);
+        data.record(l, a, b, 3, true);
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void pairReservationIsExclusiveAndInterrupted(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident a = resident(h, 1, 4), b = resident(h, 8, 4), c = resident(h, 7, 4);
+        var town = outingTown(h, a, b, c);
+        try {
+            level.setDayTime(3 * 24000L + 6000);
+            h.assertTrue(!FriendOuting.reserve(a, b, level), "同镇不代表朋友");
+            befriend(level, a, b);
+            befriend(level, c, b);
+            var data = Friendships.get(level);
+            var before = data.bond(a.getUUID(), b.getUUID());
+            h.assertTrue(!FriendOuting.faceToFace(a, b), "远处不能邀请");
+            h.assertTrue(FriendOuting.reserve(a, b, level) && !FriendOuting.reserve(b, a, level)
+                    && !FriendOuting.reserve(c, b, level), "双向、第三人抢同一对象均应失败");
+            var left = a.getLeisureGoal();
+            var right = b.getLeisureGoal();
+            h.assertTrue(right.hasQueuedLeisure() && right.canUse() && left.currentVisit() == right.currentVisit(),
+                    "同一轮共享两侧行动");
+            var route = new OutingDestination(OutingDestination.Kind.WALK, null, b.blockPosition(), b.blockPosition());
+            h.assertTrue(FriendOuting.shouldWait(b, a, route) && !FriendOuting.shouldWait(a, b, route), "先行者等待");
+            left.tick();
+            b.hurtTime = 4;
+            left.tick();
+            right.tick();
+            h.assertTrue(!left.hasCurrent() && !right.hasCurrent() && !right.hasQueuedLeisure(), "受伤后两边释放");
+            b.hurtTime = 0;
+            h.assertTrue(!FriendOuting.reserve(a, b, level), "中止后不立刻重复邀请");
+            h.assertTrue(before.equals(data.bond(a.getUUID(), b.getUUID())), "预约、找人、等待不能改变关系");
+        } finally {
+            for (var r : List.of(a,b,c)) r.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void pairOnlyHandsOffAfterBothArrive(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident a = resident(h, 1, 4), b = resident(h, 2, 4);
+        var town = outingTown(h, a, b);
+        try {
+            level.setDayTime(3 * 24000L + 6000);
+            befriend(level, a, b);
+            var fire = new BlockPos(9, 1, 4);
+            h.setBlock(fire, net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            var route = OutingDestination.plan(level, a, b, OutingDestination.Kind.CAMPFIRE);
+            h.assertTrue(route != null, "同一营火应有共同去处");
+            a.moveTo(route.spot().getBottomCenter());
+            h.assertTrue(!route.arrive(level, a, b), "只到一人不能接管活动");
+            b.moveTo(route.spot().getBottomCenter());
+            h.assertTrue(route.arrive(level, a, b), "到齐后应各自接管围火");
+            var first = (CampfireRestActivity)a.getLeisureGoal().currentVisit();
+            var second = (CampfireRestActivity)b.getLeisureGoal().currentVisit();
+            h.assertTrue(!first.seatSpot().equals(second.seatSpot()), "双边预检不得选同座");
+            h.assertTrue(!a.isPassenger() && !b.isPassenger() && a.getStatus().mood() == b.getStatus().mood(),
+                    "交接不等于落座");
+            for (var r : List.of(a,b)) {
+                var activity = (CampfireRestActivity)r.getLeisureGoal().currentVisit();
+                r.moveTo(activity.seatSpot().getBottomCenter());
+                r.getLeisureGoal().tick();
+                h.assertTrue(r.isPassenger() && r.getStatus().visitedCampfire(3, h.absolutePos(fire)), "各自落座才记围火");
+            }
+            h.assertTrue(Friendships.get(level).bond(a.getUUID(), b.getUUID()).jointDays() == 0,
+                    "结伴和围火本身不另加共同活动");
+        } finally {
+            a.getLeisureGoal().stop();
+            b.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
             level.setDayTime(time);
         }
         h.succeed();

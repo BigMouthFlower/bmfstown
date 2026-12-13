@@ -49,7 +49,7 @@ public class BookkeeperGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         return this.resident.getProfession()
@@ -62,7 +62,7 @@ public class BookkeeperGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
-        if (this.resident.jobSuspended()) {
+        if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         return this.resident.getBookkeeperFindTarget() != null

@@ -1,0 +1,186 @@
+package com.bmf.bmfstown.gametest;
+
+import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.network.SpeechPackets.Line;
+import com.bmf.bmfstown.social.DialogEngine;
+import com.bmf.bmfstown.unlock.JobHints;
+import com.mojang.authlib.GameProfile;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.Connection;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.network.connection.ConnectionType;
+import net.neoforged.neoforge.network.registration.ChannelAttributes;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+@GameTestHolder(BmfTown.MOD_ID)
+@PrefixGameTestTemplate(false)
+public final class SpeechTests {
+    private static final String ROOM = "fireworkstests.room13x6x11";
+
+    /** 单次同步夹具：走真实玩家列表、频道检查与发送入口，在连接出站处截获，不生成服务器历史。 */
+    public static final class Ear implements AutoCloseable {
+        private final ServerLevel level;
+        private final ServerPlayer player;
+        private final EmbeddedChannel channel;
+        private final List<Line> heard = new ArrayList<>();
+
+        public Ear(ServerLevel level, Vec3 position) {
+            this(level, position, true);
+        }
+
+        private Ear(ServerLevel level, Vec3 position, boolean supportsSpeech) {
+            this.level = level;
+            var cookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "SpeechProbe"), false);
+            this.player = new ServerPlayer(level.getServer(), level, cookie.gameProfile(), cookie.clientInformation());
+            var connection = new Connection(PacketFlow.SERVERBOUND);
+            this.channel = new EmbeddedChannel(connection);
+            if (supportsSpeech) ChannelAttributes.getOrCreateAdHocChannels(connection).add(Line.TYPE.id());
+            new ServerGamePacketListenerImpl(level.getServer(), connection, player, cookie) {
+                @Override public void send(Packet<?> packet) {
+                    if (packet instanceof ClientboundCustomPayloadPacket custom && custom.payload() instanceof Line line) {
+                        heard.add(line);
+                    }
+                }
+            };
+            this.player.setPos(position);
+            level.addNewPlayer(player);
+        }
+
+        public List<String> linesFrom(Resident speaker) {
+            return heard.stream().filter(line -> line.speakerUuid().equals(speaker.getUUID()))
+                    .map(line -> Component.Serializer.toJson(line.body(), level.registryAccess())).toList();
+        }
+
+        public List<Line> lines() {
+            return List.copyOf(heard);
+        }
+
+        @Override public void close() {
+            level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static Resident speaker(GameTestHelper h, int x) {
+        var r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(x, 1, 3));
+        r.setNoAi(true);
+        return r;
+    }
+
+    @GameTest(template = ROOM)
+    public static void sameSpeechThroughWallAtSixteenButNotOutside(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        var a = speaker(h, 1);
+        var b = speaker(h, 2);
+        var origin = a.position();
+        h.setBlock(new BlockPos(3, 2, 3), Blocks.STONE);
+        var body = Component.translatable("dialog.bmfstown.plaza.like", Items.BREAD.getDescription());
+        long pair = DialogEngine.newConversationId();
+        try (var near = new Ear(level, origin.add(4, 0, 0));
+             var edge = new Ear(level, origin.add(0, 16, 0));
+             var far = new Ear(level, origin.add(0, 16.001, 0));
+             var oldClient = new Ear(level, origin.add(1, 0, 0), false)) {
+            h.assertTrue(DialogEngine.sayDirect(a, body, pair) && !DialogEngine.sayDirect(a, body, pair),
+                    "重复调用必须由服务器嘴忙锁挡下");
+            h.assertTrue(near.heard.size() == 1 && edge.heard.size() == 1 && far.heard.isEmpty()
+                    && oldClient.heard.isEmpty(), "同维三维 16 格含边界；未协商者不发");
+            Line line = near.heard.getFirst();
+            h.assertTrue(line == edge.heard.getFirst() && line.paired() && line.conversationId() == pair && pair > 0
+                    && line.speakerUuid().equals(a.getUUID()) && line.entityId() == a.getId()
+                    && line.gameTime() == level.getGameTime() && line.dayTime() == level.getDayTime()
+                    && line.body().equals(body) && line.speakerName().equals(a.getName()), "多名听者应收到同一次原始发言");
+            var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess(), ConnectionType.NEOFORGE);
+            try {
+                Line.STREAM_CODEC.encode(buf, line);
+                var decoded = Line.STREAM_CODEC.decode(buf);
+                h.assertTrue(decoded.equals(line) && !buf.isReadable()
+                        && Component.Serializer.toJson(decoded.body(), level.registryAccess()).contains("item.minecraft.bread"),
+                        "网络往返应保留译文键及嵌套物品组件");
+            } finally {
+                buf.release();
+            }
+            far.player.setPos(origin);
+            near.player.setPos(origin.add(0, 18, 0));
+            h.assertTrue(DialogEngine.sayDirect(b, Component.translatable("dialog.bmfstown.plaza.also_like",
+                    Items.BREAD.getDescription()), pair), "第二位镇民能回应");
+            h.assertTrue(far.heard.size() == 1 && far.heard.getFirst().speakerUuid().equals(b.getUUID())
+                    && far.heard.getFirst().conversationId() == pair && near.heard.size() == 1,
+                    "每次以当前发言者及听者位置重算；中途进入只收到回应，离开不再收");
+            h.assertTrue(level.getEntitiesOfClass(Display.TextDisplay.class, a.getBoundingBox().inflate(4)).stream()
+                    .noneMatch(d -> d.getTags().contains(DialogEngine.DISPLAY_TAG)), "不能再生成旧发言实体");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void ambientHintRequiresCarrierButBroadcastsToNearbyListeners(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        var a = speaker(h, 1);
+        a.getIdentity().setTownId(UUID.randomUUID());
+        try (var carrier = new Ear(level, a.position().add(10, 0, 0));
+             var listener = new Ear(level, a.position().add(12, 0, 0))) {
+            carrier.player.getInventory().setItem(0, new ItemStack(Items.REDSTONE_BLOCK));
+            JobHints.sense(a, level);
+            h.assertTrue(carrier.heard.isEmpty() && listener.heard.isEmpty(), "收听距离不能放宽职业感知");
+            carrier.player.setPos(a.position().add(2, 0, 0));
+            JobHints.sense(a, level);
+            h.assertTrue(carrier.heard.size() == 1 && carrier.heard.equals(listener.heard)
+                    && !listener.heard.getFirst().paired() && listener.heard.getFirst().conversationId() == 0
+                    && listener.linesFrom(a).getFirst().contains("block.minecraft.redstone_block"),
+                    "职业感知成功后，无物品且在感知距离外的听众也应收到同一条可翻译提示");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void transientMouthLockWithoutAudienceAndLegacyCleanup(GameTestHelper h) {
+        var a = speaker(h, 2);
+        var level = h.getLevel();
+        long now = level.getGameTime();
+        h.assertTrue(!DialogEngine.sayDirect(a, Component.empty()) && DialogEngine.isMouthFree(a, now),
+                "空白发言不能占用嘴忙锁");
+        h.assertTrue(DialogEngine.sayDirect(a, Component.literal("test"))
+                && !DialogEngine.isMouthFree(a, now + 199) && DialogEngine.isMouthFree(a, now + 200),
+                "无人收听也要正常发言；固定 200 tick 后释放");
+        var display = EntityType.TEXT_DISPLAY.create(level);
+        var normal = new EntityJoinLevelEvent(display, level, true);
+        DialogEngine.onLegacyDisplayLoad(normal);
+        display.addTag(DialogEngine.DISPLAY_TAG);
+        var legacy = new EntityJoinLevelEvent(display, level, true);
+        DialogEngine.onLegacyDisplayLoad(legacy);
+        var icon = EntityType.ITEM_DISPLAY.create(level);
+        icon.addTag(DialogEngine.DISPLAY_TAG);
+        var other = new EntityJoinLevelEvent(icon, level, true);
+        DialogEngine.onLegacyDisplayLoad(other);
+        h.assertTrue(!normal.isCanceled() && legacy.isCanceled() && !other.isCanceled(),
+                "仅过滤旧存档台词，不能删除普通展示或非语言图标");
+        h.succeed();
+    }
+}

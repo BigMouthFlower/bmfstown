@@ -13,6 +13,7 @@ import com.bmf.bmfstown.entity.domain.ResidentLedger;
 import com.bmf.bmfstown.entity.domain.Status;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.SkillType;
+import com.bmf.bmfstown.social.DialogEngine;
 import com.bmf.bmfstown.town.TownWandMode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
@@ -70,7 +71,7 @@ public final class SocialActivityTests {
     }
 
 
-    @GameTest(template = TEMPLATE)
+    @GameTest(template = TEMPLATE, timeoutTicks = 260)
     public static void refusedBubbleIsNotAnExchange(GameTestHelper helper) {
         var a = resident(helper, 1);
         var b = resident(helper, 2);
@@ -81,23 +82,21 @@ public final class SocialActivityTests {
         }
         var level = helper.getLevel();
         var activity = new PlazaGatherActivity();
-        java.util.function.Consumer<net.neoforged.neoforge.event.entity.EntityJoinLevelEvent> deny = e -> {
-            if (e.getEntity() instanceof com.bmf.bmfstown.social.DialogDisplay
-                    && (e.getEntity().distanceToSqr(a) < 12.0 || e.getEntity().distanceToSqr(b) < 12.0)) {
-                e.setCanceled(true);
-            }
-        };
-        var bus = net.neoforged.neoforge.common.NeoForge.EVENT_BUS;
-        bus.addListener(net.neoforged.neoforge.event.entity.EntityJoinLevelEvent.class, deny);
-        try {
-            helper.assertTrue(!activity.talk(level, List.of(a, b)), "气泡被拒时不能假定有人开口");
-        } finally {
-            bus.unregister(deny);
+        long now = level.getGameTime();
+        for (Resident r : List.of(a, b)) {
+            helper.assertTrue(DialogEngine.sayDirect(r, Component.literal("busy")), "先占用两位镇民的发言时间");
         }
-        helper.assertTrue(activity.talk(level, List.of(a, b)), "被拒发言不能留下嘴忙锁");
-        helper.assertTrue(!com.bmf.bmfstown.chronicle.Friendships.get(level).hasMet(a.getUUID(), b.getUUID()),
-                "被拒发言不能让下一句算成回复");
-        helper.succeed();
+        helper.assertTrue(!activity.talk(level, List.of(a, b)), "双方嘴忙时不能假定有人开口");
+        for (Resident r : List.of(a, b)) {
+            helper.assertTrue(DialogEngine.isMouthFree(r, now + 200), "被拒发言不能延长嘴忙锁");
+        }
+        var friendships = com.bmf.bmfstown.chronicle.Friendships.get(level);
+        helper.assertTrue(!friendships.hasMet(a.getUUID(), b.getUUID()), "未发言不能结算关系");
+        helper.runAfterDelay(200, () -> {
+            helper.assertTrue(activity.talk(level, List.of(a, b)), "锁释放后应重新开场");
+            helper.assertTrue(!friendships.hasMet(a.getUUID(), b.getUUID()), "被拒发言不能让下一句算成回复");
+            helper.succeed();
+        });
     }
 
 

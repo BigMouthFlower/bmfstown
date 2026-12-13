@@ -1,0 +1,126 @@
+package com.bmf.bmfstown.town;
+
+import com.bmf.bmfstown.calendar.TownCalendar;
+import com.bmf.bmfstown.chronicle.HistoryNames;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+
+/** 手册的只读服务端投影：不传虚拟坐标、不传 NBT；历史按所选外镇单次索引读取。 */
+public final class ForeignDiplomacy {
+    private ForeignDiplomacy() {}
+    private static final int PAGE = 24;
+    public record Neighbor(UUID id, String name, int blocks) {}
+    public record Page(int totalPages, List<Component> lines) {}
+
+    public static List<Neighbor> neighbors(ServerLevel level, Town host, boolean extended) {
+        return neighbors(ForeignVisitsData.get(level), host, extended);
+    }
+
+    static List<Neighbor> neighbors(ForeignVisitsData data, Town host, boolean extended) {
+        return data.world.places.values().stream()
+                .filter(p -> p.geo.visible(host, extended) && data.factions.containsKey(p.id))
+                .map(p -> new Neighbor(p.id, data.factions.get(p.id).name(),
+                        (int)Math.round(Math.sqrt(p.geo.distanceSquared(host)))))
+                .sorted(Comparator.comparingInt(Neighbor::blocks).thenComparing(Neighbor::id)).toList();
+    }
+
+    public static Page detail(ServerLevel level, Town host, boolean extended, UUID faction, int page) {
+        return detail(ForeignVisitsData.get(level), level, host, extended, faction, page);
+    }
+
+    static Page detail(ForeignVisitsData data, ServerLevel level, Town host, boolean extended, UUID id, int page) {
+        ForeignWorld w = data.world;
+        var p = w.places.get(id);
+        var f = data.factions.get(id);
+        if (p == null || f == null || !p.geo.visible(host, extended)) return new Page(0, List.of());
+        HistoryNames names = HistoryNames.get(level);
+        long epoch = TownCalendar.get(level).epochDay(level);
+        List<Component> summary = new ArrayList<>();
+        var geo = p.geo;
+        double angle = Math.atan2(geo.z() - ForeignGeography.centerZ(host), geo.x() - ForeignGeography.centerX(host));
+        int direction = Math.floorMod((int)Math.round(angle * 4 / Math.PI), 8);
+        summary.add(line("route", line("direction." + direction),
+                (int)Math.round(Math.sqrt(geo.distanceSquared(host)))));
+        summary.add(line("founded", date(epoch, p.founded)));
+        summary.add(p.fallen ? line("fallen") : line("population", p.population));
+        int score = ForeignWorld.relation(data, host.id(), p.id);
+        summary.add(line("standing", host.name(), score, line(score <= -50 ? "hostile" : score > 0 ? "friendly" : "neutral")));
+        if (!geo.biomes().isEmpty()) {
+            summary.add(line("biomes", join(geo.biomes().stream().map(s -> Component.translatable(
+                    ResourceLocation.parse(s).toLanguageKey("biome"))).toList())));
+        }
+        var goods = ForeignWorld.products(data, p.id);
+        if (!goods.isEmpty()) summary.add(line("products", join(goods.stream().map(ForeignDiplomacy::product).toList())));
+        summary.add(line("people"));
+        String fallback = data.archivedName(f.personId(), level.registryAccess());
+        String latest = names.person(f.personId(), fallback == null ? p.leaderName : fallback);
+        Component leader = latest.isBlank() ? line("unnamed") : Component.literal(latest);
+        String state = f.deceased() ? "dead" : p.settled ? "settled" : data.personIsAway(p.id)
+                ? "travelling" : p.fallen ? "exile" : "home";
+        summary.add(line("leader", leader, line("status." + state)));
+        for (var person : w.residents(p.id)) {
+            summary.add(line("resident", names.person(person.id, person.name),
+                    w.name(data, person.origin, ""), product(person.activity)));
+        }
+        for (var e : w.relations.entrySet()) {
+            var pair = e.getKey();
+            UUID peer = pair.a().equals(id) ? pair.b() : pair.b().equals(id) ? pair.a() : null;
+            if (peer != null && data.factions.containsKey(peer)) {
+                summary.add(line("ties", data.factions.get(peer).name(), e.getValue()));
+            }
+        }
+        var facts = w.history.forTown(id);
+        summary.add(line("history", facts.size()));
+        // 日期单独一行；保持一则史实的两行在同一分片内。大量历史也只格式化本页。
+        if ((summary.size() & 1) != 0) summary.add(summary.size() - 1, Component.empty());
+        int pages = Math.ceilDiv(summary.size() + facts.size() * 2, PAGE);
+        if (page < 0 || page >= pages) return new Page(pages, List.of());
+        int start = page * PAGE;
+        List<Component> out = new ArrayList<>();
+        if (start < summary.size()) out.addAll(summary.subList(start, Math.min(summary.size(), start + PAGE)));
+        int offset = Math.max(0, start - summary.size()) / 2;
+        for (int i = facts.size() - 1 - offset; i >= 0 && out.size() < PAGE; i--) {
+            var fact = facts.get(i);
+            out.add(date(epoch, fact.day()));
+            String a = names.town(fact.from(), w.name(data, fact.from(), fact.fromName()));
+            String b = names.town(fact.to(), w.name(data, fact.to(), fact.toName()));
+            String name = names.person(fact.person(), fact.personName());
+            Component actor = name.isBlank() ? line("unnamed") : Component.literal(name);
+            out.add(line("event." + fact.kind(), a, b, actor, fact.value()));
+        }
+        return new Page(pages, List.copyOf(out));
+    }
+
+    private static Component date(long epoch, long day) {
+        return TownCalendar.formatDate(TownCalendar.dateOf(epoch, day));
+    }
+
+    private static Component product(String value) {
+        ResourceLocation id = ResourceLocation.tryParse(value);
+        if (id == null) return line("unspecified");
+        if (BuiltInRegistries.ENTITY_TYPE.containsKey(id)) {
+            return Component.translatable(id.toLanguageKey("entity"));
+        }
+        return BuiltInRegistries.ITEM.get(id).getDescription();
+    }
+
+    private static Component join(List<? extends Component> values) {
+        var out = Component.empty();
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) out.append(line("separator"));
+            out.append(values.get(i));
+        }
+        return out;
+    }
+
+    private static Component line(String name, Object... values) {
+        return Component.translatable("diplomacy.bmfstown." + name, values);
+    }
+}

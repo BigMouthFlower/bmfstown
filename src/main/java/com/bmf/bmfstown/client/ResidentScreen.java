@@ -3532,6 +3532,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     }
 
     private static Component foreignOriginText(String origin) {
+        if ("bmfstown:wanderer".equals(origin)) return Component.translatable("town.bmfstown.foreign.wanderer");
         return origin.isEmpty() ? Component.translatable("gui.bmfstown.resident.foreign.unknown")
                 : Component.translatable("town.bmfstown.foreign.faction", origin);
     }

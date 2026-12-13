@@ -111,7 +111,10 @@ public enum EventType implements SpeakTrigger {
     /** Shared relationship actually advanced, or an established pair met after an absence. */
     SOCIAL_PROGRESS,
     /** A resident actually learned of the loss. */
-    FRIEND_LOSS;
+    FRIEND_LOSS,
+    PET_ADOPTED,
+    PET_LOST,
+    ANIMAL_INTERACTION;
 
 
     @Override

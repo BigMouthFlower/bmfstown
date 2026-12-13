@@ -40,10 +40,10 @@ public final class Events {
      * 是为了不让 {@code happen} 长出 9 个形参。
      */
     public record Args(String thoughtKey, String thoughtArg,
-                       String bubbleVariant, String bubbleArg,
+                       String bubbleVariant, Component bubbleArg,
                        String memoryArg, SkillType skill, List<Component> directArgs, UUID thoughtPerson) {
 
-        public Args(String thoughtKey, String thoughtArg, String bubbleVariant, String bubbleArg,
+        public Args(String thoughtKey, String thoughtArg, String bubbleVariant, Component bubbleArg,
                     String memoryArg, SkillType skill, List<Component> directArgs) {
             this(thoughtKey, thoughtArg, bubbleVariant, bubbleArg, memoryArg, skill, directArgs, null);
         }
@@ -60,7 +60,7 @@ public final class Events {
             directArgs = List.copyOf(directArgs);
         }
 
-        public Args(String thoughtKey, String thoughtArg, String bubbleVariant, String bubbleArg, String memoryArg) {
+        public Args(String thoughtKey, String thoughtArg, String bubbleVariant, Component bubbleArg, String memoryArg) {
             this(thoughtKey, thoughtArg, bubbleVariant, bubbleArg, memoryArg, null, List.of());
         }
 
@@ -68,12 +68,12 @@ public final class Events {
         public static final Args NONE = new Args(null, null, null, null, null);
 
         /** 气泡变体（如天气 {@code CLEAR/RAIN/THUNDER}）+ 模板参数（如物品名）。 */
-        public static Args ofBubble(String variant, String arg) {
+        public static Args ofBubble(String variant, Component arg) {
             return new Args(null, null, variant, arg, null);
         }
 
         /** 气泡 + 记忆两条参数（吃到爱吃的：台词带物品名、印象记物品 id）。 */
-        public static Args ofBubbleMemory(String variant, String bubbleArg, String memoryArg) {
+        public static Args ofBubbleMemory(String variant, Component bubbleArg, String memoryArg) {
             return new Args(null, null, variant, bubbleArg, memoryArg);
         }
     }

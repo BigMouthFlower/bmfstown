@@ -109,6 +109,13 @@ public class TavernVisitActivity implements LeisureActivity {
     private BlockPos seatTarget;
     /** 选座时的区中心（无座时的行进方向）。 */
     private BlockPos zoneCenter;
+    private TownZone requestedZone;
+
+    static TavernVisitActivity together(TownZone zone) {
+        var visit = new TavernVisitActivity();
+        visit.requestedZone = zone;
+        return visit;
+    }
     private BlockPos stockPos;
     private ItemStack drink = ItemStack.EMPTY;
     // Only server-thread access. A Finish event is not inferred from the hand becoming empty.
@@ -250,7 +257,7 @@ public class TavernVisitActivity implements LeisureActivity {
         List<BlockPos> out = new ArrayList<>();
         for (TownZone zone : tavernZones(level, resident)) {
             for (BlockPos pos : TownZone.iterate(zone)) {
-                if (level.getBlockEntity(pos) instanceof Container) {
+                if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof Container) {
                     out.add(pos.immutable());
                 }
             }
@@ -288,6 +295,7 @@ public class TavernVisitActivity implements LeisureActivity {
     }
 
     private static Container containerAt(ServerLevel level, BlockPos pos) {
+        if (!level.hasChunkAt(pos)) return null;
         try {
             BlockEntity be = level.getBlockEntity(pos);
             return be instanceof Container c ? c : null;
@@ -300,7 +308,7 @@ public class TavernVisitActivity implements LeisureActivity {
     private static boolean anyDrawableKeg(ServerLevel level, Resident resident) {
         for (TownZone zone : tavernZones(level, resident)) {
             for (BlockPos pos : TownZone.iterate(zone)) {
-                if (KegAccess.drawable(level, pos)) {
+                if (level.hasChunkAt(pos) && KegAccess.drawable(level, pos)) {
                     return true;
                 }
             }
@@ -316,7 +324,7 @@ public class TavernVisitActivity implements LeisureActivity {
     private static BlockPos pickSeat(ServerLevel level, TownZone zone, Resident resident) {
         List<BlockPos> seats = new ArrayList<>();
         for (BlockPos pos : TownZone.iterate(zone)) {
-            if (!SeatBlocks.isSeat(level.getBlockState(pos))) {
+            if (!level.hasChunkAt(pos) || !SeatBlocks.isSeat(level.getBlockState(pos))) {
                 continue;
             }
             if (!level.getEntitiesOfClass(SeatEntity.class, new AABB(pos)).isEmpty()) {
@@ -383,6 +391,13 @@ public class TavernVisitActivity implements LeisureActivity {
         if (tavernZones(level, resident).isEmpty()) {
             return false;
         }
+        if (requestedZone != null) {
+            return !OutingDestination.nearbyBlocks(level, resident, pos -> {
+                if (!requestedZone.contains(pos)) return false;
+                var stock = containerAt(level, pos);
+                return stock != null && !drinkSlots(stock).isEmpty() || KegAccess.drawable(level, pos);
+            }).isEmpty();
+        }
         // 有酒可点：窖里有瓶 或 桶里能接
         return findDrinkStock(level, resident) != null || anyDrawableKeg(level, resident);
     }
@@ -404,6 +419,10 @@ public class TavernVisitActivity implements LeisureActivity {
                 nearest = zone;
             }
         }
+        if (requestedZone != null) {
+            if (!zones.contains(requestedZone) || !zoneContainsXZ(requestedZone, resident.blockPosition())) return false;
+            nearest = requestedZone;
+        }
         this.zoneCenter = new BlockPos(
                 (nearest.min().getX() + nearest.max().getX()) / 2,
                 nearest.min().getY(),
@@ -420,7 +439,7 @@ public class TavernVisitActivity implements LeisureActivity {
         this.phase = Phase.GO_SEAT;
         // 无座兜底目标=中心就近的可站立格（中心落在酒桶里时别往桶上撞，2026-11-19）
         BlockPos fallback = com.bmf.bmfstown.entity.NavOps.findStandable(level,
-                this.zoneCenter, 4, nearest.min().getY() - 1, nearest.max().getY() + 1);
+                this.zoneCenter, 4, nearest.min().getY() - 1, nearest.max().getY() + 1, null, level::hasChunkAt);
         navigateTo(resident, this.seatTarget != null ? this.seatTarget
                 : (fallback != null ? fallback : this.zoneCenter));
         return true;
@@ -906,6 +925,15 @@ public class TavernVisitActivity implements LeisureActivity {
             return;
         }
         conversation.talk(level, gathering, zone);
+    }
+
+    /** 进门、找座、等单、取酒和还杯都还不是共同消遣。 */
+    boolean enjoyingVisit(Resident resident, ServerLevel level, TownZone destination) {
+        return destination.equals(requestedZone)
+                && (phase == Phase.LINGER || phase == Phase.DRINKING && resident.isUsingItem()
+                    && !drink.isEmpty() && ItemStack.isSameItemSameComponents(resident.getUseItem(), drink))
+                && (!resident.isPassenger() || seat != null && seat.isAlive() && resident.getVehicle() == seat)
+                && destination.equals(conversationZone(level, resident));
     }
 
     private static TownZone conversationZone(ServerLevel level, Resident resident) {

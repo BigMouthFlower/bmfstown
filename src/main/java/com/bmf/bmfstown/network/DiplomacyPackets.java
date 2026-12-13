@@ -1,0 +1,128 @@
+package com.bmf.bmfstown.network;
+
+import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.town.ForeignDiplomacy;
+import com.bmf.bmfstown.town.TownSaveData;
+import io.netty.buffer.ByteBuf;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/** 查询指定本镇的公开外交视图；不传虚拟坐标或可被跟踪的实体引用。 */
+public final class DiplomacyPackets {
+    private static final int ROWS = 12;
+    private static final int MAX_PAGE = 1_000_000;
+    private static final int QUERY_COOLDOWN = 3;
+    private static final Map<UUID, Long> LAST_QUERY = new HashMap<>();
+    private static final StreamCodec<ByteBuf, Optional<UUID>> FOREIGN_ID =
+            ByteBufCodecs.optional(UUIDUtil.STREAM_CODEC);
+
+    private DiplomacyPackets() {}
+
+    public record Request(UUID host, Optional<UUID> foreignId, boolean extended, int page, int token, int libraryAction)
+            implements CustomPacketPayload {
+        public static final Type<Request> TYPE = typeFor("diplomacy_request");
+        public static final StreamCodec<ByteBuf, Request> STREAM_CODEC = StreamCodec.composite(
+                UUIDUtil.STREAM_CODEC, Request::host,
+                FOREIGN_ID, Request::foreignId,
+                ByteBufCodecs.BOOL, Request::extended,
+                ByteBufCodecs.VAR_INT, Request::page,
+                ByteBufCodecs.VAR_INT, Request::token,
+                ByteBufCodecs.VAR_INT, Request::libraryAction,
+                Request::new);
+        @Override public Type<Request> type() { return TYPE; }
+    }
+
+    public record NeighborRow(UUID id, String name, int blocks) {
+        private static final StreamCodec<ByteBuf, NeighborRow> CODEC = StreamCodec.composite(
+                UUIDUtil.STREAM_CODEC, NeighborRow::id, ByteBufCodecs.stringUtf8(256), NeighborRow::name,
+                ByteBufCodecs.VAR_INT, NeighborRow::blocks, NeighborRow::new);
+    }
+
+    public record Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
+                           List<Component> details) implements CustomPacketPayload {
+        public static final Type<Response> TYPE = typeFor("diplomacy_page");
+        public static final StreamCodec<RegistryFriendlyByteBuf, Response> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, Response::token, ByteBufCodecs.BOOL, Response::allowed,
+                ByteBufCodecs.VAR_INT, Response::pages,
+                ByteBufCodecs.VAR_INT, Response::libraryFlags,
+                NeighborRow.CODEC.apply(ByteBufCodecs.list(ROWS)), Response::neighbors,
+                ComponentSerialization.STREAM_CODEC.apply(ByteBufCodecs.list(48)), Response::details,
+                Response::new);
+        public boolean libraryOpen() { return (libraryFlags & 1) != 0; }
+        public boolean mayConfigureLibrary() { return (libraryFlags & 2) != 0; }
+        @Override public Type<Response> type() { return TYPE; }
+    }
+
+    private static <T extends CustomPacketPayload> CustomPacketPayload.Type<T> typeFor(String name) {
+        return new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, name));
+    }
+
+    public static void register(PayloadRegistrar registrar) {
+        var optional = registrar.optional();
+        optional.playToServer(Request.TYPE, Request.STREAM_CODEC, (request, context) ->
+                context.enqueueWork(() -> {
+                    if (!(context.player() instanceof ServerPlayer player)
+                            || !net.neoforged.neoforge.network.registration.NetworkRegistry.hasChannel(player.connection, Response.TYPE.id())) return;
+                    long now = player.getServer().overworld().getGameTime();
+                    Long previous = LAST_QUERY.get(player.getUUID());
+                    if (previous != null && now >= previous && now - previous < QUERY_COOLDOWN) return;
+                    LAST_QUERY.put(player.getUUID(), now);
+                    PacketDistributor.sendToPlayer(player, pageFor(player, request));
+                }));
+        optional.playToClient(Response.TYPE, Response.STREAM_CODEC, (response, context) ->
+                context.enqueueWork(() -> com.bmf.bmfstown.client.DiplomacyScreen.accept(response)));
+    }
+
+    @net.neoforged.fml.common.EventBusSubscriber(modid = BmfTown.MOD_ID)
+    public static final class Sessions {
+        @net.neoforged.bus.api.SubscribeEvent
+        public static void loggedOut(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
+            LAST_QUERY.remove(event.getEntity().getUUID());
+        }
+    }
+
+    public static Response pageFor(ServerPlayer player, Request request) {
+        var town = TownSaveData.get(player.serverLevel()).findTown(request.host());
+        if (town == null || !town.isMember(player.getUUID()) || request.page() < 0 || request.page() > MAX_PAGE) {
+            return new Response(request.token(), false, 1, 0, List.of(), List.of());
+        }
+        var location = ResourceLocation.tryParse(town.dimension());
+        var world = location == null ? null : player.getServer().getLevel(ResourceKey.create(Registries.DIMENSION, location));
+        if (world == null) return new Response(request.token(), false, 1, 0, List.of(), List.of());
+        if (request.libraryAction() != -1) {
+            if (request.foreignId().isPresent() || request.libraryAction() < 0 || request.libraryAction() > 1
+                    || !com.bmf.bmfstown.town.ForeignVisits.setLibraryOpen(player, town.id(), request.libraryAction() == 1)) {
+                return new Response(request.token(), false, 1, 0, List.of(), List.of());
+            }
+        }
+        int libraryFlags = (com.bmf.bmfstown.town.ForeignVisits.libraryOpen(world, town.id()) ? 1 : 0)
+                | (com.bmf.bmfstown.town.ForeignVisits.canSetLibraryOpen(player, town.id()) ? 2 : 0);
+        if (request.foreignId().isPresent()) {
+            var page = ForeignDiplomacy.detail(world, town, request.extended(), request.foreignId().orElseThrow(), request.page());
+            if (page == null || page.totalPages() == 0) return new Response(request.token(), false, 1, 0, List.of(), List.of());
+            return new Response(request.token(), true, Math.max(1, page.totalPages()), libraryFlags, List.of(), List.copyOf(page.lines()));
+        }
+        var neighbors = ForeignDiplomacy.neighbors(world, town, request.extended());
+        int from = Math.min(neighbors.size(), request.page() * ROWS);
+        var rows = neighbors.subList(from, Math.min(neighbors.size(), from + ROWS)).stream()
+                .map(row -> new NeighborRow(row.id(), row.name(), row.blocks())).toList();
+        return new Response(request.token(), true, Math.max(1, (neighbors.size() + ROWS - 1) / ROWS), libraryFlags, rows, List.of());
+    }
+}

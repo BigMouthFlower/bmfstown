@@ -54,7 +54,7 @@ public final class PreferenceSenseTests {
                         cow.setNoAi(true);
                         PreferenceSenses.nearby(resident,level);int first=resident.getStatus().mood();
                         PreferenceSenses.nearby(resident,level);int twice=resident.getStatus().mood();
-                        h.assertTrue(first==63&&twice==63,"cow+3 and biome+1 once each: "+first+" / "+twice);
+                        h.assertTrue(first==60&&twice==60,"passing a cow grants nothing; biome+1 only: "+first+" / "+twice);
                         BmfTown.LOGGER.info("[PreferenceSenseQA] load=50 house={} cow+biome={} repeat={}",home,first,twice);
                     } finally {cow.discard();}
                     }finally{resident.discard();}

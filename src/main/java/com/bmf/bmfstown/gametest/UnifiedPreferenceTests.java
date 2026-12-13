@@ -148,8 +148,8 @@ public final class UnifiedPreferenceTests {
                 for (int tick = 0; tick < 100; tick++) r.getStatus().tickSenses(r, level);
                 observed.add(r.getStatus().mood());
             }
-            BmfTown.LOGGER.info("[Preference evidence] static environment only: +3 weather +3 cow +1 biome from base 50; 8 simulated days actual moods={}", observed);
-            h.assertTrue(observed.equals(List.of(57, 64, 71, 78, 85, 92, 99, 100)),
+            BmfTown.LOGGER.info("[Preference evidence] static environment only: +3 weather +0 passing cow +1 biome from base 50; 8 simulated days actual moods={}", observed);
+            h.assertTrue(observed.equals(List.of(54, 58, 62, 66, 70, 74, 78, 82)),
                     "persistent positive environment did not meet designed gain and mood bound: " + observed);
         } finally {
             r.discard();
@@ -224,7 +224,7 @@ public final class UnifiedPreferenceTests {
         r.notePreference("bmfstown:animal/minecraft/sheep");
         r.notePreference("bmfstown:animal/minecraft/sheep");
         r.notePreference("bmfstown:weather/bmfstown/rain");
-        h.assertTrue(r.getStatus().mood() == 56, "non-food daily awards did not stack independently");
+        h.assertTrue(r.getStatus().mood() == 50, "passing animals must not offset disliked weather");
         r.syncClient();
         var views = r.getArchive().preferenceViews();
         h.assertTrue(views.size() == 5 && views.stream().filter(v -> choices.containsKey(v.id())

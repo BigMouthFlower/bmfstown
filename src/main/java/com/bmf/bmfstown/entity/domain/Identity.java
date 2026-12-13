@@ -120,6 +120,12 @@ public final class Identity {
         this.foreignHostTownId = hostTownId;
     }
 
+    /** 仅在来访申请获准、转入正式镇籍时解除本趟身份。 */
+    public void endForeignVisit() {
+        this.foreignVisitId = null;
+        this.foreignHostTownId = null;
+    }
+
     public BlockPos homePos() {
         return this.homePos;
     }

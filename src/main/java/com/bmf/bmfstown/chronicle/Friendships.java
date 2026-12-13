@@ -20,7 +20,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 /**
- * 同镇朋友账本：只记真正发生过的一对一回应，按排序后的 UUID 对稀疏存放。
+ * 同镇与具名来访者朋友账本：只记真正发生过的一对一回应，按排序后的 UUID 对稀疏存放。
  *
  * <p>一次交流必须由发起者成功发言、且被选中的伙伴在后续轮次也真实成功发言才入账。
  * 同一对每天只计一个交往日，真实共同爱好或活动可另加半点；跨多日且双向主动才转为朋友。
@@ -63,8 +63,9 @@ public final class Friendships extends SavedData {
     }
 
     /** 试验口径：以半点为最小单位。深度不随时间衰减，近期频次单独记录。 */
-    private static final int FRIEND_UNITS = 8;
-    private static final int CLOSE_UNITS = 20;
+    private static final int FRIEND_UNITS = 12;
+    private static final int CLOSE_UNITS = 30;
+    private static final int OLD_CLOSE_UNITS = 20;
     private static final int LONG_COMPANIONSHIP_DAYS = 12;
     private static final int JOINT_DAYS_TO_CLOSE = 2;
     private static final int HABIT_DAYS = 3;
@@ -122,9 +123,9 @@ public final class Friendships extends SavedData {
         long lastTick = Long.MIN_VALUE;
     }
 
-    public enum Venue { PLAZA, TAVERN }
+    public enum Venue { PLAZA, TAVERN, CAMPFIRE }
 
-    /** 同一人对在同一登记功能区的有效交流。话题空串代表场所本身。 */
+    /** 同一人对在同一登记功能区或同一处营火的有效交流。话题空串代表场所本身。 */
     private record ConversationKey(Venue venue, UUID zone, String topic) {}
 
     private static final class Bond {
@@ -134,11 +135,14 @@ public final class Friendships extends SavedData {
         boolean lowInitiated;
         boolean highInitiated;
         boolean friends;
+        boolean legacyClose;
         long units;
         int todayUnits;
         boolean sharedToday;
         int jointDays;
         long lastJointDay = Long.MIN_VALUE;
+        // Sparring and teaching keep their shared half-point independently of outings.
+        long lastJointCreditDay = Long.MIN_VALUE;
         long lastEncounter = Long.MIN_VALUE;
         int recentMask;
         final java.util.EnumMap<JointActivity, ActivitySummary> activities =
@@ -146,14 +150,25 @@ public final class Friendships extends SavedData {
 
         final Map<ConversationKey, ActivitySummary> conversations = new LinkedHashMap<>();
 
+        boolean meetsCloseActivityGate() {
+            return jointDays >= JOINT_DAYS_TO_CLOSE || days >= LONG_COMPANIONSHIP_DAYS;
+        }
+
         Stage stage() {
             if (!friends) return Stage.ACQUAINTANCE;
-            if (units < CLOSE_UNITS || (jointDays < JOINT_DAYS_TO_CLOSE && days < LONG_COMPANIONSHIP_DAYS)) {
+            if (!legacyClose && (units < CLOSE_UNITS || !meetsCloseActivityGate())) {
                 return Stage.FRIEND;
             }
             // 最高档的必要条件是经确认的特殊共同经历；目前没有合资格事件，
             // 也不以普通共同活动、累计天数、旧档字段或赠礼代替资格。
             return Stage.CLOSE;
+        }
+
+        boolean noteJointDay(long day) {
+            if (day <= lastJointDay) return false;
+            jointDays++;
+            lastJointDay = day;
+            return true;
         }
 
         /** 当天额度共用，保证先活动后交谈与先交谈后活动的总额一致。 */
@@ -191,16 +206,16 @@ public final class Friendships extends SavedData {
     public boolean record(ServerLevel level, Resident initiator, Resident responder, long day,
                           boolean sharedInterest) {
         if (!validPair(level, initiator, responder) || day == Long.MIN_VALUE) return false;
-        Pair pair = Pair.of(initiator.getUUID(), responder.getUUID());
+        Pair pair = Pair.of(socialId(initiator), socialId(responder));
         Bond bond = bonds.get(pair);
         boolean first = bond == null;
         if (first) bond = firstMeeting(level, pair, initiator, responder, day);
-        if (day < bond.lastEncounter) return false;
+        if (day < bond.lastEncounter || day < bond.lastJointDay) return false;
         Stage before = bond.stage();
         boolean reunion = bond.friends && day - bond.lastEncounter >= RECENT_WINDOW;
         boolean firstEncounterToday = day > bond.lastEncounter;
         boolean nextDay = day > bond.lastDay;
-        boolean initiatedLow = initiator.getUUID().equals(pair.low());
+        boolean initiatedLow = socialId(initiator).equals(pair.low());
         boolean newDirection = initiatedLow ? !bond.lowInitiated : !bond.highInitiated;
         boolean bonus = sharedInterest && (nextDay || !bond.sharedToday);
         if (!nextDay && !newDirection && !bonus) return false;
@@ -231,8 +246,8 @@ public final class Friendships extends SavedData {
         if (!validPair(level, initiator, responder) || day != TownCalendar.absoluteDay(level)) return;
         record(level, initiator, responder, day, interest != null);
         if (zone == null || venue == null) return;
-        Bond bond = bonds.get(Pair.of(initiator.getUUID(), responder.getUUID()));
-        if (bond == null || day < bond.lastEncounter) return;
+        Bond bond = bonds.get(Pair.of(socialId(initiator), socialId(responder)));
+        if (bond == null || day < bond.lastEncounter || day < bond.lastJointDay) return;
         rememberConversation(level, initiator, responder, bond, day, venue, zone, null);
         if (interest != null) rememberConversation(level, initiator, responder, bond, day, venue, zone, interest);
     }
@@ -244,7 +259,7 @@ public final class Friendships extends SavedData {
         var key = new ConversationKey(venue, zone, interest == null ? "" : interest.id());
         ActivitySummary summary = bond.conversations.get(key);
         if (summary == null) {
-            // 广场与酒馆分别享有 2 个场所、6 个分场所话题的候选位。
+            // 每类场所分别享有 2 个场所、6 个分场所话题的候选位。
             int limit = interest == null ? PLACES_PER_VENUE : TOPICS_PER_VENUE;
             int seen = 0;
             ConversationKey replace = null;
@@ -284,12 +299,28 @@ public final class Friendships extends SavedData {
         }
     }
 
+    /** 仅交往账本和共同经历使用；绝不能把接待关系当镇籍。 */
+    public static UUID socialId(Resident resident) {
+        return resident.getIdentity().isForeignVisitor()
+                ? com.bmf.bmfstown.town.ForeignVisits.personId(resident) : resident.getUUID();
+    }
+
+    public static UUID meetingTown(Resident resident) {
+        if (!resident.getIdentity().isForeignVisitor()) return resident.getIdentity().townId();
+        var host = com.bmf.bmfstown.town.ForeignVisits.host(resident);
+        return host == null || socialId(resident) == null || !host.containsEntity(resident.blockPosition())
+                ? null : host.id();
+    }
+
+    public static boolean compatible(Resident a, Resident b) {
+        if (a == b || a.getIdentity().isForeignVisitor() && b.getIdentity().isForeignVisitor()) return false;
+        UUID town = meetingTown(a);
+        return town != null && town.equals(meetingTown(b)) && !socialId(a).equals(socialId(b));
+    }
+
     private static boolean validPair(ServerLevel level, Resident a, Resident b) {
         return level != null && a != null && b != null && a.level() == level && b.level() == level
-                && a.isAlive() && b.isAlive() && !a.isRemoved() && !b.isRemoved()
-                && !a.getUUID().equals(b.getUUID()) && a.getIdentity().townId() != null
-                && a.getIdentity().townId().equals(b.getIdentity().townId())
-                && !a.getIdentity().isForeignVisitor() && !b.getIdentity().isForeignVisitor();
+                && a.isAlive() && b.isAlive() && !a.isRemoved() && !b.isRemoved() && compatible(a, b);
     }
 
     /**
@@ -299,8 +330,8 @@ public final class Friendships extends SavedData {
     @Occurrence(value = "social.activity.completed", topic = "social.exchange")
     public boolean jointActivity(ServerLevel level, Resident a, Resident b, long day, JointActivity activity) {
         if (activity == null || !validPair(level, a, b)) return false;
-        Bond bond = bonds.get(Pair.of(a.getUUID(), b.getUUID()));
-        if (bond == null || day < bond.lastEncounter) return false;
+        Bond bond = bonds.get(Pair.of(socialId(a), socialId(b)));
+        if (bond == null || day < bond.lastEncounter || day < bond.lastJointDay) return false;
         long tick = level.getGameTime();
         ActivitySummary summary = bond.activities.computeIfAbsent(activity, unused -> new ActivitySummary());
         if (day == summary.lastDay && tick <= summary.lastTick) return false;
@@ -312,18 +343,29 @@ public final class Friendships extends SavedData {
         if (newActivityDay) summary.days++;
         summary.lastDay = day;
         summary.lastTick = tick;
-        boolean jointDay = day > bond.lastJointDay;
-        if (jointDay) {
-            bond.jointDays++;
-            bond.lastJointDay = day;
-        }
-        boolean credited = bond.credit(day, jointDay ? 1 : 0);
+        bond.noteJointDay(day);
+        boolean firstScoredActivity = day > bond.lastJointCreditDay;
+        if (firstScoredActivity) bond.lastJointCreditDay = day;
+        boolean credited = bond.credit(day, firstScoredActivity ? 1 : 0);
         setDirty();
         checkFriendship(level, bond, a, b);
         if (newActivityDay && summary.days == HABIT_DAYS) {
             Milestones.sharedActivity(level, a, b, activity.id, summary.count, summary.days);
         }
         feedback(level, a, b, before, bond.stage(), false, reunion, credited && firstEncounterToday);
+        return true;
+    }
+
+    /** 已验证的好友结伴参与，仅共享活动日。绝不占用切磋、授课的半点资格。 */
+    @Occurrence(value = "social.outing.activity.day", topic = "social.outing")
+    public boolean recordOutingDay(ServerLevel level, Resident a, Resident b, long day) {
+        if (!validPair(level, a, b)) return false;
+        Bond bond = bonds.get(Pair.of(socialId(a), socialId(b)));
+        if (bond == null || !bond.friends || day < bond.lastEncounter) return false;
+        Stage before = bond.stage();
+        if (!bond.noteJointDay(day)) return false;
+        setDirty();
+        feedback(level, a, b, before, bond.stage(), false, false, false);
         return true;
     }
 
@@ -345,12 +387,12 @@ public final class Friendships extends SavedData {
             reason = "social_progress";
         } else return;
         Events.happenWith(a, level, EventType.SOCIAL_PROGRESS, null,
-                Events.Args.person(reason, b.getUUID(), b.getName().getString()));
+                Events.Args.person(reason, socialId(b), b.getName().getString()));
         Events.happenWith(b, level, EventType.SOCIAL_PROGRESS, null,
-                Events.Args.person(reason, a.getUUID(), a.getName().getString()));
+                Events.Args.person(reason, socialId(a), a.getName().getString()));
     }
 
-    /** 初识先建立双方唯一关系并落下纪事，首个有效交流日随后由 record 结算。 */
+    /** 初识先建立双方唯一关系及个人经历，首个有效交流日随后由 record 结算。 */
     @Occurrence(value = "social.first.meeting", topic = "social.exchange")
     private Bond firstMeeting(ServerLevel level, Pair pair, Resident a, Resident b, long day) {
         Bond bond = new Bond();
@@ -432,11 +474,13 @@ public final class Friendships extends SavedData {
             entry.putBoolean("LowInitiated", bond.lowInitiated);
             entry.putBoolean("HighInitiated", bond.highInitiated);
             entry.putBoolean("Friends", bond.friends);
+            entry.putBoolean("LegacyClose", bond.legacyClose);
             entry.putLong("DepthHalfPoints", bond.units);
             entry.putInt("TodayHalfPoints", bond.todayUnits);
             entry.putBoolean("SharedToday", bond.sharedToday);
             entry.putInt("JointDays", bond.jointDays);
             entry.putLong("LastJointDay", bond.lastJointDay);
+            entry.putLong("LastJointCreditDay", bond.lastJointCreditDay);
             entry.putLong("LastEncounter", bond.lastEncounter);
             entry.putInt("RecentMask", bond.recentMask);
             CompoundTag activities = new CompoundTag();
@@ -499,7 +543,15 @@ public final class Friendships extends SavedData {
             bond.todayUnits = legacy ? 2 : Math.clamp(entry.getInt("TodayHalfPoints"), 0, DAILY_CAP);
             bond.sharedToday = entry.getBoolean("SharedToday");
             bond.jointDays = Math.max(0, entry.getInt("JointDays"));
+            // Keep the previous displayed stage for old bonds. A new false value is deliberate;
+            // a newer friendship at 10–14.5 points must not jump a stage merely by reloading.
+            bond.legacyClose = bond.friends && (entry.contains("LegacyClose", Tag.TAG_BYTE)
+                    ? entry.getBoolean("LegacyClose")
+                    : bond.units >= OLD_CLOSE_UNITS && bond.meetsCloseActivityGate());
             bond.lastJointDay = entry.contains("LastJointDay") ? entry.getLong("LastJointDay") : Long.MIN_VALUE;
+            // Before outings all joint-day updates were eligible to grant the half-point.
+            bond.lastJointCreditDay = entry.contains("LastJointCreditDay", Tag.TAG_LONG)
+                    ? entry.getLong("LastJointCreditDay") : bond.lastJointDay;
             bond.lastEncounter = legacy ? bond.lastDay : Math.max(bond.lastDay, entry.getLong("LastEncounter"));
             bond.recentMask = legacy ? 1 : entry.getInt("RecentMask") & ((1 << RECENT_WINDOW) - 1);
             CompoundTag activities = entry.getCompound("Activities");

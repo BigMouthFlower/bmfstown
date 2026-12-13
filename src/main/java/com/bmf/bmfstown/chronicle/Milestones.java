@@ -18,13 +18,13 @@ import net.minecraft.sounds.SoundSource;
 import java.util.UUID;
 
 /**
- * 里程碑（v0.18）：把"一辈子就这一次"的事实同时写进个人经历与城镇纪事。
+ * 里程碑：把重要事实写进个人经历，公共里程碑另记城镇纪事。
  *
- * <p>三个入口各自成对落账：
+ * <p>主要入口：
  * <ul>
  *   <li>{@link #joined}——正式入镇（同一镇民每镇首次加入才记，退镇重入不重复）；</li>
  *   <li>{@link #maxTier}——某技能首次练到最高段位（逐技能各记一次）；</li>
- *   <li>{@link #social}——两人初识 / 结友（双方各铭记一次、城镇一条）。</li>
+ *   <li>{@link #social}——初识和结友均由双方铭记，只有结友记入镇史并公告。</li>
  * </ul>
  *
  * <p><b>去重靠稳定 key</b>，不靠调用方节流：个人侧 {@code MemoryState.remember}
@@ -96,7 +96,7 @@ public final class Milestones {
     }
 
     /**
-     * 两人初识 / 结友：双方各铭记一次、城镇一条，并向本镇公告一次。
+     * 双方各铭记一次。初识为个人经历；正式结友以新增镇史为唯一公告条件。
      * 包内投影；只有 {@link Friendships#record} 能决定本次交流是否达成。
      *
      * <p>用稳定排序的 UUID 组 key，所以 {@code social(a, b)} 与 {@code social(b, a)}
@@ -108,12 +108,12 @@ public final class Milestones {
         if (level == null || a == null || b == null || a == b) {
             return;
         }
-        UUID townId = a.getIdentity().townId();
-        if (townId == null || !townId.equals(b.getIdentity().townId())) {
+        UUID townId = Friendships.meetingTown(a);
+        if (!Friendships.compatible(a, b)) {
             return; // 不同镇/无镇不构成"本镇纪事"
         }
         // 稳定排序：谁的 UUID 小谁在前，保证 a/b 互换得到同一个 key。
-        Resident first = compareUuid(a.getUUID(), b.getUUID()) <= 0 ? a : b;
+        Resident first = compareUuid(Friendships.socialId(a), Friendships.socialId(b)) <= 0 ? a : b;
         Resident second = first == a ? b : a;
         String firstName = first.getName().getString();
         String secondName = second.getName().getString();
@@ -121,13 +121,13 @@ public final class Milestones {
                 ? firstName + "和" + secondName + "结为朋友。"
                 : firstName + "和" + secondName + "初次相识。";
         String key = "social:" + (friends ? "friend" : "first")
-                + ":" + first.getUUID() + ":" + second.getUUID();
+                + ":" + Friendships.socialId(first) + ":" + Friendships.socialId(second);
 
         long day = TownCalendar.absoluteDay(level);
         remember(level, first, second, key, day, personal, 0, 0);
         remember(level, second, first, key, day, personal, 0, 0);
-        if (Chronicle.add(level, townId, key, KIND_SOCIAL, personal,
-                first.getUUID(), second.getUUID())) {
+        if (friends && Chronicle.add(level, townId, key, KIND_SOCIAL, personal,
+                Friendships.socialId(first), Friendships.socialId(second))) {
             announce(level, townId, "【社交】" + personal);
         }
     }
@@ -153,6 +153,7 @@ public final class Milestones {
         return switch (venue) {
             case PLAZA -> "habit:plaza";
             case TAVERN -> "habit:tavern";
+            case CAMPFIRE -> "habit:campfire";
         };
     }
 
@@ -161,7 +162,7 @@ public final class Milestones {
     }
 
     static boolean alreadyShared(Resident a, Resident b, Friendships.Venue venue, PreferenceView interest) {
-        var pair = Friendships.Pair.of(a.getUUID(), b.getUUID());
+        var pair = Friendships.Pair.of(Friendships.socialId(a), Friendships.socialId(b));
         String key = privateKey(conversationEvent(venue, interest), pair.low(), pair.high());
         return a.getMemoryState().hasExperience(key) && b.getMemoryState().hasExperience(key);
     }
@@ -172,6 +173,7 @@ public final class Milestones {
         String action = interest != null ? "聊起过彼此的爱好。" : switch (venue) {
             case PLAZA -> "在广场上聊过好几回。";
             case TAVERN -> "在酒馆里聊过好几回。";
+            case CAMPFIRE -> "坐在营火旁聊过好几回。";
         };
         privateStory(level, a, b, conversationEvent(venue, interest), action, count, days, interest);
     }
@@ -183,11 +185,10 @@ public final class Milestones {
 
     private static void privateStory(ServerLevel level, Resident a, Resident b, String event,
                                      String action, int count, int days, PreferenceView interest) {
-        if (a.getUUID().equals(b.getUUID()) || a.getIdentity().townId() == null
-                || !a.getIdentity().townId().equals(b.getIdentity().townId())) return;
-        Resident first = a.getUUID().compareTo(b.getUUID()) < 0 ? a : b;
+        if (!Friendships.compatible(a, b)) return;
+        Resident first = Friendships.socialId(a).compareTo(Friendships.socialId(b)) < 0 ? a : b;
         Resident second = first == a ? b : a;
-        String key = privateKey(event, first.getUUID(), second.getUUID());
+        String key = privateKey(event, Friendships.socialId(first), Friendships.socialId(second));
         long today = TownCalendar.absoluteDay(level);
         String text = first.getName().getString() + "和" + second.getName().getString() + action;
         remember(level, first, second, key, today, text, count, days, interest);
@@ -219,8 +220,8 @@ public final class Milestones {
         UUID home = actor.getIdentity().townId();
         Town town = home == null ? null : TownSaveData.get(level).findTown(home);
         // 保存所属镇与真实坐标，不能用镇籍推定这两人当时在镇内的哪个场所。
-        return new MemoryState.Evidence(actor.getUUID(), actor.getName().getString(),
-                other == null ? null : other.getUUID(), other == null ? "" : other.getName().getString(),
+        return new MemoryState.Evidence(Friendships.socialId(actor), actor.getName().getString(),
+                other == null ? null : Friendships.socialId(other), other == null ? "" : other.getName().getString(),
                 home, town == null ? "" : town.name(), level.dimension().location().toString(),
                 actor.blockPosition().asLong(), count, days);
     }

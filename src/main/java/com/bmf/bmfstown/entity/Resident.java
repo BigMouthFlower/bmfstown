@@ -250,9 +250,15 @@ public class Resident extends PathfinderMob {
     /** 楔死观察：从这个位置开始驻留的时刻（gameTime）。 */
     private long wedgeSince = 0L;
 
-    /** 回城或唱完当前这首歌前，各职业 Goal 须让路。 */
+    /** 回城、酒馆演唱等临时状态结束后，可恢复正常作息。 */
     public boolean jobSuspended() {
-        return this.confinedReturning || this.leisureGoal != null && this.leisureGoal.isPerformingTavernSong();
+        return this.confinedReturning
+                || this.leisureGoal != null && this.leisureGoal.isPerformingTavernSong();
+    }
+
+    /** 访客由来访域调度，不接本镇岗位或普通漫步；仍可临时跟唱。 */
+    boolean localDutyBlocked() {
+        return this.identity.isForeignVisitor() || jobSuspended();
     }
 
     /** 进食冷却剩余 tick 数。 */
@@ -1760,6 +1766,7 @@ public class Resident extends PathfinderMob {
         domains.put("Title", this.titleState.save());
         domains.put("Ledger", this.ledger.save());
         tag.put("Domains", domains);
+        if (this.hungerZeroSince != Long.MIN_VALUE) tag.putLong("HungerZeroSince", this.hungerZeroSince);
         // 背包（需要注册表来保存物品的数据组件）
         tag.put("ResidentInventory", this.inventory.save(this.registryAccess()));
         // 写作中的书（含组件随物品存档）与跟随目标
@@ -1802,6 +1809,8 @@ public class Resident extends PathfinderMob {
     @Override
     public void readAdditionalSaveData(CompoundTag tag) {
         super.readAdditionalSaveData(tag);
+        this.hungerZeroSince = tag.contains("HungerZeroSince", Tag.TAG_LONG)
+                ? tag.getLong("HungerZeroSince") : Long.MIN_VALUE;
 
         if (tag.contains("Domains", Tag.TAG_COMPOUND)) {
             // 新格式：六域各读各的
@@ -1939,7 +1948,13 @@ public class Resident extends PathfinderMob {
     @Override
     protected void customServerAiStep() {
         if (this.level() instanceof ServerLevel level) {
-            this.stonemasonGoal.recoverCargo(level);
+            long unobserved = this.status.beginSimulationStep(level);
+            if (this.hungerZeroSince != Long.MIN_VALUE && unobserved > 0) {
+                // 宽限期只跨过实际模拟过的时间；回拨沿用原有的清零保护。
+                this.hungerZeroSince = this.hungerZeroSince > level.getDayTime() - unobserved
+                        ? Long.MIN_VALUE : this.hungerZeroSince + unobserved;
+            }
+            if (!this.identity.isForeignVisitor()) this.stonemasonGoal.recoverCargo(level);
         }
         // ---- 0. 延迟关盖心跳（stop() 理货开盖表演的收尾，见 containerFxOpenThenClose） ----
         if (this.pendingLidCloseTicks > 0 && --this.pendingLidCloseTicks == 0
@@ -1949,8 +1964,8 @@ public class Resident extends PathfinderMob {
             this.pendingLidClose = null;
         }
         // ---- 孤儿书清扫网（v0.12.1）：每 5 秒一次，任何路径漏还的书数秒内归架 ----
-        if (this.tickCount % 100 == 0 && this.level() instanceof net.minecraft.server.level.ServerLevel sl
-                && this.leisureGoal != null) {
+        if (!this.identity.isForeignVisitor() && this.tickCount % 100 == 0
+                && this.level() instanceof ServerLevel sl && this.leisureGoal != null) {
             com.bmf.bmfstown.leisure.LibraryReadActivity.sweepOrphanBook(
                     this, sl, this.leisureGoal.isReadingNow());
         }
@@ -1970,7 +1985,8 @@ public class Resident extends PathfinderMob {
             if (!this.getArchive().preferenceViews().equals(this.preferences.views())) this.syncClient();
         }
         // ---- 0.5 簿记员在职成长（决策 #40：+1/5 秒提配置 bookkeeper.xpPerGain，数值不变） ----
-        if (this.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER
+        if (!this.identity.isForeignVisitor()
+                && this.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER
                 && this.isAlive()) {
             if (this.tickCount % 40 == 0 && this.level() instanceof ServerLevel level && this.boundTown() != null) {
                 com.bmf.bmfstown.town.TownProduction.get(level).reportBookkeeper(
@@ -2049,8 +2065,9 @@ public class Resident extends PathfinderMob {
 
         // ---- 5. 觅食（就餐区箱子补给；睡着/回家路上/跟随玩家时不觅食）----
         // 簿记员带路差事进行中同样跳过：起来后寻路任务优先，别半路跑去吃饭
-        if (this.sleepState == SleepState.AWAKE && this.getWorkMode() != WorkMode.FOLLOW
-                && this.getBookkeeperFindTarget() == null && !this.leisureGoal.isPerformingTavernSong()) {
+        if (!this.identity.isForeignVisitor() && this.sleepState == SleepState.AWAKE
+                && this.getWorkMode() != WorkMode.FOLLOW && this.getBookkeeperFindTarget() == null
+                && !this.leisureGoal.isPerformingTavernSong()) {
             this.tickForaging();
         }
 
@@ -3701,11 +3718,11 @@ public class Resident extends PathfinderMob {
         public boolean canUse() {
             // 睡着了不溜达：漫步一开跑就会把躺好的镇民拽下床
             if (this.mob instanceof Resident resident) {
-                if (resident.sleepState == SleepState.SLEEPING || resident.getLeisureGoal().hasQueuedSpar()) {
+                if (resident.sleepState == SleepState.SLEEPING || resident.getLeisureGoal().hasQueuedLeisure()) {
                     return false;
                 }
                 // 城外回城期间不溜达：漫步会跟回城路径抢导航（2026-11-19 #91b）
-                if (resident.jobSuspended()) {
+                if (resident.localDutyBlocked()) {
                     return false;
                 }
                 // 工作中（跟随/站岗）不溜达——巡逻和跟着玩家就是他的"漫步"
@@ -3718,7 +3735,7 @@ public class Resident extends PathfinderMob {
 
         @Override
         public boolean canContinueToUse() {
-            return (!(this.mob instanceof Resident resident) || !resident.getLeisureGoal().hasQueuedSpar())
+            return (!(this.mob instanceof Resident resident) || !resident.getLeisureGoal().hasQueuedLeisure())
                     && super.canContinueToUse();
         }
 
