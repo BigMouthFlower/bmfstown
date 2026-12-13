@@ -92,7 +92,7 @@ public final class ForeignDiplomacy {
         summary.add(line("leader", leader, line("status." + state)));
         for (var person : w.residents(p.id)) {
             summary.add(line("resident", names.person(person.id, person.name),
-                    w.name(data, person.origin, ""), product(person.activity)));
+                    w.name(data, person.origin, "")));
         }
         for (var e : w.relations.entrySet()) {
             var pair = e.getKey();

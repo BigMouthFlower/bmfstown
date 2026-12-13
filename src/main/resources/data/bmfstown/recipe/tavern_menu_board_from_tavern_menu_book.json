@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    {
+      "item": "bmfstown:tavern_menu_book"
+    }
+  ],
+  "result": {
+    "count": 1,
+    "id": "bmfstown:tavern_menu_board"
+  }
+}

@@ -32,6 +32,7 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.WALL_CALENDAR.get());
                         output.accept(ModItems.BULLETIN_BOARD.get());
                         output.accept(ModItems.TAVERN_MENU_BOARD.get());
+                        output.accept(ModItems.TAVERN_MENU_BOOK.get());
                         // 墓碑：8 种材质共用一个物品，但**各给一条**——
                         // 创造模式是玩家唯一能直接拿到"非石砖"材质的路（生存只能切石机）。
                         // 只放一条的话，创造栏里给出的永远是没组件的那块，落地就是石砖，

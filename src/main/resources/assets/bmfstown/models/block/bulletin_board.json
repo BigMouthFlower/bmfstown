@@ -1,6 +1,12 @@
 {
-  "parent": "minecraft:block/cube_all",
+  "parent": "minecraft:block/cube",
   "textures": {
-    "all": "bmfstown:block/bulletin_board"
+    "particle": "minecraft:block/oak_planks",
+    "north": "bmfstown:block/bulletin_board",
+    "south": "minecraft:block/oak_planks",
+    "east": "minecraft:block/oak_planks",
+    "west": "minecraft:block/oak_planks",
+    "up": "minecraft:block/oak_planks",
+    "down": "minecraft:block/oak_planks"
   }
 }

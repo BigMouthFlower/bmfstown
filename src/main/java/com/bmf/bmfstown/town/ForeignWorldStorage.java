@@ -45,7 +45,6 @@ final class ForeignWorldStorage {
             row.putUUID("Origin", p.origin);
             if (p.home != null) row.putUUID("Home", p.home);
             row.putString("Name", p.name);
-            row.putString("Activity", p.activity);
             row.put("Archive", p.archive.copy());
             people.add(row);
         }
@@ -93,8 +92,9 @@ final class ForeignWorldStorage {
             CompoundTag row = (CompoundTag) raw;
             if (!row.hasUUID("Id") || !row.hasUUID("Origin")) continue;
             UUID id = row.getUUID("Id");
+            // 旧档的 Activity 只是随机产物；忽略它，原籍、现居地和完整人物档案照常恢复。
             world.people.put(id, new ForeignWorld.Person(id, row.getUUID("Origin"), row.getString("Name"),
-                    row.getCompound("Archive").copy(), ForeignHistory.uuid(row, "Home"), row.getString("Activity")));
+                    row.getCompound("Archive").copy(), ForeignHistory.uuid(row, "Home")));
         }
         for (Tag raw : root.getList("Relations", Tag.TAG_COMPOUND)) {
             CompoundTag row = (CompoundTag) raw;

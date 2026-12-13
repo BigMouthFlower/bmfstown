@@ -2,8 +2,12 @@ package com.bmf.bmfstown.gametest;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.alchemy.AlchemyGate;
 import com.bmf.bmfstown.alchemy.NauseaSecretLedger;
+import com.bmf.bmfstown.block.ModBlocks;
+import com.bmf.bmfstown.block.TavernMenuBlock;
+import com.bmf.bmfstown.block.TavernMenuBoardBlock;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.BookDrafting;
 import com.bmf.bmfstown.entity.KegAccess;
@@ -14,19 +18,30 @@ import com.bmf.bmfstown.town.TownSaveData;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.AfterBatch;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.context.DirectionalPlaceContext;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.ShapelessRecipe;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 
 import java.util.List;
@@ -1505,6 +1520,125 @@ public class TavernTests {
                 || !(BuiltInRegistries.ITEM.get(blockId)
                         instanceof net.minecraft.world.item.BlockItem)) {
             helper.fail("菜单板方块/物品注册链不完整");
+        }
+        s.town().setTavernMenuItem("minecraft:honey_bottle", 3);
+        var bookPos = helper.absolutePos(new BlockPos(4, 1, 4));
+        level.setBlockAndUpdate(bookPos.below(), Blocks.OAK_PLANKS.defaultBlockState());
+        level.setBlockAndUpdate(bookPos, ModBlocks.TAVERN_MENU_BOOK.get().defaultBlockState());
+        var bookTown = TavernMenuBlock.resolveTown(level, bookPos);
+        helper.assertTrue(bookTown == townIn && TavernMenuBlock.inTavernZone(bookTown, bookPos)
+                && bookTown.tavernMenu().getOrDefault("minecraft:honey_bottle", 0) == 3, "菜单书未共享镇级菜单");
+        level.destroyBlock(bookPos, false);
+        helper.assertTrue(TavernMenuBlock.resolveTown(level, bookPos) == null, "拆除菜单后不应允许原坐标继续编辑");
+        helper.assertTrue(townIn.tavernMenu().getOrDefault("minecraft:honey_bottle", 0) == 3, "拆除载体不应清理菜单");
+        helper.succeed();
+    }
+
+    @GameTest(template = "room11x4x11", timeoutTicks = 60)
+    public static void menuMountsAndDrops(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(new BlockPos(5, 2, 5));
+        var board = ModItems.TAVERN_MENU_BOARD.get();
+        var book = ModItems.TAVERN_MENU_BOOK.get();
+        level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(pos.below(), Blocks.AIR.defaultBlockState());
+        for (Direction front : Direction.Plane.HORIZONTAL) {
+            var wall = pos.relative(front.getOpposite());
+            level.setBlockAndUpdate(wall, Blocks.AIR.defaultBlockState());
+            checkMenuPlacement(helper, board, pos, front, front, false);
+            checkMenuPlacement(helper, book, pos, front, Direction.UP, false);
+            level.setBlockAndUpdate(wall, Blocks.OAK_PLANKS.defaultBlockState());
+            level.setBlockAndUpdate(pos.below(), Blocks.OAK_PLANKS.defaultBlockState());
+            checkMenuPlacement(helper, board, pos, front, Direction.UP, false);
+            checkMenuPlacement(helper, board, pos, front, Direction.DOWN, false);
+            checkMenuPlacement(helper, book, pos, front, front, false);
+            checkMenuPlacement(helper, book, pos, front, Direction.DOWN, false);
+
+            checkMenuPlacement(helper, board, pos, front, front, true);
+            level.destroyBlock(pos.below(), false); // 拆桌不影响墙板
+            helper.assertTrue(level.getBlockState(pos).is(board.getBlock()), "墙板不应依赖桌面");
+            checkSingleMenuDrop(helper, pos, wall, board);
+            level.setBlockAndUpdate(pos.below(), Blocks.OAK_PLANKS.defaultBlockState());
+            checkMenuPlacement(helper, book, pos, front, Direction.UP, true);
+            checkSingleMenuDrop(helper, pos, pos.below(), book);
+        }
+        helper.succeed();
+    }
+
+    private static void checkMenuPlacement(GameTestHelper helper, BlockItem item, BlockPos pos,
+            Direction front, Direction clicked, boolean expected) {
+        var level = helper.getLevel();
+        var stack = new ItemStack(item);
+        var ctx = new DirectionalPlaceContext(level, pos, front.getOpposite(), stack, clicked);
+        var result = item.place(ctx);
+        var state = level.getBlockState(pos);
+        helper.assertTrue(result.consumesAction() == expected && stack.isEmpty() == expected,
+                "菜单放置或扣减结果不符：" + item + "/" + clicked + "/" + front);
+        if (!expected) {
+            helper.assertTrue(state.isAir(), "禁止错误挂放");
+            return;
+        }
+        helper.assertTrue(state.is(item.getBlock()) && state.getValue(TavernMenuBlock.FACING) == front,
+                "菜单朝向错误：" + front);
+        helper.assertTrue(!state.hasProperty(TavernMenuBoardBlock.LEGACY)
+                || !state.getValue(TavernMenuBoardBlock.LEGACY), "新放置不得产生旧方块");
+        var saved = NbtUtils.writeBlockState(state);
+        helper.assertTrue(NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), saved) == state,
+                "方块状态往返丢失");
+    }
+
+    private static void checkSingleMenuDrop(GameTestHelper helper, BlockPos pos, BlockPos support, BlockItem item) {
+        var level = helper.getLevel();
+        level.destroyBlock(support, false);
+        helper.assertTrue(level.getBlockState(pos).isAir(), "拆除支撑后菜单仍悬空");
+        var drops = level.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(1),
+                drop -> drop.isAlive() && (drop.getItem().is(ModItems.TAVERN_MENU_BOARD.get())
+                        || drop.getItem().is(ModItems.TAVERN_MENU_BOOK.get())));
+        helper.assertTrue(drops.size() == 1 && drops.getFirst().getItem().is(item)
+                        && drops.getFirst().getItem().getCount() == 1, "载体没有按原形态唯一掉落：" + item);
+        drops.getFirst().discard();
+    }
+
+    @GameTest(template = "empty3x3x3", timeoutTicks = 60)
+    public static void menuLegacyAndCrafting(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(new BlockPos(1, 1, 1));
+        var oldBlock = new CompoundTag();
+        oldBlock.putString("Name", "bmfstown:tavern_menu_board"); // 旧存档无 Properties
+        var legacy = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), oldBlock);
+        helper.assertTrue(legacy.is(ModBlocks.TAVERN_MENU_BOARD.get())
+                && legacy.getValue(TavernMenuBoardBlock.LEGACY)
+                && legacy.canSurvive(level, pos) && legacy.isCollisionShapeFullBlock(level, pos),
+                "旧菜单板必须保留原整块状态");
+        var loot = Block.getDrops(legacy, level, pos, null);
+        helper.assertTrue(loot.size() == 1 && loot.getFirst().is(ModItems.TAVERN_MENU_BOARD.get())
+                && loot.getFirst().getCount() == 1, "旧菜单板掉落不兼容");
+
+        var oldStack = new CompoundTag();
+        oldStack.putString("id", "bmfstown:tavern_menu_board");
+        oldStack.putInt("count", 1);
+        ItemStack stack = ItemStack.parseOptional(level.registryAccess(), oldStack);
+        helper.assertTrue(stack.is(ModItems.TAVERN_MENU_BOARD.get()), "旧菜单物品读取失败");
+        var manager = level.getRecipeManager();
+        var original = CraftingInput.of(2, 2, List.of(new ItemStack(Items.PAPER), new ItemStack(Items.PAPER),
+                ItemStack.EMPTY, new ItemStack(Items.OAK_SIGN)));
+        var crafted = manager.getRecipeFor(RecipeType.CRAFTING, original, level).orElseThrow()
+                .value().assemble(original, level.registryAccess());
+        helper.assertTrue(crafted.is(stack.getItem()) && crafted.getCount() == 2, "原菜单板配方失效");
+        for (int i = 0; i < 12; i++) {
+            var input = CraftingInput.of(1, 1, List.of(stack));
+            var holder = manager.getRecipeFor(RecipeType.CRAFTING, input, level).orElseThrow();
+            var expected = i % 2 == 0 ? ModItems.TAVERN_MENU_BOOK.get() : ModItems.TAVERN_MENU_BOARD.get();
+            var output = holder.value().assemble(input, level.registryAccess());
+            helper.assertTrue(holder.value() instanceof ShapelessRecipe && output.is(expected)
+                    && output.getCount() == 1 && holder.value().getRemainingItems(input).getFirst().isEmpty(),
+                    "单件无序互换必须严格 1:1，轮次 " + i);
+            helper.assertTrue(!holder.value().matches(CraftingInput.of(2, 1, List.of(stack, stack.copy())), level),
+                    "两件同放不应匹配单件互换");
+            var unlock = level.getServer().getAdvancements().get(holder.id().withPrefix("recipes/misc/"));
+            helper.assertTrue(unlock != null && unlock.value().rewards().recipes().contains(holder.id()),
+                    "互换配方缺少配方书解锁：" + holder.id());
+            stack = output;
         }
         helper.succeed();
     }

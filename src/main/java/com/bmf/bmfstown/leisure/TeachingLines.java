@@ -14,21 +14,18 @@ final class TeachingLines {
 
     static int variants(SkillType skill) {
         return switch (skill) {
-            case COMBAT, VIGILANCE -> 1;
             case FISHING, MINING, COOKING, GATHERING -> 2;
-            case CRAFTING, FIREWORKS, MASONRY -> 3;
-            case ALCHEMY, BOOKKEEPING -> 4;
-            case SCHOLARSHIP -> 5;
+            case COMBAT, VIGILANCE, FIREWORKS, MASONRY -> 3;
+            case CRAFTING, ALCHEMY -> 6;
+            case BOOKKEEPING, SCHOLARSHIP -> 8;
         };
     }
 
     static Component opening(SkillType skill, RandomSource random) {
-        // 战士的两项既有技能共用原有开场，不另造警戒、格斗两组文案。
-        if (skill == SkillType.COMBAT || skill == SkillType.VIGILANCE) {
-            return Component.translatable(OPENING + ".warrior", Component.translatable(skill.displayName()));
-        }
-        return Component.translatable(OPENING + "." + skill.getSerializedName() + "."
-                + (1 + random.nextInt(variants(skill))));
+        // 格斗和警戒共用战士教学池，结算仍按实际传授的技能。
+        String topic = skill == SkillType.COMBAT || skill == SkillType.VIGILANCE
+                ? "warrior" : skill.getSerializedName();
+        return Component.translatable(OPENING + "." + topic + "." + (1 + random.nextInt(variants(skill))));
     }
 
     static Component reply(RandomSource random) {

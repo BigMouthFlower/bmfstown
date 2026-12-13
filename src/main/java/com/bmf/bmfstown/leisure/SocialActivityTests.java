@@ -484,17 +484,21 @@ public final class SocialActivityTests {
                 var component = TeachingLines.opening(skill, random);
                 String key = translationKey(component);
                 if (skill == SkillType.COMBAT || skill == SkillType.VIGILANCE) {
-                    h.assertTrue(key.equals(TeachingLines.OPENING + ".warrior"), "战士不另分技能话题");
-                    var args = ((TranslatableContents) component.getContents()).getArgs();
-                    h.assertTrue(args.length == 1 && translationKey((Component) args[0]).equals(skill.displayName()),
-                            "原有战士模板未保留实际所授技能");
+                    h.assertTrue(key.startsWith(TeachingLines.OPENING + ".warrior."), "战士不另分技能话题");
                 } else {
                     h.assertTrue(key.startsWith(TeachingLines.OPENING + "." + skill.getSerializedName() + "."),
                             "所授技能与话题不符：" + skill + " / " + key);
                 }
+                h.assertTrue(((TranslatableContents) component.getContents()).getArgs().length == 0,
+                        "教学正文不应再套用技能名模板：" + key);
                 variants.add(key);
             }
             h.assertTrue(variants.size() == TeachingLines.variants(skill), "教学变体不可达：" + skill);
+            if (skill == SkillType.COMBAT || skill == SkillType.VIGILANCE) {
+                h.assertTrue(variants.equals(java.util.Set.of(TeachingLines.OPENING + ".warrior.1",
+                        TeachingLines.OPENING + ".warrior.2", TeachingLines.OPENING + ".warrior.3")),
+                        "格斗和警戒各自应能抽到同样三句：" + skill);
+            }
             selected.addAll(variants);
         }
         var replies = new HashSet<String>();
@@ -511,11 +515,16 @@ public final class SocialActivityTests {
                         && lang.get(TeachingLines.REPLY).getAsString().equals("%s"), "双语模板不能另加旧台词");
                 for (String key : selected) {
                     h.assertTrue(lang.has(key) && !lang.get(key).getAsString().isBlank(), locale + " 缺句：" + key);
+                    h.assertTrue(!lang.get(key).getAsString().contains("%s"), locale + " 正文残留占位符：" + key);
                 }
                 h.assertTrue(lang.keySet().stream().filter(k -> k.startsWith(TeachingLines.OPENING + ".")
                                 || k.startsWith(TeachingLines.REPLY + ".")).allMatch(selected::contains),
                         locale + " 仍有未接入的教学变体");
                 if (locale.equals("zh_cn")) {
+                    h.assertTrue(List.of("切磋的时候，无论胜负，双方都能积累经验。", "有些本领可以从书中学到。",
+                            "即使换了职业，过去积累的格斗经验也会保留下来。").equals(selected.stream()
+                            .filter(k -> k.startsWith(TeachingLines.OPENING + ".warrior."))
+                            .sorted().map(k -> lang.get(k).getAsString()).toList()), "战士教学须逐句一致");
                     h.assertTrue(List.of("原来如此。", "难怪……", "让我想想……").equals(replies.stream()
                             .sorted().map(k -> lang.get(k).getAsString()).toList()), "学生回应须逐句一致");
                 }

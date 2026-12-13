@@ -11,7 +11,8 @@ import com.bmf.bmfstown.town.ForeignVisits;
 import com.bmf.bmfstown.town.ForeignVisitsData;
 import com.bmf.bmfstown.town.ForeignWorld;
 import com.bmf.bmfstown.town.Town;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -26,6 +27,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -41,7 +43,13 @@ public final class CaravanTrade {
             Items.JUNGLE_LOG, Items.ACACIA_LOG, Items.DARK_OAK_LOG, Items.CHERRY_LOG, Items.MANGROVE_LOG);
     public static final int SWAP = EXCHANGE, REQUEST = HELP, GIFT = PRESENT, PET = ANIMAL;
     private static final Map<ServerPlayer, Session> OPEN = new WeakHashMap<>();
-    private record Session(UUID ticket, UUID guest, UUID visit, UUID target, boolean free, long expires) {}
+    private record Draft(int offer, Map<Item, Integer> selected, boolean confirming) {
+        static Draft fresh(int offer) { return new Draft(offer, Map.of(), false); }
+        Draft armed(boolean flag) { return new Draft(offer, selected, flag); }
+    }
+
+    private record Session(UUID ticket, UUID guest, UUID visit, UUID target, boolean free, long expires,
+                           Draft draft, List<ItemStack> inventory, int remaining) {}
     record Quote(Animal animal, Resident recipient, boolean free, boolean likes, String denied) {}
 
     static String key(String id) { return "caravan.bmfstown." + id; }
@@ -54,10 +62,12 @@ public final class CaravanTrade {
                 || !host.id().equals(merchant.getIdentity().foreignHostTownId())) return;
         var data = CaravanCargo.get(level);
         if (data.lots.containsKey(visit)) return;
-        var products = ForeignWorld.products(ForeignVisitsData.get(level), faction);
-        var logs = LOGS.stream().filter(i -> products.contains(BuiltInRegistries.ITEM.getKey(i).toString())).toList();
-        var item = logs.isEmpty() ? Items.OAK_LOG : logs.get(level.random.nextInt(logs.size()));
-        var lot = new Lot(visit, merchant.getUUID(), host.id(), item, merchant.blockPosition());
+        var foreign = ForeignVisitsData.get(level);
+        var products = ForeignWorld.products(foreign, faction);
+        var random = RandomSource.create(visit.getMostSignificantBits() ^ visit.getLeastSignificantBits());
+        var goods = BarterBalance.generate(products, ForeignWorld.tradeRegions(foreign, faction),
+                ForeignWorld.tradePopulation(foreign, faction), random);
+        var lot = new Lot(visit, merchant.getUUID(), host.id(), goods, merchant.blockPosition());
         data.lots.put(visit, lot);
         TradeAnimals.stage(level, host, lot, products);
         data.setDirty();
@@ -128,17 +138,80 @@ public final class CaravanTrade {
     }
 
     static Page page(ServerPlayer player, Resident guest, Town host, UUID target, UUID previous, String message) {
+        return page(player, guest, host, target, previous, message, null);
+    }
+
+    private static List<ItemStack> snapshot(ServerPlayer player) {
+        return player.getInventory().items.stream().map(ItemStack::copy).toList();
+    }
+
+    private static boolean sameInventory(List<ItemStack> shown, ServerPlayer player) {
+        var actual = player.getInventory().items;
+        if (shown.size() != actual.size()) return false;
+        for (int i = 0; i < shown.size(); i++) if (!ItemStack.matches(shown.get(i), actual.get(i))) return false;
+        return true;
+    }
+
+    private static Offer offerAt(Lot lot, int index) {
+        return lot == null || index < 0 || index >= lot.offers.size() ? null : lot.offers.get(index);
+    }
+
+    private static int firstOffer(Lot lot) {
+        if (lot == null || lot.offers.isEmpty()) return -1;
+        for (int i = 0; i < lot.offers.size(); i++) if (lot.offers.get(i).remaining > 0) return i;
+        return 0;
+    }
+
+    private static int available(List<ItemStack> inventory, Item item) {
+        ItemStack plain = new ItemStack(item);
+        return inventory.stream().filter(s -> ItemStack.isSameItemSameComponents(s, plain))
+                .mapToInt(ItemStack::getCount).sum();
+    }
+
+    private static List<BarterBalance.Line> lines(Offer offer, Draft draft) {
+        return BarterBalance.accepts(offer).stream()
+                .map(m -> new BarterBalance.Line(m.item(), draft.selected.getOrDefault(m.item(), 0), m.weight()))
+                .toList();
+    }
+
+    private static List<CaravanPackets.PaymentView> payments(Offer offer, Draft draft, List<ItemStack> inventory,
+                                                              BarterBalance.Plan plan) {
+        var line = lines(offer, draft);
+        var out = new java.util.ArrayList<CaravanPackets.PaymentView>();
+        for (int i = 0; i < line.size(); i++) {
+            var l = line.get(i);
+            int count = available(inventory, l.item());
+            out.add(new CaravanPackets.PaymentView(new ItemStack(l.item()), count, l.selected(),
+                    plan.counts().get(i), BarterBalance.pieces(offer.need, l.weight()),
+                    BarterBalance.pieces(offer.need - plan.offered(), l.weight())));
+        }
+        out.sort(Comparator.comparingInt(row -> row.available() > 0 ? 0 : 1));
+        return List.copyOf(out);
+    }
+
+    private static Page page(ServerPlayer player, Resident guest, Town host, UUID target, UUID previous, String message,
+                             Draft draft) {
         ServerLevel level = player.serverLevel();
         Lot lot = lot(level, guest, host);
         var q = quote(player, guest, host, lot, target);
         UUID ticket = UUID.randomUUID();
-        OPEN.put(player, new Session(ticket, guest.getUUID(), guest.getIdentity().foreignVisitId(), target,
-                q.free, level.getGameTime() + 1200));
-        return new Page(ticket, previous, guest.getName().getString(), lot == null ? -1 : lot.stock,
-                lot == null ? Component.empty() : lot.logs.getDescription(),
+        if (draft == null || offerAt(lot, draft.offer) == null) draft = Draft.fresh(firstOffer(lot));
+        Offer offer = offerAt(lot, draft.offer);
+        List<ItemStack> inventory = snapshot(player);
+        boolean tradable = offer != null && offer.remaining > 0;
+        var plan = tradable ? BarterBalance.plan(offer.need, lines(offer, draft)) : null;
+        List<CaravanPackets.PaymentView> payment = plan == null ? List.of() : payments(offer, draft, inventory, plan);
+        List<CaravanPackets.OfferView> offers = lot == null ? List.of() : lot.offers.stream().map(o ->
+                new CaravanPackets.OfferView(new ItemStack(o.item, o.amount), o.remaining, o.category.ordinal())).toList();
+        OPEN.put(player, new Session(ticket, guest.getUUID(), guest.getIdentity().foreignVisitId(), target, q.free,
+                level.getGameTime() + 1200, draft, inventory, offer == null ? 0 : offer.remaining));
+        return new Page(ticket, previous, guest.getName().getString(), lot == null ? -1 : lot.displayStock(),
+                offer == null ? Component.empty() : offer.item.getDescription(),
                 q.animal == null ? Component.empty() : q.animal.getType().getDescription(),
                 q.recipient == null ? "" : q.recipient.getName().getString(), target != null, q.free, q.likes,
-                q.denied, ForeignVisits.canSettle(guest), message);
+                q.denied, ForeignVisits.canSettle(guest), message, offers, draft.offer, payment,
+                plan == null ? 0 : Math.min(100, 100 * plan.offered() / offer.need),
+                plan != null && plan.serious(offer.need), draft.confirming);
     }
 
     public static void handle(ServerPlayer player, CaravanPackets.Request request) {
@@ -161,19 +234,71 @@ public final class CaravanTrade {
         Action action = Action.values()[request.action()];
         UUID target = s.target;
         String message = "";
+        Lot lot = lot(level, guest, host);
+        Offer offer = offerAt(lot, s.draft.offer);
+        Draft draft = sameInventory(s.inventory, player) && (offer == null || offer.remaining == s.remaining)
+                ? s.draft.armed(false) : Draft.fresh(s.draft.offer);
         switch (action) {
             case BEFORE, NEXT -> target = rotate(level, guest, host, s.target, action == Action.NEXT ? 1 : -1);
-            case REFRESH -> { }
+            case CHOOSE -> {
+                if (offerAt(lot, request.index()) != null) draft = Draft.fresh(request.index());
+                else message = key("gone");
+            }
+            case REFRESH, CANCEL -> {
+                if (!sameInventory(s.inventory, player) || (offer != null && offer.remaining != s.remaining))
+                    draft = Draft.fresh(draft.offer);
+            }
+            case ADD, REMOVE, EXCHANGE, CONFIRM, ROB -> {
+                if (offer == null || offer.remaining <= 0) message = key("gone");
+                else if (offer.remaining != s.remaining || !sameInventory(s.inventory, player)) {
+                    draft = Draft.fresh(draft.offer);
+                    message = key("selection_changed");
+                } else {
+                    var plan = BarterBalance.plan(offer.need, lines(offer, draft));
+                    if (action == Action.ADD || action == Action.REMOVE) {
+                        draft = change(draft, payments(offer, draft, s.inventory, plan), request, action == Action.ADD);
+                    } else if (action == Action.CONFIRM && !s.draft.confirming) {
+                        message = key("selection_changed");
+                    } else if (action != Action.ROB && plan.offered() < offer.need) {
+                        message = key("payment");
+                    } else if (action == Action.EXCHANGE && plan.serious(offer.need)) {
+                        draft = draft.armed(true);
+                        message = key("overflow");
+                    } else {
+                        message = finish(player, guest, host, lot, s, action);
+                        if (message.equals(key("done")) || message.equals(key("robbed"))) draft = Draft.fresh(draft.offer);
+                    }
+                }
+            }
             case SETTLE -> {
                 if (ForeignVisits.canSettle(guest) && ForeignVisits.settle(player, guest)) return close(s, "settled");
                 message = key("rejected");
             }
             default -> {
-                Lot lot = lot(level, guest, host);
                 message = lot == null ? key("gone") : finish(player, guest, host, lot, s, action);
+                draft = Draft.fresh(draft.offer);
             }
         }
-        return page(player, guest, host, target, s.ticket, message);
+        return page(player, guest, host, target, s.ticket, message, draft);
+    }
+
+    private static Draft change(Draft draft, List<CaravanPackets.PaymentView> rows, CaravanPackets.Request request, boolean add) {
+        if (request.index() < 0 || request.index() >= rows.size() || request.quantity() < 0
+                || request.quantity() > BarterBalance.MAX_SELECTED) return draft;
+        var row = rows.get(request.index());
+        int old = row.selected();
+        int quantity = request.quantity();
+        int next;
+        if (add) {
+            if (row.needed() == 0) return draft;
+            int take = quantity == 0 ? row.needed() : Math.min(quantity, row.needed());
+            next = Math.min(Math.min(BarterBalance.MAX_SELECTED, row.available()), old + take);
+        } else next = Math.max(0, old - (quantity == 0 ? old : quantity));
+        if (old == next) return draft;
+        Map<Item, Integer> selected = new HashMap<>(draft.selected);
+        if (next > 0) selected.put(row.item().getItem(), next);
+        else selected.remove(row.item().getItem());
+        return new Draft(draft.offer, Map.copyOf(selected), false);
     }
 
     private static Page close(Session session, String msg) {
@@ -183,15 +308,15 @@ public final class CaravanTrade {
 
     @Occurrence(value = "visit.trade", topic = "visit", resumes = "visit.cargo")
     private static String finish(ServerPlayer player, Resident guest, Town host, Lot lot, Session s, Action action) {
+        if (action == Action.EXCHANGE || action == Action.ROB || action == Action.CONFIRM)
+            return exchange(player, guest, host, lot, s.draft, action == Action.ROB);
         int bit = switch (action) {
-            case EXCHANGE, ROB -> EXCHANGE;
             case HELP -> HELP;
             case PRESENT -> PRESENT;
             case ANIMAL -> ANIMAL;
             default -> 0;
         };
         if (!lot.available(bit)) return key("gone");
-        if (action == Action.ROB && !CaravanIncidents.responsible(host, player)) return key("account");
         var data = CaravanCargo.get(player.serverLevel());
         var plan = new TradeInventory(player.getInventory());
         Quote q = null;
@@ -202,10 +327,8 @@ public final class CaravanTrade {
             if (!q.free && !plan.pay(Items.CARROT, 4)) return key("payment");
             if (s.target == null && !plan.pay(Items.LEAD, 1)) return key("lead");
         } else {
-            if (action == Action.EXCHANGE && !plan.pay(Items.COPPER_INGOT, 2)
-                    || action == Action.HELP && !plan.pay(Items.BREAD, 3)) return key("payment");
+            if (action == Action.HELP && !plan.pay(Items.BREAD, 3)) return key("payment");
             boolean room = switch (action) {
-                case EXCHANGE, ROB -> plan.receive(lot.logs, 4);
                 case HELP -> plan.receive(Items.HONEYCOMB, 2);
                 case PRESENT -> plan.receive(Items.FEATHER, 2);
                 default -> false;
@@ -231,8 +354,32 @@ public final class CaravanTrade {
             TradeAnimals.release(q.animal);
         }
         player.inventoryMenu.broadcastChanges();
-        if (action == Action.ROB) {
-            CaravanIncidents.record(player.serverLevel(), host, lot.visit, lot.merchant, player, true);
+        return key("done");
+    }
+
+    private static String exchange(ServerPlayer player, Resident guest, Town host, Lot lot, Draft draft, boolean robbery) {
+        var data = CaravanCargo.get(player.serverLevel());
+        if (robbery && !CaravanIncidents.responsible(host, player)) return key("account");
+        if (robbery && data.claims.contains(new CaravanCargo.Claim(lot.visit, guest.getUUID(), player.getUUID(), true)))
+            return key("gone");
+        Offer offer = offerAt(lot, draft.offer);
+        if (offer == null || offer.remaining <= 0) return key("gone");
+        var inventory = new TradeInventory(player.getInventory());
+        if (!robbery) {
+            var lines = lines(offer, draft);
+            var plan = BarterBalance.plan(offer.need, lines);
+            if (plan.charged() < offer.need) return key("payment");
+            for (int i = 0; i < lines.size(); i++) {
+                int count = plan.counts().get(i);
+                if (count > 0 && !inventory.pay(lines.get(i).item(), count)) return key("payment");
+            }
+        }
+        if (!inventory.receive(offer.item, offer.amount)) return key("full");
+        data.consume(offer);
+        inventory.apply();
+        player.inventoryMenu.broadcastChanges();
+        if (robbery) {
+            CaravanIncidents.record(player.serverLevel(), host, lot.visit, guest.getUUID(), player, true);
             return key("robbed");
         }
         return key("done");

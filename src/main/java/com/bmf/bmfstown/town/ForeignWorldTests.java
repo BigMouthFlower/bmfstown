@@ -5,6 +5,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -12,6 +16,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @GameTestHolder(BmfTown.MOD_ID)
@@ -117,6 +122,79 @@ public final class ForeignWorldTests {
         d.returnMember(d.visits.get(visit), member, null, true);
         h.assertTrue(reload(d, level).world.history.forTown(host.id()).stream().filter(v -> v.kind().equals("death"))
                 .count() == 1 && d.factions.get(f.id()).deceased(), "原镇没有唯一的访客死亡事实");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void legacyPersonalProductsStayRetired(GameTestHelper h) {
+        var level = h.getLevel();
+        var host = host(level, 0);
+        var source = seed(level, host);
+        var tag = source.save(new CompoundTag(), level.registryAccess());
+        var world = tag.getCompound("World");
+        var places = world.getList("Places", Tag.TAG_COMPOUND);
+        world.putInt("NextTown", 0);
+        for (int i = 1; i < places.size(); i++) places.getCompound(i).putLong("Month", 100);
+        var place = places.getCompound(0);
+        UUID id = place.getUUID("Id");
+        // 旧档：沙漠、原生兔、带有个人产业的具名人物。首月推进不触发季度事件。
+        var biomes = new ListTag();
+        biomes.add(StringTag.valueOf("minecraft:desert"));
+        var products = new ListTag();
+        for (String item : List.of("minecraft:rabbit", "minecraft:sand", "minecraft:sandstone")) {
+            products.add(StringTag.valueOf(item));
+        }
+        place.put("Biomes", biomes);
+        place.put("Products", products);
+        place.putLong("Founded", START / DAY);
+        place.putLong("Month", 0);
+        var people = world.getList("People", Tag.TAG_COMPOUND);
+        for (Tag row : people) ((CompoundTag)row).putString("Activity", "minecraft:book");
+        var old = source.world.residents(id).getFirst();
+        var restored = ForeignVisitsData.load(tag, level.registryAccess());
+        var person = restored.world.people.get(old.id);
+        Set<String> local = Set.of("minecraft:rabbit", "minecraft:sand", "minecraft:sandstone", "minecraft:cactus");
+        h.assertTrue(person.origin.equals(old.origin) && person.home.equals(old.home)
+                && person.archive.equals(old.archive) && person.name.equals(old.name)
+                && restored.factions.get(id).equals(source.factions.get(id)), "旧档人物身份或档案变化");
+        h.assertTrue(ForeignWorld.products(restored, id).equals(local)
+                && ForeignWorld.tradeRegions(restored, id).equals(List.of("minecraft:desert"))
+                && ForeignWorld.tradePopulation(restored, id) == place.getInt("Population"), "旧档物产或规模异常");
+        var summary = ForeignDiplomacy.detail(restored, level, host, false, id, 0);
+        long rows = summary.lines().stream().filter(c -> c.getContents() instanceof TranslatableContents text
+                && text.getKey().equals("diplomacy.bmfstown.resident") && text.getArgs().length == 2).count();
+        h.assertTrue(rows == restored.world.residents(id).size(), "外交人物行丢失或仍带个人产出");
+        ForeignWorld.tick(restored, level, List.of(), START + ForeignWorld.MONTH * DAY);
+        h.assertTrue(restored.world.places.get(id).month == 1 && ForeignWorld.products(restored, id).equals(local),
+                "月度推进未执行或重新分配了个人产出");
+        var saved = restored.save(new CompoundTag(), level.registryAccess()).getCompound("World");
+        for (Tag row : saved.getList("People", Tag.TAG_COMPOUND)) {
+            h.assertTrue(!((CompoundTag)row).contains("Activity"), "废弃的物产字段继续写回存档");
+        }
+        restored.world.residents(id).forEach(p -> p.home = null);
+        h.assertTrue(ForeignWorld.products(reload(restored, level), id).equals(local), "居民迁出或重载更改了物产");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void regionalSupplyIsNotCargo(GameTestHelper h) {
+        var data = new ForeignVisitsData();
+        var id = UUID.randomUUID();
+        var geo = new ForeignGeography("minecraft:overworld", 10, 10,
+                List.of("minecraft:badlands", "minecraft:jungle"), List.of("minecraft:parrot"));
+        var place = new ForeignWorld.Place(id, geo, 0, 0, 8, 0);
+        data.world.places.put(id, place);
+        var small = ForeignWorld.products(data, id);
+        h.assertTrue(small.containsAll(List.of("minecraft:parrot", "minecraft:raw_gold", "minecraft:bamboo",
+                "minecraft:cocoa_beans")) && !small.contains("minecraft:oak_log"), "小镇失去特色或空补橡木");
+        place.population = 100;
+        h.assertTrue(small.equals(ForeignWorld.products(data, id)) && ForeignWorld.tradePopulation(data, id) == 100,
+                "人口变化不应改变产地");
+        place.fallen = true;
+        h.assertTrue(ForeignWorld.products(data, id).isEmpty() && ForeignWorld.tradePopulation(data, id) == 0
+                && ForeignWorld.tradeRegions(data, id).isEmpty(), "覆灭后仍向新货单提供货物");
+        h.assertTrue(new ForeignGeography("minecraft:overworld", 0, 0, List.of("minecraft:the_void",
+                "custom:desert"), List.of()).products().isEmpty(), "未知群系不应凭空补货");
         h.succeed();
     }
 

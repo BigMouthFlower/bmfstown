@@ -1,40 +1,49 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.network.CaravanPackets;
 import com.bmf.bmfstown.network.CaravanPackets.Action;
+import com.bmf.bmfstown.network.CaravanPackets.OfferView;
 import com.bmf.bmfstown.network.CaravanPackets.Page;
+import com.bmf.bmfstown.network.CaravanPackets.PaymentView;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.trade.CaravanTrade;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.contents.TranslatableContents;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.client.gui.components.Tooltip;
-import java.util.List;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
-/** 不打开来客的容器。报价、对象、关系与申请状态完全来自服务端。 */
+import java.util.List;
+
+/** 不打开来客的容器。货单、可用数量、实付数量、二次确认和交付结果均取自同一张服务端票据。 */
 public final class CaravanScreen extends Screen {
     private static final UiTheme THEME = UiTheme.INVENTORY;
-    private Page page;
-    private boolean waiting, confirm;
-    private int x, y, w;
-    private List<Offer> offers = List.of();
+    private static final UiTheme LIST = UiTheme.CHARCOAL;
     private static final int ACTION_WIDTH = 70;
+    private static final int ROW = 20;
+    private Page page;
+    private boolean waiting, rob, services;
+    private int x, y, w, h, rows, split;
+    private int firstOffer, firstPayment;
+    // Selection is frozen during confirmation, so only the preview (not request indices) can be filtered.
+    private List<PaymentView> payments = List.of();
+    private UiScroll dragging;
+    private boolean draggingGoods;
+    private int grab;
+    private List<Offer> offers = List.of();
     private record Offer(int top, int bit, ItemStack price, ItemStack product, Component quote, String action, Action request) {}
     private float scale = 1;
 
     private CaravanScreen(Page page) {
         super(t("title", page.visitor()));
         this.page = page;
+        services = page.offers().isEmpty();
     }
 
     private static Component t(String key, Object... args) {
@@ -50,21 +59,32 @@ public final class CaravanScreen extends Screen {
         }
         if (!(mc.screen instanceof CaravanScreen screen) || !screen.page.ticket().equals(response.replyTo())) return;
         if (response.stock() == -2) {
-            screen.onClose();
+            mc.setScreen(null);
             mc.player.displayClientMessage(Component.translatable(response.message()), true);
             return;
         }
+        if (screen.page.offer() != response.offer() || response.confirming() != screen.page.confirming()) {
+            screen.firstPayment = 0;
+            screen.firstOffer = Math.clamp(screen.firstOffer,
+                    response.offer() - screen.rows + 1, Math.max(0, response.offer()));
+        }
         screen.page = response;
         screen.waiting = false;
-        screen.confirm = false;
+        screen.rob = false;
+        screen.dragging = null;
+        if (response.stock() < 0) screen.services = true;
         screen.rebuildWidgets();
     }
 
     private void send(Action action) {
+        send(action, -1, 0);
+    }
+
+    private void send(Action action, int index, int quantity) {
         if (waiting) return;
         waiting = true;
         rebuildWidgets();
-        ModNetworking.sendToServer(new CaravanPackets.Request(page.ticket(), action.ordinal()));
+        ModNetworking.sendToServer(new CaravanPackets.Request(page.ticket(), action.ordinal(), index, quantity));
     }
 
     private void button(int left, int top, int size, Component caption, boolean enabled, Runnable action) {
@@ -73,29 +93,114 @@ public final class CaravanScreen extends Screen {
         addRenderableWidget(button);
     }
 
-    // Reconstruct only an exact vanilla log whose registered description matches the quote.
-    // Other issuers and missing translations retain their real quoted text, never a sample item.
-    private ItemStack logStack() {
-        if (page.goods().getContents() instanceof TranslatableContents text) {
-            String key = text.getKey();
-            if (key.startsWith("block.minecraft.") && key.endsWith("_log")) {
-                var id = ResourceLocation.tryBuild("minecraft", key.substring("block.minecraft.".length()));
-                if (id != null && BuiltInRegistries.ITEM.containsKey(id)) {
-                    var item = BuiltInRegistries.ITEM.get(id);
-                    if (item.getDescriptionId().equals(key)) return new ItemStack(item, 4);
-                }
-            }
-        }
-        return ItemStack.EMPTY;
+    private boolean has(int bit) {
+        return page.stock() >= 0 && (page.stock() & bit) != 0;
     }
 
-    private void offers() {
+    private OfferView current() {
+        return page.offer() >= 0 && page.offer() < page.offers().size() ? page.offers().get(page.offer()) : null;
+    }
+
+    private boolean available() {
+        return has(CaravanTrade.SWAP) && current() != null && current().remaining() > 0;
+    }
+
+    private boolean barter() {
+        return page.stock() >= 0 && !services && !rob;
+    }
+
+    @Override protected void init() {
+        // 原版最小逻辑视图为 320×240；若外部窗口进一步缩小，控件与命中一同缩放。
+        scale = Math.min(1.0F, Math.min(Math.max(1, width) / 320.0F, Math.max(1, height) / 240.0F));
+        int viewWidth = Math.round(width / scale), viewHeight = Math.round(height / scale);
+        w = Math.min(402, viewWidth - 24);
+        rows = Math.clamp(5 + (viewHeight - 240) / ROW, 5, 8);
+        h = 222 + (rows - 5) * ROW;
+        split = w * 36 / 100;
+        x = (viewWidth - w) / 2;
+        y = (viewHeight - h) / 2;
+        int half = (w - 4) / 2;
+        if (rob) {
+            button(0, h / 2 + 12, half, t("cancel"), true, this::onClose);
+            button(half + 4, h / 2 + 12, half, t("confirm"), available(), () -> send(Action.ROB));
+            return;
+        }
+        if (page.stock() >= 0 && !page.confirming()) {
+            tab(0, half, t("barter.title"), false);
+            tab(half + 4, half, t("barter.services"), true);
+        }
+        if (barter()) {
+            barterButtons();
+            return;
+        }
+        if (page.stock() >= 0) serviceButtons();
+        button(0, h - 64, w, t("settle"), page.settle(), () -> send(Action.SETTLE));
+        button(0, h - 20, half, t("leave"), true, this::onClose);
+        button(half + 4, h - 20, half, t("refresh"), true, () -> send(Action.REFRESH));
+    }
+
+    private void tab(int left, int size, Component caption, boolean other) {
+        var button = Button.builder(caption, b -> {
+            services = other;
+            rebuildWidgets();
+        }).bounds(x + left, y + 16, size, 18).build(builder -> new Button(builder) {
+            @Override protected void renderWidget(GuiGraphics g, int mx, int my, float partial) {
+                boolean selected = other == services;
+                THEME.tab(g, getX(), getY(), getWidth(), getHeight(), isHoveredOrFocused(), selected);
+                renderString(g, font, selected ? THEME.title() : THEME.muted());
+            }
+        });
+        button.active = other != services && !waiting;
+        addRenderableWidget(button);
+    }
+
+    private void barterButtons() {
+        payments = page.confirming() ? page.payments().stream().filter(p -> p.selected() > 0).toList() : page.payments();
+        firstOffer = Math.clamp(firstOffer, 0, Math.max(0, page.offers().size() - rows));
+        firstPayment = Math.clamp(firstPayment, 0, Math.max(0, payments.size() - rows));
+        if (page.confirming()) {
+            // Neither confirmation button overlaps the original exchange button; a double click cannot accept.
+            int half = (w - 4) / 2;
+            button(0, h - 42, half, t("cancel"), true, () -> send(Action.CANCEL));
+            button(half + 4, h - 42, half, t("barter.accept"), available(), () -> send(Action.CONFIRM));
+            return;
+        }
+        for (int i = firstOffer; i < Math.min(firstOffer + rows, page.offers().size()); i++) {
+            int index = i;
+            OfferView offer = page.offers().get(i);
+            var choice = Button.builder(product(offer), b -> send(Action.CHOOSE, index, 0))
+                    .bounds(x + 1, y + 50 + (i - firstOffer) * ROW, split - 9, ROW)
+                    .build(builder -> new Button(builder) {
+                        @Override protected void renderWidget(GuiGraphics g, int mx, int my, float partial) {
+                            drawChoice(g, index, getY(), isHoveredOrFocused());
+                        }
+                    });
+            choice.active = !waiting && i != page.offer() && offer.remaining() > 0;
+            addRenderableWidget(choice);
+        }
+        for (int i = firstPayment; i < Math.min(firstPayment + rows, payments.size()); i++) {
+            int index = i, row = 51 + (i - firstPayment) * ROW;
+            var p = payments.get(i);
+            button(w - 46, row, 18, Component.literal("-"), p.selected() > 0,
+                    () -> send(Action.REMOVE, index, hasShiftDown() ? 0 : 1));
+            button(w - 27, row, 18, Component.literal("+"),
+                    available() && page.readiness() < 100 && p.selected() < p.available(),
+                    () -> send(Action.ADD, index, hasShiftDown() ? 0 : 1));
+        }
+        int q = (w - 9) / 4;
+        button(0, h - 20, q, t("leave"), true, this::onClose);
+        button(q + 3, h - 20, q, t("refresh"), true, () -> send(Action.REFRESH));
+        button(2 * (q + 3), h - 20, q, t("rob"), available(), () -> { rob = true; rebuildWidgets(); });
+        button(3 * (q + 3), h - 20, w - 3 * (q + 3), t("swap_button"),
+                available() && page.readiness() == 100, () -> send(Action.EXCHANGE));
+    }
+
+    private void serviceButtons() {
+        int offset = (h - 222) / 2;
         offers = List.of(
-                new Offer(17, CaravanTrade.SWAP, new ItemStack(Items.COPPER_INGOT, 2),
-                        logStack(), t("exchange", page.goods()), "swap_button", Action.EXCHANGE),
-                new Offer(37, CaravanTrade.REQUEST, new ItemStack(Items.BREAD, 3),
+                new Offer(offset + 37, CaravanTrade.REQUEST, new ItemStack(Items.BREAD, 3),
                         new ItemStack(Items.HONEYCOMB, 2), t("help"), "help_button", Action.HELP),
-                new Offer(57, CaravanTrade.GIFT, ItemStack.EMPTY,
+                new Offer(offset + 57, CaravanTrade.GIFT, ItemStack.EMPTY,
                         new ItemStack(Items.FEATHER, 2), t("present"), "gift_button", Action.PRESENT));
         for (Offer offer : offers) {
             boolean live = has(offer.bit());
@@ -105,47 +210,62 @@ public final class CaravanScreen extends Screen {
             button.active = live && !waiting;
             addRenderableWidget(button);
         }
-    }
-
-    private boolean has(int bit) { return page.stock() >= 0 && (page.stock() & bit) != 0; }
-
-    @Override protected void init() {
-        // 原版最小逻辑视图为 320×240；若外部窗口进一步缩小，控件与命中一同缩放。
-        scale = Math.min(1.0F, Math.min(Math.max(1, width) / 320.0F, Math.max(1, height) / 240.0F));
-        int viewWidth = Math.round(width / scale);
-        w = Math.min(348, viewWidth - 28);
-        x = (viewWidth - w) / 2;
-        y = (Math.round(height / scale) - 222) / 2;
-        int half = (w - 4) / 2;
-        if (confirm) {
-            button(0, 120, half, t("cancel"), true, () -> { confirm = false; rebuildWidgets(); });
-            button(half + 4, 120, half, t("confirm"), true, () -> send(Action.ROB));
-            return;
+        if (has(CaravanTrade.PET)) {
+            button(0, offset + 80, 22, Component.literal("<"), true, () -> send(Action.BEFORE));
+            button(w - 22, offset + 80, 22, Component.literal(">"), true, () -> send(Action.NEXT));
+            button(0, offset + 136, w, t(page.friend() ? "friend" : page.local() ? "assign" : "buy",
+                    page.animal().getString().isBlank() ? t("animal") : page.animal()),
+                    page.denied().isEmpty(), () -> send(Action.ANIMAL));
         }
-        if (page.stock() >= 0) {
-            offers();
-            if (has(CaravanTrade.PET)) {
-                button(0, 80, 22, Component.literal("<"), true, () -> send(Action.BEFORE));
-                button(w - 22, 80, 22, Component.literal(">"), true, () -> send(Action.NEXT));
-                button(0, 136, w, t(page.friend() ? "friend" : page.local() ? "assign" : "buy",
-                        page.animal().getString().isBlank() ? t("animal") : page.animal()),
-                        page.denied().isEmpty(), () -> send(Action.ANIMAL));
-            }
-            button(0, 158, half, t("rob"), has(CaravanTrade.SWAP), () -> { confirm = true; rebuildWidgets(); });
-        }
-        button(half + 4, 158, half, t("settle"), page.settle(), () -> send(Action.SETTLE));
-        button(0, 202, half, t("leave"), true, this::onClose);
-        button(half + 4, 202, half, t("refresh"), true, () -> send(Action.REFRESH));
     }
 
     @Override public void renderBackground(GuiGraphics g, int mx, int my, float partial) {
-        THEME.frame(g, x - 8, y - 7, w + 16, 236);
+        THEME.frame(g, x - 8, y - 7, w + 16, h + 14);
+        if (barter()) {
+            LIST.well(g, x, y + 49, split, rows * ROW + 2);
+            LIST.well(g, x + split + 4, y + 49, w - split - 4, rows * ROW + 2);
+        }
     }
 
     private void label(GuiGraphics g, Component text, int row, int max, int color) {
-        String caption = text.getString();
-        if (font.width(caption) > max) caption = font.plainSubstrByWidth(caption, max - font.width("…")) + "…";
+        String caption = clipped(text, max);
         g.drawString(font, caption, x + (w - font.width(caption)) / 2, y + row, color, false);
+    }
+
+    private String clipped(Component text, int max) {
+        String caption = text.getString();
+        return font.width(caption) <= max ? caption : font.plainSubstrByWidth(caption, max - font.width("…")) + "…";
+    }
+
+    private void lines(GuiGraphics g, Component text, int top, int color) {
+        int count = 0;
+        for (var part : font.split(text, w)) {
+            if (count++ == 2) break;
+            g.drawString(font, part, x + (w - font.width(part)) / 2, y + top, color, false);
+            top += 11;
+        }
+    }
+
+    private UiScroll bar(boolean goods) {
+        return UiScroll.of(y + 50, rows * ROW, rows, goods ? page.offers().size() : payments.size(),
+                goods ? firstOffer : firstPayment);
+    }
+
+    private void scroll(boolean goods, int offset) {
+        int target = Math.clamp(offset, 0, bar(goods).maximum());
+        if (target == (goods ? firstOffer : firstPayment)) return;
+        if (goods) firstOffer = target;
+        else firstPayment = target;
+        rebuildWidgets();
+    }
+
+    @Override public boolean mouseScrolled(double mx, double my, double dx, double dy) {
+        int left = (int) (mx / scale) - x;
+        if (!barter() || left < 0 || left >= w || dy == 0) return false;
+        boolean goods = left < split;
+        if (!bar(goods).contains(my / scale)) return false;
+        scroll(goods, (goods ? firstOffer : firstPayment) - (int) Math.signum(dy));
+        return true;
     }
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
@@ -157,19 +277,43 @@ public final class CaravanScreen extends Screen {
     }
 
     @Override public void onClose() {
-        if (confirm && !waiting) {
-            confirm = false;
+        if (rob && !waiting) {
+            rob = false;
             rebuildWidgets();
+        } else if (page.confirming() && !waiting) {
+            send(Action.CANCEL);
         } else super.onClose();
     }
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
-        return super.mouseClicked(Math.floor(mx) / scale, Math.floor(my) / scale, button);
+        int left = (int)(mx / scale) - x;
+        int top = (int)(my / scale);
+        if (button == 0 && barter()) {
+            draggingGoods = left < split;
+            int edge = draggingGoods ? split : w;
+            var track = bar(draggingGoods);
+            if (left >= edge - 7 && left < edge && track.contains(top)) {
+                dragging = track;
+                grab = top >= track.y() && top < track.y() + track.thumb() ? track.grab(top) : track.thumb() / 2;
+                scroll(draggingGoods, track.drag(top, grab));
+                return true;
+            }
+        }
+        return super.mouseClicked(x + left, top, button);
+    }
+
+    @Override public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button == 0 && dragging != null) {
+            scroll(draggingGoods, dragging.drag(my / scale, grab));
+            return true;
+        }
+        return super.mouseDragged(mx / scale, my / scale, button, dx / scale, dy / scale);
     }
 
     @Override public boolean mouseReleased(double mx, double my, int button) {
-        return super.mouseReleased(Math.floor(mx) / scale, Math.floor(my) / scale, button);
+        dragging = null;
+        return super.mouseReleased(mx / scale, my / scale, button);
     }
 
     @Override public void render(GuiGraphics g, int mx, int my, float partial) {
@@ -187,49 +331,149 @@ public final class CaravanScreen extends Screen {
         super.render(g, mx, my, partial);
         label(g, t("title", page.visitor()), 2, w, THEME.title());
         THEME.rule(g, x, y + 13, w);
-        if (confirm) {
-            label(g, t("warning", page.goods()), 75, w, 0xff8c2e1a);
-            label(g, t("penalty"), 91, w, THEME.ink());
+        if (rob) {
+            if (current() != null) lines(g, t("warning", product(current())), h / 2 - 42, THEME.negative());
+            label(g, t("penalty"), h / 2 - 16, w, THEME.ink());
             return;
         }
+        if (barter()) drawBarter(g, mx, my);
+        else drawServices(g, mx, my);
+        if (my >= y && my < y + 14 && font.width(t("title", page.visitor())) > w)
+            g.renderTooltip(font, t("title", page.visitor()), mx, my);
+    }
+
+    private Component product(OfferView offer) {
+        return t("barter.product", offer.goods().getHoverName(), offer.goods().getCount());
+    }
+
+    private Component category(OfferView offer) {
+        return t(switch (offer.category()) {
+            case 0 -> "barter.food";
+            case 1 -> "barter.minerals";
+            case 2 -> "barter.building";
+            default -> "barter.items";
+        });
+    }
+
+    private void drawChoice(GuiGraphics g, int index, int top, boolean hover) {
+        OfferView offer = page.offers().get(index);
+        boolean active = index == page.offer();
+        boolean live = offer.remaining() > 0;
+        LIST.row(g, x + 1, top, split - 9, ROW, live && hover, active);
+        slot(g, x + 5, top + 1, offer.goods());
+        g.drawString(font, clipped(product(offer), split - 36), x + 25, top + 1, live ? LIST.ink() : LIST.disabled(), false);
+        var detail = live ? t("barter.batch", category(offer), offer.remaining()) : t("barter.sold");
+        g.drawString(font, clipped(detail, split - 36), x + 25, top + 11, active ? LIST.accent() : LIST.muted(), false);
+    }
+
+    private void number(GuiGraphics g, int center, int top, String value, int color) {
+        g.drawString(font, value, x + center - font.width(value) / 2, y + top, color, false);
+    }
+
+    private void drawBarter(GuiGraphics g, int mx, int my) {
+        if (page.confirming() && current() != null)
+            label(g, t("barter.receive", product(current())), 20, w, THEME.title());
+        g.drawString(font, t("barter.manifest"), x + 2, y + 38, THEME.title(), false);
+        var demand = current() == null ? t("barter.items") : t("barter.demand", category(current()));
+        if (current() != null && font.width(demand) > w - split - 138) demand = category(current());
+        g.drawString(font, clipped(demand, w - split - 138), x + split + 6, y + 38, THEME.title(), false);
+        number(g, w - 118, 38, t("barter.pack").getString(), THEME.muted());
+        number(g, w - 90, 38, t("barter.picked").getString(), THEME.muted());
+        number(g, w - 62, 38, t("barter.pay").getString(), THEME.positive());
+        if (page.confirming()) number(g, w - 27, 38, t("barter.keep").getString(), THEME.notice());
+        int hoverRow = Math.floorDiv(my - y - 50, ROW);
+        List<Component> tooltip = List.of();
+        for (int i = 0; i < rows; i++) {
+            int top = 50 + i * ROW;
+            if (i + firstOffer < page.offers().size()) {
+                OfferView offer = page.offers().get(i + firstOffer);
+                if (page.confirming()) drawChoice(g, i + firstOffer, y + top, false);
+                if (hoverRow == i && mx > x && mx < x + split - 8)
+                    tooltip = List.of(product(offer), t("barter.demand", category(offer)), t("barter.left", offer.remaining()));
+            }
+            if (i + firstPayment >= payments.size()) continue;
+            PaymentView p = payments.get(i + firstPayment);
+            boolean hover = hoverRow == i && mx >= x + split + 5 && mx < x + w - 8;
+            LIST.row(g, x + split + 5, y + top, w - split - 53, ROW, hover, p.selected() > 0);
+            slot(g, x + split + 9, y + top + 1, p.item());
+            if (p.available() <= 0) {
+                g.pose().pushPose();
+                g.pose().translate(0, 0, 210);
+                g.fill(x + split + 10, y + top + 2, x + split + 26, y + top + 18, (LIST.surface() & 0xffffff) | 0x81000000);
+                g.pose().popPose();
+            }
+            int room = w - split - 163;
+            if (room >= 25)
+                g.drawString(font, clipped(p.item().getHoverName(), room), x + split + 30, y + top + 6,
+                        p.available() > 0 ? LIST.ink() : LIST.disabled(), false);
+            number(g, w - 118, top + 6, String.valueOf(p.available()), p.available() > 0 ? LIST.ink() : LIST.disabled());
+            number(g, w - 90, top + 6, String.valueOf(p.selected()), p.selected() > 0 ? LIST.accent() : LIST.disabled());
+            number(g, w - 62, top + 6, String.valueOf(p.due()), p.due() > 0 ? LIST.positive() : LIST.disabled());
+            if (page.confirming())
+                number(g, w - 27, top + 6, String.valueOf(p.selected() - p.due()), LIST.notice());
+            if (hover && mx < x + w - 47)
+                tooltip = List.of(p.item().getHoverName(), t("barter.solo", p.solo()), t("barter.needed", p.needed()),
+                        t("barter.split", p.selected(), p.due(), p.selected() - p.due()));
+        }
+        if (page.offers().isEmpty()) g.drawString(font, t("barter.sold"), x + 6, y + 55, LIST.muted(), false);
+        if (payments.isEmpty()) g.drawString(font, t("barter.none"), x + split + 10, y + 55, LIST.muted(), false);
+        LIST.scroll(g, x + split - 7, 6, bar(true));
+        LIST.scroll(g, x + w - 7, 6, bar(false));
+
+        if (page.confirming()) {
+            lines(g, t("overflow"), h - 68, THEME.negative());
+            if (waiting) label(g, t("wait"), h - 17, w, THEME.muted());
+        } else {
+            var progress = t("barter.progress", page.readiness());
+            int length = w - 8 - font.width(progress);
+            THEME.well(g, x, y + h - 65, length, 10);
+            int filled = (length - 2) * page.readiness() / 100;
+            g.fill(x + 1, y + h - 64, x + 1 + filled, y + h - 56,
+                    page.overflow() ? THEME.negative() : THEME.positive());
+            g.drawString(font, progress, x + length + 8, y + h - 64, THEME.ink(), false);
+            boolean warn = page.overflow();
+            Component note = waiting ? t("wait") : !page.message().isBlank() ? Component.translatable(page.message()) :
+                    !available() ? t("gone") : warn ? t("barter.excess") : page.readiness() == 100 ? t("ready") : t("barter.hint");
+            lines(g, note, h - 47, warn ? THEME.negative() : THEME.ink());
+        }
+        if (!tooltip.isEmpty()) g.renderComponentTooltip(font, tooltip, mx, my);
+    }
+
+    private void drawServices(GuiGraphics g, int mx, int my) {
+        int offset = (h - 222) / 2;
         Component tooltip = null;
         if (page.stock() < 0) {
             label(g, t("visitor"), 62, w, THEME.ink());
             label(g, t(page.settle() ? "application" : "no_application"), 80, w, THEME.muted());
         } else {
             for (var offer : offers) drawOffer(g, offer, mx, my);
-            THEME.rule(g, x, y + 77, w);
+            THEME.rule(g, x, y + offset + 77, w);
             if (!has(CaravanTrade.PET)) {
-                label(g, t("empty"), 109, w, THEME.muted());
+                label(g, t("empty"), offset + 109, w, THEME.muted());
             } else {
                 Component recipient = page.local() ? page.target().isBlank() ? t("unavailable") :
                         Component.literal(page.target()) : t("self");
                 var recipientName = t("target", recipient);
-                label(g, recipientName, 85, w - 50, THEME.ink());
-                if (font.width(recipientName) > w - 50 && mx >= x + 22 && mx < x + w - 22 && my >= y + 80 && my < y + 98) {
+                label(g, recipientName, offset + 85, w - 50, THEME.ink());
+                if (font.width(recipientName) > w - 50 && mx >= x + 22 && mx < x + w - 22 && my >= y + offset + 80 && my < y + offset + 98) {
                     tooltip = recipientName;
                 }
                 // Never suppress the cost or the eligibility rule when the delivery button is disabled.
                 boolean stale = page.denied().equals("caravan.bmfstown.left")
                         || page.denied().equals("caravan.bmfstown.away") || page.denied().equals("caravan.bmfstown.missing")
                         || page.denied().equals("caravan.bmfstown.occupied") || page.denied().equals("caravan.bmfstown.player_only");
-                label(g, t(page.friend() ? "free" : !page.local() ? "leash" : stale ? "standard" : "price"), 101, w, THEME.title());
-                label(g, t(page.local() ? "resident_range" : "ranges"), 112, w, THEME.muted());
+                label(g, t(page.friend() ? "free" : !page.local() ? "leash" : stale ? "standard" : "price"), offset + 101, w, THEME.title());
+                label(g, t(page.local() ? "resident_range" : "ranges"), offset + 112, w, THEME.muted());
                 Component issue = page.denied().isEmpty() ? paymentIssue() : Component.translatable(page.denied());
                 if (page.denied().equals("pet.bmfstown.full")) issue = t(page.likes() ? "full_liked" : "full_other");
                 var note = issue != null ? issue : t(page.local() ? page.likes() ? "liked" : "neutral" : "take");
-                label(g, note, 124, w, issue == null ? 0xff27582b : 0xff892c1c);
-                if (font.width(note) > w && my >= y + 122 && my < y + 136) tooltip = note;
+                label(g, note, offset + 124, w, issue == null ? 0xff27582b : 0xff892c1c);
+                if (font.width(note) > w && my >= y + offset + 122 && my < y + offset + 136) tooltip = note;
             }
         }
         Component note = waiting ? t("wait") : page.message().isBlank() ? t("hint")
                 : Component.translatable(page.message());
-        int line = 179;
-        for (var part : font.split(note, w)) {
-            g.drawString(font, part, x + (w - font.width(part)) / 2, y + line, THEME.muted(), false);
-            if ((line += 11) > 190) break;
-        }
-        if (my >= y && my < y + 14 && font.width(t("title", page.visitor())) > w) tooltip = t("title", page.visitor());
+        lines(g, note, h - 43, THEME.muted());
         if (tooltip != null) g.renderTooltip(font, tooltip, mx, my);
     }
 

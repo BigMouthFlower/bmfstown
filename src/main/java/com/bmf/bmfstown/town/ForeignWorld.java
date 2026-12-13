@@ -58,14 +58,12 @@ public final class ForeignWorld {
         final String name;
         final CompoundTag archive;
         UUID home;
-        String activity;
-        Person(UUID id, UUID origin, String name, CompoundTag archive, UUID home, String activity) {
+        Person(UUID id, UUID origin, String name, CompoundTag archive, UUID home) {
             this.id = id;
             this.origin = origin;
             this.name = name;
             this.archive = archive;
             this.home = home;
-            this.activity = activity;
         }
     }
 
@@ -141,15 +139,21 @@ public final class ForeignWorld {
         w.note(data, "relation", now / DAY, a, b, null, null, updated);
     }
 
+    /** 城镇的原生物产（含畜牧），不是任一人物的产出或本趟库存。 */
     public static Set<String> products(ForeignVisitsData data, UUID id) {
-        ForeignWorld w = data.world;
-        Place p = w.places.get(id);
+        Place p = data.world.places.get(id);
         if (p == null || p.fallen) return Set.of();
-        var result = new LinkedHashSet<>(p.geo.products());
-        for (Person person : w.residents(id)) {
-            if (!person.activity.isEmpty()) result.add(person.activity);
-        }
-        return Collections.unmodifiableSet(result);
+        return Collections.unmodifiableSet(new LinkedHashSet<>(p.geo.products()));
+    }
+
+    public static int tradePopulation(ForeignVisitsData data, UUID id) {
+        Place p = data.world.places.get(id);
+        return p == null || p.fallen ? 0 : Math.max(0, p.population);
+    }
+
+    public static List<String> tradeRegions(ForeignVisitsData data, UUID id) {
+        Place p = data.world.places.get(id);
+        return p == null || p.fallen ? List.of() : p.geo.biomes();
     }
 
     List<Person> residents(UUID home) {
@@ -305,7 +309,7 @@ public final class ForeignWorld {
                 if (resident == null) break;
                 UUID id = UUID.randomUUID();
                 people.put(id, new Person(id, p.id, resident.getName().getString(),
-                        ForeignVisits.archive(resident), p.id, activity(r)));
+                        ForeignVisits.archive(resident), p.id));
             }
             foundedThisPulse = true;
             note(data, ancient ? "prehistory" : "founding", p.founded, p.id, null, null, null, p.population);
@@ -330,16 +334,6 @@ public final class ForeignWorld {
         return Integer.toString(data.factions.size() + 1);
     }
 
-    private String activity(RandomSource r) {
-        return switch (r.nextInt(5)) {
-            case 0 -> "minecraft:book";
-            case 1 -> "minecraft:bricks";
-            case 2 -> "minecraft:bread";
-            case 3 -> "minecraft:paper";
-            default -> "minecraft:flower_pot";
-        };
-    }
-
     /** high-water mark：跳过多个月只进行本次变化和最多一次季节事件。 */
     @Occurrence(value = "foreign.month", topic = "foreign")
     private void advance(ForeignVisitsData data, ServerLevel level, Place p, long day) {
@@ -353,11 +347,6 @@ public final class ForeignWorld {
         if (population != p.population) {
             note(data, "population", day, p.id, null, null, null, population - p.population);
             p.population = population;
-        }
-        var peopleHere = residents(p.id);
-        if (!peopleHere.isEmpty()) {
-            var person = peopleHere.get(r.nextInt(peopleHere.size()));
-            person.activity = activity(r);
         }
         if (season) season(data, level, p, day, r);
     }

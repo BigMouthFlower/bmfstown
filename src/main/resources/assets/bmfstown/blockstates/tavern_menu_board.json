@@ -1,5 +1,23 @@
 {
   "variants": {
-    "": {"model": "bmfstown:block/tavern_menu_board"}
+    "legacy=true": {
+      "model": "bmfstown:block/tavern_menu_board_legacy"
+    },
+    "legacy=false,facing=north": {
+      "model": "bmfstown:block/tavern_menu_board",
+      "y": 0
+    },
+    "legacy=false,facing=east": {
+      "model": "bmfstown:block/tavern_menu_board",
+      "y": 90
+    },
+    "legacy=false,facing=south": {
+      "model": "bmfstown:block/tavern_menu_board",
+      "y": 180
+    },
+    "legacy=false,facing=west": {
+      "model": "bmfstown:block/tavern_menu_board",
+      "y": 270
+    }
   }
 }

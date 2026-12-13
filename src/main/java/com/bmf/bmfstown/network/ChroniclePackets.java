@@ -7,6 +7,7 @@ import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.DecoderException;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -26,7 +27,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 城镇纪事的网络层：只做"请求一页、回一页"。
+ * 城镇纪事：公告栏只告知所属镇；所有入口统一按页请求和鉴权。
  *
  * <h2>为什么只发一页</h2>
  * 纪事是长期流水账，整份档案可能很大。客户端每次只带
@@ -65,6 +66,20 @@ public final class ChroniclePackets {
             buf -> buf.readBoolean() ? UUIDUtil.STREAM_CODEC.decode(buf) : null);
 
     private ChroniclePackets() {
+    }
+
+    /** 不携带历史条目，也不改变手册固定镇。 */
+    public record OpenBoard(BlockPos pos, UUID townId, String townName) implements CustomPacketPayload {
+        public static final Type<OpenBoard> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "chronicle_open_board"));
+        public static final StreamCodec<ByteBuf, OpenBoard> STREAM_CODEC = StreamCodec.composite(
+                BlockPos.STREAM_CODEC, OpenBoard::pos, UUIDUtil.STREAM_CODEC, OpenBoard::townId,
+                ByteBufCodecs.STRING_UTF8, OpenBoard::townName, OpenBoard::new);
+
+        @Override
+        public Type<OpenBoard> type() {
+            return TYPE;
+        }
     }
 
     // ==========================================================
@@ -194,6 +209,8 @@ public final class ChroniclePackets {
     // ==========================================================
 
     public static void register(PayloadRegistrar registrar) {
+        registrar.playToClient(OpenBoard.TYPE, OpenBoard.STREAM_CODEC, (board, ctx) ->
+                ctx.enqueueWork(() -> com.bmf.bmfstown.client.ChronicleScreen.openBoard(board)));
         registrar.playToServer(Request.TYPE, Request.STREAM_CODEC,
                 ChroniclePackets::handleRequest);
         registrar.playToClient(Response.TYPE, Response.STREAM_CODEC,
@@ -213,19 +230,17 @@ public final class ChroniclePackets {
         });
     }
 
+    /** 与手册一致：拥有者或成员；老城镇成员表为空时未启用保护。 */
+    public static boolean canRead(ServerPlayer player, Town town) {
+        return player.getUUID().equals(town.ownerId()) || town.isMember(player.getUUID());
+    }
+
     /** 只在服务端主线程组页。所有入口都必须逐页校验当前玩家和目标镇。 */
     public static Response pageFor(ServerPlayer player, Request request) {
         UUID townId = parseUuid(request.townId());
         if (townId == null) return denied(request);
         Town town = TownSaveData.get(player.serverLevel()).findTown(townId);
-        if (town == null) {
-            return denied(request);
-        }
-        // 严格校验：拥有者或成员。老城镇成员表为空时 isMember 为 true
-        // （与手册可见性同一口径），这是项目既有的"未启用保护"语义。
-        boolean allowed = player.getUUID().equals(town.ownerId())
-                || town.isMember(player.getUUID());
-        if (!allowed) {
+        if (town == null || !canRead(player, town)) {
             return denied(request);
         }
 

@@ -37,10 +37,7 @@ public final class ModBlocks {
                             .noOcclusion()
                             .pushReaction(PushReaction.DESTROY));
 
-    /**
-     * 镇公告栏（v0.16 沉浸层 #57）：闲逛随机发现的非常规事件公示板。
-     * 占位实现：整块简单方块，右键打印最近公告；美化后议。
-     */
+    /** 镇公告栏：阅读所在镇纪事，潜行切换过客。 */
     public static final DeferredBlock<BulletinBoardBlock> BULLETIN_BOARD =
             BLOCKS.registerBlock("bulletin_board", BulletinBoardBlock::new,
                     BlockBehaviour.Properties.of()
@@ -54,10 +51,15 @@ public final class ModBlocks {
      */
     public static final DeferredBlock<TavernMenuBoardBlock> TAVERN_MENU_BOARD =
             BLOCKS.registerBlock("tavern_menu_board", TavernMenuBoardBlock::new,
-                    BlockBehaviour.Properties.of()
-                            .mapColor(MapColor.WOOD)
-                            .strength(1.2F)
-                            .sound(SoundType.WOOD));
+                    menuProperties());
+
+    public static final DeferredBlock<TavernMenuBookBlock> TAVERN_MENU_BOOK =
+            BLOCKS.registerBlock("tavern_menu_book", TavernMenuBookBlock::new, menuProperties());
+
+    private static BlockBehaviour.Properties menuProperties() {
+        return BlockBehaviour.Properties.of().mapColor(MapColor.WOOD).strength(1.2F)
+                .sound(SoundType.WOOD).noOcclusion().pushReaction(PushReaction.DESTROY);
+    }
 
     /**
      * 墓碑（2026-11-28 决策 #143）：石匠线的切石机产物，8 种石材变体共用一个方块。

@@ -20,7 +20,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.animal.Wolf;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.util.RandomSource;
+import java.util.List;
+import java.util.Set;
 import net.minecraft.world.item.Items;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -47,20 +51,45 @@ public final class CaravanTradeTests {
         return CaravanTrade.perform(p, new Request(page.ticket(), a.ordinal()));
     }
 
+    private static void lot(Fixture f, Item goods, int amount, int need, int remaining) {
+        var data = CaravanCargo.get(f.level());
+        var old = data.lots.get(f.visit());
+        var offer = new CaravanCargo.Offer(goods, amount, BarterBalance.Category.MINERALS, need, remaining);
+        var lot = new CaravanCargo.Lot(f.visit(), f.guest().getUUID(), f.host().id(), List.of(offer), f.guest().blockPosition());
+        if (old != null) {
+            lot.stock = old.stock;
+            lot.animal = old.animal;
+        }
+        data.lots.put(f.visit(), lot);
+        data.setDirty();
+    }
+
+    private static Page select(FakePlayer p, Page page, Item item, Action action, int count) {
+        for (int i = 0; i < page.payments().size(); i++) {
+            if (page.payments().get(i).item().is(item)) {
+                return CaravanTrade.perform(p, new Request(page.ticket(), action.ordinal(), i, count));
+            }
+        }
+        throw new IllegalStateException("Missing selectable item " + item);
+    }
+
     @GameTest(template = ROOM)
     public static void oneOfferTwoPlayersAndReload(GameTestHelper h) {
         try (var f = CaravanVisitTests.start(h)) {
+            lot(f, Items.OAK_LOG, 4, 8, 1);
             var a = player(f);
             var b = player(f);
-            a.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 4));
-            b.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 4));
-            var first = open(f, a);
-            var second = open(f, b);
+            a.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 6));
+            b.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 6));
+            var first = select(a, open(f, a), Items.COPPER_INGOT, Action.ADD, 0);
+            var second = select(b, open(f, b), Items.COPPER_INGOT, Action.ADD, 0);
             var bytes = Unpooled.buffer();
             try {
                 Page.CODEC.encode(bytes, first);
                 var shown = Page.CODEC.decode(bytes);
-                h.assertTrue(shown.ticket().equals(first.ticket()) && bytes.readableBytes() == 0, "报价编解码");
+                h.assertTrue(shown.ticket().equals(first.ticket()) && shown.readiness() == 100
+                        && shown.offers().getFirst().goods().is(Items.OAK_LOG)
+                        && shown.payments().getFirst().due() == 4 && bytes.readableBytes() == 0, "报价编解码");
                 Request.CODEC.encode(bytes, new Request(first.ticket(), Action.EXCHANGE.ordinal()));
                 var response = CaravanTrade.perform(a, Request.CODEC.decode(bytes));
                 h.assertTrue(response.message().equals(CaravanTrade.key("done")), "首次有效兑换：" + response.message());
@@ -68,18 +97,153 @@ public final class CaravanTradeTests {
             h.assertTrue(send(a, first, Action.EXCHANGE) == null, "重复包无效");
             h.assertTrue(send(b, second, Action.EXCHANGE).message().equals(CaravanTrade.key("gone")), "并发票无余量");
             h.assertTrue(a.getInventory().countItem(Items.COPPER_INGOT) == 2
-                    && b.getInventory().countItem(Items.COPPER_INGOT) == 4
+                    && b.getInventory().countItem(Items.COPPER_INGOT) == 6
                     && a.getInventory().countItem(Items.OAK_LOG) == 4 && b.getInventory().countItem(Items.OAK_LOG) == 0,
                     "只有胜者付款和收货");
             var reg = f.level().registryAccess();
             var data = CaravanCargo.get(f.level());
             var restored = CaravanCargo.load(data.save(new CompoundTag(), reg), reg);
-            h.assertTrue(!restored.lots.get(f.visit()).available(CaravanCargo.EXCHANGE), "重读不能补货");
+            h.assertTrue(!restored.lots.get(f.visit()).available(CaravanCargo.EXCHANGE)
+                            && restored.lots.get(f.visit()).offers.getFirst().need == 8, "报价持久化，重读不能补货");
             CaravanTrade.arrive(f.level(), f.host(), f.guest(), f.faction());
             h.assertTrue(send(a, open(f, a), Action.ROB).message().equals(CaravanTrade.key("gone")), "售出不能重复抢");
             h.assertTrue(f.relation() == 0, "无效抢夺不扣关系");
         }
         h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void mixedAndExactDiamondLeavesIron(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            var a = player(f);
+            lot(f, Items.CHERRY_LOG, 12, 48, 2);
+            a.getInventory().setItem(0, new ItemStack(Items.IRON_INGOT, 11));
+            a.getInventory().setItem(1, new ItemStack(Items.DIAMOND, 1));
+            a.getInventory().setItem(2, new ItemStack(Items.BREAD, 32));
+            var first = select(a, open(f, a), Items.IRON_INGOT, Action.ADD, 0);
+            h.assertTrue(first.readiness() == 91 && first.payments().stream().noneMatch(r -> r.item().is(Items.BREAD)),
+                    "不跨类别，11 铁尚未足额");
+            first = select(a, first, Items.DIAMOND, Action.ADD, 1);
+            h.assertTrue(first.payments().stream().anyMatch(r -> r.item().is(Items.IRON_INGOT) && r.selected() == 11 && r.due() == 0),
+                    "选过但没用上的贵材不扣");
+            h.assertTrue(send(a, first, Action.EXCHANGE).message().equals(CaravanTrade.key("done"))
+                    && a.getInventory().countItem(Items.IRON_INGOT) == 11
+                    && a.getInventory().countItem(Items.DIAMOND) == 0
+                    && a.getInventory().countItem(Items.CHERRY_LOG) == 12, "一颗足额钻石");
+            a.getInventory().setItem(3, new ItemStack(Items.COPPER_INGOT, 3));
+            var mixed = select(a, open(f, a), Items.IRON_INGOT, Action.ADD, 0);
+            mixed = select(a, mixed, Items.COPPER_INGOT, Action.ADD, 0);
+            h.assertTrue(send(a, mixed, Action.EXCHANGE).message().equals(CaravanTrade.key("done"))
+                    && a.getInventory().countItem(Items.IRON_INGOT) == 0
+                    && a.getInventory().countItem(Items.COPPER_INGOT) == 1
+                    && a.getInventory().countItem(Items.CHERRY_LOG) == 24, "不同物品同类补足，按最少溢出结算");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void refusesStaleOverflowAndKeepsSpecialData(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            lot(f, Items.BAMBOO, 10, 12, 2);
+            var a = player(f);
+            a.getInventory().setItem(0, new ItemStack(Items.DIAMOND, 2));
+            var special = new ItemStack(Items.GOLD_INGOT, 16);
+            special.set(DataComponents.CUSTOM_NAME, Component.literal("Keep"));
+            a.getInventory().setItem(1, special);
+            var quote = select(a, open(f, a), Items.DIAMOND, Action.ADD, 0);
+            h.assertTrue(quote.overflow() && quote.payments().stream().noneMatch(r -> r.item().is(Items.GOLD_INGOT) && r.available() > 0),
+                    "确有溢出，命名材料不列入");
+            var warning = send(a, quote, Action.EXCHANGE);
+            h.assertTrue(warning.confirming() && a.getInventory().countItem(Items.DIAMOND) == 2, "第一次不扣款");
+            var cancel = send(a, warning, Action.CANCEL);
+            h.assertTrue(!cancel.confirming() && send(a, warning, Action.CONFIRM) == null, "取消令旧票过期");
+            warning = send(a, cancel, Action.EXCHANGE);
+            a.getInventory().setItem(3, new ItemStack(Items.STICK));
+            var stale = send(a, warning, Action.CONFIRM);
+            h.assertTrue(!stale.confirming() && stale.message().equals(CaravanTrade.key("selection_changed"))
+                    && a.getInventory().countItem(Items.DIAMOND) == 2, "背包变化必须重新确认");
+            warning = send(a, select(a, stale, Items.DIAMOND, Action.ADD, 1), Action.EXCHANGE);
+            h.assertTrue(send(a, warning, Action.CONFIRM).message().equals(CaravanTrade.key("done"))
+                    && a.getInventory().countItem(Items.DIAMOND) == 1
+                    && a.getInventory().countItem(Items.BAMBOO) == 10, "第二确认只结算一次");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void noOrdinaryPaymentLostWhenFullOrOfferChanges(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            lot(f, Items.BAMBOO, 10, 12, 2);
+            var a = player(f);
+            var b = player(f);
+            for (int i = 0; i < 36; i++) a.getInventory().setItem(i, new ItemStack(Items.DIRT, 64));
+            a.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 32));
+            b.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 10));
+            var chosen = select(a, open(f, a), Items.COPPER_INGOT, Action.ADD, 0);
+            var full = send(a, chosen, Action.EXCHANGE);
+            h.assertTrue(full.message().equals(CaravanTrade.key("full")) && full.offers().getFirst().remaining() == 2
+                    && a.getInventory().countItem(Items.COPPER_INGOT) == 32 && a.getInventory().countItem(Items.BAMBOO) == 0,
+                    "整包无空间不吞供品，不动批数");
+            var placed = send(b, select(b, open(f, b), Items.COPPER_INGOT, Action.ADD, 0), Action.EXCHANGE);
+            h.assertTrue(placed.message().equals(CaravanTrade.key("done")) && placed.offers().getFirst().remaining() == 1,
+                    "另一人可买一批");
+            var stale = send(a, full, Action.EXCHANGE);
+            h.assertTrue(stale.message().equals(CaravanTrade.key("selection_changed")) && stale.readiness() == 0
+                    && a.getInventory().countItem(Items.COPPER_INGOT) == 32 && stale.offers().getFirst().remaining() == 1,
+                    "旧货单预览不直接结算");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void geographicalCargoScaleAndEmptyPool(GameTestHelper h) {
+        var resources = Set.of("minecraft:oak_log", "minecraft:dirt", "minecraft:stone", "minecraft:cactus",
+                "minecraft:terracotta", "minecraft:raw_gold", "minecraft:red_sand");
+        int smallEntries = 0, bigEntries = 0, smallLots = 0, bigLots = 0, desertFood = 0, groveFood = 0;
+        boolean smallSpecial = false;
+        for (int i = 0; i < 137; i++) {
+            var small = BarterBalance.generate(resources, List.of("minecraft:desert", "minecraft:badlands"), 9, RandomSource.create(i));
+            var big = BarterBalance.generate(resources, List.of("minecraft:desert", "minecraft:badlands"), 80, RandomSource.create(i));
+            var grove = BarterBalance.generate(resources, List.of("minecraft:birch_forest","minecraft:cherry_grove"), 9, RandomSource.create(i));
+            smallEntries += small.size(); bigEntries += big.size();
+            smallLots += small.stream().mapToInt(o -> o.remaining).sum(); bigLots += big.stream().mapToInt(o -> o.remaining).sum();
+            if (small.stream().anyMatch(o -> o.item == Items.CACTUS || o.item == Items.RED_SAND
+                    || o.item == Items.RAW_GOLD || o.item == Items.TERRACOTTA)) smallSpecial = true;
+            desertFood += (int) small.stream().filter(o -> o.category == BarterBalance.Category.FOOD).count();
+            groveFood += (int) grove.stream().filter(o -> o.category == BarterBalance.Category.FOOD).count();
+            for (var group : List.of(small, big, grove)) for (var o : group)
+                h.assertTrue(BarterBalance.accepts(o).stream().noneMatch(m -> m.item() == o.item), "不得用同种物品互换");
+        }
+        h.assertTrue(smallSpecial && smallEntries < bigEntries && smallLots < bigLots && desertFood > groveFood,
+                "小镇仍有特产、大镇更多批次、地区影响需求");
+        h.assertTrue(BarterBalance.generate(Set.of("minecraft:rabbit", "minecraft:angler_pottery_sherd", "minecraft:diamond_sword"),
+                List.of(), 90, RandomSource.create(9)).isEmpty(), "动物、陶片和装备不得填充空池");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void legacyConsumedStaysGoneAndNoCopies(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            var data = CaravanCargo.get(f.level());
+            var root = data.save(new CompoundTag(), f.level().registryAccess());
+            var lots = root.getList("Lots", net.minecraft.nbt.Tag.TAG_COMPOUND);
+            for (int i = 0; i < lots.size(); i++) {
+                var row = lots.getCompound(i);
+                if (!row.getUUID("Visit").equals(f.visit())) continue;
+                row.remove("Offers");
+                row.putString("Logs", "minecraft:oak_log");
+                row.putInt("Stock", CaravanCargo.HELP);
+                var opened = CaravanCargo.load(root, f.level().registryAccess()).lots.get(f.visit());
+                h.assertTrue(opened.offers.isEmpty() && opened.available(CaravanCargo.HELP), "已消费旧货不补，求助不受影响");
+                row.putInt("Stock", CaravanCargo.EXCHANGE | CaravanCargo.HELP);
+                opened = CaravanCargo.load(root, f.level().registryAccess()).lots.get(f.visit());
+                h.assertTrue(opened.offers.size() == 1 && opened.offers.getFirst().amount == 4
+                        && opened.offers.getFirst().remaining == 1, "未消费旧货只保留原本一批");
+                h.succeed();
+                return;
+            }
+            throw new IllegalStateException("Missing test lot");
+        }
     }
 
     @GameTest(template = ROOM)
@@ -138,6 +302,7 @@ public final class CaravanTradeTests {
     public static void robberyConsumesSameLot(GameTestHelper h) {
         try (var f = CaravanVisitTests.start(h)) {
             var a = player(f);
+            lot(f, Items.OAK_LOG, 4, 8, 1);
             h.assertTrue(send(a, open(f, a), Action.ROB).message().equals(CaravanTrade.key("account")),
                     "旧镇开放读取不是外交授权");
             f.host().setOwnerId(a.getUUID());

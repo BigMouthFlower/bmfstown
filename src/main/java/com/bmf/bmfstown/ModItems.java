@@ -76,10 +76,7 @@ public final class ModItems {
     public static final DeferredItem<net.minecraft.world.item.BlockItem> WALL_CALENDAR =
             ITEMS.registerSimpleBlockItem(com.bmf.bmfstown.block.ModBlocks.WALL_CALENDAR);
 
-    /**
-     * 镇公告栏（v0.16 沉浸层 #57）：闲逛随机发现的非常规事件公示板，
-     * 玩家侧唯一的恐怖线进度窗口（右键看最近公告）。
-     */
+    /** 镇公告栏：阅读所在镇纪事与切换过客刷新。 */
     public static final DeferredItem<net.minecraft.world.item.BlockItem> BULLETIN_BOARD =
             ITEMS.registerSimpleBlockItem(com.bmf.bmfstown.block.ModBlocks.BULLETIN_BOARD);
 
@@ -88,6 +85,8 @@ public final class ModItems {
      */
     public static final DeferredItem<net.minecraft.world.item.BlockItem> TAVERN_MENU_BOARD =
             ITEMS.registerSimpleBlockItem(com.bmf.bmfstown.block.ModBlocks.TAVERN_MENU_BOARD);
+    public static final DeferredItem<net.minecraft.world.item.BlockItem> TAVERN_MENU_BOOK =
+            ITEMS.registerSimpleBlockItem(com.bmf.bmfstown.block.ModBlocks.TAVERN_MENU_BOOK);
 
     /**
      * 墓碑（2026-11-28 决策 #143 / #144）：8 种材质共用<b>一个</b>物品，

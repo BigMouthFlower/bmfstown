@@ -154,6 +154,16 @@ public class ChronicleScreen extends Screen {
                          List<Tag> tags, List<FormattedCharSequence> lines) {
     }
 
+    /** 来自公告栏时不找脚下领地、不读取固定镇，关闭直接回到世界。 */
+    public static void openBoard(ChroniclePackets.OpenBoard board) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen != null || mc.player == null || !mc.player.isAlive() || mc.level == null
+                || !mc.level.getBlockState(board.pos()).is(com.bmf.bmfstown.block.ModBlocks.BULLETIN_BOARD.get())) {
+            return;
+        }
+        mc.setScreen(new ChronicleScreen(board.townId(), board.townName()));
+    }
+
     public ChronicleScreen(UUID townId, String townName) {
         this(townId, townName, -1, false);
     }

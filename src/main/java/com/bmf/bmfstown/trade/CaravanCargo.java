@@ -12,6 +12,8 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.saveddata.SavedData;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -22,23 +24,42 @@ import java.util.UUID;
 final class CaravanCargo extends SavedData {
     static final String KEY = "bmfstown_caravan_cargo";
     static final int EXCHANGE = 1, HELP = 2, PRESENT = 4, ANIMAL = 8;
+    static final class Offer {
+        final Item item;
+        final int amount, need;
+        final BarterBalance.Category category;
+        int remaining;
+
+        Offer(Item item, int amount, BarterBalance.Category category, int need, int remaining) {
+            this.item = item;
+            this.amount = amount;
+            this.category = category;
+            this.need = need;
+            this.remaining = remaining;
+        }
+    }
+
     static final class Lot {
         final UUID visit, merchant, host;
-        final Item logs;
+        final List<Offer> offers;
         final BlockPos plaza;
         UUID animal;
         int stock;
 
-        Lot(UUID visit, UUID merchant, UUID host, Item logs, BlockPos plaza) {
+        Lot(UUID visit, UUID merchant, UUID host, List<Offer> offers, BlockPos plaza) {
             this.visit = visit;
             this.merchant = merchant;
             this.host = host;
-            this.logs = logs;
+            this.offers = List.copyOf(offers);
             this.plaza = plaza.immutable();
-            stock = EXCHANGE | HELP | PRESENT;
+            stock = HELP | PRESENT;
         }
 
-        boolean available(int bit) { return (stock & bit) != 0; }
+        boolean available(int bit) {
+            return bit == EXCHANGE ? offers.stream().anyMatch(o -> o.remaining > 0) : (stock & bit) != 0;
+        }
+
+        int displayStock() { return stock | (available(EXCHANGE) ? EXCHANGE : 0); }
     }
 
     record Claim(UUID visit, UUID victim, UUID player, boolean robbery) {}
@@ -56,6 +77,11 @@ final class CaravanCargo extends SavedData {
         setDirty();
     }
 
+    void consume(Offer offer) {
+        offer.remaining--;
+        setDirty();
+    }
+
     @Override
     public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
         ListTag cargo = new ListTag();
@@ -64,7 +90,17 @@ final class CaravanCargo extends SavedData {
             row.putUUID("Visit", lot.visit);
             row.putUUID("Merchant", lot.merchant);
             row.putUUID("Host", lot.host);
-            row.putString("Logs", BuiltInRegistries.ITEM.getKey(lot.logs).toString());
+            ListTag offers = new ListTag();
+            for (Offer offer : lot.offers) {
+                CompoundTag saved = new CompoundTag();
+                saved.putString("Item", BuiltInRegistries.ITEM.getKey(offer.item).toString());
+                saved.putString("Category", offer.category.name());
+                saved.putInt("Count", offer.amount);
+                saved.putInt("Need", offer.need);
+                saved.putInt("Remaining", offer.remaining);
+                offers.add(saved);
+            }
+            row.put("Offers", offers);
             row.putLong("Plaza", lot.plaza.asLong());
             row.putInt("Stock", lot.stock);
             if (lot.animal != null) row.putUUID("Animal", lot.animal);
@@ -90,12 +126,10 @@ final class CaravanCargo extends SavedData {
             CompoundTag row = (CompoundTag) entry;
             if (!row.hasUUID("Visit") || !row.hasUUID("Merchant") || !row.hasUUID("Host")
                     || !row.contains("Plaza", Tag.TAG_LONG)) continue;
-            ResourceLocation key = ResourceLocation.tryParse(row.getString("Logs"));
-            Item logs = key == null ? Items.AIR : BuiltInRegistries.ITEM.get(key);
+            List<Offer> offers = readOffers(row);
             Lot lot = new Lot(row.getUUID("Visit"), row.getUUID("Merchant"), row.getUUID("Host"),
-                    logs, BlockPos.of(row.getLong("Plaza")));
-            lot.stock = row.getInt("Stock") & (EXCHANGE | HELP | PRESENT | ANIMAL);
-            if (!CaravanTrade.validLog(logs)) lot.stock &= ~EXCHANGE;
+                    offers, BlockPos.of(row.getLong("Plaza")));
+            lot.stock = row.getInt("Stock") & (HELP | PRESENT | ANIMAL);
             if (row.hasUUID("Animal")) lot.animal = row.getUUID("Animal");
             else lot.stock &= ~ANIMAL;
             data.lots.putIfAbsent(lot.visit, lot);
@@ -108,4 +142,37 @@ final class CaravanCargo extends SavedData {
         }
         return data;
     }
+    private static List<Offer> readOffers(CompoundTag row) {
+        if (!row.contains("Offers")) {
+            // Old trips may still be in flight. Preserve the one unspent lot; never refill a sold one.
+            Item log = readItem(row.getString("Logs"));
+            return (row.getInt("Stock") & EXCHANGE) != 0 && CaravanTrade.validLog(log)
+                    ? List.of(new Offer(log, 4, BarterBalance.Category.MINERALS, 10, 1)) : List.of();
+        }
+        List<Offer> result = new ArrayList<>();
+        for (Tag tag : row.getList("Offers", Tag.TAG_COMPOUND)) {
+            if (result.size() >= BarterBalance.MAX_OFFERS) break;
+            CompoundTag save = (CompoundTag) tag;
+            Item item = readItem(save.getString("Item"));
+            if (!BarterBalance.validGoods(item)) continue;
+            int count = save.getInt("Count");
+            int need = save.getInt("Need");
+            int remaining = save.getInt("Remaining");
+            if (count < 1 || count > 64 || need < 1 || need > BarterBalance.MAX_NEED
+                    || remaining < 0 || remaining > BarterBalance.MAX_BATCHES) continue;
+            try {
+                var category = BarterBalance.Category.valueOf(save.getString("Category"));
+                result.add(new Offer(item, count, category, need, remaining));
+            } catch (IllegalArgumentException ignored) {
+                // Unknown future categories cannot safely be exchanged by this client/server.
+            }
+        }
+        return result;
+    }
+
+    private static Item readItem(String id) {
+        ResourceLocation key = ResourceLocation.tryParse(id);
+        return key == null ? Items.AIR : BuiltInRegistries.ITEM.get(key);
+    }
+
 }

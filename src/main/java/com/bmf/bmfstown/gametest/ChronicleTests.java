@@ -1,6 +1,9 @@
 package com.bmf.bmfstown.gametest;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.block.BulletinBoardBlock;
+import com.bmf.bmfstown.block.ModBlocks;
+import com.bmf.bmfstown.town.WandererState;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.network.ChroniclePackets;
@@ -9,6 +12,14 @@ import com.bmf.bmfstown.town.TownSaveData;
 import com.mojang.authlib.GameProfile;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -335,6 +346,110 @@ public final class ChronicleTests {
         } finally {
             towns.remove(firstTown, null);
             towns.remove(secondTown, null);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = "smoketests.empty3x3x3", batch = "chronicle_board")
+    public static void boardLegacyAndTransforms(GameTestHelper h) {
+        var old = new CompoundTag();
+        old.putString("Name", "bmfstown:bulletin_board");
+        var blocks = BuiltInRegistries.BLOCK.asLookup();
+        var board = NbtUtils.readBlockState(blocks, old);
+        h.assertTrue(board.is(ModBlocks.BULLETIN_BOARD.get())
+                && board.getValue(BulletinBoardBlock.FACING) == Direction.NORTH, "无朝向旧方块应按朝北读取");
+        var pos = h.absolutePos(new BlockPos(1, 1, 1));
+        for (var facing : Direction.Plane.HORIZONTAL) {
+            var state = board.setValue(BulletinBoardBlock.FACING, facing);
+            h.assertTrue(NbtUtils.readBlockState(blocks, NbtUtils.writeBlockState(state)).equals(state),
+                    "朝向读档不一致：" + facing);
+            for (var rotation : Rotation.values()) {
+                h.assertTrue(state.rotate(rotation).getValue(BulletinBoardBlock.FACING) == rotation.rotate(facing),
+                        "旋转错误：" + facing + "/" + rotation);
+            }
+            for (var mirror : Mirror.values()) {
+                h.assertTrue(state.mirror(mirror).getValue(BulletinBoardBlock.FACING) == mirror.mirror(facing),
+                        "镜像错误：" + facing + "/" + mirror);
+            }
+            h.assertTrue(net.minecraft.world.level.block.Block.isShapeFullBlock(state.getShape(h.getLevel(), pos))
+                    && net.minecraft.world.level.block.Block.isShapeFullBlock(state.getCollisionShape(h.getLevel(), pos)),
+                    "公告栏的轮廓和碰撞应为完整一格：" + facing);
+        }
+        h.succeed();
+    }
+
+    /** 实际方块入口；FakePlayer 不渲染屏幕，打开包与页面请求分别校验。 */
+    @GameTest(template = "smoketests.empty3x3x3", batch = "chronicle_board")
+    public static void boardOpensForItsTownOnly(GameTestHelper h) {
+        var level = h.getLevel();
+        var pos = h.absolutePos(new BlockPos(1, 1, 1));
+        var board = ModBlocks.BULLETIN_BOARD.get().defaultBlockState();
+        level.setBlockAndUpdate(pos, board);
+        var hit = new BlockHitResult(pos.getCenter(), Direction.NORTH, pos, false);
+        class Reader extends FakePlayer {
+            int chat, actionBar;
+            Reader(ServerLevel world) {
+                super(world, new GameProfile(UUID.randomUUID(), "board_reader"));
+            }
+            @Override public void displayClientMessage(Component text, boolean overlay) {
+                if (overlay) actionBar++;
+                else chat++;
+            }
+        }
+        var reader = new Reader(level);
+        reader.setPos(pos.east().getBottomCenter());
+        var towns = TownSaveData.get(level);
+        String dim = level.dimension().location().toString();
+        var host = new Town(UUID.randomUUID(), "甲镇", "a", dim, pos, pos);
+        var neighbor = new Town(UUID.randomUUID(), "乙镇", "b", dim, pos.east(), pos.east());
+        host.addMember(UUID.randomUUID(), "host");
+        neighbor.setOwnerId(reader.getUUID());
+        var switches = WandererState.get(level);
+        towns.add(neighbor);
+        try {
+            board.useWithoutItem(level, reader, hit);
+            h.assertTrue(BulletinBoardBlock.resolveTown(level, pos) == null
+                    && reader.actionBar == 1 && reader.chat == 0, "无归属不能退回玩家脚下的城镇");
+            towns.add(host);
+            h.assertTrue(BulletinBoardBlock.resolveTown(level, pos) == host
+                    && BulletinBoardBlock.resolveTown(level, reader.blockPosition()) == neighbor,
+                    "跨界访问只看公告栏坐标");
+            board.useWithoutItem(level, reader, hit);
+            reader.setShiftKeyDown(true);
+            board.useWithoutItem(level, reader, hit);
+            h.assertTrue(reader.actionBar == 3 && reader.chat == 0 && switches.isEnabled(host.id()),
+                    "无权限既不得读也不得切换过客");
+            host.addMember(reader.getUUID(), "member");
+            board.useWithoutItem(level, reader, hit);
+            h.assertTrue(!switches.isEnabled(host.id()) && switches.isEnabled(neighbor.id()) && reader.chat == 1,
+                    "潜行只切换板所在镇");
+            board.useWithoutItem(level, reader, hit);
+            reader.setShiftKeyDown(false);
+            Chronicle.add(level, host.id(), "", "奇闻", "本镇异闻", null, null);
+            Chronicle.add(level, host.id(), "", "成长", "成长事件", null, null);
+            Chronicle.add(level, neighbor.id(), "", "奇闻", "邻镇异闻", null, null);
+            board.useWithoutItem(level, reader, hit);
+            h.assertTrue(reader.chat == 2 && reader.actionBar == 3 && switches.isEnabled(host.id()),
+                    "正常阅读不得输出聊天或切换过客");
+            var open = new ChroniclePackets.OpenBoard(pos, host.id(), host.name());
+            var buf = Unpooled.buffer();
+            try {
+                ChroniclePackets.OpenBoard.STREAM_CODEC.encode(buf, open);
+                h.assertTrue(open.equals(ChroniclePackets.OpenBoard.STREAM_CODEC.decode(buf))
+                        && !buf.isReadable(), "公告栏打开包应无损携带板坐标及本镇标识、名称");
+            } finally {
+                buf.release();
+            }
+            var req = new ChroniclePackets.Request(open.townId().toString(), "奇闻", null,
+                    Long.MAX_VALUE, 1, null, false);
+            var page = ChroniclePackets.pageFor(reader, req);
+            h.assertTrue(page.allowed() && page.entries().size() == 1
+                    && page.entries().getFirst().text().equals("本镇异闻"), "按所属镇及奇闻双重筛选");
+            host.removeMember(reader.getUUID());
+            h.assertTrue(!ChroniclePackets.pageFor(reader, req).allowed(), "打开后撤销成员权限必须即时拒绝再读");
+        } finally {
+            towns.remove(host.id().toString(), null);
+            towns.remove(neighbor.id().toString(), null);
         }
         h.succeed();
     }

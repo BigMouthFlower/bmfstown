@@ -1,6 +1,57 @@
 {
-  "parent": "minecraft:block/cube_all",
-  "textures": {
-    "all": "bmfstown:block/tavern_menu_board"
-  }
+  "parent": "minecraft:block/block",
+  "textures": {"menu": "bmfstown:block/tavern_menu_wall", "particle": "#menu"},
+  "elements": [
+    {
+      "from": [1, 1, 14.5], "to": [15, 15, 16],
+      "faces": {
+        "north": {"uv": [0, 0, 14, 14], "texture": "#menu"},
+        "east": {"uv": [14, 0, 15.5, 14], "texture": "#menu"},
+        "south": {"uv": [14, 0, 15.5, 14], "texture": "#menu"},
+        "west": {"uv": [14, 0, 15.5, 14], "texture": "#menu"},
+        "up": {"uv": [0, 14, 14, 15.5], "texture": "#menu"},
+        "down": {"uv": [0, 14, 14, 15.5], "texture": "#menu"}
+      }
+    },
+    {
+      "from": [1.0, 13.0, 14], "to": [15.0, 15.0, 14.5],
+      "faces": {
+        "north": {"uv": [0, 0, 14, 2], "texture": "#menu"},
+        "east": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "west": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "up": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "down": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"}
+      }
+    },
+    {
+      "from": [1.0, 1.0, 14], "to": [15.0, 3.0, 14.5],
+      "faces": {
+        "north": {"uv": [0, 12, 14, 14], "texture": "#menu"},
+        "east": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "west": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "up": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "down": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"}
+      }
+    },
+    {
+      "from": [13.0, 3.0, 14], "to": [15.0, 13.0, 14.5],
+      "faces": {
+        "north": {"uv": [0, 2, 2, 12], "texture": "#menu"},
+        "east": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "west": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "up": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "down": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"}
+      }
+    },
+    {
+      "from": [1.0, 3.0, 14], "to": [3.0, 13.0, 14.5],
+      "faces": {
+        "north": {"uv": [12, 2, 14, 12], "texture": "#menu"},
+        "east": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "west": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "up": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"},
+        "down": {"uv": [0, 15, 2.5, 15.5], "texture": "#menu"}
+      }
+    }
+  ]
 }
