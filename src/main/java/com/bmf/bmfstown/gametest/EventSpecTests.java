@@ -596,7 +596,8 @@ public class EventSpecTests {
                 Events.Args.person("social_first", id, "idle:42"));
         Events.happenWith(r, l, EventType.RECEIVED_TEACHING, null,
                 new Events.Args(null, "teaching:combat:idle:42", null, null, null,
-                        com.bmf.bmfstown.entity.profile.SkillType.COMBAT, java.util.List.of(), id));
+                        com.bmf.bmfstown.entity.profile.SkillType.COMBAT,
+                        java.util.List.of(Component.translatable("dialog.bmfstown.teach.learn.1")), id));
         var status = r.getStatus();
         status.loadFrom(status.save());
         var first = status.thoughts().getFirst();

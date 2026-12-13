@@ -29,6 +29,8 @@ public final class ClientTavernMenu {
     /** S2C 入口：存快照；open=true 开新面板，否则回调刷新已开面板。 */
     public static void accept(boolean editableFlag, boolean open, BlockPos pos,
             List<String> raw) {
+        // A delayed edit acknowledgement is not allowed to replace another open board.
+        if (!open && (refreshListener == null || !boardPos.equals(pos))) return;
         java.util.List<Entry> parsed = new java.util.ArrayList<>(raw.size());
         for (String line : raw) {
             String[] parts = line.split("\\|", -1);

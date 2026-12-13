@@ -134,7 +134,7 @@ public enum ProfessionType implements StringRepresentable {
     }
 
     /**
-     * 该职业的主技能（UI 经验条显示用）。
+     * 该职业的主技能：生产经验、效率、天赋、对口书稿和面板共用。
      * 无业没有经验条；战士主修格斗（警戒是副修，入账但不在此显示）；
      * 工人主修合成。以后新职业在这里补映射。
      */
@@ -144,10 +144,10 @@ public enum ProfessionType implements StringRepresentable {
             case WORKER -> SkillType.CRAFTING;
             case BOOKKEEPER -> SkillType.BOOKKEEPING;
             case SCHOLAR -> SkillType.SCHOLARSHIP;
-            case ALCHEMIST -> SkillType.CRAFTING;
-            case FIREWORKSMAN -> SkillType.CRAFTING;
+            case ALCHEMIST -> SkillType.ALCHEMY;
+            case FIREWORKSMAN -> SkillType.FIREWORKS;
             case TAVERNKEEP -> SkillType.COOKING; // #112：酒+肉干都是饮食产出，原 GATHERING 是无来源占位
-            case STONEMASON -> SkillType.CRAFTING; // v0.17：拆解算合成手艺（与工人/烟火同线）
+            case STONEMASON -> SkillType.MASONRY;
             default -> null;
         };
     }

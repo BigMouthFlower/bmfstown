@@ -6,7 +6,6 @@ import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.domain.JobState;
 import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
-import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
 import com.mojang.logging.LogUtils;
@@ -1364,7 +1363,7 @@ public class AlchemistGoal extends Goal {
         // 经验按链长结算（决策 #33 修订 2026-11-07，用户拍板）：步是整批一次的劳动
         // （一次投料 3 瓶同时酿），一批只付一次——批经验 = 步数 × 每步经验，不乘瓶数
         int xp = Config.CRAFT_XP_PER_BREW_STEP.get() * this.steps.size();
-        this.resident.addSkillXp(SkillType.CRAFTING, xp);
+        this.resident.addSkillXp(ProfessionType.ALCHEMIST.mainSkill(), xp);
         PracticeObserver.observe(level, this.resident, ProfessionType.ALCHEMIST);
         // 终身统计（2026-11-28）：按实际出瓶数记（含手艺补的第 4 瓶）
         this.resident.getLedger().add(

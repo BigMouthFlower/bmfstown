@@ -38,12 +38,12 @@ public final class LeisureReactions {
         registry.register(new EventSpec(EventType.LEARNED)
                 .thought("learned").knowledge());
         registry.register(new EventSpec(EventType.TAUGHT_SKILL).mood(3)
-                .openingBubble("dialog.bmfstown.teach.give")
+                .openingBubble(TeachingLines.OPENING)
                 .skillXp(null, Config.TEACH_XP_GIVE::get)
                 .thought("taught").positive().clamp(ClampPolicy.NONE));
         registry.register(new EventSpec(EventType.RECEIVED_TEACHING).mood(3)
                 .skillXp(null, Config.TEACH_XP_LEARN::get)
-                .directBubble("dialog.bmfstown.teach.learn")
+                .directBubble(TeachingLines.REPLY)
                 .thought("received_teaching").positive().clamp(ClampPolicy.NONE));
         registry.register(new EventSpec(EventType.SPAR_WON).mood(3).thought("spar_won").positive()
                 .moodForResident(resident -> sparMood(true, resident.axisValue(PersonalityAxis.WARLIKE),

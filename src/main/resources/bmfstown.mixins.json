@@ -14,7 +14,7 @@
     "StonecutterMenuMixin",
     "StonecutterResultSlotMixin"
   ],
-  "client": ["GuiHudAccessor", "ChatHudMixin"],
+  "client": ["GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin"],
   "injectors": {
     "defaultRequire": 1
   }

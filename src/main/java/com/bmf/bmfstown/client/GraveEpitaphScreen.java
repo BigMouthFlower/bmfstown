@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -40,15 +42,16 @@ import java.util.List;
  * 用它做正文会把长碑文后半截直接吞掉（正是"顾头不顾尾"）。
  */
 public class GraveEpitaphScreen extends Screen {
+    private static final UiTheme THEME = UiTheme.PAPER;
 
-    private static final int W = 220;
+    private static final int W = 258;
     /** 正文区左右内边距。 */
     private static final int PAD = 10;
     private static final int LINE_H = 11;
     /** 面板顶到章头之间的留白。 */
-    private static final int TITLE_H = 31;
+    private static final int TITLE_H = 40;
     /** 底部提示占的高度。 */
-    private static final int FOOT_H = 16;
+    private static final int FOOT_H = 23;
     /** 正文区最少/最多行数（内容多就滚，面板不无限长高）。 */
     private static final int MIN_LINES = 5;
     private static final int MAX_LINES = 14;
@@ -75,8 +78,11 @@ public class GraveEpitaphScreen extends Screen {
     /** 入口（网络线程调用）：切主线程开屏。 */
     public static void openWith(ModNetworking.GraveEpitaphPayload payload) {
         Minecraft mc = Minecraft.getInstance();
-        mc.execute(() -> mc.setScreen(
-                new GraveEpitaphScreen(payload.name(), payload.lines())));
+        mc.execute(() -> {
+            // Both interactions originate in the world. A delayed reply must not
+            // replace another editor, container, or the disconnect screen.
+            if (mc.player != null && mc.screen == null) mc.setScreen(new GraveEpitaphScreen(payload.name(), payload.lines()));
+        });
     }
 
     /**
@@ -129,31 +135,27 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(gfx, mouseX, mouseY, partialTick);
+        super.render(gfx, mouseX, mouseY, partialTick);
         int x0 = this.x0();
         int y0 = this.y0();
 
-        // 面板：深底 + 一条暖色顶棱（与选人界面同一套视觉语言）
-        gfx.fill(x0, y0, x0 + W, y0 + totalH(), 0xF018181C);
-        gfx.fill(x0, y0, x0 + W, y0 + 1, 0xFF8A7A55);
-
+        THEME.frame(gfx, x0, y0, W, totalH());
         if (story != null) {
-            story.draw(gfx, font, x0 + PAD, y0 + 6, W - 2 * PAD, totalH() - 12,
+            story.draw(gfx, font, x0 + PAD, y0 + 8, W - 2 * PAD, totalH() - 16,
                     mouseX, mouseY, () -> story = null);
             return;
         }
         if (StoryPanel.supported()) {
-            int x = x0 + W - 58;
-            gfx.fill(x, y0 + 3, x + 53, y0 + 15, 0xFF564E3B);
-            gfx.drawCenteredString(font, I18n.get("story.bmfstown.open"), x + 26, y0 + 5, 0xFFE0C878);
+            int x = x0 + W - 63;
+            boolean hover = overStories(mouseX, mouseY);
+            THEME.row(gfx, x, y0 + 7, 53, 14, hover, false);
+            String label = I18n.get("story.bmfstown.open");
+            gfx.drawString(font, label, x + (53 - font.width(label)) / 2, y0 + 10, THEME.ink(), false);
         }
-        // ---- 章头：墓志铭三字 + 死者名 ----
-        gfx.drawCenteredString(this.font,
-                I18n.get("gui.bmfstown.grave_epitaph.title"),
-                this.width / 2, y0 + 6, 0xFFE0C878);
-        if (font.width(name) <= W - PAD * 2) gfx.drawCenteredString(this.font,
-                Component.literal(this.name),
-                this.width / 2, y0 + 17, 0xFFFFF0C0);
+        gfx.drawString(font, title, (width - font.width(title)) / 2, y0 + 10, THEME.muted(), false);
+        if (font.width(name) <= W - PAD * 2)
+            gfx.drawString(font, name, (width - font.width(name)) / 2, y0 + 25, THEME.title(), false);
+        THEME.rule(gfx, x0 + PAD, bodyY() - 2, W - PAD * 2);
 
         // ---- 正文：逐屏幕行画，超出就滚 ----
         this.scroll = Mth.clamp(this.scroll, 0, this.maxScroll());
@@ -165,7 +167,7 @@ public class GraveEpitaphScreen extends Screen {
                 break;
             }
             gfx.drawString(this.font, this.wrapped.get(idx),
-                    x0 + PAD, ly, 0xFFD8D8D8, false);
+                    x0 + PAD, ly, THEME.ink(), false);
             ly += LINE_H;
         }
 
@@ -174,20 +176,24 @@ public class GraveEpitaphScreen extends Screen {
             int trackX = x0 + W - 5;
             int trackTop = this.bodyY() + 4;
             int trackH = shown * LINE_H;
-            gfx.fill(trackX, trackTop, trackX + 2, trackTop + trackH, 0x40FFFFFF);
+            gfx.fill(trackX, trackTop, trackX + 2, trackTop + trackH, 0xffc7b899);
             int thumbH = Math.max(8, trackH * shown / this.wrapped.size());
             int thumbY = trackTop + (trackH - thumbH) * this.scroll
                     / Math.max(1, this.maxScroll());
-            gfx.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0xFF8A7A55);
+            gfx.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0xff795b34);
         }
 
         // ---- 底部提示：能滚就说"滚轮翻页"，不能滚就只说怎么关 ----
-        String hint = this.maxScroll() > 0
-                ? I18n.get("gui.bmfstown.grave_epitaph.scroll")
-                        + "　·　" + I18n.get("gui.bmfstown.grave_epitaph.hint")
-                : I18n.get("gui.bmfstown.grave_epitaph.hint");
-        gfx.drawCenteredString(this.font, hint,
-                this.width / 2, y0 + totalH() - 11, 0xFF8A8A8A);
+        String close = I18n.get("gui.bmfstown.grave_epitaph.hint_key",
+                minecraft.options.keyInventory.getTranslatedKeyMessage().getString());
+        String hint = maxScroll() > 0 ? I18n.get("gui.bmfstown.grave_epitaph.scroll") + " · " + close : close;
+        if (font.width(hint) > W - PAD * 2) hint = close;
+        THEME.rule(gfx, x0 + PAD, y0 + totalH() - 20, W - PAD * 2);
+        gfx.drawString(font, hint, (width - font.width(hint)) / 2, y0 + totalH() - 16, THEME.muted(), false);
+    }
+
+    private boolean overStories(double x, double y) {
+        return x >= x0() + W - 63 && x < x0() + W - 10 && y >= y0() + 7 && y < y0() + 21;
     }
 
     // ==========================================================
@@ -196,12 +202,12 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
+        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
         if (button == 0 && story != null) {
             story.click(x, y);
             return true;
         }
-        if (button == 0 && StoryPanel.supported() && x >= x0()+W-58 && x < x0()+W-5
-                && y >= y0()+3 && y < y0()+15) {
+        if (button == 0 && StoryPanel.supported() && overStories(x, y)) {
             story = new StoryPanel(0, true);
             return true;
         }
@@ -221,13 +227,17 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (UiNavigation.inventoryKey(minecraft, keyCode, scanCode)) {
+            onClose();
+            return true;
+        }
         if (story != null) {
-            if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_E) story = null;
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) story = null;
             else if (keyCode == GLFW.GLFW_KEY_UP || keyCode == GLFW.GLFW_KEY_DOWN)
                 story.scroll(keyCode == GLFW.GLFW_KEY_UP ? 1 : -1);
             return true;
         }
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_E) {
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
             onClose();
             return true;
         }
@@ -242,7 +252,7 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(null);
+        UiNavigation.back(minecraft, null);
     }
 
     @Override

@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client.speech;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiStyle;
 import com.bmf.bmfstown.client.speech.ClientSpeech.Received;
 import com.bmf.bmfstown.network.SpeechPackets.Line;
 import net.minecraft.client.gui.GuiGraphics;
@@ -23,10 +25,10 @@ public final class SpeechHistoryScreen extends Screen {
     private enum Filter { ALL, PAIRED, SINGLE }
     private record Row(Received source, int indent, int color, FormattedCharSequence text) {}
 
-    private static final int TOP = 50;
+    private static final int TOP = 58;
     private static final int STEP = 12;
-    private static final int GOLD = 0xFFF2CD83;
-    private static final int INK = 0xFFF5ECE1;
+    private static final int SPEAKER = 0xff774321;
+    private static final int INK = UiStyle.INK;
     @Nullable private final Screen parent;
     private final List<Row> rows = new ArrayList<>();
     private List<Received> snapshot;
@@ -48,24 +50,24 @@ public final class SpeechHistoryScreen extends Screen {
     @Override
     protected void init() {
         boolean follow = first >= maxScroll();
-        int panel = Math.min(width - 16, 472);
+        int panel = Math.min(width - 32, 472);
         left = (width - panel) / 2;
         right = left + panel;
-        bottom = height - 32;
+        bottom = height - 42;
         int tabWidth = (panel - 8) / 3;
         for (Filter type : Filter.values()) {
             Button tab = addRenderableWidget(Button.builder(tr(type.name().toLowerCase(Locale.ROOT)), b -> {
                 filter = type;
                 first = Integer.MAX_VALUE;
                 rebuildWidgets();
-            }).bounds(left + type.ordinal() * (tabWidth + 4), 24, tabWidth, 20).build());
+            }).bounds(left + type.ordinal() * (tabWidth + 4), 32, tabWidth, 20).build());
             tab.active = type != filter;
         }
         int buttonWidth = Math.min(136, (panel - 4) / 2);
         latest = addRenderableWidget(Button.builder(tr("latest"), b -> scroll(maxScroll()))
-                .bounds(left, height - 26, buttonWidth, 20).build());
+                .bounds(left, height - 36, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.back"), b -> onClose())
-                .bounds(right - buttonWidth, height - 26, buttonWidth, 20).build());
+                .bounds(right - buttonWidth, height - 36, buttonWidth, 20).build());
         layout(follow);
     }
 
@@ -117,7 +119,7 @@ public final class SpeechHistoryScreen extends Screen {
                     head.append("  ").append(tr("reply", other.speakerName()));
                 }
             }
-            append(item, indent, GOLD, head);
+            append(item, indent, SPEAKER, head);
             append(item, indent + 6, INK, line.body());
             if (item == anchor) target = Math.min(rows.size() - 1, start + within);
         }
@@ -131,10 +133,7 @@ public final class SpeechHistoryScreen extends Screen {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        g.fillGradient(0, 0, width, height, 0xEE1B1612, 0xEF282019);
-        g.drawCenteredString(font, title.copy().append("  " + count + " / " + snapshot.size()),
-                width / 2, 8, GOLD);
-        g.fill(left, TOP, right, bottom, 0xFF31291F);
+        super.render(g, mouseX, mouseY, partialTick);
         if (rows.isEmpty()) {
             g.drawWordWrap(font, tr(snapshot.isEmpty() ? "empty" : "no_match"), left + 7, TOP + 7,
                     Math.max(1, right - left - 14), INK);
@@ -148,12 +147,11 @@ public final class SpeechHistoryScreen extends Screen {
                 int track = bottom - TOP - 4;
                 int thumb = Math.max(8, track * visible() / rows.size());
                 int y = TOP + 2 + (track - thumb) * first / maxScroll();
-                g.fill(right - 6, TOP + 2, right - 2, bottom - 2, 0xFF17130F);
-                g.fill(right - 6, y, right - 2, y + thumb, 0xFFB79760);
+                g.fill(right - 6, TOP + 2, right - 2, bottom - 2, 0xffc7b899);
+                g.fill(right - 6, y, right - 2, y + thumb, 0xff805637);
             }
             g.disableScissor();
         }
-        super.render(g, mouseX, mouseY, partialTick);
     }
 
     @Override
@@ -165,6 +163,10 @@ public final class SpeechHistoryScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scan, int modifiers) {
+        if (minecraft.player != null && UiNavigation.inventoryKey(minecraft, key, scan)) {
+            UiNavigation.back(minecraft, null);
+            return true;
+        }
         switch (key) {
             case GLFW.GLFW_KEY_HOME -> scroll(0);
             case GLFW.GLFW_KEY_END -> scroll(maxScroll());
@@ -175,7 +177,15 @@ public final class SpeechHistoryScreen extends Screen {
         return true;
     }
 
-    @Override public void renderBackground(GuiGraphics g, int x, int y, float partial) {}
+    @Override
+    public void renderBackground(GuiGraphics g, int x, int y, float partial) {
+        super.renderBackground(g, x, y, partial);
+        UiStyle.frame(g, left - 9, 4, right - left + 18, height - 8);
+        var heading = title.copy().append("  " + count + " / " + snapshot.size());
+        g.drawString(font, heading, width / 2 - font.width(heading) / 2, 15, UiStyle.TITLE, false);
+        UiStyle.rule(g, left, TOP - 2, right - left);
+        UiStyle.rule(g, left, bottom, right - left);
+    }
     @Override public boolean isPauseScreen() { return false; }
-    @Override public void onClose() { minecraft.setScreen(parent); }
+    @Override public void onClose() { UiNavigation.back(minecraft, parent); }
 }

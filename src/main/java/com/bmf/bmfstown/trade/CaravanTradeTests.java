@@ -106,7 +106,9 @@ public final class CaravanTradeTests {
             f.host().addMember(a.getUUID(), "buyer");
             ticket = open(f, a);
             a.setPos(a.position().add(9, 0, 0));
-            h.assertTrue(send(a, ticket, Action.PRESENT).stock() == -2 && inv.countItem(Items.FEATHER) == 0, "超距拒绝");
+            var tooFar = send(a, ticket, Action.PRESENT);
+            h.assertTrue(tooFar.stock() == -2 && tooFar.message().equals(CaravanTrade.key("visitor_far"))
+                    && inv.countItem(Items.FEATHER) == 0, "拒绝时准确说明远离访客（不是动物）");
             a.setPos(f.guest().position());
             ticket = open(f, a);
             f.end();
@@ -159,6 +161,26 @@ public final class CaravanTradeTests {
         lot.animal = animal.getUUID();
         lot.stock |= CaravanCargo.ANIMAL;
         return animal;
+    }
+
+    @GameTest(template = ROOM)
+    public static void animalRangeDoesNotMaskOwnershipOrCharge(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            var buyer = player(f);
+            var wolf = (Wolf) stage(h, f, EntityType.WOLF);
+            wolf.setPos(buyer.position().add(0, 8, 0));
+            buyer.getInventory().setItem(0, new ItemStack(Items.CARROT, 4));
+            buyer.getInventory().setItem(1, new ItemStack(Items.LEAD));
+            var offer = open(f, buyer);
+            h.assertTrue(offer.denied().equals(CaravanTrade.key("near")), "访客在身边，动物超过七格");
+            wolf.tame(player(f));
+            var result = send(buyer, offer, Action.ANIMAL);
+            h.assertTrue(result.message().equals(CaravanTrade.key("occupied"))
+                            && buyer.getInventory().countItem(Items.CARROT) == 4
+                            && buyer.getInventory().countItem(Items.LEAD) == 1,
+                    "已经不能交接时不误报距离，拒绝不扣费");
+        }
+        h.succeed();
     }
 
     @GameTest(template = ROOM)

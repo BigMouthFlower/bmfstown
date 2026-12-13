@@ -19,7 +19,9 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 领地预览图：创建城镇时截玩家主视角，压成小图存进<b>存档目录</b>，
+ * 手动封面：存档内 bmfstown/towns/covers/&lt;城镇 UUID&gt;.png，优先于初始预览图。
+ * 城镇改名、同名或同步列表过滤不影响 UUID 文件。
+ * 初始领地预览图：创建城镇时截玩家主视角，压成小图存进<b>存档目录</b>，
  * 手册右页展示。
  *
  * <h2>存哪里（玩家可按层级自己找/替换贴图）</h2>
@@ -49,6 +51,12 @@ public final class TownPreviewStore {
     private static final Map<UUID, ResourceLocation> TEXTURES = new HashMap<>();
     /** 纹理尺寸缓存（id → [宽, 高]），blit 时要用。 */
     private static final Map<UUID, int[]> SIZES = new HashMap<>();
+
+    static void clearSession(Minecraft mc) {
+        for (var texture : TEXTURES.values()) mc.getTextureManager().release(texture);
+        TEXTURES.clear();
+        SIZES.clear();
+    }
 
     private TownPreviewStore() {
     }
@@ -117,17 +125,80 @@ public final class TownPreviewStore {
         }
     }
 
-    /** 从文件读图并注册成动态纹理。 */
-    private static void registerTexture(Minecraft mc, UUID id, Path file) {
-        try (InputStream in = Files.newInputStream(file)) {
-            NativeImage img = NativeImage.read(in);
-            ResourceLocation rl = ResourceLocation.fromNamespaceAndPath(
-                    BmfTown.MOD_ID, "town_preview/" + id);
-            mc.getTextureManager().register(rl, new DynamicTexture(img));
-            TEXTURES.put(id, rl);
-            SIZES.put(id, new int[]{img.getWidth(), img.getHeight()});
-        } catch (IOException e) {
+    /** A preview texture belongs to its screen until the file is successfully committed. */
+    static final class Draft implements AutoCloseable {
+        private final Minecraft mc;
+        private final NativeImage pixels;
+        private final ResourceLocation texture;
+        private boolean owned = true;
+
+        private Draft(Minecraft mc, NativeImage pixels) {
+            this.mc = mc;
+            this.pixels = pixels;
+            this.texture = ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "town_preview/" + UUID.randomUUID());
+            DynamicTexture dynamic = null;
+            try {
+                dynamic = new DynamicTexture(pixels);
+                mc.getTextureManager().register(texture, dynamic);
+            } catch (RuntimeException failure) {
+                if (dynamic != null) dynamic.close();
+                else pixels.close();
+                throw failure;
+            }
+        }
+
+        Preview preview() { return new Preview(texture, pixels.getWidth(), pixels.getHeight()); }
+
+        void save(UUID town) throws IOException {
+            if (!owned) throw new IOException("No pending cover");
+            TownCoverFile.replace(townsDir(mc), town, pixels::writeToFile);
+            publish(town);
+        }
+
+        private void publish(UUID town) {
+            ResourceLocation old = TEXTURES.put(town, texture);
+            SIZES.put(town, new int[]{pixels.getWidth(), pixels.getHeight()});
+            owned = false;
+            if (old != null) mc.getTextureManager().release(old);
+        }
+
+        @Override public void close() {
+            if (owned) {
+                owned = false;
+                mc.getTextureManager().release(texture);
+            }
+        }
+    }
+
+    /** AFTER_LEVEL: read the real world framebuffer, before hands and GUI. */
+    static Draft photograph(Minecraft mc) {
+        try (NativeImage image = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+            int sw = image.getWidth(), sh = image.getHeight();
+            double ratio = Math.min(1, 1280.0 / Math.max(sw, sh));
+            int w = Math.max(1, (int) Math.round(sw * ratio)), h = Math.max(1, (int) Math.round(sh * ratio));
+            NativeImage result = new NativeImage(w, h, false);
+            try {
+                for (int y = 0; y < h; y++) {
+                    int sy = y * sh / h;
+                    for (int x = 0; x < w; x++) {
+                        result.setPixelRGBA(x, y, image.getPixelRGBA(x * sw / w, sy) | 0xff000000);
+                    }
+                }
+            } catch (RuntimeException failure) {
+                result.close();
+                throw failure;
+            }
+            return new Draft(mc, result);
+        }
+    }
+
+    private static boolean registerTexture(Minecraft mc, UUID id, Path file) {
+        try (InputStream in = Files.newInputStream(file); Draft draft = new Draft(mc, NativeImage.read(in))) {
+            draft.publish(id);
+            return true;
+        } catch (IOException | RuntimeException e) {
             BmfTown.LOGGER.warn("[BmfTown] 预览图读取失败：{}", file, e);
+            return false;
         }
     }
 
@@ -139,6 +210,8 @@ public final class TownPreviewStore {
         if (TEXTURES.containsKey(town.id()) || mc.getSingleplayerServer() == null) {
             return;
         }
+        Path cover = TownCoverFile.path(townsDir(mc), town.id());
+        if (Files.isRegularFile(cover) && registerTexture(mc, town.id(), cover)) return;
         Path file = fileOf(mc, town.name());
         if (Files.exists(file)) {
             registerTexture(mc, town.id(), file);

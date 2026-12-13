@@ -16,6 +16,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.AABB;
 
 import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 
 /** 只驱动老师，学生继续运行自己已开始的阅读活动。 */
@@ -27,6 +28,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
     private int teachTicks;
     private int nextLine;
     private boolean openingSpoken;
+    private Component openingLine;
 
     static boolean canTeach(int teacherTier, int studentTier) {
         return teacherTier >= 3 && teacherTier - studentTier >= 2;
@@ -95,8 +97,11 @@ final class TeachKnowledgeActivity implements LeisureActivity {
         teacher.getNavigation().stop();
         teacher.getLookControl().setLookAt(student);
         if (!this.openingSpoken && this.teachTicks == this.nextLine) {
-            this.openingSpoken = Events.presentOpening(teacher, EventType.TAUGHT_SKILL,
-                    Component.translatable(this.skill.displayName()));
+            // 只有到场才选句。嘴忙重试仍说同一句，不提前结算。
+            if (this.openingLine == null) {
+                this.openingLine = TeachingLines.opening(this.skill, teacher.getRandom());
+            }
+            this.openingSpoken = Events.presentOpening(teacher, EventType.TAUGHT_SKILL, this.openingLine);
             this.nextLine += 40 + level.random.nextInt(41);
         }
         if (++this.teachTicks < 200) {
@@ -111,14 +116,15 @@ final class TeachKnowledgeActivity implements LeisureActivity {
         teacher.getStatus().markTeach(day);
         PreferenceActivities.observed(teacher, PreferenceActivities.TEACHING);
         student.getStatus().markTaught(day);
-        Events.happenWith(teacher, level, EventType.TAUGHT_SKILL, null, lessonArgs(skill, student));
-        Events.happenWith(student, level, EventType.RECEIVED_TEACHING, null, lessonArgs(skill, teacher));
+        Events.happenWith(teacher, level, EventType.TAUGHT_SKILL, null, lessonArgs(skill, student, List.of()));
+        Events.happenWith(student, level, EventType.RECEIVED_TEACHING, null,
+                lessonArgs(skill, teacher, List.of(TeachingLines.reply(student.getRandom()))));
         Friendships.get(level).jointActivity(level, teacher, student, day, Friendships.JointActivity.TEACHING);
     }
 
-    private static Events.Args lessonArgs(SkillType skill, Resident other) {
+    private static Events.Args lessonArgs(SkillType skill, Resident other, List<Component> directArgs) {
         String thoughtArg = "teaching:" + skill.getSerializedName() + ":" + other.getName().getString();
-        return new Events.Args(null, thoughtArg, null, null, null, skill, java.util.List.of(), other.getUUID());
+        return new Events.Args(null, thoughtArg, null, null, null, skill, directArgs, other.getUUID());
     }
 
     @Override

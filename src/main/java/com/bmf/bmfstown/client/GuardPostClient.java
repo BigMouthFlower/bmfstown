@@ -84,6 +84,7 @@ public final class GuardPostClient {
 
     @SubscribeEvent
     public static void onKey(InputEvent.Key event) {
+        if (TownPhotoScreen.active()) return;
         if (!picking) {
             return;
         }
@@ -109,6 +110,7 @@ public final class GuardPostClient {
 
     @SubscribeEvent
     public static void onRenderLevelStage(RenderLevelStageEvent event) {
+        if (TownPhotoScreen.active()) return;
         if (!picking
                 || event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
             return;

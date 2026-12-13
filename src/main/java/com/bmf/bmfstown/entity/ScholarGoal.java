@@ -749,7 +749,7 @@ public class ScholarGoal extends Goal {
         int xp = content.draft() instanceof BookDraft.Idle
                 ? Config.SCHOLAR_XP_PER_IDLE_BOOK.get()
                 : Config.SCHOLAR_XP_PER_SPECIAL_BOOK.get();
-        this.resident.addSkillXp(this.resident.getProfession().mainSkill(), xp);
+        this.resident.addSkillXp(ProfessionType.SCHOLAR.mainSkill(), xp);
         if (this.resident.hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "dialectics")
                 && content.draft() instanceof BookDraft.Perk p) {
             var prof = com.bmf.bmfstown.entity.profile.ProfessionType.byName(p.professionId());

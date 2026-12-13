@@ -231,7 +231,7 @@ public final class MasonWorkflowTests {
         chest.setItem(0, new ItemStack(Items.COPPER_BLOCK, 16));
         selectAdept(mason, Perks.BATCH_PROCESSING);
         mason.getGrowth().setPerkChoice(ProfessionType.STONEMASON, Perks.NODE_SM_MASTER, Perks.METALLURGY);
-        mason.getGrowth().setSkillXp(SkillType.CRAFTING, 2400);
+        mason.getGrowth().setSkillXp(SkillType.MASONRY, 2400);
         mason.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS, 60);
         long originalTime = level.getDayTime();
         try {
@@ -250,7 +250,8 @@ public final class MasonWorkflowTests {
                 goal.tick();
             }
             helper.assertTrue(goal.testSnapshot().heldCount() == 8, "First round commits, the second is still held");
-            helper.assertTrue(mason.getGrowth().skillXp(SkillType.CRAFTING) == expected, "Award actual output experience once");
+            helper.assertTrue(mason.getGrowth().skillXp(SkillType.MASONRY) == expected, "Award actual output experience once");
+            helper.assertTrue(mason.getGrowth().skillXp(SkillType.CRAFTING) == 0, "石工不再增长合成经验");
             mason.getGrowth().setPerkChoice(ProfessionType.STONEMASON, Perks.NODE_SM_MASTER, Perks.CRYSTALLOGRAPHY);
             goal.tick();
             goal.stop();
@@ -262,7 +263,7 @@ public final class MasonWorkflowTests {
                     ingots += chest.getItem(slot).getCount();
                 }
             }
-            helper.assertTrue(ingots == 72 && mason.getGrowth().skillXp(SkillType.CRAFTING) == expected,
+            helper.assertTrue(ingots == 72 && mason.getGrowth().skillXp(SkillType.MASONRY) == expected,
                     "Respec protects the completed output without awarding experience again");
         } finally {
             level.setDayTime(originalTime);
@@ -275,7 +276,7 @@ public final class MasonWorkflowTests {
         var mason = scene(helper).mason();
         var level = helper.getLevel();
         String node = Perks.NODE_SM_MASTER;
-        mason.getGrowth().setSkillXp(SkillType.CRAFTING, 2400);
+        mason.getGrowth().setSkillXp(SkillType.MASONRY, 2400);
         String[] branches = {Perks.METALLURGY, Perks.CRYSTALLOGRAPHY, Perks.SILICATE_TECHNOLOGY};
         Item[] inputs = {Items.CUT_COPPER_SLAB, Items.PRISMARINE_BRICK_SLAB, Items.RED_STAINED_GLASS_PANE};
         int[] sizes = {8, 2, 32};
@@ -293,7 +294,7 @@ public final class MasonWorkflowTests {
                         "Crystallography also covers quartz, including the installed recipe set");
             }
         }
-        mason.getGrowth().setSkillXp(SkillType.CRAFTING, 7500);
+        mason.getGrowth().setSkillXp(SkillType.MASONRY, 7500);
         helper.assertTrue(!Perks.canChoose(mason.getIdentity(), mason.getGrowth(), TraitType.FOOL_SAGE, node, "made_up"),
                 "Even at maximum tier, an unknown branch must be rejected");
         helper.succeed();

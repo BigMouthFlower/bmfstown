@@ -73,6 +73,10 @@ public final class ForeignWorldTests {
         for (int i = 0; i < 70; i++) ForeignWorld.adjust(d, id, host.id(), -1, START + i);
         h.assertTrue(ForeignWorld.relation(d, host.id(), id) == -70 && !ForeignWorld.eligible(d, host, id)
                 && ForeignWorld.nearby(d, host, id), "敌对只能拦截正常来访");
+        var info = ForeignDiplomacy.overview(d, host, false, id);
+        h.assertTrue(info.standing().getString().endsWith(" -70") && !info.geography().getString().isEmpty()
+                        && ForeignDiplomacy.overview(d, host(level, 50_000), true, id).standing().getString().isEmpty(),
+                "外交列表只显示相对当前本镇的实际关系与可见地理摘要");
         var page = ForeignDiplomacy.detail(d, level, host, false, id, 0);
         h.assertTrue(page.totalPages() > 5 && page.lines().size() == 24, "长历史分页失败");
         h.assertTrue(ForeignDiplomacy.detail(d, level, host, false, id, -1).lines().isEmpty()

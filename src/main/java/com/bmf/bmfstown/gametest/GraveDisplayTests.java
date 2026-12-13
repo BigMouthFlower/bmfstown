@@ -461,12 +461,12 @@ public class GraveDisplayTests {
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 40)
     public static void ledgerShowsBirthdayNotDaysLived(GameTestHelper helper) {
         var p = java.nio.file.Path.of("..", "src", "main", "java",
-                "com", "bmf", "bmfstown", "client", "ResidentScreen.java");
+                "com", "bmf", "bmfstown", "client", "ResidentLedgerPage.java");
         String src;
         try {
             src = java.nio.file.Files.readString(p);
         } catch (java.io.IOException e) {
-            helper.fail("读不到 ResidentScreen.java：" + e.getMessage());
+            helper.fail("读不到 ResidentLedgerPage.java：" + e.getMessage());
             return;
         }
         // ① 履历页不许再碰"活了几天"

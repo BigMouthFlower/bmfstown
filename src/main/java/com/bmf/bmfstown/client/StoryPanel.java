@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiTheme;
+import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.chronicle.PersonalStories;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -27,7 +29,7 @@ public final class StoryPanel {
     private int maxScroll;
     private Reading reading;
     private PersonalStories.Page laidOut;
-    private static final int TEXT = 0xFFF1EBD9, DATE = 0xFFACBFCA, GOLD = 0xFFE0C878;
+    private final UiTheme theme;
     private static final int LINE = 12;
     private final List<Hit> buttons = new ArrayList<>();
 
@@ -43,6 +45,7 @@ public final class StoryPanel {
     StoryPanel(int entity, boolean grave) {
         this.entity = entity;
         this.grave = grave;
+        this.theme = grave ? UiTheme.PAPER : UiTheme.INVENTORY;
         request(0, 0, 0);
     }
 
@@ -65,6 +68,7 @@ public final class StoryPanel {
 
     void draw(GuiGraphics g, Font font, int x, int y, int w, int h, int mx, int my, Runnable close) {
         buttons.clear();
+        g.fill(x, y, x + w, y + h, theme.surface());
         button(g, font, x, y, 40, I18n.get("story.bmfstown.back"), mx, my, close, false);
         center(g, font, x + 40, y + 2, w - 80, I18n.get("story.bmfstown.open"));
         boolean wide = true;
@@ -78,7 +82,7 @@ public final class StoryPanel {
         }
         int top = y + (wide ? 32 : 46);
         if (reply == null || !reply.allowed()) {
-            center(g, font, x, top, w, I18n.get(reply == null
+            placeholder(g, font, x, top, w, y + h, top, I18n.get(reply == null
                     ? "gui.bmfstown.resident.stats.syncing" : "story.bmfstown.unavailable"));
             return;
         }
@@ -99,14 +103,16 @@ public final class StoryPanel {
             top += 17;
         }
         if (page.paragraphs().isEmpty()) {
-            center(g, font, x, top + 6, w, I18n.get("story.bmfstown.empty"));
+            placeholder(g, font, x, top, w, y + h, top + 6, I18n.get("story.bmfstown.empty"));
             return;
         }
         int bottom = y + h - (page.pages() > 1 ? 15 : 1);
+        UiTheme readingTheme = grave ? theme : UiTheme.CHARCOAL;
+        if (!grave) readingTheme.well(g, x - 5, top, w + 10, bottom - top - 1);
         // 同一页只按实际字体排一次。切换语言、字号或宽度后才重新排版。
         if (laidOut != page || !reading.matches(font, w)) {
             laidOut = page;
-            reading = new Reading(font, w);
+            reading = new Reading(font, w, readingTheme);
             if (!longName.isEmpty()) reading.personName(longName);
             boolean previousOverview = false;
             for (var p : page.paragraphs()) {
@@ -118,11 +124,11 @@ public final class StoryPanel {
                     reading.dates(TownCalendar.dateOf(p.epoch(), p.day()), p.deathDay() == null
                             ? null : TownCalendar.dateOf(p.epoch(), p.deathDay()), "");
                 }
-                reading.body(p.text(), TEXT);
+                reading.body(p.text(), readingTheme.ink());
                 previousOverview = p.overview();
             }
         }
-        maxScroll = reading.draw(g, x, top, bottom, scroll);
+        maxScroll = reading.draw(g, x, grave ? top : top + 5, grave ? bottom : bottom - 4, scroll);
         scroll = Mth.clamp(scroll, 0, maxScroll);
         if (page.pages() == 1) return;
         if (page.page() > 0) button(g, font, x, bottom, 24, "<", mx, my,
@@ -130,6 +136,16 @@ public final class StoryPanel {
         if (page.page()+1 < page.pages()) button(g, font, x + w - 24, bottom, 24, ">", mx, my,
                 () -> request(topic, page.person(), page.page() + 1), false);
         center(g, font, x+25, bottom + 2, w-50, (page.page()+1) + " / " + page.pages());
+    }
+
+    private void placeholder(GuiGraphics g, Font font, int x, int top, int w, int bottom, int paperY, String text) {
+        if (grave) {
+            center(g, font, x, paperY, w, text);
+            return;
+        }
+        UiTheme.CHARCOAL.well(g, x - 5, top, w + 10, bottom - top - 2);
+        drawFitted(g, font, text, x + Math.max(0, (w - font.width(text)) / 2), top + 6, w,
+                UiTheme.CHARCOAL.muted());
     }
 
     /** 日期是不可拆的副标题；keep 把日期和正文首行放在同一屏，换页不重复计日。 */
@@ -141,7 +157,12 @@ public final class StoryPanel {
         private final Language language = Language.getInstance();
         private int height;
 
-        Reading(Font font, int w) {
+        private final UiTheme theme;
+        private final int dateColor;
+
+        Reading(Font font, int w, UiTheme theme) {
+            this.theme = theme;
+            this.dateColor = theme == UiTheme.CHARCOAL ? theme.notice() : 0xff284654;
             this.font = font;
             this.width = w - 5;
         }
@@ -157,14 +178,14 @@ public final class StoryPanel {
         }
 
         void heading(String key, int keep) {
-            add(I18n.get("story.bmfstown." + key), GOLD, keep, 6);
+            add(I18n.get("story.bmfstown." + key), theme.title(), keep, 6);
         }
 
         void dates(TownCalendar.CalendarDate day, TownCalendar.CalendarDate died, String label) {
-            if (died == null) add(date(day, label), DATE, 2, 6);
+            if (died == null) add(date(day, label), dateColor, 2, 6);
             else {
-                add(date(day, "story.bmfstown.informed"), DATE, 3, 6);
-                add(date(died, "story.bmfstown.died"), DATE, 2, 0);
+                add(date(day, "story.bmfstown.informed"), dateColor, 3, 6);
+                add(date(died, "story.bmfstown.died"), dateColor, 2, 0);
             }
         }
 
@@ -185,7 +206,7 @@ public final class StoryPanel {
                 var balanced = wrap(font, text, Math.min(width, half + font.width("田")));
                 if (balanced.size() == 2) lines = balanced;
             }
-            for (String line : lines) add(line, GOLD, 1, 0);
+            for (String line : lines) add(line, theme.title(), 1, 0);
         }
 
         void body(String text, int color) {
@@ -212,8 +233,12 @@ public final class StoryPanel {
             if (max > 0) {
                 int thumb = Math.max(6, available * available / height);
                 int sy = top + (available - thumb) * start / max;
-                g.fill(x + width + 3, top, x + width + 5, bottom, 0x40555555);
-                g.fill(x + width + 3, sy, x + width + 5, sy + thumb, 0xFFBCA365);
+                if (theme == UiTheme.CHARCOAL) {
+                    theme.scroll(g, x + width + 2, 4, new UiScroll(top, available, max, thumb, sy));
+                } else {
+                    g.fill(x + width + 3, top, x + width + 5, bottom, 0x40555555);
+                    g.fill(x + width + 3, sy, x + width + 5, sy + thumb, theme.accent());
+                }
             }
             return max;
         }
@@ -270,12 +295,19 @@ public final class StoryPanel {
                         Runnable action, boolean selected) {
         buttons.add(new Hit(x, y, w, action));
         boolean hover = mx >= x && mx < x + w && my >= y && my < y + 12;
-        g.fill(x, y, x + w, y + 12, hover ? 0xFF74694A : selected ? 0xFF665733 : 0xFF434346);
+        if (grave) theme.row(g, x, y, w, 12, hover, selected);
+        else if (selected) {
+            UiTheme.CHARCOAL.well(g, x, y, w, 12);
+            String label = font.plainSubstrByWidth(text, w - 4);
+            g.drawString(font, label, x + (w - font.width(label)) / 2, y + 2, UiTheme.CHARCOAL.title(), false);
+            return;
+        } else theme.button(g, x, y, w, 12, hover, true);
         center(g, font, x, y + 2, w, text);
     }
 
-    private static void center(GuiGraphics g, Font font, int x, int y, int w, String text) {
-        g.drawCenteredString(font, font.plainSubstrByWidth(text, w - 2), x + w / 2, y, 0xFFE0C878);
+    private void center(GuiGraphics g, Font font, int x, int y, int w, String text) {
+        String label = font.plainSubstrByWidth(text, w - 4);
+        g.drawString(font, label, x + (w - font.width(label)) / 2, y, theme.title(), false);
     }
 
     void click(double x, double y) {

@@ -249,7 +249,7 @@ public final class TraitState {
         CompoundTag snap = this.mimicSnapshot;
         if (snap != null) {
             self.getIdentity().loadFrom(snap.getCompound("Identity"));
-            self.getGrowth().loadFrom(snap.getCompound("Growth"));
+            self.getGrowth().loadFrom(snap.getCompound("Growth"), self.getIdentity().profession());
             self.getPrefs().restoreChoices(snap.getCompound("Prefs"));
             CompoundTag st = snap.getCompound("StatusLite");
             self.getStatus().setHunger(st.contains("Hunger") ? st.getInt("Hunger") : Status.MAX_HUNGER);

@@ -1,11 +1,12 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 
@@ -27,17 +28,37 @@ import java.util.List;
  * <p>数据来源：服务端 {@code CensusDataPayload}（打开时整包下发，统计是
  * 低频快照，不做实时推送）。
  */
-public class BookkeeperSearchScreen extends Screen {
+public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Source {
     private static int token;
+    private static int pendingEntity;
+    private static ResidentReturn pendingReturn;
+    private ResidentReturn parent;
+    private String draft = "";
+    private boolean editing = true;
+
+    @Override
+    public ResidentReturn residentReturn() {
+        return parent;
+    }
+
     private static java.lang.ref.WeakReference<Screen> pendingScreen = new java.lang.ref.WeakReference<>(null);
 
     public static void request(int entityId) {
-        pendingScreen = new java.lang.ref.WeakReference<>(Minecraft.getInstance().screen);
+        Screen source = Minecraft.getInstance().screen;
+        pendingScreen = new java.lang.ref.WeakReference<>(source);
+        pendingEntity = entityId;
         ModNetworking.sendToServer(new ModNetworking.CensusRequestPayload(entityId, ++token));
     }
 
     public static boolean accepts(ModNetworking.CensusDataPayload data) {
-        return data.token() == token && Minecraft.getInstance().screen == pendingScreen.get();
+        Screen source = pendingScreen.get();
+        if (source == null || data.token() != token || data.entityId() != pendingEntity
+                || Minecraft.getInstance().screen != source) return false;
+        // Capture immediately before the network handler closes the old container, not
+        // when sending a request that may never receive a response.
+        pendingReturn = source instanceof ResidentScreen resident ? resident.returnPoint()
+                : source instanceof BookkeeperSearchScreen previous ? previous.parent : null;
+        return true;
     }
 
     /** 网格列数。 */
@@ -47,9 +68,9 @@ public class BookkeeperSearchScreen extends Screen {
     private static final int VISIBLE_ROWS = 5;
 
     /** 面板尺寸。 */
-    private static final int W = COLS * 20 + 12;
+    private static final int W = COLS * 24 + 20;
 
-    private static final int H = 230;
+    private static final int H = 218;
 
     /** 一条统计条目。 */
     public record Entry(ItemStack stack, int count) {
@@ -74,8 +95,18 @@ public class BookkeeperSearchScreen extends Screen {
             }
             // 按数量降序：常用的排前面
             entries.sort((a, b) -> Integer.compare(b.count(), a.count()));
-            mc.setScreen(new BookkeeperSearchScreen(payload.entityId(), payload.townName(),
-                    payload.precision(), payload.unchecked(), List.copyOf(entries)));
+            var screen = new BookkeeperSearchScreen(payload.entityId(), payload.townName(),
+                    payload.precision(), payload.unchecked(), List.copyOf(entries));
+            screen.parent = pendingReturn;
+            pendingReturn = null;
+            if (pendingScreen.get() instanceof BookkeeperSearchScreen old) {
+                screen.draft = old.searchBox.getValue();
+                screen.filter = old.filter;
+                screen.editing = old.searchBox.isFocused();
+                screen.scrollRow = old.scrollRow;
+            }
+            pendingScreen.clear();
+            mc.setScreen(screen);
         });
     }
 
@@ -89,8 +120,8 @@ public class BookkeeperSearchScreen extends Screen {
     private EditBox searchBox;
     private String filter = "";
     private int scrollRow;
-    private double lastMouseX;
-    private double lastMouseY;
+    private List<Entry> cache;
+    private net.minecraft.locale.Language language;
 
     private BookkeeperSearchScreen(int entityId, String townName, int precision, int unchecked,
             List<Entry> all) {
@@ -109,19 +140,24 @@ public class BookkeeperSearchScreen extends Screen {
     @Override
     protected void init() {
         int x0 = (this.width - W) / 2;
+        if (searchBox != null) {
+            draft = searchBox.getValue();
+            editing = searchBox.isFocused();
+        }
         this.searchBox = new EditBox(this.font, x0 + 8, y0() + 22, W - 16, 16,
                 Component.translatable("gui.bmfstown.bookkeeper.search"));
         this.searchBox.setMaxLength(60);
         this.searchBox.setHint(Component.translatable("gui.bmfstown.bookkeeper.search_hint"));
-        this.searchBox.setFocused(true);
+        this.searchBox.setValue(draft);
         this.searchBox.setResponder(text -> {
             // 输入变化即时清滚动；过滤本身按回车触发（用户定稿）
             this.scrollRow = 0;
         });
         this.addRenderableWidget(this.searchBox);
+        if (editing) setInitialFocus(searchBox);
         this.addRenderableWidget(net.minecraft.client.gui.components.Button.builder(
                 Component.translatable("gui.bmfstown.bookkeeper.refresh"), button -> request(this.entityId))
-                .bounds(x0 + W - 60, y0() + 161, 54, 16).build());
+                .bounds(x0 + W - 74, y0() + 157, 64, 20).build());
     }
 
     /** 网格区左上角。 */
@@ -135,6 +171,7 @@ public class BookkeeperSearchScreen extends Screen {
 
     /** 回车后按当前文本过滤（物品名子串，忽略大小写）。 */
     private void applyFilter() {
+        cache = null;
         this.filter = this.searchBox.getValue().trim().toLowerCase(java.util.Locale.ROOT);
         this.scrollRow = 0;
     }
@@ -158,86 +195,99 @@ public class BookkeeperSearchScreen extends Screen {
         if (this.filter.isEmpty()) {
             return this.all;
         }
+        if (cache != null && language == net.minecraft.locale.Language.getInstance()) return cache;
+        language = net.minecraft.locale.Language.getInstance();
         List<Entry> out = new ArrayList<>();
         for (Entry e : this.all) {
             if (matches(e)) {
                 out.add(e);
             }
         }
-        return out;
+        return cache = List.copyOf(out);
     }
 
     // ==========================================================
     //  渲染
     // ==========================================================
 
+    private int gridX() { return (width - W) / 2 + 12; }
+    private int gridY() { return y0() + 46; }
+
+    /** Painted slots and input use the same 18 px square. Gutters are not clickable. */
+    private int cell(double mx, double my) {
+        int x = (int) Math.floor(mx - gridX());
+        int y = (int) Math.floor(my - gridY());
+        if (x < 0 || x >= COLS * 24 || y < 0 || y >= VISIBLE_ROWS * 21
+                || x % 24 >= 18 || y % 21 >= 18) return -1;
+        return (scrollRow + y / 21) * COLS + x / 24;
+    }
+
+    @Override
+    public void renderBackground(GuiGraphics g, int mx, int my, float tick) {
+        super.renderBackground(g, mx, my, tick);
+        int x0 = (width - W) / 2, y0 = y0();
+        INVENTORY.frame(g, x0, y0, W, H);
+        var caption = font.plainSubstrByWidth(title.getString(), W - 20);
+        g.drawString(font, caption, (width - font.width(caption)) / 2, y0 + 9, INVENTORY.title(), false);
+        INVENTORY.rule(g, x0 + 9, y0 + 153, W - 18);
+        g.drawString(font, Component.translatable(unchecked > 0
+                        ? "gui.bmfstown.bookkeeper.partial" : "gui.bmfstown.bookkeeper.registered"),
+                x0 + 10, y0 + 163, INVENTORY.ink(), false);
+    }
+
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
-        this.lastMouseX = mouseX;
-        this.lastMouseY = mouseY;
-        int x0 = (this.width - W) / 2;
-        int y0 = y0();
-        // 底板
-        gfx.fill(x0, y0, x0 + W, y0 + H, 0xF0202028);
-        gfx.fill(x0, y0, x0 + W, y0 + 1, 0xFF8A7A55);
-        gfx.drawCenteredString(this.font, this.title, x0 + W / 2, y0 + 8, 0xFFE0C878);
-
         super.render(gfx, mouseX, mouseY, partialTick);
-        gfx.drawString(this.font, Component.translatable(this.unchecked > 0
-                        ? "gui.bmfstown.bookkeeper.partial" : "gui.bmfstown.bookkeeper.registered"),
-                x0 + 6, y0 + 165, 0xFFE0C878, false);
-
-        // 网格
+        int x0 = (width - W) / 2, y0 = y0();
         List<Entry> list = filtered();
-        int gridY = y0() + 46;
-        if (this.all.isEmpty()) {
-            gfx.drawCenteredString(this.font, Component.translatable("gui.bmfstown.bookkeeper.empty"),
-                    x0 + W / 2, gridY + 30, 0xFFA8A8A8);
-        }
-        int maxFirstRow = Math.max(0, (list.size() + COLS - 1) / COLS - VISIBLE_ROWS);
-        this.scrollRow = Math.min(this.scrollRow, maxFirstRow);
-        int hoverIdx = -1;
-        for (int v = 0; v < VISIBLE_ROWS; v++) {
-            for (int c = 0; c < COLS; c++) {
-                int idx = (this.scrollRow + v) * COLS + c;
-                if (idx >= list.size()) {
-                    continue;
+        int max = Math.max(0, (list.size() + COLS - 1) / COLS - VISIBLE_ROWS);
+        scrollRow = Math.min(scrollRow, max);
+        int hover = cell(mouseX, mouseY);
+        if (list.isEmpty()) {
+            var empty = Component.translatable(all.isEmpty()
+                    ? "gui.bmfstown.bookkeeper.empty" : "gui.bmfstown.bookkeeper.no_match");
+            gfx.drawString(font, empty, (width - font.width(empty)) / 2, gridY() + 40, INVENTORY.muted(), false);
+        } else {
+            for (int i = 0; i < VISIBLE_ROWS * COLS; ++i) {
+                int idx = scrollRow * COLS + i;
+                int x = gridX() + i % COLS * 24, y = gridY() + i / COLS * 21;
+                INVENTORY.well(gfx, x, y, 18, 18);
+                if (idx >= list.size()) continue;
+                Entry entry = list.get(idx);
+                gfx.renderItem(entry.stack(), x + 1, y + 1);
+                String count = fmtCount(entry.count());
+                // Keep long counts exact in the tooltip without painting over another item.
+                if (font.width(count) > 22) count = "…";
+                if (!count.isEmpty()) {
+                    gfx.pose().pushPose();
+                    gfx.pose().translate(0, 0, 200);
+                    gfx.drawString(font, count, x + 19 - font.width(count), y + 10, 0xffffff, true);
+                    gfx.pose().popPose();
                 }
-                Entry e = list.get(idx);
-                int cx = x0 + 6 + c * 20;
-                int cy = gridY + v * 20;
-                gfx.fill(cx, cy, cx + 18, cy + 18, 0xFF3D3D46);
-                gfx.renderItem(e.stack(), cx + 1, cy + 1);
-                // 数量角标（按精度）
-                String label = fmtCount(e.count());
-                if (!label.isEmpty()) {
-                    gfx.drawString(this.font, label, cx + 18 - this.font.width(label),
-                            cy + 10, 0xFFFFFF, true);
-                }
-                if (mouseX >= cx && mouseX < cx + 18 && mouseY >= cy && mouseY < cy + 18) {
-                    gfx.fill(cx, cy, cx + 18, cy + 1, 0xFFFFFFFF);
-                    gfx.fill(cx, cy + 17, cx + 18, cy + 18, 0xFFFFFFFF);
-                    gfx.fill(cx, cy, cx + 1, cy + 18, 0xFFFFFFFF);
-                    gfx.fill(cx + 17, cy, cx + 18, cy + 18, 0xFFFFFFFF);
-                    hoverIdx = idx;
-                }
+                if (idx == hover) gfx.fill(x + 1, y + 1, x + 17, y + 17, 0x60ffffff);
+            }
+            if (max > 0) {
+                int track = VISIBLE_ROWS * 21 - 3;
+                int thumb = Math.max(8, track * VISIBLE_ROWS / (VISIBLE_ROWS + max));
+                int y = gridY() + (track - thumb) * scrollRow / max;
+                gfx.fill(x0 + W - 10, gridY(), x0 + W - 8, gridY() + track, 0xffa3a3a3);
+                gfx.fill(x0 + W - 10, y, x0 + W - 8, y + thumb, 0xff525252);
             }
         }
-
-        // 页脚：滚动提示 + 悬停 tooltip
-        String footer = I18nFooter(list.size());
-        gfx.drawCenteredString(this.font, footer, x0 + W / 2, y0 + H - 12, 0xFF909090);
-        if (hoverIdx >= 0 && hoverIdx < list.size()) {
-            Entry e = list.get(hoverIdx);
-            List<Component> tip = new ArrayList<>();
-            tip.add(e.stack().getHoverName());
-            String count = fmtCount(e.count());
-            if (this.precision == 0) {
-                tip.add(Component.translatable("gui.bmfstown.bookkeeper.tip_presence"));
-            } else {
-                tip.add(Component.translatable("gui.bmfstown.bookkeeper.tip_count", count));
-            }
-            gfx.renderComponentTooltip(this.font, tip, mouseX, mouseY + 10);
+        int lineY = y0 + 182;
+        for (var line : font.split(Component.literal(I18nFooter(list.size())), W - 20)) {
+            if (lineY + font.lineHeight > y0 + H - 6) break;
+            gfx.drawString(font, line, x0 + 10, lineY, INVENTORY.muted(), false);
+            lineY += 11;
+        }
+        if (hover >= 0 && hover < list.size()) {
+            Entry entry = list.get(hover);
+            Component count = precision == 0 ? Component.translatable("gui.bmfstown.bookkeeper.tip_presence")
+                    : Component.translatable("gui.bmfstown.bookkeeper.tip_count", fmtCount(entry.count()));
+            gfx.renderComponentTooltip(font, List.of(entry.stack().getHoverName(), count), mouseX, mouseY);
+        } else if (font.width(title) > W - 20 && mouseY >= y0 + 7 && mouseY < y0 + 20
+                && mouseX >= x0 && mouseX < x0 + W) {
+            gfx.renderTooltip(font, title, mouseX, mouseY);
         }
     }
 
@@ -245,7 +295,7 @@ public class BookkeeperSearchScreen extends Screen {
         return Component.translatable("gui.bmfstown.bookkeeper.footer",
                 this.filter.isEmpty()
                         ? Component.translatable("gui.bmfstown.bookkeeper.footer_all").getString()
-                        : this.filter,
+                        : font.plainSubstrByWidth(this.filter, 70),
                 size).getString();
     }
 
@@ -265,7 +315,7 @@ public class BookkeeperSearchScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == 257 || keyCode == 335) { // 回车/小键盘回车：应用过滤
+        if (searchBox.isFocused() && (keyCode == 257 || keyCode == 335)) { // 回车/小键盘回车：应用过滤
             applyFilter();
             // 焦点移出搜索框：之后的 E 键是"关闭"而不是打字（用户定稿的退出机制）
             this.searchBox.setFocused(false);
@@ -277,24 +327,11 @@ public class BookkeeperSearchScreen extends Screen {
             this.onClose();
             return true;
         }
-        // E 关闭（仅搜索框无焦点时；有焦点时 E 是正常打字）
-        if (keyCode == 69 /* GLFW_KEY_E */ && !this.searchBox.isFocused()) {
-            this.onClose();
-            return true;
-        }
-        if (this.searchBox.keyPressed(keyCode, scanCode, modifiers)
-                || this.searchBox.canConsumeInput()) {
+        if (!searchBox.isFocused() && UiNavigation.inventoryKey(minecraft, keyCode, scanCode)) {
+            UiNavigation.back(minecraft, null);
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
-    }
-
-    @Override
-    public boolean charTyped(char codePoint, int modifiers) {
-        if (this.searchBox.charTyped(codePoint, modifiers)) {
-            return true;
-        }
-        return super.charTyped(codePoint, modifiers);
     }
 
     @Override
@@ -308,32 +345,25 @@ public class BookkeeperSearchScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button == 0) {
-            List<Entry> list = filtered();
-            int x0 = (this.width - W) / 2;
-            int gridY = y0() + 46;
-            int c = (int) ((mouseX - (x0 + 6)) / 20);
-            int v = (int) ((mouseY - gridY) / 20);
-            boolean inGrid = mouseX >= x0 + 6 && mouseX < x0 + 6 + COLS * 20
-                    && mouseY >= gridY && mouseY < gridY + VISIBLE_ROWS * 20;
-            if (inGrid && c >= 0 && c < COLS && v >= 0 && v < VISIBLE_ROWS) {
-                int idx = (this.scrollRow + v) * COLS + c;
-                if (idx >= 0 && idx < list.size()) {
-                    // 下单寻物：发产物注册名，关界面，簿记员带路
-                    ModNetworking.sendToServer(new ModNetworking.BookkeeperFindPayload(
-                            this.entityId, list.get(idx).itemId()));
-                    this.onClose();
-                    return true;
-                }
-            }
-            // 退出只走 ESC / E 键（用户定稿）：点空白不再关闭
+        if (!searchBox.isFocused() && UiNavigation.inventoryMouse(minecraft, button)) {
+            UiNavigation.back(minecraft, null);
+            return true;
+        }
+        int idx = cell(mouseX, mouseY);
+        if (button == 0 && idx >= 0 && idx < filtered().size()) {
+            ModNetworking.sendToServer(new ModNetworking.BookkeeperFindPayload(
+                    entityId, filtered().get(idx).itemId()));
+            // 选中后回到世界。服务端容器已关，簿记员可以开始带路。
+            UiNavigation.back(minecraft, null);
+            return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(null);
+        if (parent != null) parent.reopen(this);
+        else UiNavigation.back(minecraft, null);
     }
 
     @Override

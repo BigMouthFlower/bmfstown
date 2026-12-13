@@ -39,7 +39,7 @@ public final class AlchemyPace {
         return ResidentEfficiency.acceleratedTicks(original, 100, factor);
     }
 
-    /** 效率乘区：合成技能等级 × 心情 × 急火 ×1.3 / 低温 ×0.7 × CRAFT_SPEED 特殊书。 */
+    /** 效率乘区：炼金技能等级 × 心情 × 急火 ×1.3 / 低温 ×0.7 × CRAFT_SPEED 特殊书。 */
     private static double speedFactor(BrewingStandBlockEntity stand) {
         Resident r = AlchemistGoal.claimedResidentAt(stand.getBlockPos());
         if (r == null || r.getProfession() != ProfessionType.ALCHEMIST) {

@@ -49,7 +49,7 @@ public final class DiplomacyAccessTests {
                     new DiplomacyPackets.Request(town.id(), Optional.of(UUID.randomUUID()), false, 0, 9, 1)).allowed(),
                     "详情请求不能夹带接待开关写入");
             var allowed = DiplomacyPackets.pageFor(fake, request);
-            h.assertTrue(allowed.allowed() && allowed.neighbors().size() <= 12 && allowed.details().isEmpty(),
+            h.assertTrue(allowed.allowed() && allowed.neighbors().size() <= 12 && allowed.details().size() == 2 * allowed.neighbors().size(),
                     "成员可看有界的一页邻镇");
             town.removeMember(fake.getUUID());
             h.assertTrue(!DiplomacyPackets.pageFor(fake, request).allowed(), "旧请求不能绕过刚被撤销的权限");
@@ -70,6 +70,16 @@ public final class DiplomacyAccessTests {
             h.assertTrue(response.equals(decoded) && !buf.isReadable()
                             && decoded.libraryOpen() && !decoded.mayConfigureLibrary(),
                     "组页序号、权限、中文与客户端翻译等价往返");
+            var rows = List.of(new DiplomacyPackets.NeighborRow(UUID.randomUUID(), "青梧", 2043));
+            var list = new DiplomacyPackets.Response(45, true, 1, 0, rows,
+                    List.of(Component.literal("友好 +3"), Component.literal("东 · 人口：12 人")));
+            DiplomacyPackets.Response.STREAM_CODEC.encode(buf, list);
+            var copy = DiplomacyPackets.Response.STREAM_CODEC.decode(buf);
+            var legacy = new DiplomacyPackets.Response(46, true, 1, 0, rows, List.of());
+            h.assertTrue(!buf.isReadable() && copy.equals(list) && copy.standing(0).getString().equals("友好 +3")
+                            && copy.geography(0).getString().equals("东 · 人口：12 人")
+                            && copy.standing(1).getString().isEmpty() && legacy.standing(0).getString().isEmpty(),
+                    "列表同行关系与方位往返，旧响应不得错配标签");
         } finally {
             buf.release();
         }

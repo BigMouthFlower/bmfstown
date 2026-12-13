@@ -541,18 +541,18 @@ public class AlchemyPerkGateTests {
         });
     }
 
-    /** 猛火/等级：合成经验高 → 起酿时间缩短（效率乘区只看等级）。 */
-    @GameTest(template = "room11x4x11", timeoutTicks = 24000)
+    /** 猛火/等级：炼金经验高 → 起酿时间缩短（效率乘区只看等级）。 */
+    @GameTest(batch = "alchemy_workflow", template = "room11x4x11", timeoutTicks = 24000)
     public static void levelSpeedsUpBrewStart(GameTestHelper helper) {
         var s = com.bmf.bmfstown.gametest.AlchemyScaffold.prepareTown(
                 helper, new BlockPos(1, 0, 1), new BlockPos(9, 0, 9), 1);
         com.bmf.bmfstown.gametest.AlchemyScaffold.stockChest(s, helper, false, 1);
         var r = com.bmf.bmfstown.gametest.AlchemyScaffold.spawnAlchemist(s, helper,
                 "alch|minecraft:swiftness|none", new BlockPos(4, 1, 5));
-        r.getGrowth().setSkillXp(SkillType.CRAFTING, 100000); // 满级经验
+        r.getGrowth().setSkillXp(SkillType.ALCHEMY, 100000); // 满级经验
         r.getGrowth().setPerkChoice(ProfessionType.ALCHEMIST, Perks.NODE_AL_ADEPT, "quickfire");
         int[] fastest = {Integer.MAX_VALUE};
-        helper.succeedWhen(() -> {
+        helper.startSequence().thenWaitUntil(() -> {
             var stand = s.stand(helper, s.standRels().get(0));
             if (stand == null) {
                 throw new net.minecraft.gametest.framework.GameTestAssertException("等台");
@@ -569,17 +569,22 @@ public class AlchemyPerkGateTests {
                 int start = com.bmf.bmfstown.alchemy.AlchemyPace.brewStartTicks(400,
                         helper.getLevel(), helper.absolutePos(s.standRels().get(0)), stand);
                 fastest[0] = Math.min(fastest[0], start);
-                if (fastest[0] >= 400) {
-                    helper.fail("起酿时间未缩短: " + fastest[0] + "t（等级+急火应 <400）");
-                }
                 throw new net.minecraft.gametest.framework.GameTestAssertException("酿造中，已记录最短起酿 "
                         + fastest[0] + "t");
             }
             throw new net.minecraft.gametest.framework.GameTestAssertException("等待酿造");
-        });
+        }).thenExecute(() -> {
+            // 等待阶段抛出的断言会在下一刻重试；成品齐后再作一次不可重试的速度判定。
+            if (fastest[0] == Integer.MAX_VALUE) {
+                helper.fail("成品已齐，但没有观察到起酿");
+            }
+            if (fastest[0] >= 400) {
+                helper.fail("起酿时间未缩短: " + fastest[0] + "t（等级+急火应 <400）");
+            }
+        }).thenSucceed();
     }
 
-    /** 涨经验：整批入库后合成技能经验必须增长。 */
+    /** 涨经验：整批入库后炼金技能经验必须增长。 */
     @GameTest(template = "room11x4x11", timeoutTicks = 24000)
     public static void xpGainsAfterBatch(GameTestHelper helper) {
         var s = com.bmf.bmfstown.gametest.AlchemyScaffold.prepareTown(
@@ -587,14 +592,16 @@ public class AlchemyPerkGateTests {
         com.bmf.bmfstown.gametest.AlchemyScaffold.stockChest(s, helper, false, 1);
         var r = com.bmf.bmfstown.gametest.AlchemyScaffold.spawnAlchemist(s, helper,
                 "alch|minecraft:swiftness|none", new BlockPos(4, 1, 5));
-        int before = r.getGrowth().skillXp(SkillType.CRAFTING);
+        int before = r.getGrowth().skillXp(SkillType.ALCHEMY);
         helper.succeedWhen(() -> {
             if (com.bmf.bmfstown.gametest.AlchemyScaffold.countStamped(
                     s, helper, Items.POTION) < 4) {
                 throw new net.minecraft.gametest.framework.GameTestAssertException("等待 4 瓶成品");
             }
-            if (r.getGrowth().skillXp(SkillType.CRAFTING) <= before) {
-                helper.fail("入库后经验未增长");
+            int expected = Math.max(1, 2 * com.bmf.bmfstown.config.Config.CRAFT_XP_PER_BREW_STEP.get());
+            if (r.getGrowth().skillXp(SkillType.ALCHEMY) != before + expected
+                    || r.getGrowth().skillXp(SkillType.CRAFTING) != 0) {
+                helper.fail("迅捷药水两步整批结算一次，只应增长炼金经验");
             }
         });
     }

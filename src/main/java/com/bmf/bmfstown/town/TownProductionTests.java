@@ -5,6 +5,8 @@ import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.alchemy.PurityRules;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.gametest.AlchemyScaffold;
@@ -213,6 +215,8 @@ public final class TownProductionTests {
                 .thenWaitUntil(() -> helper.assertTrue(data.entries(town.id()).getFirst().status().equals("materials"), "缺料应可见"))
                 .thenExecute(() -> {
                     helper.assertTrue(order.remaining() == 5, "没取到真实材料时不能计入成品");
+                    helper.assertTrue(worker.getGrowth().skillXp(SkillType.CRAFTING) == 0
+                            && other.getGrowth().skillXp(SkillType.CRAFTING) == 0, "缺料不能预发合成经验");
                     setup.chest(helper).setItem(0, new ItemStack(Items.STICK, 5));
                     setup.chest(helper).setItem(1, new ItemStack(Items.REDSTONE, 5));
                 })
@@ -224,6 +228,9 @@ public final class TownProductionTests {
                             "登记箱只收到本单的新火把");
                     helper.assertTrue(WorkshopInventory.count(worker.getInventory(), Items.REDSTONE_TORCH) == 7,
                             "工人原有的火把不应被当作订单产物");
+                    helper.assertTrue(worker.getGrowth().skillXp(SkillType.CRAFTING)
+                            + other.getGrowth().skillXp(SkillType.CRAFTING) == 5 * Math.max(1, Config.CRAFT_XP_PER_ITEM.get()),
+                            "两人合做五件，只结算五次合成经验");
                     worker.discard();
                     other.discard();
                     bookkeeper.discard();
@@ -249,6 +256,12 @@ public final class TownProductionTests {
         Resident clerk = producer(helper, setup.town(), ProfessionType.BOOKKEEPER, new BlockPos(6, 1, 5));
         Resident alchemist = producer(helper, setup.town(), ProfessionType.ALCHEMIST, new BlockPos(4, 1, 5));
         var production = TownProduction.get(level);
+        // 两组任务把炼金与合成档位对调，成品纯度区间互不重叠。
+        int startAlchemy = restock ? 7500 : 0;
+        int startCrafting = restock ? 0 : 7500;
+        alchemist.getGrowth().setSkillXp(SkillType.ALCHEMY, startAlchemy);
+        alchemist.getGrowth().setSkillXp(SkillType.CRAFTING, startCrafting);
+        alchemist.syncClient();
         String key = "alch|minecraft:swiftness|long+splash";
         helper.assertTrue(com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, null, key), "延时喷溅应为可合成配方");
         helper.assertTrue(!com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, null, "alch|minecraft:swiftness|long+strong"), "不能同时延时和强化");
@@ -258,6 +271,21 @@ public final class TownProductionTests {
                 .thenExecute(() -> {
                     helper.assertTrue(AlchemyScaffold.countStamped(setup, helper, Items.SPLASH_POTION) == 4,
                             "应有四瓶真正入库的定制喷溅药水");
+                    helper.assertTrue(alchemist.getGrowth().skillXp(SkillType.ALCHEMY)
+                            == startAlchemy + Math.max(1, 4 * Config.CRAFT_XP_PER_BREW_STEP.get())
+                            && alchemist.getGrowth().skillXp(SkillType.CRAFTING) == startCrafting,
+                            "四步整批只结算一次炼金经验");
+                    var chest = setup.chest(helper);
+                    int checked = 0;
+                    for (int i = 0; i < chest.getContainerSize(); i++) {
+                        var bottle = chest.getItem(i);
+                        if (!bottle.is(Items.SPLASH_POTION)) continue;
+                        Float purity = bottle.get(ModDataComponents.PURITY.get());
+                        helper.assertTrue(purity != null && (restock ? purity >= 0.8F : purity <= 0.7F),
+                                "纯度只读炼金段位，不借用合成经验：" + purity);
+                        checked++;
+                    }
+                    helper.assertTrue(checked == 4, "四瓶成品分别核对纯度");
                     if (restock) {
                         production.replenish(level, setup.town());
                         helper.assertTrue(production.lastStock(setup.town().id(), key) == 4
@@ -299,6 +327,10 @@ public final class TownProductionTests {
                 .thenWaitUntil(() -> helper.assertTrue(!order.open(), "等烟火工匠交付镇级烟火单"))
                 .thenExecute(() -> {
                     helper.assertTrue(WorkshopInventory.count(chest, Items.FIREWORK_ROCKET) == 3, "只应该实际制作一套火箭");
+                    helper.assertTrue(artisan.getGrowth().skillXp(SkillType.FIREWORKS)
+                            == Math.max(1, Config.FIREWORK_XP_PER_ITEM.get())
+                            && artisan.getGrowth().skillXp(SkillType.CRAFTING) == 0,
+                            "造星不结算，三支成品只结算一次烟火制作经验");
                     var fireworks = java.util.stream.IntStream.range(0, chest.getContainerSize()).mapToObj(chest::getItem)
                             .filter(stack -> stack.is(Items.FIREWORK_ROCKET)).findFirst().orElseThrow().get(DataComponents.FIREWORKS);
                     helper.assertTrue(fireworks.flightDuration() == 2 && fireworks.explosions().size() == 1

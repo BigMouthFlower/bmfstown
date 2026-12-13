@@ -1,0 +1,839 @@
+package com.bmf.bmfstown.client;
+
+import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.town.TownProduction;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.SkillTiers;
+import com.bmf.bmfstown.menu.ResidentMenu;
+import com.bmf.bmfstown.network.ModNetworking;
+import java.util.ArrayList;
+import java.util.List;
+import javax.annotation.Nullable;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
+import net.minecraft.world.item.ItemStack;
+import static com.bmf.bmfstown.client.ui.UiTheme.CHARCOAL;
+import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+
+/** Job choice and actions. Order dialogs and perks have their own state and handlers. */
+final class ResidentWorkPage extends ResidentPage {
+    ResidentWorkPage(ResidentScreen host) { super(host); }
+
+    private final ResidentOrders orders = new ResidentOrders(host);
+    final ResidentPerks perks = new ResidentPerks(this);
+
+    // Only the scholar has real slots below the skill tree. The other jobs end at
+    // their last visible row; never move the scholar's vanilla inventory coordinates.
+    @Override int preferredHeight() {
+        var job = currentProfession();
+        if (job == ProfessionType.SCHOLAR) return ResidentMenu.GUI_HEIGHT;
+        if (job == null || job == ProfessionType.NONE) {
+            int lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), imageWidth - 24).size();
+            return workListBottom() + 32 + 12 * lines;
+        }
+        if (job == ProfessionType.BOOKKEEPER) return skillTop() + 37;
+        if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) return productionStatusY() + 15;
+        return perks.perkAreaBottom() + 6;
+    }
+
+    // The tavernkeeper has a skill but no manual job actions.
+    int skillTop() {
+        return currentProfession() == ProfessionType.TAVERNKEEP ? workListBottom() + 5 : ResidentMenu.STATS_Y;
+    }
+
+    @Override boolean modal() { return orders.open(); }
+    @Override boolean back() { return orders.back(); }
+    @Override void leave() { orders.dismiss(); release(); }
+    private int jobGrab = -1;
+
+    @Override boolean drag(double mouseY) {
+        if (jobGrab < 0) return perks.drag(mouseY);
+        workScroll = jobBar(selectableProfessions().size()).drag(mouseY, jobGrab);
+        return true;
+    }
+
+    @Override void release() {
+        jobGrab = -1;
+        perks.release();
+    }
+
+    private UiScroll jobBar(int total) {
+        return UiScroll.of(host.topPos() + workRowTop(), VISIBLE_PROF_ROWS * ROW_H,
+                VISIBLE_PROF_ROWS, total, workScroll);
+    }
+
+    void restore(ResidentReturn previous) {
+        workScroll = previous.workScroll;
+        perks.restore(previous);
+    }
+
+    int offset() { return workScroll; }
+
+    @Override void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
+        if (!orders.open()) perks.tooltip(gfx, mouseX, mouseY);
+    }
+
+    private int drawSegment(GuiGraphics gfx, int x, int y, String text, int color) {
+        if (!text.isEmpty()) {
+            gfx.drawString(this.font, text, x, y, color, false);
+        }
+        return x + this.font.width(text);
+    }
+
+    /** 18px item well beside (not over) the order button. */
+    private void drawOrderSlot(GuiGraphics gfx, int rowY, ItemStack stack, int mouseX, int mouseY) {
+        int x = imageWidth - 23, y = rowY - 2;
+        boolean over = !orders.open() && mouseX >= host.leftPos() + x && mouseX < host.leftPos() + x + 18
+                && mouseY >= host.topPos() + rowY && mouseY < host.topPos() + rowY + WORK_BTN_H;
+        INVENTORY.well(gfx, x, y, 18, 18);
+        if (over) gfx.fill(x + 1, y + 1, x + 17, y + 17, INVENTORY.surface());
+        if (!stack.isEmpty()) gfx.renderItem(stack, x + 1, y + 1);
+    }
+
+    private static int orderButtonWidth(boolean townOrders) {
+        return imageWidth - 10 - (townOrders ? 0 : 18 + WORK_BTN_GAP);
+    }
+
+    /** The client lays out the ordered server trace; it never recomputes a factor or reads server configs. */
+    private void renderEfficiency(GuiGraphics gfx, ProfessionType job,
+                                  int y, int mouseX, int mouseY) {
+        var snap = this.menu.efficiencySnapshot(job);
+        int left = 8;
+        String label = I18n.get("gui.bmfstown.resident.work.efficiency_label");
+        if (snap == null) {
+            drawSegment(gfx, left, y, label + ": …", INVENTORY.muted());
+            return;
+        }
+        var result = snap.result();
+        if (result.rows().isEmpty()) {
+            int right = drawSegment(gfx, left, y, label + ": —", INVENTORY.muted());
+            int x = mouseX - host.leftPos(), my = mouseY - host.topPos();
+            if (!orders.open() && x >= left && x < right && my >= y && my < y + 10) {
+                host.renderScreenTooltip(gfx, List.of(Component.translatable("eff.bmfstown.not_timed")),
+                        mouseX, host.topPos() + y + 25);
+            }
+            return;
+        }
+
+        String percent = efficiencyPercent(result.total());
+        StringBuilder formula = new StringBuilder(label).append(": ");
+        List<Component> tips = new ArrayList<>();
+        for (var row : result.rows()) {
+            String value = efficiencyPercent(row.value());
+            String detail;
+            switch (row.op()) {
+                case BASE -> { formula.append(value); detail = value; }
+                case MULTIPLY -> { formula.append(" × ").append(value); detail = "× " + value; }
+                case MINIMUM, MAXIMUM, SET -> { formula.append(" → ").append(value); detail = value; }
+                default -> { continue; }
+            }
+            var name = Component.translatable(row.name());
+            if (!row.detail().isEmpty()) name.append(" · ").append(Component.translatable(row.detail()));
+            tips.add(name.append(": " + detail));
+        }
+        formula.append(" = ").append(percent);
+        String text = formula.toString();
+        int width = this.font.width(text);
+        float scale = Math.min(1.0F, (float)(this.imageWidth - 2 * left) / Math.max(1, width));
+        int color = result.total() < 1 ? INVENTORY.negative() : INVENTORY.positive();
+        // Keep the full formula, including for narrow panels or many active multipliers.
+        gfx.pose().pushPose();
+        gfx.pose().translate(left, y + 4 * (1 - scale), 0);
+        gfx.pose().scale(scale, scale, 1);
+        gfx.drawString(this.font, text, 0, 0, color, false);
+        gfx.pose().popPose();
+        int x = mouseX - host.leftPos(), my = mouseY - host.topPos();
+        if (orders.open() || x < left || x >= left + (int)Math.ceil(width * scale) || my < y || my >= y + 10) return;
+        host.renderScreenTooltip(gfx, tips, mouseX, host.topPos() + y + 25);
+    }
+
+    // ==========================================================
+    //  工作页（职业分配 + 战士工作模式）
+    // ==========================================================
+
+    /** 工作页按钮高度。 */
+    private static final int WORK_BTN_H = 14;
+    /** 工作页按钮之间的间距。 */
+    private static final int WORK_BTN_GAP = 3;
+    /** 工作页职业列表可见行数。职业再多，列表高度也固定，其余滚轮翻。 */
+    private static final int VISIBLE_PROF_ROWS = 3;
+    /** 工作页职业列表的滚动偏移。 */
+    private int workScroll = 0;
+
+    /**
+     * 可选职业列表（数据层过滤，v0.10）：未解锁的职业根本不进列表——
+     * 当前职业永远保留（否则看不出他现在是谁）。访问空间 = 该镇民所在
+     * 城镇（快照同步的 townId；无城镇 = 只有初始职业）。渲染/点击/滚轮共用。
+     */
+    private java.util.List<ProfessionType> selectableProfessions() {
+        Resident r = this.menu.getResident();
+        java.util.UUID townId = r == null ? null : r.getArchive().townId();
+        return com.bmf.bmfstown.unlock.JobUnlocks.selectableClient(townId, currentProfession());
+    }
+
+    // ---- 工作页布局（v0.5 修订）：职业选框只包住可见行，按钮/经验条在框下方 ----
+    // 旧布局沿用了归属页的 6 行框，按钮画进了选框内部且与经验条文字重叠。
+
+    /** 工作页职业行起始 y（GUI 相对）：选框顶 + 内边距。 */
+    private int workRowTop() {
+        return ResidentMenu.PANEL_Y + 2;
+    }
+
+    /** 工作页职业选框的底（GUI 相对）：行区 + 内边距。 */
+    private int workListBottom() {
+        return workRowTop() + VISIBLE_PROF_ROWS * ROW_H + 2;
+    }
+
+    /** 工作模式按钮区的起始 y（GUI 相对）：选框下方留 4px 空隙。 */
+    private int workButtonsTop() {
+        return workListBottom() + 4;
+    }
+
+    /** 当前武器偏好档位（数据槽实时值；越界兜底 NONE——面板刚开时
+     * 数据包可能还没到，SimpleContainerData 初值是 0，恰好是 SWORD 的
+     * ordinal，会造成"一瞬显示成剑"，故用范围校验兜住负值即可）。
+     * 2026-11-16 UX 修订（用户拍板）：按钮与工人产物下单同语言——画档位
+     * 代表武器图标（剑/斧=钻石档观感、重锤原样、无偏好不画），文字照旧。 */
+    private com.bmf.bmfstown.entity.WeaponPref currentWeaponPref() {
+        // 主通道=实体同步（2026-11-16 三踩定案：菜单数据槽实测收不到更新，见
+        // Resident.applyWeaponPref javadoc）；实体未同步到位时落数据槽兜底。
+        com.bmf.bmfstown.entity.Resident r = this.menu.getResident();
+        if (r != null) {
+            return r.weaponPrefSynced();
+        }
+        int ord = this.menu.getStat(ResidentMenu.DATA_WEAPONPREF);
+        com.bmf.bmfstown.entity.WeaponPref[] all = com.bmf.bmfstown.entity.WeaponPref.values();
+        return ord >= 0 && ord < all.length ? all[ord] : com.bmf.bmfstown.entity.WeaponPref.NONE;
+    }
+
+    /** 档位的代表武器图标物品；NONE 返回 null（不画图标）。 */
+    @Nullable
+    private net.minecraft.world.item.Item weaponPrefIcon(com.bmf.bmfstown.entity.WeaponPref pref) {
+        return switch (pref) {
+            case SWORD -> net.minecraft.world.item.Items.DIAMOND_SWORD;
+            case AXE -> net.minecraft.world.item.Items.DIAMOND_AXE;
+            case MACE -> net.minecraft.world.item.Items.MACE;
+            default -> null;
+        };
+    }
+
+    private String weaponPrefLabel() {
+        return I18n.get("gui.bmfstown.resident.work.weapon."
+                + currentWeaponPref().name().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /**
+     * 武器偏好的<b>短</b>档位名（半宽按钮内放得下）：NONE 用独立短键
+     * （完整版"无偏好（按伤害最高）"太长，进悬停提示），其余档位与完整版同名。
+     */
+    private String weaponPrefShortLabel() {
+        var pref = currentWeaponPref();
+        return I18n.get(pref == com.bmf.bmfstown.entity.WeaponPref.NONE
+                ? "gui.bmfstown.resident.work.weapon.none_short"
+                : "gui.bmfstown.resident.work.weapon."
+                        + pref.name().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private int productionStatusY() {
+        return perks.perkAreaBottom() + 3;
+    }
+
+    ProfessionType currentProfession() {
+        Resident r = this.menu.getResident();
+        return r == null ? null : r.getArchive().profession();
+    }
+
+    /** 当前工作模式序号（读实体同步数据；镇民不在/数据未到时按无工作处理）。 */
+    private int currentWorkMode() {
+        Resident r = this.menu.getResident();
+        return r == null ? 0 : r.getWorkMode().ordinal();
+    }
+
+    @Override
+    void background(GuiGraphics gfx, int mouseX, int mouseY) {
+        int x = host.leftPos();
+        int y = host.topPos();
+        CHARCOAL.well(gfx, x + 4, y + workRowTop() - 1, imageWidth - 8, VISIBLE_PROF_ROWS * ROW_H + 2);
+
+        // ---- 职业列表（滚动窗口：可见 3 行，其余滚轮翻；数据层过滤锁定职业） ----
+        var professions = selectableProfessions();
+        this.workScroll = Mth.clamp(this.workScroll, 0, Math.max(0, professions.size() - VISIBLE_PROF_ROWS));
+        var current = currentProfession();
+        if (orders.open()) orders.validate(current);
+        for (int v = 0; v < VISIBLE_PROF_ROWS; v++) {
+            int i = this.workScroll + v;
+            if (i >= professions.size()) {
+                break;
+            }
+            int rowY = y + workRowTop() + v * ROW_H;
+            boolean cur = current != null && professions.get(i) == current;
+            boolean hovered = !orders.open() && mouseX >= x + 5 && mouseX < scrollbarX()
+                    && mouseY >= rowY && mouseY < rowY + ROW_H;
+            CHARCOAL.row(gfx, x + 5, rowY, scrollbarX() - x - 5, ROW_H, hovered, cur);
+        }
+        drawScroll(gfx, jobBar(professions.size()));
+
+        // ---- 工作模式按钮（互斥：激活的那个亮起并描边）----
+        // 只有当前职业有"工作方式"时才画（无业 = 什么都没有）。
+        // 将来别的职业在这里按职业画各自的控件——这块区域不属于战士专属。
+        if (current == ProfessionType.SCHOLAR) {
+            // 学者：写作槽 + 抄写槽并排（物品由 vanilla 渲染），右侧写书/抄书
+            // 切换按钮，下方进度条（当前模式的 WIP）
+            int slotY = y + ResidentMenu.WIP_SLOT_Y;
+            int slotX = x + ResidentMenu.WIP_SLOT_X;
+            int copyX = x + ResidentMenu.COPY_SLOT_X;
+            INVENTORY.well(gfx, slotX - 1, slotY - 1, 18, 18);
+            INVENTORY.well(gfx, copyX - 1, slotY - 1, 18, 18);
+            // 切换按钮（按下的样子 = 当前处于抄书模式）
+            boolean copyMode = currentWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY.ordinal();
+            drawWorkButton(gfx, x + 80, this.imageWidth - 90, y + workButtonsTop(),
+                    copyMode, mouseX, mouseY);
+            int barY = y + workButtonsTop() + WORK_BTN_H + WORK_BTN_GAP;
+            int barRight = this.imageWidth - 5;
+            if (stalledPracticeBook() != null) {
+                drawWorkButton(gfx, x + practiceButtonX(), barRight - practiceButtonX(), barY,
+                        false, mouseX, mouseY);
+                barRight = practiceButtonX() - WORK_BTN_GAP;
+            }
+            CHARCOAL.well(gfx, x + 5, barY, barRight - 5, WORK_BTN_H);
+        } else if (workControlsVisible() && current != ProfessionType.TAVERNKEEP) {
+            int workMode = currentWorkMode();
+            int bx = x + 5;
+            int bw = this.imageWidth - 10;
+            int followY = y + workButtonsTop();
+            int guardY = followY + WORK_BTN_H + WORK_BTN_GAP;
+            if (current == ProfessionType.STONEMASON) {
+                drawWorkButton(gfx, bx, bw, guardY, false, mouseX, mouseY);
+            } else if (TownProduction.isProducer(current)) {
+                int half = (bw - WORK_BTN_GAP) / 2;
+                var resident = this.menu.getResident();
+                boolean townOrders = resident.getArchive().takesTownOrders();
+                drawWorkButton(gfx, bx, half, followY, resident.workerEnabledSynced(), mouseX, mouseY);
+                drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, followY, townOrders, mouseX, mouseY);
+                if (townOrders) INVENTORY.button(gfx, bx, guardY, bw, WORK_BTN_H, false, false);
+                else drawWorkButton(gfx, bx, orderButtonWidth(false), guardY, false, mouseX, mouseY);
+            } else {
+                drawWorkButton(gfx, bx, bw, followY, workMode == 1, mouseX, mouseY);
+            }
+            if (current == ProfessionType.WARRIOR) {
+                // 战士第二行 = 站岗(左半) + 武器偏好(右半) 并排（2026-11-16 用户拍板：
+                // 原第三行武器偏好压在经验条上，两行各半后战士与其他职业同高，重叠消失）
+                int halfW = (bw - WORK_BTN_GAP) / 2;
+                drawWorkButton(gfx, bx, halfW, guardY, workMode == 2, mouseX, mouseY);
+                drawWorkButton(gfx, bx + halfW + WORK_BTN_GAP, halfW, guardY, false, mouseX, mouseY);
+            } else if (current == ProfessionType.BOOKKEEPER) {
+                drawWorkButton(gfx, bx, bw, guardY, workMode == 2, mouseX, mouseY);
+            }
+        }
+
+        perks.background(gfx, mouseX, mouseY);
+    }
+
+    boolean workControlsVisible() {
+        var current = currentProfession();
+        return current != null && current.mainSkill() != null;
+    }
+
+    private void drawWorkButton(GuiGraphics gfx, int x, int w, int y,
+                                boolean active, int mouseX, int mouseY) {
+        boolean hovered = !orders.open() && mouseX >= x && mouseX < x + w
+                && mouseY >= y && mouseY < y + WORK_BTN_H;
+        drawOption(gfx, x, y, w, WORK_BTN_H, hovered, active);
+    }
+
+    /** Same raised silhouette on mode selectors in the page and its order dialogs. */
+    static void drawOption(GuiGraphics gfx, int x, int y, int w, int h, boolean over, boolean active) {
+        (active ? CHARCOAL : INVENTORY).button(gfx, x, y, w, h, over, true);
+    }
+
+    static int optionInk(boolean active) {
+        return active ? CHARCOAL.positive() : INVENTORY.ink();
+    }
+
+    @Override
+    void labels(GuiGraphics gfx, int mouseX, int mouseY) {
+        Resident resident = this.menu.getResident();
+        // ---- 职业行文字（滚动窗口，与背景层同一偏移；数据层过滤锁定职业） ----
+        var professions = selectableProfessions();
+        var current = currentProfession();
+        for (int v = 0; v < VISIBLE_PROF_ROWS; v++) {
+            int i = this.workScroll + v;
+            if (i >= professions.size()) {
+                break;
+            }
+            int rowY = workRowTop() + v * ROW_H + 3;
+            boolean cur = current != null && professions.get(i) == current;
+            String label = I18n.get(professions.get(i).displayName());
+            if (cur) gfx.drawString(font, "✔", 9, rowY, CHARCOAL.accent(), false);
+            host.drawFittedInfoText(gfx, label, 20, rowY, scrollbarX() - host.leftPos() - 23,
+                    cur ? CHARCOAL.title() : CHARCOAL.ink());
+        }
+
+        // ---- 按钮文字（水平居中）——仅当前职业有工作控件时渲染 ----
+        if (!workControlsVisible()) {
+            if (current == ProfessionType.NONE) {
+                int available = imageWidth - 24;
+                var lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), available);
+                int mid = (workListBottom() + host.imageHeight()) / 2;
+                int top = mid - lines.size() * 6;
+                INVENTORY.rule(gfx, 18, top - 9, imageWidth - 36);
+                for (var line : lines) {
+                    gfx.drawString(font, line, (imageWidth - font.width(line)) / 2, top, INVENTORY.muted(), false);
+                    top += 12;
+                }
+                INVENTORY.rule(gfx, 18, top + 5, imageWidth - 36);
+            }
+            return;
+        }
+        int bw = this.imageWidth - 10;
+        int followY = workButtonsTop();
+        int guardY = followY + WORK_BTN_H + WORK_BTN_GAP;
+        if (current == ProfessionType.SCHOLAR) {
+            // 学者：书稿槽物品与悬停 tooltip 由 vanilla（真槽位）渲染——
+            // 这里画切换按钮文案 + 当前模式的进度条（含百分比）
+            boolean copyMode = currentWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY.ordinal();
+            int writing = resident.getArchive().writingPercent();
+            int copying = resident.getArchive().copyingPercent();
+            int activePercent = copyMode ? copying : writing;
+            boolean hasWip = activePercent >= 0;
+            // 切换按钮文案：当前模式（按下的那个）
+            String modeLabel = I18n.get(copyMode
+                    ? "gui.bmfstown.resident.work.scholar_mode_copy"
+                    : "gui.bmfstown.resident.work.scholar_mode_write");
+            drawCenteredInPanel(gfx, modeLabel, 80, this.imageWidth - 90,
+                    workButtonsTop() + 3, optionInk(copyMode));
+            // 进度条：深槽 + 亮绿填充；槽内居中"研究/抄写进度 · N%"（白字带影）
+            int barX = 5;
+            boolean showPractice = stalledPracticeBook() != null;
+            int barW = showPractice ? practiceButtonX() - WORK_BTN_GAP - barX : bw;
+            if (hasWip && activePercent > 0) {
+                int fillW = Math.max(1, (barW - 2) * activePercent / 100);
+                gfx.fill(barX + 1, guardY + 1, barX + 1 + fillW, guardY + WORK_BTN_H - 1, INVENTORY.positive());
+            }
+            String researchLabel = hasWip
+                    ? I18n.get(copyMode
+                            ? "gui.bmfstown.resident.work.scholar_copy_label_percent"
+                            : "gui.bmfstown.resident.work.scholar_label_percent", activePercent)
+                    : I18n.get(copyMode
+                            ? "gui.bmfstown.resident.work.scholar_copy_label"
+                            : "gui.bmfstown.resident.work.scholar_label");
+            if (showPractice) {
+                drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.practice_btn"),
+                        practiceButtonX(), this.imageWidth - 5 - practiceButtonX(), guardY + 3, INVENTORY.ink());
+                if (this.font.width(researchLabel) > barW - 4) {
+                    researchLabel = activePercent + "%";
+                }
+            }
+            gfx.drawString(this.font, researchLabel,
+                    barX + (barW - this.font.width(researchLabel)) / 2,
+                    guardY + 3, CHARCOAL.title(), true);
+            // 不提前 return——段位名+经验栏是各职业共用的尾段骨架
+        }
+        if (current == ProfessionType.WARRIOR) {
+            // 战士：跟随/站岗两枚按钮 + 武器偏好循环按钮（决策 #49）
+            int workMode = currentWorkMode();
+            String followLabel = I18n.get(workMode == 1
+                    ? "gui.bmfstown.resident.work.follow_btn_on"
+                    : "gui.bmfstown.resident.work.follow_btn_off");
+            String guardLabel = I18n.get(workMode == 2
+                    ? "gui.bmfstown.resident.work.guard_btn_on"
+                    : "gui.bmfstown.resident.work.guard_btn_short");
+            // 已开启的模式用深底亮字，与可切换的浅色按钮区分。
+            drawCenteredInPanel(gfx, followLabel, 5, bw, followY + 3, optionInk(workMode == 1));
+            // 站岗(左半) + 武器偏好(右半) 并排（2026-11-16 用户拍板，见背景层注释）
+            int halfW = (bw - WORK_BTN_GAP) / 2;
+            drawCenteredInPanel(gfx, guardLabel, 5, halfW, guardY + 3, optionInk(workMode == 2));
+            // 武器偏好：档位名走数据槽（服务端实时推送），点击循环切档；
+            // 按钮左端画当前档位代表武器图标（#49 UX 修订），悬停看完整档位说明
+            int weaponX = 5 + halfW + WORK_BTN_GAP;
+            int iconSpace = weaponPrefIcon(currentWeaponPref()) == null ? 0 : 18;
+            drawCenteredInPanel(gfx, weaponPrefShortLabel(), weaponX + iconSpace,
+                    halfW - iconSpace, guardY + 3, INVENTORY.ink());
+            if (mouseX >= host.leftPos() + 5 && mouseX < host.leftPos() + 5 + halfW
+                    && mouseY >= host.topPos() + guardY && mouseY < host.topPos() + guardY + WORK_BTN_H) {
+                host.renderScreenTooltip(gfx, java.util.List.of(
+                        Component.translatable("gui.bmfstown.resident.work.guard_btn")),
+                        mouseX, mouseY);
+            }
+            net.minecraft.world.item.Item prefIcon = weaponPrefIcon(currentWeaponPref());
+            if (prefIcon != null) {
+                // renderLabels 的画笔已平移 (host.leftPos(), host.topPos())——图标用相对坐标
+                // （同段 drawCenteredInPanel 同帧；绝对坐标会双重偏移画到面板外）
+                gfx.renderItem(new net.minecraft.world.item.ItemStack(prefIcon),
+                        weaponX + 2, guardY + (WORK_BTN_H - 16) / 2);
+            }
+            if (mouseX >= host.leftPos() + weaponX && mouseX < host.leftPos() + weaponX + halfW
+                    && mouseY >= host.topPos() + guardY && mouseY < host.topPos() + guardY + WORK_BTN_H) {
+                host.renderScreenTooltip(gfx, java.util.List.of(
+                        Component.translatable("gui.bmfstown.resident.work.weapon_pref",
+                                weaponPrefLabel())), mouseX, mouseY);
+            }
+        } else if (current == ProfessionType.BOOKKEEPER) {
+            // 簿记员：查询物资按钮（统计+寻物都从这里进）
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_btn"),
+                    5, bw, followY + 3, INVENTORY.ink());
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.production.title"),
+                    5, bw, guardY + 3, INVENTORY.ink());
+        } else if (current == ProfessionType.WORKER) {
+            // 工人：开工开关（全宽，v0.12 工坊区自动认领后无"设置工坊"）；
+            // 岗位从绑定城镇的登记工坊区自动认领，玩家只管登记方块和下订单
+            boolean enabled = resident.workerEnabledSynced();
+            boolean townOrders = resident.getArchive().takesTownOrders();
+            int half = (bw - WORK_BTN_GAP) / 2;
+            drawCenteredInPanel(gfx, I18n.get(enabled
+                            ? "gui.bmfstown.resident.work.ws_toggle_on"
+                            : "gui.bmfstown.resident.work.ws_toggle_off"),
+                    5, half, followY + 3, optionInk(enabled));
+            drawCenteredInPanel(gfx, I18n.get(townOrders ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
+                    5 + half + WORK_BTN_GAP, half, followY + 3, optionInk(townOrders));
+            drawCenteredInPanel(gfx, I18n.get(townOrders ? "gui.bmfstown.production.bookkeeper_assigns"
+                            : "gui.bmfstown.resident.work.product_label"),
+                    5, orderButtonWidth(townOrders), guardY + 3, townOrders ? INVENTORY.disabled() : INVENTORY.ink());
+            int bound = resident.workerClaimedSynced() ? 1 : 0;
+            int phase = resident.workerPhaseSynced();
+            String orderItem = com.bmf.bmfstown.client.ClientMoodState.workerOrderOf(
+                    resident.getUUID());
+            var orderStack = new ItemStack(com.bmf.bmfstown.entity.profile.WorkshopCrafts
+                    .BuiltInItemKey.item(orderItem));
+            if (!townOrders) {
+                drawOrderSlot(gfx, guardY, orderStack, mouseX, mouseY);
+            }
+            // ---- 状态行（实体同步通道，实时）：岗位 / 订单 / 阶段 ----
+            String boundTxt = I18n.get(bound == 1
+                    ? "gui.bmfstown.resident.work.ws_bound"
+                    : "gui.bmfstown.resident.work.ws_unbound");
+            String orderTxt = townOrders ? I18n.get("gui.bmfstown.production.town_mode") : orderStack.isEmpty()
+                    ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
+                    : orderStack.getHoverName().getString();
+            // 面板打开时镇民必然被玩家优先交互（不工作中），阶段只在干活时出现
+            String line = I18n.get("gui.bmfstown.resident.work.ws_line", boundTxt, orderTxt);
+            if (phase >= 0) {
+                line += " · " + I18n.get("gui.bmfstown.resident.work.wphase." + phase);
+            }
+            // 状态行使用天赋列表与玩家背包之间的独立空档。
+            drawCenteredInPanel(gfx, line, 5, bw, productionStatusY(), INVENTORY.muted());
+        } else if (current == ProfessionType.ALCHEMIST) {
+            boolean enabled = resident.workerEnabledSynced();
+            boolean townOrders = resident.getArchive().takesTownOrders();
+            int half = (bw - WORK_BTN_GAP) / 2;
+            drawCenteredInPanel(gfx, I18n.get(enabled
+                            ? "gui.bmfstown.resident.work.ws_toggle_on"
+                            : "gui.bmfstown.resident.work.ws_toggle_off"),
+                    5, half, followY + 3, optionInk(enabled));
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
+                    5 + half + WORK_BTN_GAP, half, followY + 3, optionInk(townOrders));
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.alch_potion_label"),
+                    5, orderButtonWidth(townOrders), guardY + 3, townOrders ? INVENTORY.disabled() : INVENTORY.ink());
+            // ---- 当前订单预览（工人同款：右上物品槽 + 独立状态行）----
+            String alchOrderKey = com.bmf.bmfstown.client.ClientMoodState.workerOrderOf(
+                    resident.getUUID());
+            var alchOrderStack = com.bmf.bmfstown.client.ClientAlchemyCatalog
+                    .displayStackForKey(alchOrderKey);
+            if (!townOrders) drawOrderSlot(gfx, guardY, alchOrderStack, mouseX, mouseY);
+            String alchOrderTxt = alchOrderStack.isEmpty()
+                    ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
+                    : alchOrderStack.getHoverName().getString();
+            drawCenteredInPanel(gfx,
+                    I18n.get("gui.bmfstown.resident.work.alch_order_line", alchOrderTxt),
+                    5, bw, productionStatusY(), INVENTORY.muted());
+        } else if (current == ProfessionType.STONEMASON) {
+            // 石匠（v0.17）：岗位=切石机（手册登记），无需订单——见什么拆什么。
+            // 2026-11-25 用户点名："这句话删掉就行"——岗位那一行提示（没有空闲
+            // 切石机 → 去手册登记）属于一次性引导，摆在常驻面板上是噪音。
+            // 现在只留"拆解建材"标题行 + 阶段行，找不到岗位时状态行会显示
+            // ws_unbound（"还没找到空闲岗位"），信息不丢但不占两行。
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.stone_salvage_label"),
+                    5, bw, followY + 3, INVENTORY.ink());
+            drawCenteredInPanel(gfx, I18n.get("mason.bmfstown.decoration.title"),
+                    5, bw, guardY + 3, INVENTORY.ink());
+            int stonePhase = resident.workerPhaseSynced();
+            String stoneLine = resident.workerClaimedSynced()
+                    ? I18n.get("gui.bmfstown.resident.work.ws_bound")
+                    : I18n.get("gui.bmfstown.resident.work.ws_unbound");
+            if (stonePhase >= 0) {
+                stoneLine += " · " + I18n.get("gui.bmfstown.resident.work.wsphase." + stonePhase);
+            }
+            drawCenteredInPanel(gfx, stoneLine, 5, bw, productionStatusY(), INVENTORY.muted());
+        } else if (current == ProfessionType.FIREWORKSMAN) {
+            boolean enabled = resident.workerEnabledSynced();
+            boolean townOrders = resident.getArchive().takesTownOrders();
+            int half = (bw - WORK_BTN_GAP) / 2;
+            drawCenteredInPanel(gfx, I18n.get(enabled
+                            ? "gui.bmfstown.resident.work.ws_toggle_on"
+                            : "gui.bmfstown.resident.work.ws_toggle_off"),
+                    5, half, followY + 3, optionInk(enabled));
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
+                    5 + half + WORK_BTN_GAP, half, followY + 3, optionInk(townOrders));
+            drawCenteredInPanel(gfx, I18n.get(townOrders
+                            ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.fw_config_label"),
+                    5, orderButtonWidth(townOrders), guardY + 3, townOrders ? INVENTORY.disabled() : INVENTORY.ink());
+            // ---- 当前订单预览（炼金同款：右侧物品槽 + 天赋下方状态行）----
+            String fwOrderKey = com.bmf.bmfstown.client.ClientMoodState.workerOrderOf(
+                    resident.getUUID());
+            var fwOrderStack = com.bmf.bmfstown.fireworks.FireworksCatalog
+                    .displayStack(fwOrderKey);
+            if (!townOrders) drawOrderSlot(gfx, guardY, fwOrderStack, mouseX, mouseY);
+            String fwOrderTxt = fwOrderStack.isEmpty()
+                    ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
+                    : fwOrderStack.getHoverName().getString();
+            drawCenteredInPanel(gfx,
+                    I18n.get("gui.bmfstown.resident.work.fw_order_line", fwOrderTxt),
+                    5, bw, productionStatusY(), INVENTORY.muted());
+        }
+
+        // ---- 经验条（原版风格：灰底空槽 + 原版经验绿的进度，黑色外框）----
+        // Show the actual skill rather than implying the old shared production XP.
+        if (resident != null) {
+            var skill = current.mainSkill();
+            int xp = resident.getArchive().skillXp(skill);
+            int tier = SkillTiers.tierOf(xp);
+            String tierName = I18n.get("gui.bmfstown.resident.tier." + tier);
+            String lv = I18n.get("gui.bmfstown.resident.stat.level",
+                    SkillTiers.levelOf(xp));
+            String suffix = tier >= SkillTiers.MAX_TIER
+                    ? I18n.get("gui.bmfstown.resident.work.xp_max_suffix")
+                    : I18n.get("gui.bmfstown.resident.work.xp_suffix", xp,
+                            SkillTiers.xpToNext(xp) + xp);
+            // 分段染色：Lv 与段位名随稀有度变色（传奇为动态彩虹），后缀数字保持深灰
+            int textY = skillTop() + 1;
+            String rank = I18n.get(skill.displayName()) + " " + lv + " " + tierName;
+            int barX = 8;
+            int barY = textY + 11;
+            int barW = this.imageWidth - 16;
+            int suffixWidth = Math.min(font.width(suffix), barW / 2);
+            int rankWidth = barW - suffixWidth - 4;
+            host.drawFittedInfoText(gfx, rank, barX, textY, rankWidth, tierColor(tier));
+            host.drawFittedInfoText(gfx, suffix, barX + barW - suffixWidth, textY, suffixWidth, INVENTORY.ink());
+
+            int barH = 5;
+            gfx.fill(barX - 1, barY - 1, barX + barW + 1, barY + barH + 1, 0xFF000000);
+            gfx.fill(barX, barY, barX + barW, barY + barH, 0xFF3D3D3D);
+            // 满级特例：整条填满绿色，避免"空条被误读成 0 经验"
+            // （progress() 对最高段位返回 0，因为已经没有"下一段"可比较）
+            int filled;
+            if (tier >= SkillTiers.MAX_TIER) {
+                filled = barW;
+            } else {
+                filled = (int) Math.round(barW * SkillTiers.progress(xp));
+            }
+            if (filled > 0) {
+                gfx.fill(barX, barY, barX + filled, barY + barH, 0xFF7EFC20);
+            }
+
+            renderEfficiency(gfx, current, textY + 20, mouseX, mouseY);
+
+            perks.labels(gfx);
+            if (orders.open()) orders.render(gfx, mouseX, mouseY, resident, current);
+        }
+    }
+
+    private int practiceButtonX() {
+        return this.imageWidth - 13 - this.font.width(I18n.get("gui.bmfstown.resident.practice_btn"));
+    }
+
+    @Nullable
+    private com.bmf.bmfstown.book.BookDraft.Perk stalledPracticeBook() {
+        if (currentProfession() != ProfessionType.SCHOLAR
+                || currentWorkMode() != com.bmf.bmfstown.entity.WorkMode.WRITE.ordinal()) {
+            return null;
+        }
+        var content = this.menu.getSlot(ResidentMenu.WIP_SLOT_INDEX).getItem()
+                .get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+        return content != null && content.isStuck()
+                && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk perk ? perk : null;
+    }
+
+    private void drawCenteredInPanel(GuiGraphics gfx, String text, int x, int w, int y, int color) {
+        int available = Math.max(2, w - 4);
+        host.drawFittedInfoText(gfx, text, x + Math.max(2, (w - font.width(text)) / 2), y, available, color);
+    }
+
+    private static String efficiencyPercent(double factor) {
+        return java.math.BigDecimal.valueOf(factor * 100.0)
+                .setScale(2, java.math.RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString() + "%";
+    }
+
+    @Override
+    boolean click(double mouseX, double mouseY) {
+        if (orders.open()) return orders.click(mouseX, mouseY, currentProfession());
+
+        int listX = host.leftPos() + 5;
+        int listW = this.imageWidth - 10;
+
+        var clickedProf = currentProfession();
+
+        int rowTop = host.topPos() + workRowTop();
+        int rel = Mth.floor(mouseY - rowTop);
+        if (mouseX >= scrollbarX() && mouseX < scrollbarX() + SCROLLBAR_WIDTH
+                && rel >= 0 && rel < VISIBLE_PROF_ROWS * ROW_H) {
+            var bar = jobBar(selectableProfessions().size());
+            if (bar.contains(mouseY)) {
+                jobGrab = bar.grab(mouseY);
+                drag(mouseY);
+            }
+            return true;
+        }
+        if (mouseX >= listX && mouseX < scrollbarX()
+                && rel >= 0 && rel < VISIBLE_PROF_ROWS * ROW_H) {
+            int index = this.workScroll + rel / ROW_H;
+            if (index < selectableProfessions().size()) {
+                host.clickMenu(ResidentMenu.BTN_PROFESSION_BASE + index);
+            }
+            return true;
+        }
+
+        // 跟随按钮（切换开/关，服务端落账并互斥清除站岗）
+        // 无业的职业下不渲染按钮，点击区也一并失效——
+        // 这块区域按职业动态分配，不属于战士专属。
+        int followY = host.topPos() + workButtonsTop();
+        int guardY = followY + WORK_BTN_H + WORK_BTN_GAP;
+        if (clickedProf == ProfessionType.STONEMASON
+                && mouseX >= listX && mouseX < listX + listW
+                && mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+            Resident r = this.menu.getResident();
+            if (r != null) {
+                MasonDecorationScreen.open(r.getId());
+            }
+            return true;
+        }
+        // ---- 工人：设置工坊（三步绑定）+ 切换产物 ----
+        //      只吞两个按钮带；按钮区以外的点击（perk 区等）必须放行，
+        //      否则 perk 区点击会被这里吞掉（v0.8.1 踩过：工人 perk 点不动）。
+        if (workControlsVisible() && mouseX >= listX && mouseX < listX + listW
+                && clickedProf == ProfessionType.BOOKKEEPER) {
+            // 簿记员：查询物资按钮带（吞掉本带即可，perk 区放行）
+            if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
+                Resident r = this.menu.getResident();
+                if (r != null) {
+                    BookkeeperSearchScreen.request(r.getId());
+                }
+                return true;
+            }
+            if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+                Resident r = this.menu.getResident();
+                if (r != null) {
+                    TownProductionScreen.open(r.getId());
+                }
+                return true;
+            }
+            // 按钮带以外放行
+        }
+
+        if (workControlsVisible() && mouseX >= listX && mouseX < listX + listW
+                && TownProduction.isProducer(clickedProf)) {
+            Resident r = this.menu.getResident();
+            if (r == null) {
+                return true;
+            }
+            if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
+                if (mouseX >= listX + (listW + WORK_BTN_GAP) / 2) {
+                    ModNetworking.sendToServer(new com.bmf.bmfstown.network.TownProductionNetwork.Request(
+                            r.getId(), "toggle", "", 0, 0));
+                } else {
+                    ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
+                }
+                return true;
+            }
+            if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+
+                orders.begin(clickedProf, r);
+                return true;
+            }
+        }
+        if (workControlsVisible() && clickedProf == ProfessionType.SCHOLAR) {
+            int toggleX = host.leftPos() + 80;
+            int toggleY = host.topPos() + workButtonsTop();
+            if (mouseX >= toggleX && mouseX < toggleX + this.imageWidth - 90
+                    && mouseY >= toggleY && mouseY < toggleY + WORK_BTN_H) {
+                host.clickMenu(ResidentMenu.BTN_TOGGLE_COPY);
+                return true;
+            }
+        }
+        // ---- 学者：跟随见习按钮（perk 书卡点时出现）→ 打开对口选人列表 ----
+        var practiceBook = stalledPracticeBook();
+        if (practiceBook != null && mouseX >= host.leftPos() + practiceButtonX() && mouseX < listX + listW
+                && mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
+            Resident r = this.menu.getResident();
+            if (r != null && minecraft != null) {
+                host.closeContainerBeforeSwitch();
+                minecraft.setScreen(new PracticeSelectScreen(r.getId(), practiceBook.professionId(), host.returnPoint()));
+            }
+            return true;
+        }
+        // ---- 学者的书稿交互已升级为真槽位（ResidentMenu.WipSlot）：
+        //      光标拿起/放回/Shift 搬运全走 vanilla，这里不再拦截 ----
+        // ---- 战士：跟随 / 站岗 ----
+        if (workControlsVisible() && clickedProf == ProfessionType.WARRIOR
+                && mouseX >= listX && mouseX < listX + listW) {
+            if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
+                // 走自定义包（与站岗同链路），菜单按钮协议留作兜底
+                Resident r = this.menu.getResident();
+                if (r != null) {
+                    ModNetworking.sendToServer(new ModNetworking.WorkFollowPayload(r.getId()));
+                }
+                return true;
+            }
+            // 站岗按钮（左半）：关界面 → 客户端进入红色预览，右键确认/Shift 取消
+            int halfW = (listW - WORK_BTN_GAP) / 2;
+            int weaponX = listX + halfW + WORK_BTN_GAP;
+            if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H
+                    && mouseX >= listX && mouseX < listX + halfW) {
+                Resident r = this.menu.getResident();
+                if (r != null && r.isWarrior()) {
+                    host.clickMenu(ResidentMenu.BTN_GUARD_POST);
+                    if (minecraft != null) {
+                        host.closeContainerBeforeSwitch();
+                        minecraft.setScreen(null);
+                    }
+                    GuardPostClient.startPick(r.getId());
+                }
+                return true; // 非战士点也吞掉（服务端会给提示）
+            }
+            // 武器偏好循环按钮（右半，决策 #49）：走自定义包（跟随同款已验证链路）
+            // ——菜单按钮协议两轮实测"点了没反应"，2026-11-16 收编到自定义链路
+            if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H
+                    && mouseX >= weaponX && mouseX < weaponX + halfW) {
+                Resident r = this.menu.getResident();
+                if (r != null) {
+                    ModNetworking.sendToServer(new ModNetworking.WeaponPrefPayload(r.getId()));
+                }
+                return true;
+            }
+        }
+
+        if (perks.click(mouseX, mouseY)) return true;
+
+        // 上板其余区域是死区（下面躺着被隐藏的格子）——
+        // 例外：学者写作/抄写槽是真槽位，点击必须放行给 vanilla 处理
+        // （拿起/放回/Shift 搬运都在 super.mouseClicked 里分发）
+        boolean inWipSlot = host.inRect(mouseX, mouseY, ResidentMenu.WIP_SLOT_X, ResidentMenu.WIP_SLOT_Y)
+                || host.inRect(mouseX, mouseY, ResidentMenu.COPY_SLOT_X, ResidentMenu.WIP_SLOT_Y);
+        if (mouseX >= host.leftPos() && mouseX < host.leftPos() + this.imageWidth
+                && mouseY >= host.topPos() && mouseY < host.topPos() + Math.min(host.imageHeight(), ResidentMenu.PLAYER_INV_Y - 4)
+                && !inWipSlot) {
+            return true;
+        }
+
+        return false;
+    }
+
+    @Override
+    boolean scroll(double mouseX, double mouseY, double scrollY) {
+        if (orders.open()) {
+            orders.scroll(mouseX, mouseY, scrollY);
+            return true;
+        }
+        if (perks.scroll(mouseY, scrollY)) return true;
+        int max = Math.max(0, selectableProfessions().size() - VISIBLE_PROF_ROWS);
+        this.workScroll = Mth.clamp(this.workScroll - (int) Math.signum(scrollY), 0, max);
+        return true;
+    }
+
+}

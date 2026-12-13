@@ -25,7 +25,65 @@ import javax.annotation.Nullable;
  * 拿着魔杖时在世界里把已建城镇/区域画出来（白框 = 城镇，
  * 彩框 = 子区域），让玩家不翻手册也能看见地盘边界。
  */
+@net.neoforged.fml.common.EventBusSubscriber(modid = com.bmf.bmfstown.BmfTown.MOD_ID,
+        value = net.neoforged.api.distmarker.Dist.CLIENT)
 public final class TownHandbookClient {
+    static final HandbookPin PIN = new HandbookPin();
+    private static boolean snapshot;
+    private static TownHandbookScreen.ReadingPlace residentPlace;
+    private static TownHandbookScreen.ReadingPlace pendingPlace;
+    private static long lastVisit;
+    private static int lastVisitor = -1;
+
+    static boolean hasSnapshot() { return snapshot; }
+
+    static void visitResident(TownHandbookScreen.ReadingPlace place, int entityId) {
+        long now = net.minecraft.Util.getMillis();
+        if (pendingPlace != null && lastVisitor == entityId && now - lastVisit < 5000L) return;
+        lastVisit = now;
+        lastVisitor = entityId;
+        pendingPlace = place;
+        ResidentReturn.manualOpen(entityId, 1);
+        ModNetworking.sendToServer(new ModNetworking.OpenResidentFromHandbookPayload(entityId, 1));
+    }
+
+    // Match the original action, not just the current screen class. No world/menu references survive.
+    static boolean claimResident(int entityId) {
+        if (pendingPlace == null || lastVisitor != entityId) return false;
+        var place = pendingPlace;
+        pendingPlace = null;
+        if (openScreen == null || Minecraft.getInstance().screen != openScreen
+                || net.minecraft.Util.getMillis() - lastVisit > 5000L
+                || !openScreen.showingMembers(place.town(), entityId)) return false;
+        residentPlace = place;
+        return true;
+    }
+
+    static void cancelVisit() { pendingPlace = null; }
+
+    public static void returnFromResident() {
+        var place = residentPlace;
+        residentPlace = null;
+        Minecraft.getInstance().setScreen(new TownHandbookScreen(place));
+    }
+
+    @net.neoforged.bus.api.SubscribeEvent
+    public static void disconnect(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
+        towns = List.of();
+        snapshot = false;
+        lastTown = null;
+        lastVisitor = -1;
+        pendingPlace = null;
+        residentPlace = null;
+        openScreen = null;
+        STORIES.clear();
+        PIN.reset();
+        TownHandbookScreen.restorePageIndex = -1;
+        setZoneSelecting(false);
+        setRegisterSession(false, "");
+        BuildingPreviewClient.setSession(false, "");
+        TownPreviewStore.clearSession(Minecraft.getInstance());
+    }
 
     /** 一条子区域的展示数据。 */
     /**
@@ -304,9 +362,11 @@ public final class TownHandbookClient {
         if (buildingId == null || buildingId.isEmpty()) {
             return;
         }
-        // 顺手把描述写进缓存：改完关屏回到详情页，显示的就是新值
-        STORIES.put(buildingId, story == null ? "" : story);
-        BuildingNameScreen.openForEditProfile(buildingId, name, story);
+        if (openScreen != null && Minecraft.getInstance().screen == openScreen
+                && openScreen.acceptProfile(buildingId)) {
+            STORIES.put(buildingId, story == null ? "" : story);
+            BuildingNameScreen.openForEditProfile(buildingId, name, story);
+        }
     }
 
     /**
@@ -344,12 +404,16 @@ public final class TownHandbookClient {
         setZoneSelecting(false);
         List<TownView> newTowns = parseBlob(payload.blob());
         towns = newTowns;
+        snapshot = true;
+        PIN.synced(Minecraft.getInstance(), newTowns);
         Minecraft mc = Minecraft.getInstance();
 
         // 预览图文件与城镇数据保持一致（改名 → 改文件名；删除 → 删文件）
         TownPreviewStore.syncFiles(mc, oldTowns, newTowns);
 
-        if (payload.open()) {
+        // Build the page only after lazily loading its preview; a layout survives multiple frames.
+        for (TownView t : newTowns) TownPreviewStore.ensureLoaded(mc, t);
+        if (payload.open() && mc.screen == null) {
             // 新建的城镇：趁手册还没盖上（画面还是世界）截一张主视角
             java.util.Set<UUID> oldIds = new java.util.HashSet<>();
             for (TownView t : oldTowns) {
@@ -365,10 +429,6 @@ public final class TownHandbookClient {
             openScreen.refresh(); // 手册开着：原地刷新列表
         }
 
-        // 已存在城镇的预览图懒加载（进档第一次打开手册时从这里读文件）
-        for (TownView t : newTowns) {
-            TownPreviewStore.ensureLoaded(mc, t);
-        }
     }
 
     /** 解析服务端发来的文本行（格式见 TownSaveData.toBlob）。 */
@@ -562,6 +622,8 @@ public final class TownHandbookClient {
 
     /** 手册右键：开屏幕 + 向服务端要最新数据。 */
     public static void open() {
+        residentPlace = null;
+        TownHandbookScreen.restorePageIndex = -1;
         Minecraft.getInstance().setScreen(new TownHandbookScreen());
         ModNetworking.sendToServer(new ModNetworking.HandbookRequestPayload());
     }
@@ -588,8 +650,11 @@ public final class TownHandbookClient {
         openScreen = screen;
     }
 
-    static void screenClosed() {
-        openScreen = null;
+    static void screenClosed(TownHandbookScreen screen) {
+        if (screen == openScreen) {
+            openScreen = null;
+            cancelVisit();
+        }
     }
 
     /** 当前打开着的手册屏（没开返回 null）。给"数据变了要重画"的地方用。 */

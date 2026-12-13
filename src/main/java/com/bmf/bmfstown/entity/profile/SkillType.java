@@ -23,7 +23,9 @@ public enum SkillType {
     COOKING("cooking", "烹调"),
     GATHERING("gathering", "采集"),
     BOOKKEEPING("bookkeeping", "簿记"),
-    SCHOLARSHIP("scholarship", "研学");
+    SCHOLARSHIP("scholarship", "研学"),
+    FIREWORKS("fireworks", "烟火制作"),
+    MASONRY("masonry", "石工");
 
     private final String serializedName;
     private final String zhName;

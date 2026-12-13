@@ -58,6 +58,74 @@ public class EfficiencyTraceTests {
         h.succeed();
     }
 
+
+    @GameTest(template = "smoketests.empty3x3x3")
+    public static void fourProductionSkillsSurviveRespecAndArchive(GameTestHelper h) {
+        Resident r = resident(h);
+        var jobs = new ProfessionType[]{ProfessionType.WORKER, ProfessionType.ALCHEMIST,
+                ProfessionType.FIREWORKSMAN, ProfessionType.STONEMASON};
+        var skills = new SkillType[]{SkillType.CRAFTING, SkillType.ALCHEMY, SkillType.FIREWORKS, SkillType.MASONRY};
+        int[] xp = {7500, 100, 500, 2400};
+        for (int i = 0; i < jobs.length; i++) {
+            h.assertTrue(jobs[i].mainSkill() == skills[i], "独立生产技能 " + jobs[i]);
+            r.getGrowth().setSkillXp(skills[i], xp[i]);
+        }
+        for (int i = 0; i < jobs.length; i++) {
+            job(r, jobs[i]);
+            var archive = com.bmf.bmfstown.entity.domain.ResidentSnapshot.load(r.getArchive().save());
+            for (int k = 0; k < jobs.length; k++) {
+                h.assertTrue(archive.skillXp(skills[k]) == xp[k], "转职和同步保留独立累积 " + skills[k]);
+            }
+            h.assertTrue(archive.level() == SkillTiers.levelOf(xp[i]), "技能条跟随主技能 " + jobs[i]);
+            check(h, r, EfficiencyMath.baseOf(xp[i]));
+            String node = Perks.nodesFor(jobs[i])[0];
+            String branch = Perks.branchesFor(jobs[i])[0][0];
+            h.assertTrue(Perks.canChoose(r.getIdentity(), r.getGrowth(), null, node, branch)
+                    == (SkillTiers.tierOf(xp[i]) >= 3), "天赋资格不可借用其他职业等级 " + jobs[i]);
+        }
+        r.getGrowth().setPerkChoice(ProfessionType.SCHOLAR, Perks.NODE_S_ADEPT, "division");
+        for (int i = 0; i < jobs.length; i++) {
+            job(r, jobs[i]);
+            r.addSkillXp(skills[i], 50);
+            h.assertTrue(r.getGrowth().skillXp(skills[i]) == xp[i], "学者分工继续锁定非研学经验 " + jobs[i]);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = "smoketests.empty3x3x3")
+    public static void oldGrowthMigratesOnceFromSavedProfession(GameTestHelper h) {
+        Resident r = resident(h);
+        var growth = r.getGrowth();
+        growth.setSkillXp(SkillType.CRAFTING, 2400);
+        growth.setSkillXp(SkillType.ALCHEMY, 3600);
+        growth.setPerkChoice(ProfessionType.ALCHEMIST, Perks.NODE_AL_ADEPT, "cold_brew");
+        var old = new net.minecraft.nbt.CompoundTag();
+        r.addAdditionalSaveData(old);
+        var domains = old.getCompound("Domains");
+        domains.getCompound("Growth").remove("ProductionSkillsSplit");
+        for (var saved : ProfessionType.values()) {
+            domains.getCompound("Identity").putString("Profession", saved.getSerializedName());
+            r.readAdditionalSaveData(old.copy());
+            h.assertTrue(growth.skillXp(SkillType.CRAFTING) == 2400
+                    && growth.skillXp(SkillType.ALCHEMY) == 3600
+                    && growth.skillXp(SkillType.FIREWORKS) == (saved == ProfessionType.FIREWORKSMAN ? 2400 : 0)
+                    && growth.skillXp(SkillType.MASONRY) == (saved == ProfessionType.STONEMASON ? 2400 : 0)
+                    && r.hasPerk(Perks.NODE_AL_ADEPT, "cold_brew"),
+                    "旧档只补当前专业，不冲掉更高值或天赋 " + saved);
+            growth.setSkillXp(SkillType.CRAFTING, 7500);
+            job(r, ProfessionType.ALCHEMIST);
+            var current = new net.minecraft.nbt.CompoundTag();
+            r.addAdditionalSaveData(current);
+            r.readAdditionalSaveData(current);
+            h.assertTrue(r.getArchive().skillXp(SkillType.ALCHEMY) == 3600, "已迁移或首次无业均不可再补");
+        }
+        domains.getCompound("Identity").putString("Profession", "alchemist");
+        domains.getCompound("Growth").getCompound("Skills").remove("alchemy");
+        r.readAdditionalSaveData(old);
+        h.assertTrue(growth.skillXp(SkillType.ALCHEMY) == 2400, "旧档炼金继承一次");
+        h.succeed();
+    }
+
     private static boolean has(EfficiencyResult r, String name) {
         return r.rows().stream().anyMatch(row -> row.name().equals("eff.bmfstown."+name));
     }
@@ -86,7 +154,7 @@ public class EfficiencyTraceTests {
     @GameTest(template = "smoketests.empty3x3x3")
     public static void efficiencyTracePerksAndSeparateDamage(GameTestHelper h) {
         Resident r=resident(h);
-        r.getGrowth().setSkillXp(SkillType.CRAFTING,7500);
+        r.getGrowth().setSkillXp(SkillType.ALCHEMY,7500);
         r.getGrowth().setPerkChoice(ProfessionType.WARRIOR,Perks.NODE_ADEPT,"strong");
         job(r,ProfessionType.ALCHEMIST);
         double base=EfficiencyMath.baseOf(7500);
@@ -98,7 +166,7 @@ public class EfficiencyTraceTests {
         h.assertTrue(has(snap,"cold_brew"), "negative alchemy input");
         job(r,ProfessionType.WORKER);
         r.getGrowth().setPerkChoice(ProfessionType.WORKER,Perks.NODE_W_ADEPT,"frugal");
-        snap=check(h,r,base*0.8); h.assertTrue(has(snap,"frugal") && !has(snap,"strong"),"retained strong not on worker");
+        snap=check(h,r,EfficiencyMath.baseOf(0)*0.8); h.assertTrue(has(snap,"frugal") && !has(snap,"strong"),"retained strong not on worker");
         job(r,ProfessionType.WARRIOR);
         r.getKnowledge().forceLearn("test_warrior");
         r.getStatus().setAxis(PersonalityAxis.COURAGE,0);

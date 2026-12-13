@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client.speech;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
@@ -32,11 +33,11 @@ public final class SpeechSettingsScreen extends Screen {
     @Override
     protected void init() {
         var s = SpeechSettings.get();
-        int half = Math.min(176, (width - 16) / 2);
+        int half = Math.min(170, (width - 20) / 2);
         int left = width / 2 - half - 2;
         int right = width / 2 + 2;
-        int step = Math.clamp((height - 34) / 7, 20, 24);
-        top = Math.max(16, (height - step * 7 + 30) / 2);
+        int step = Math.clamp((height - 56) / 7, 20, 24);
+        top = Math.max(32, (height - step * 7 + 20) / 2);
         mode = addRenderableWidget(CycleButton.<SpeechSettings.Mode>builder(value ->
                         tr("mode." + value.name().toLowerCase(Locale.ROOT)))
                 .withValues(SpeechSettings.Mode.values()).withInitialValue(s.mode())
@@ -55,13 +56,13 @@ public final class SpeechSettingsScreen extends Screen {
         heightHint = toggle(left, top + 4 * step, half, "height", s.showHeight());
         recent = toggle(right, top + 4 * step, half, "recent", s.recentEnabled());
         addRenderableWidget(Button.builder(tr("history"), button -> minecraft.setScreen(new SpeechHistoryScreen(this)))
-                .bounds(left, top + 5 * step, half, 20).build());
+                .bounds(left, top + 5 * step + 6, half, 20).build());
         addRenderableWidget(Button.builder(tr("defaults"), button -> {
             saveFailed = !SpeechSettings.apply(SpeechSettings.DEFAULTS);
             rebuildWidgets();
-        }).bounds(right, top + 5 * step, half, 20).build());
+        }).bounds(right, top + 5 * step + 6, half, 20).build());
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> onClose())
-                .bounds(left, top + 6 * step, half * 2 + 4, 20).build());
+                .bounds(width / 2 - 100, top + 6 * step + 10, 200, 20).build());
     }
 
     private CycleButton<Boolean> toggle(int x, int y, int width, String key, boolean current) {
@@ -93,7 +94,17 @@ public final class SpeechSettingsScreen extends Screen {
     }
 
     @Override
+    public boolean keyPressed(int key, int scan, int modifiers) {
+        // The mod config is also available from the title screen, without a world.
+        if (minecraft.player != null && UiNavigation.inventoryKey(minecraft, key, scan)) {
+            UiNavigation.back(minecraft, null);
+            return true;
+        }
+        return super.keyPressed(key, scan, modifiers);
+    }
+
+    @Override
     public void onClose() {
-        minecraft.setScreen(parent);
+        UiNavigation.back(minecraft, parent);
     }
 }

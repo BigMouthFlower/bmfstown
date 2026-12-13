@@ -72,15 +72,23 @@ public final class CaravanTrade {
         event.setCancellationResult(InteractionResult.CONSUME);
         event.setCanceled(true);
         Town host = ForeignVisits.host(guest);
-        if (eligible(player, guest, host)) player.connection.send(page(player, guest, host, null, null, ""));
-        else player.displayClientMessage(Component.translatable(key("closed")), true);
+        String reason = refusal(player, guest, host);
+        if (reason.isEmpty()) player.connection.send(page(player, guest, host, null, null, ""));
+        else player.displayClientMessage(Component.translatable(key(reason)), true);
     }
 
     static boolean eligible(ServerPlayer player, Resident guest, Town host) {
-        return host != null && guest.isAlive() && player.isAlive() && !player.isSpectator()
-                && !player.hasDisconnected() && !player.isRemoved() && player.level() == guest.level() && player.containerMenu == player.inventoryMenu
-                && player.distanceToSqr(guest) <= 64 && player.hasLineOfSight(guest)
-                && (host.isMember(player.getUUID()) || player.getUUID().equals(host.ownerId()));
+        return refusal(player, guest, host).isEmpty();
+    }
+
+    /** Same interaction gate for both opening and settlement; keep the visitor distinct from the animal. */
+    private static String refusal(ServerPlayer player, Resident guest, Town host) {
+        if (host == null || !guest.isAlive() || !player.isAlive() || player.isSpectator()
+                || player.hasDisconnected() || player.isRemoved() || player.level() != guest.level()
+                || player.containerMenu != player.inventoryMenu
+                || !(host.isMember(player.getUUID()) || player.getUUID().equals(host.ownerId()))) return "closed";
+        if (player.distanceToSqr(guest) > 64) return "visitor_far";
+        return player.hasLineOfSight(guest) ? "" : "visitor_sight";
     }
 
     private static Lot lot(ServerLevel level, Resident guest, Town host) {
@@ -148,7 +156,8 @@ public final class CaravanTrade {
                 || !(level.getEntity(s.guest) instanceof Resident guest)
                 || !s.visit.equals(guest.getIdentity().foreignVisitId())) return close(s, "closed");
         Town host = ForeignVisits.host(guest);
-        if (!eligible(player, guest, host)) return close(s, "closed");
+        String reason = refusal(player, guest, host);
+        if (!reason.isEmpty()) return close(s, reason);
         Action action = Action.values()[request.action()];
         UUID target = s.target;
         String message = "";

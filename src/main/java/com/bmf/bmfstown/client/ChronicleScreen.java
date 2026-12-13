@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.network.ChroniclePackets;
@@ -51,23 +53,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT,
         bus = EventBusSubscriber.Bus.MOD)
 public class ChronicleScreen extends Screen {
+    private static final UiTheme THEME = UiTheme.PAPER;
 
     // ---- 页签（与服务端允许的 kind 一一对应） ----
-    private static final String[] TABS = {
-            "全部", "故事", "社交", "解锁", "成长", "城镇", "奇闻"};
     private static final String[] TAB_KINDS = {
             "", "故事", "社交", "解锁", "成长", "城镇", "奇闻"};
 
     /** 全局唯一请求序号：跨屏幕实例也不会撞号。 */
     private static final AtomicInteger NEXT_TOKEN = new AtomicInteger();
 
-    private static final int INK = 0xFFEDE2C2;
-    private static final int INK_DIM = 0xFFBFAE8A;
-    private static final int INK_FAINT = 0xFF8E8066;
-    private static final int GOLD = 0xFFD6B36A;
-    private static final int PANEL_BG = 0xF21B1813;
-    private static final int PANEL_EDGE = 0xFF8A6A40;
-    private static final int ROW_HOVER = 0x28D6B36A;
+    private static final int INK = THEME.ink();
+    private static final int INK_DIM = THEME.muted();
+    private static final int INK_FAINT = THEME.muted();
+    private static final int GOLD = 0xFF804417;
+    private final TownHandbookScreen parent;
+    private int dragOffset = -1;
 
     private static final int PAD = 12;
     /** 筛选行高：一行显示状态 + 右侧「清除」，尽量少占纵向空间。 */
@@ -160,7 +160,13 @@ public class ChronicleScreen extends Screen {
 
     public ChronicleScreen(UUID townId, String townName, int returnPage,
                            boolean returnToHandbook) {
-        super(Component.literal("城镇纪事"));
+        this(townId, townName, returnPage, returnToHandbook, null);
+    }
+
+    public ChronicleScreen(UUID townId, String townName, int returnPage,
+                           boolean returnToHandbook, TownHandbookScreen parent) {
+        super(Component.translatable("gui.bmfstown.chronicle.title"));
+        this.parent = parent;
         this.townId = townId;
         this.townName = townName == null ? "" : townName;
         this.returnPage = returnPage;
@@ -208,7 +214,7 @@ public class ChronicleScreen extends Screen {
         }
         TownHandbookClient.TownView town = townAt(mc.player);
         if (town == null) {
-            mc.player.displayClientMessage(Component.literal("你不在任何城镇范围内"), true);
+            mc.player.displayClientMessage(Component.translatable("gui.bmfstown.chronicle.outside"), true);
             return;
         }
         mc.setScreen(new ChronicleScreen(town.id(), town.name(), -1, false));
@@ -297,6 +303,7 @@ public class ChronicleScreen extends Screen {
 
     @Override
     protected void init() {
+        dragOffset = -1;
         this.clearWidgets();
         this.tabs.clear();
         this.blocks.clear();
@@ -310,15 +317,15 @@ public class ChronicleScreen extends Screen {
 
         // ---- 页签：宽度不够就换行（自适应） ----
         int tabX = panelX + PAD;
-        int tabY = panelY + 32;
-        for (int i = 0; i < TABS.length; i++) {
-            int w = this.font.width(TABS[i]) + 14;
+        int tabY = panelY + 25;
+        for (int i = 0; i < TAB_KINDS.length; i++) {
+            int w = this.font.width(tr("tab." + i)) + 8;
             if (tabX + w > panelX + panelW - PAD) {
                 tabX = panelX + PAD;
                 tabY += 18;
             }
             tabs.add(new TabRect(tabX, tabY, w, 16, i));
-            tabX += w + 4;
+            tabX += w + 2;
         }
         int tabsBottom = tabY + 16;
 
@@ -355,6 +362,10 @@ public class ChronicleScreen extends Screen {
 
     @Override
     public void onClose() {
+        if (returnToHandbook && parent != null) {
+            UiNavigation.back(minecraft, parent);
+            return;
+        }
         if (returnToHandbook) {
             TownHandbookScreen.restorePageIndex = Math.max(0, returnPage);
             if (this.minecraft != null) {
@@ -406,7 +417,7 @@ public class ChronicleScreen extends Screen {
     }
 
     private void selectTab(int index) {
-        if (index < 0 || index >= TABS.length || index == selectedTab) {
+        if (index < 0 || index >= TAB_KINDS.length || index == selectedTab) {
             return;
         }
         selectedTab = index;
@@ -446,8 +457,9 @@ public class ChronicleScreen extends Screen {
         int y = 2;
         for (ChroniclePackets.EntryRow entry : entries) {
             int top = y;
-            String kindText = "【" + (entry.kind() == null || entry.kind().isEmpty()
-                    ? "纪事" : entry.kind()) + "】";
+            int kind = java.util.Arrays.asList(TAB_KINDS).indexOf(entry.kind());
+            String kindText = kind > 0 ? tr("tab." + kind) : (entry.kind() == null || entry.kind().isEmpty()
+                    ? tr("title") : entry.kind());
             String dayText = dayLabel(entry.day());
             int dayRelX = this.font.width(kindText) + 8;
             int metaW = dayRelX + this.font.width(dayText);
@@ -455,12 +467,12 @@ public class ChronicleScreen extends Screen {
             List<Tag> tags = new ArrayList<>();
             int tagX = metaW + 8;
             int tagY = 0;
-            tagX = addTag(entry.first(), personName(entry.firstName(), "当事人"),
+            tagX = addTag(entry.first(), personName(entry.firstName(), tr("first")),
                     tagX, tagY, tags);
             if (entry.second() != null && !entry.second().equals(entry.first())) {
                 // 第一枚标签可能已换行；第二枚要沿用它实际所在的行。
                 if (!tags.isEmpty()) tagY = tags.getLast().relY();
-                addTag(entry.second(), personName(entry.secondName(), "同伴"),
+                addTag(entry.second(), personName(entry.secondName(), tr("second")),
                         tagX, tagY, tags);
             }
 
@@ -523,15 +535,16 @@ public class ChronicleScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fillGradient(0, 0, this.width, this.height, 0xB0100E0C, 0xB0100E0C);
-        graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, PANEL_BG);
-        graphics.renderOutline(panelX, panelY, panelW, panelH, PANEL_EDGE);
+        super.renderBackground(graphics, mouseX, mouseY, partialTick);
+        THEME.frame(graphics, panelX, panelY, panelW, panelH);
+        THEME.rule(graphics, listX, listTop - 3, panelW - 2 * PAD);
+        THEME.rule(graphics, listX, listBottom + 1, panelW - 2 * PAD);
 
         // 标题 + 关闭
-        String title = fit("城镇纪事 · " + townName, panelW - 44);
+        String title = fit(tr("title") + " · " + townName, panelW - 44);
         graphics.drawString(this.font, title, panelX + PAD, panelY + 10, INK, false);
         boolean closeHover = closeRect.contains(mouseX, mouseY);
-        graphics.drawString(this.font, "✕", closeRect.x(), closeRect.y(),
+        graphics.drawString(this.font, "×", closeRect.x() + 3, closeRect.y() + 3,
                 closeHover ? 0xFFD05050 : INK_DIM, false);
 
         drawTabs(graphics, mouseX, mouseY);
@@ -547,15 +560,10 @@ public class ChronicleScreen extends Screen {
         for (TabRect tab : tabs) {
             boolean selected = tab.index() == selectedTab;
             boolean hover = tab.contains(mouseX, mouseY);
-            graphics.fill(tab.x(), tab.y(), tab.x() + tab.w(), tab.y() + tab.h(),
-                    selected ? 0x80503C1E : hover ? ROW_HOVER : 0x28100800);
-            if (selected) {
-                graphics.fill(tab.x(), tab.y() + tab.h() - 2,
-                        tab.x() + tab.w(), tab.y() + tab.h(), GOLD);
-            }
-            graphics.drawCenteredString(this.font, TABS[tab.index()],
-                    tab.x() + tab.w() / 2, tab.y() + 4,
-                    selected ? 0xFFF0D898 : hover ? INK : INK_DIM);
+            THEME.row(graphics, tab.x(), tab.y(), tab.w(), tab.h(), hover, selected);
+            String text = tr("tab." + tab.index());
+            graphics.drawString(this.font, text, tab.x() + (tab.w() - font.width(text)) / 2,
+                    tab.y() + 4, selected ? GOLD : INK, false);
         }
     }
 
@@ -577,13 +585,13 @@ public class ChronicleScreen extends Screen {
     private void drawFilter(GuiGraphics graphics, int mouseX, int mouseY) {
         boolean filtering = personFilter != null;
         String status = filtering
-                ? "人物：" + (personLabel == null || personLabel.isEmpty() ? "已筛选" : personLabel)
-                : "人物：全部（点记录旁的名字筛选）";
+                ? tr("person") + (personLabel == null || personLabel.isEmpty() ? tr("filtered") : personLabel)
+                : tr("filter_hint");
         int statusMax = clearRect != null ? clearRect.x() - listX - 6 : textW;
         graphics.drawString(this.font, fit(status, statusMax), listX, filterY + 3,
                 filtering ? GOLD : INK_FAINT, false);
         if (filtering) {
-            drawButton(graphics, clearRect, "清除", mouseX, mouseY);
+            drawButton(graphics, clearRect, tr("clear"), mouseX, mouseY);
         }
         drawButton(graphics, milestoneRect, tr(milestonesOnly ? "milestones" : "all_levels"),
                 mouseX, mouseY);
@@ -630,9 +638,9 @@ public class ChronicleScreen extends Screen {
                         && mouseY >= ty - 1 && mouseY < ty + 9
                         && mouseY >= listTop && mouseY < listBottom;
                 graphics.fill(tx, ty - 1, tx + tag.width(), ty + 9,
-                        active ? 0x604C8AB0 : hover ? 0x503C6E8A : 0x303C6E8A);
+                        active ? 0xff3b5960 : hover ? 0xffb4cfd0 : 0xffd2dbce);
                 graphics.drawString(this.font, "·" + tag.name(), tx + 2, ty,
-                        active ? 0xFFE8F4FF : hover ? 0xFFB8E0F4 : 0xFF9CC8E0, false);
+                        active ? 0xfff7fcfc : 0xff264553, false);
             }
 
             int textY = baseY + block.textTop();
@@ -640,7 +648,7 @@ public class ChronicleScreen extends Screen {
                 if (textY > listBottom) {
                     break;
                 }
-                graphics.drawString(this.font, line, listX, textY, 0xFFE6DCC4, false);
+                graphics.drawString(this.font, line, listX, textY, INK, false);
                 textY += 10;
             }
         }
@@ -650,7 +658,7 @@ public class ChronicleScreen extends Screen {
             int trackX = panelX + panelW - 6;
             int trackH = listBottom - listTop;
             graphics.fill(trackX, listTop, trackX + 3, listTop + trackH, 0x30201508);
-            int thumbH = Math.max(8, trackH * trackH / Math.max(1, contentHeight));
+            int thumbH = thumbHeight();
             int thumbY = listTop + (trackH - thumbH) * scroll / maxScroll;
             graphics.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, 0xFF8A7A55);
         }
@@ -658,24 +666,24 @@ public class ChronicleScreen extends Screen {
         String message = null;
         int messageColor = INK_DIM;
         if (!allowed) {
-            message = "没有查看该城镇纪事的权限";
+            message = tr("denied");
             messageColor = 0xFFD05050;
         } else if (loading && entries.isEmpty()) {
-            message = "读取中…";
+            message = tr("loading");
         } else if (!loading && entries.isEmpty()) {
-            message = "暂无纪事";
+            message = tr("empty");
         }
         if (message != null) {
-            graphics.drawCenteredString(this.font, message,
-                    listX + (panelW - PAD * 2) / 2, listTop + 12, messageColor);
+            graphics.drawString(font, message, panelX + (panelW - font.width(message)) / 2,
+                    listTop + 12, messageColor, false);
         }
     }
 
     private void drawFooter(GuiGraphics graphics, int mouseX, int mouseY) {
-        drawButton(graphics, backRect, "返回", mouseX, mouseY);
-        drawButton(graphics, refreshRect, "刷新", mouseX, mouseY);
+        drawButton(graphics, backRect, Component.translatable("gui.back").getString(), mouseX, mouseY);
+        drawButton(graphics, refreshRect, tr("refresh"), mouseX, mouseY);
 
-        String status = "已载入 " + entries.size() + " 条";
+        String status = Component.translatable("gui.bmfstown.chronicle.loaded", entries.size()).getString();
         int statusX = refreshRect.x() + refreshRect.w() + 10;
         int statusMax = moreRect == null ? panelW - PAD * 2 : moreRect.x() - statusX - 6;
         if (statusMax > 0) {
@@ -684,22 +692,19 @@ public class ChronicleScreen extends Screen {
         }
 
         if (hasMore) {
-            drawButton(graphics, moreRect, loading ? "读取中…" : "加载更多",
+            drawButton(graphics, moreRect, loading ? tr("loading") : tr("more"),
                     mouseX, mouseY);
         }
     }
 
     private void drawButton(GuiGraphics graphics, Rect rect, String label,
                             int mouseX, int mouseY) {
-        boolean hover = rect.contains(mouseX, mouseY) && !loading;
-        graphics.fill(rect.x(), rect.y(), rect.x() + rect.w(), rect.y() + rect.h(),
-                hover ? 0x604A3A22 : 0x303A2E1A);
-        graphics.renderOutline(rect.x(), rect.y(), rect.w(), rect.h(), 0xFF8A6A40);
-        String text = this.font.width(label) <= rect.w() - 4
-                ? label : this.font.plainSubstrByWidth(label, rect.w() - 6);
-        graphics.drawCenteredString(this.font, text,
-                rect.x() + rect.w() / 2, rect.y() + (rect.h() - 8) / 2,
-                hover ? 0xFFF0D898 : INK_DIM);
+        boolean hover = rect.contains(mouseX, mouseY);
+        THEME.row(graphics, rect.x(), rect.y(), rect.w(), rect.h(), hover, false);
+        graphics.renderOutline(rect.x(), rect.y(), rect.w(), rect.h(), 0xffb9a589);
+        String text = fit(label, rect.w() - 4);
+        graphics.drawString(font, text, rect.x() + (rect.w() - font.width(text)) / 2,
+                rect.y() + (rect.h() - 8) / 2, hover ? GOLD : INK, false);
     }
 
     private String fit(String text, int width) {
@@ -712,12 +717,12 @@ public class ChronicleScreen extends Screen {
             return INK;
         }
         return switch (kind) {
-            case "故事" -> 0xFFF2B45A;
-            case "社交" -> 0xFF7EC8E3;
-            case "解锁" -> 0xFF9DD274;
-            case "成长" -> 0xFFC79CE8;
-            case "城镇" -> 0xFFE88A7A;
-            case "奇闻" -> 0xFFE8D06A;
+            case "故事" -> 0xff8b4c0f;
+            case "社交" -> 0xff256075;
+            case "解锁" -> 0xff39632d;
+            case "成长" -> 0xff68417e;
+            case "城镇" -> 0xff8c392e;
+            case "奇闻" -> 0xff705514;
             default -> INK;
         };
     }
@@ -728,8 +733,18 @@ public class ChronicleScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
         if (button != 0) {
             return super.mouseClicked(mouseX, mouseY, button);
+        }
+        if (maxScroll > 0 && mouseX >= panelX + panelW - 9 && mouseX < panelX + panelW - 3
+                && mouseY >= listTop && mouseY < listBottom) {
+            int track = listBottom - listTop;
+            int thumb = thumbHeight();
+            int thumbY = listTop + (track - thumb) * scroll / maxScroll;
+            dragOffset = mouseY >= thumbY && mouseY < thumbY + thumb ? (int) mouseY - thumbY : thumb / 2;
+            updateDrag(mouseY);
+            return true;
         }
         if (closeRect.contains(mouseX, mouseY)) {
             onClose();
@@ -795,6 +810,51 @@ public class ChronicleScreen extends Screen {
             }
         }
         return false;
+    }
+
+    private int thumbHeight() {
+        int track = listBottom - listTop;
+        return Math.max(8, track * track / Math.max(1, contentHeight));
+    }
+
+    private void updateDrag(double y) {
+        int travel = Math.max(1, listBottom - listTop - thumbHeight());
+        scroll = Mth.clamp((int) Math.round((y - listTop - dragOffset) * maxScroll / travel), 0, maxScroll);
+    }
+
+    @Override public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button != 0 || dragOffset < 0) return super.mouseDragged(mx, my, button, dx, dy);
+        updateDrag(my);
+        return true;
+    }
+
+    @Override public boolean mouseReleased(double mx, double my, int button) {
+        if (button == 0 && dragOffset >= 0) {
+            dragOffset = -1;
+            return true;
+        }
+        return super.mouseReleased(mx, my, button);
+    }
+
+    @Override public boolean keyPressed(int key, int scan, int modifiers) {
+        if (UiNavigation.inventoryKey(minecraft, key, scan)) {
+            UiNavigation.back(minecraft, null);
+            return true;
+        }
+        int step = Math.max(1, listBottom - listTop - 12);
+        switch (key) {
+            case org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT -> selectTab(Math.max(0, selectedTab - 1));
+            case org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT -> selectTab(Math.min(TAB_KINDS.length - 1, selectedTab + 1));
+            case org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_UP -> scroll = Math.max(0, scroll - step);
+            case org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_DOWN -> {
+                if (scroll == maxScroll) loadMore();
+                else scroll = Math.min(maxScroll, scroll + step);
+            }
+            case org.lwjgl.glfw.GLFW.GLFW_KEY_HOME -> scroll = 0;
+            case org.lwjgl.glfw.GLFW.GLFW_KEY_END -> scroll = maxScroll;
+            default -> { return super.keyPressed(key, scan, modifiers); }
+        }
+        return true;
     }
 
     @Override

@@ -301,6 +301,33 @@ public class LibraryPracticeTests {
         helper.succeed();
     }
 
+    /** 夹具只准备专业手稿，不向正式出版池添加书。 */
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void dialecticsUsesSpecialtyInsteadOfCrafting(GameTestHelper helper) {
+        Scene sc = scene(helper, true);
+        Resident scholar = prepareTestManuscript(sc.resident());
+        var growth = scholar.getGrowth();
+        var draft = new BookDraft.Perk("alchemist.adept", "alchemist", 0, 3);
+        scholar.getWritingBook().set(ModDataComponents.BOOK_CONTENT.get(), BookContent.startWriting(
+                scholar.getIdentity().townId(), scholar.getName().getString(), draft, 24).withProgressAdded(12));
+        int legend = SkillTiers.floorXp(SkillTiers.MAX_TIER);
+        growth.setSkillXp(SkillType.CRAFTING, legend);
+        growth.setPerkChoice(ProfessionType.SCHOLAR, com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "dialectics");
+        var goal = new ScholarGoal(scholar);
+        goal.start();
+        for (int i = 0; i < 25; i++) goal.tick();
+        helper.assertTrue(scholar.getWritingBook().get(ModDataComponents.BOOK_CONTENT.get()).progress() == 12
+                && growth.skillXp(SkillType.SCHOLARSHIP) == 0, "合成传奇不能顶替炼金资历或提前结算");
+        growth.setSkillXp(SkillType.ALCHEMY, legend);
+        advanceToPublication(goal, scholar);
+        int reward = Math.max(1, Config.SCHOLAR_XP_PER_SPECIAL_BOOK.get());
+        helper.assertTrue(sc.shelf().getItem(0).is(ModItems.FINISHED_BOOK.get())
+                && growth.skillXp(SkillType.ALCHEMY) == legend + reward
+                && growth.skillXp(SkillType.SCHOLARSHIP) == reward
+                && growth.skillXp(SkillType.CRAFTING) == legend, "辩证法按书稿专业和研学各结算一次");
+        helper.succeed();
+    }
+
     private static Resident prepareTestManuscript(Resident scholar) {
         scholar.getIdentity().setProfession(ProfessionType.SCHOLAR);
         scholar.setWorkMode(WorkMode.WRITE, null, null);

@@ -2,6 +2,17 @@ package com.bmf.bmfstown.leisure;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.ModDataComponents;
+import com.bmf.bmfstown.ModItems;
+import com.bmf.bmfstown.book.BookContent;
+import com.bmf.bmfstown.book.BookDraft;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.gametest.SpeechTests.Ear;
+import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownZone;
+import com.bmf.bmfstown.town.TownSaveData;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.Resident;
@@ -31,6 +42,8 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.List;
+import java.util.HashSet;
+import java.util.UUID;
 
 @GameTestHolder(BmfTown.MOD_ID)
 @PrefixGameTestTemplate(false)
@@ -457,6 +470,130 @@ public final class SocialActivityTests {
         helper.succeed();
     }
 
+    private static String translationKey(Component line) {
+        return ((TranslatableContents) line.getContents()).getKey();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void teachingLinePoolsAreCompleteAndBilingual(GameTestHelper h) {
+        var random = RandomSource.create(707);
+        var selected = new HashSet<String>();
+        for (SkillType skill : SkillType.values()) {
+            var variants = new HashSet<String>();
+            for (int i = 0; i < 120; i++) {
+                var component = TeachingLines.opening(skill, random);
+                String key = translationKey(component);
+                if (skill == SkillType.COMBAT || skill == SkillType.VIGILANCE) {
+                    h.assertTrue(key.equals(TeachingLines.OPENING + ".warrior"), "战士不另分技能话题");
+                    var args = ((TranslatableContents) component.getContents()).getArgs();
+                    h.assertTrue(args.length == 1 && translationKey((Component) args[0]).equals(skill.displayName()),
+                            "原有战士模板未保留实际所授技能");
+                } else {
+                    h.assertTrue(key.startsWith(TeachingLines.OPENING + "." + skill.getSerializedName() + "."),
+                            "所授技能与话题不符：" + skill + " / " + key);
+                }
+                variants.add(key);
+            }
+            h.assertTrue(variants.size() == TeachingLines.variants(skill), "教学变体不可达：" + skill);
+            selected.addAll(variants);
+        }
+        var replies = new HashSet<String>();
+        for (int i = 0; i < 100; i++) replies.add(translationKey(TeachingLines.reply(random)));
+        h.assertTrue(replies.equals(java.util.Set.of(TeachingLines.REPLY + ".1",
+                TeachingLines.REPLY + ".2", TeachingLines.REPLY + ".3")), "学生只选三句回应");
+        selected.addAll(replies);
+        for (String locale : List.of("zh_cn", "en_us")) {
+            try (var in = SocialActivityTests.class.getResourceAsStream("/assets/bmfstown/lang/" + locale + ".json")) {
+                h.assertTrue(in != null, "缺少语言资源：" + locale);
+                var lang = com.google.gson.JsonParser.parseString(
+                        new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                h.assertTrue(lang.get(TeachingLines.OPENING).getAsString().equals("%s")
+                        && lang.get(TeachingLines.REPLY).getAsString().equals("%s"), "双语模板不能另加旧台词");
+                for (String key : selected) {
+                    h.assertTrue(lang.has(key) && !lang.get(key).getAsString().isBlank(), locale + " 缺句：" + key);
+                }
+                h.assertTrue(lang.keySet().stream().filter(k -> k.startsWith(TeachingLines.OPENING + ".")
+                                || k.startsWith(TeachingLines.REPLY + ".")).allMatch(selected::contains),
+                        locale + " 仍有未接入的教学变体");
+                if (locale.equals("zh_cn")) {
+                    h.assertTrue(List.of("原来如此。", "难怪……", "让我想想……").equals(replies.stream()
+                            .sorted().map(k -> lang.get(k).getAsString()).toList()), "学生回应须逐句一致");
+                }
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
+            }
+        }
+        h.succeed();
+    }
+
+    /** 快进活动 tick，不伪造阅读、技能选择、结算、台词或接收者。 */
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void teachingAfterJobChangeUsesActualSkillForBothListeners(GameTestHelper h) {
+        var level = h.getLevel();
+        var time = level.getDayTime();
+        var id = UUID.randomUUID();
+        var town = new Town(id, "Library", "GameTest", level.dimension().location().toString(),
+                h.absolutePos(new BlockPos(1, 1, 1)), h.absolutePos(new BlockPos(7, 4, 7)));
+        town.addZone(TownWandMode.WORK, new TownZone(UUID.randomUUID(), "Library", town.min(), town.max()));
+        var towns = TownSaveData.get(level);
+        towns.add(town);
+        var teacher = resident(h, 1);
+        var student = resident(h, 2);
+        var reading = student.getLeisureGoal();
+        try {
+            level.setDayTime(time - Math.floorMod(time, 24000L) + 6000);
+            teacher.moveTo(h.absolutePos(new BlockPos(3, 1, 4)).getBottomCenter());
+            student.moveTo(h.absolutePos(new BlockPos(4, 1, 4)).getBottomCenter());
+            student.setNoAi(false);
+            teacher.getIdentity().setTownId(id);
+            student.getIdentity().setTownId(id);
+            teacher.getIdentity().setProfession(ProfessionType.STONEMASON);
+            teacher.getGrowth().setSkillXp(SkillType.MASONRY, 500);
+            teacher.getIdentity().setProfession(ProfessionType.WORKER);
+            var shelfPos = new BlockPos(5, 1, 4);
+            h.setBlock(shelfPos, Blocks.CHISELED_BOOKSHELF);
+            var shelf = (ChiseledBookShelfBlockEntity) level.getBlockEntity(h.absolutePos(shelfPos));
+            var book = new ItemStack(ModItems.FINISHED_BOOK.get());
+            book.set(ModDataComponents.BOOK_CONTENT.get(),
+                    BookContent.startWriting(id, "Test", new BookDraft.Idle(2301L), 1).withProgressAdded(1));
+            shelf.setItem(0, book);
+            h.assertTrue(!new TeachKnowledgeActivity().canStart(teacher, level), "在书架旁还没有读书，不能讲课");
+            h.assertTrue(reading.requestSocialTest(LeisureGoal.SocialTest.READ, level)
+                    == LeisureGoal.TestResult.QUEUED && reading.canUse(), "阅读未启动");
+            reading.tick();
+            h.assertTrue(reading.isReadingNow(), "学生未取到闲书");
+            var lesson = new TeachKnowledgeActivity();
+            h.assertTrue(lesson.canStart(teacher, level) && lesson.start(teacher, level), "转职者应能教旧技能");
+            try (var a = new Ear(level, teacher.position()); var b = new Ear(level, student.position())) {
+                for (int n = 0; n < 199; n++) {
+                    h.assertTrue(lesson.tick(teacher, level), "未到 200 刻就停课");
+                }
+                var openings = a.linesFrom(teacher);
+                h.assertTrue(openings.size() == 1 && openings.getFirst().contains("dialog.bmfstown.teach.give.masonry.")
+                        && openings.equals(b.linesFrom(teacher)), "两位听众应收到同一条石工课，不是合成课");
+                h.assertTrue(a.linesFrom(student).isEmpty() && student.getGrowth().skillXp(SkillType.MASONRY) == 0,
+                        "不得提前回应或加经验");
+                h.assertTrue(!lesson.tick(teacher, level) && reading.isReadingNow(), "完成授课不打断阅读");
+                var answers = a.linesFrom(student);
+                h.assertTrue(answers.size() == 1 && answers.getFirst().contains("dialog.bmfstown.teach.learn.")
+                        && answers.equals(b.linesFrom(student)), "两位听众应收到同一句回应");
+                h.assertTrue(teacher.getGrowth().skillXp(SkillType.MASONRY) == 500 + Config.TEACH_XP_GIVE.get()
+                        && student.getGrowth().skillXp(SkillType.MASONRY) == Config.TEACH_XP_LEARN.get()
+                        && teacher.getGrowth().skillXp(SkillType.CRAFTING) == 0
+                        && student.getGrowth().skillXp(SkillType.CRAFTING) == 0, "转职后师生经验仍应结算给石工");
+                h.assertTrue(!lesson.tick(teacher, level) && a.linesFrom(teacher).size() == 1
+                        && a.linesFrom(student).size() == 1
+                        && student.getGrowth().skillXp(SkillType.MASONRY) == Config.TEACH_XP_LEARN.get(),
+                        "授课超时回调不得重复发言、重复奖励");
+            }
+        } finally {
+            reading.stop();
+            level.setDayTime(time);
+            towns.remove(id.toString(), null);
+        }
+        h.succeed();
+    }
+
     @GameTest(template = TEMPLATE)
     public static void teachingRewardsDoNotTakeStudentsBook(GameTestHelper helper) {
         Resident teacher = resident(helper, 1);
@@ -466,7 +603,7 @@ public final class SocialActivityTests {
                 && !TeachKnowledgeActivity.canTeach(4, 3)
                 && TeachKnowledgeActivity.canTeach(3, 1), "教学段位门槛错误");
         helper.assertTrue(Events.presentOpening(teacher, EventType.TAUGHT_SKILL,
-                        Component.translatable(SkillType.CRAFTING.displayName())),
+                        TeachingLines.opening(SkillType.CRAFTING, teacher.getRandom())),
                 "教师事件未播放登记的开场气泡");
         helper.assertTrue(teacher.getGrowth().skillXp(SkillType.CRAFTING) == 0
                         && teacher.getStatus().mood() == 50 && teacher.getStatus().lastTeachDay() != 3,

@@ -65,6 +65,14 @@ public final class DiplomacyPackets {
                 NeighborRow.CODEC.apply(ByteBufCodecs.list(ROWS)), Response::neighbors,
                 ComponentSerialization.STREAM_CODEC.apply(ByteBufCodecs.list(48)), Response::details,
                 Response::new);
+        // Detail page: ordinary text lines. List page: two translated labels per row in the
+        // same bounded component stream. A pre-refresh peer transmits an empty list here.
+        private Component column(int row, int column) {
+            return row >= 0 && row < neighbors.size() && details.size() == neighbors.size() * 2
+                    ? details.get(row * 2 + column) : Component.empty();
+        }
+        public Component standing(int row) { return column(row, 0); }
+        public Component geography(int row) { return column(row, 1); }
         public boolean libraryOpen() { return (libraryFlags & 1) != 0; }
         public boolean mayConfigureLibrary() { return (libraryFlags & 2) != 0; }
         @Override public Type<Response> type() { return TYPE; }
@@ -123,6 +131,13 @@ public final class DiplomacyPackets {
         int from = Math.min(neighbors.size(), request.page() * ROWS);
         var rows = neighbors.subList(from, Math.min(neighbors.size(), from + ROWS)).stream()
                 .map(row -> new NeighborRow(row.id(), row.name(), row.blocks())).toList();
-        return new Response(request.token(), true, Math.max(1, (neighbors.size() + ROWS - 1) / ROWS), libraryFlags, rows, List.of());
+        var labels = new java.util.ArrayList<Component>(2 * rows.size());
+        for (var row : rows) {
+            var overview = ForeignDiplomacy.overview(world, town, request.extended(), row.id());
+            labels.add(overview.standing());
+            labels.add(overview.geography());
+        }
+        return new Response(request.token(), true, Math.max(1, (neighbors.size() + ROWS - 1) / ROWS),
+                libraryFlags, rows, List.copyOf(labels));
     }
 }

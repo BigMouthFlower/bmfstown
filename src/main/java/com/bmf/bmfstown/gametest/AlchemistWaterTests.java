@@ -59,7 +59,7 @@ public class AlchemistWaterTests {
     }
 
     /** 橡树叶含水方块：同链路；树叶含水状态保持（无限水源，不消耗）。 */
-    @GameTest(template = "water11x4x11", timeoutTicks = 24000)
+    @GameTest(batch = "alchemy_workflow", template = "water11x4x11", timeoutTicks = 24000)
     public static void refillFromWaterloggedOakLeaves(GameTestHelper helper) {
         var s = baseScene(helper);
         helper.setBlock(STATION_REL, Blocks.OAK_LEAVES.defaultBlockState()

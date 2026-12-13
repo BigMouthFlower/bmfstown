@@ -31,6 +31,33 @@ public final class ForeignDiplomacy {
                 .sorted(Comparator.comparingInt(Neighbor::blocks).thenComparing(Neighbor::id)).toList();
     }
 
+    // Only project the permitted rows of the requested page; do not format full histories for the list.
+    public record Overview(Component standing, Component geography) {}
+
+    private static Component disposition(int score) {
+        return line(score <= -50 ? "hostile" : score > 0 ? "friendly" : "neutral");
+    }
+
+    private static Component direction(Town host, ForeignGeography geo) {
+        double angle = Math.atan2(geo.z() - ForeignGeography.centerZ(host), geo.x() - ForeignGeography.centerX(host));
+        return line("direction." + Math.floorMod((int)Math.round(angle * 4 / Math.PI), 8));
+    }
+
+    public static Overview overview(ServerLevel level, Town host, boolean extended, UUID id) {
+        return overview(ForeignVisitsData.get(level), host, extended, id);
+    }
+
+    static Overview overview(ForeignVisitsData data, Town host, boolean extended, UUID id) {
+        var p = data.world.places.get(id);
+        if (p == null || !data.factions.containsKey(id) || !p.geo.visible(host, extended)) {
+            return new Overview(Component.empty(), Component.empty());
+        }
+        int score = ForeignWorld.relation(data, host.id(), id);
+        Component standing = disposition(score).copy().append(" " + (score > 0 ? "+" : "") + score);
+        var geo = direction(host, p.geo).copy().append(" · ").append(p.fallen ? line("fallen") : line("population", p.population));
+        return new Overview(standing, geo);
+    }
+
     public static Page detail(ServerLevel level, Town host, boolean extended, UUID faction, int page) {
         return detail(ForeignVisitsData.get(level), level, host, extended, faction, page);
     }
@@ -44,14 +71,12 @@ public final class ForeignDiplomacy {
         long epoch = TownCalendar.get(level).epochDay(level);
         List<Component> summary = new ArrayList<>();
         var geo = p.geo;
-        double angle = Math.atan2(geo.z() - ForeignGeography.centerZ(host), geo.x() - ForeignGeography.centerX(host));
-        int direction = Math.floorMod((int)Math.round(angle * 4 / Math.PI), 8);
-        summary.add(line("route", line("direction." + direction),
+        summary.add(line("route", direction(host, geo),
                 (int)Math.round(Math.sqrt(geo.distanceSquared(host)))));
         summary.add(line("founded", date(epoch, p.founded)));
         summary.add(p.fallen ? line("fallen") : line("population", p.population));
         int score = ForeignWorld.relation(data, host.id(), p.id);
-        summary.add(line("standing", host.name(), score, line(score <= -50 ? "hostile" : score > 0 ? "friendly" : "neutral")));
+        summary.add(line("standing", host.name(), score, disposition(score)));
         if (!geo.biomes().isEmpty()) {
             summary.add(line("biomes", join(geo.biomes().stream().map(s -> Component.translatable(
                     ResourceLocation.parse(s).toLanguageKey("biome"))).toList())));

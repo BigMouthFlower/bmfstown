@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiStyle;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.town.Building;
 import net.minecraft.client.Minecraft;
@@ -47,11 +49,12 @@ import java.util.List;
  */
 public class BuildingNameScreen extends Screen {
 
-    private static final int W = 240;
+    private static final int W = 268;
+    private static final int H = 190;
     private static final int PAD = 12;
     private static final int LINE_H = 11;
-    private static final int TITLE_H = 26;
-    private static final int FIELD_H = 16;
+    private static final int TITLE_H = 25;
+    private static final int FIELD_H = 18;
 
     /** 这个屏是干什么用的——决定提交哪个包。 */
     public enum Purpose {
@@ -70,6 +73,7 @@ public class BuildingNameScreen extends Screen {
     private final String prefillName;
     private final String prefillStory;
 
+    @Nullable private final Screen parent;
     private EditBox nameBox;
     private EditBox storyBox;
 
@@ -79,6 +83,9 @@ public class BuildingNameScreen extends Screen {
                 ? "gui.bmfstown.building.edit_title"
                 : "gui.bmfstown.building.name_title"));
         this.purpose = purpose;
+        Screen current = Minecraft.getInstance().screen;
+        this.parent = purpose == Purpose.EDIT_PROFILE && current instanceof TownHandbookScreen
+                ? current : null;
         this.profileBuildingId = profileBuildingId;
         this.prefillName = prefillName == null ? "" : prefillName;
         this.prefillStory = prefillStory == null ? "" : prefillStory;
@@ -117,27 +124,30 @@ public class BuildingNameScreen extends Screen {
     @Override
     protected void init() {
         int cx = this.width / 2;
-        int top = this.height / 2 - 60;
+        int top = (height - H) / 2;
 
+        String nameDraft = nameBox == null ? prefillName : nameBox.getValue();
+        String storyDraft = storyBox == null ? prefillStory : storyBox.getValue();
+        boolean editingStory = storyBox != null && storyBox.isFocused();
         nameBox = new EditBox(this.font, cx - W / 2 + PAD, top + TITLE_H + 14,
                 W - PAD * 2, FIELD_H,
                 Component.translatable("gui.bmfstown.handbook.name_label"));
         nameBox.setMaxLength(Building.MAX_NAME_LENGTH);
-        nameBox.setValue(prefillName);
+        nameBox.setValue(nameDraft);
         nameBox.setHint(Component.translatable("gui.bmfstown.building.name_hint"));
         addRenderableWidget(nameBox);
 
-        storyBox = new EditBox(this.font, cx - W / 2 + PAD, top + TITLE_H + 60,
+        storyBox = new EditBox(this.font, cx - W / 2 + PAD, top + TITLE_H + 54,
                 W - PAD * 2, FIELD_H,
                 Component.translatable("gui.bmfstown.building.story_label"));
         storyBox.setMaxLength(Building.MAX_STORY_LENGTH);
-        storyBox.setValue(prefillStory);
+        storyBox.setValue(storyDraft);
         storyBox.setHint(Component.translatable("gui.bmfstown.building.story_hint"));
         addRenderableWidget(storyBox);
 
-        setInitialFocus(nameBox);
+        setInitialFocus(editingStory ? storyBox : nameBox);
 
-        int btnY = top + TITLE_H + 100;
+        int btnY = top + H - 31;
         addRenderableWidget(Button.builder(
                         Component.translatable("gui.bmfstown.building.confirm_save"),
                         b -> save())
@@ -176,45 +186,44 @@ public class BuildingNameScreen extends Screen {
     public void onClose() {
         // ⚠ 不取消会话、不清工作集。Esc 只是"这次不填名字"，
         // 玩家再潜行右键还能弹回来。丢工作集是不可接受的。
-        super.onClose();
+        UiNavigation.back(minecraft, parent);
     }
 
     @Override
-    public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
-        renderBackground(gfx, mouseX, mouseY, partialTick);
-
-        int cx = this.width / 2;
-        int top = this.height / 2 - 60;
-
-        gfx.fill(cx - W / 2 - 2, top - 12, cx + W / 2 + 2,
-                top + TITLE_H + 134, 0xE0100C08);
-        gfx.drawCenteredString(this.font, this.title, cx, top + 4, 0xFFEDD9A3);
-
-        gfx.drawString(this.font, I18n.get("gui.bmfstown.handbook.name_label"),
-                cx - W / 2 + PAD, top + TITLE_H + 2, 0xFFB8A87E, false);
-        gfx.drawString(this.font, I18n.get("gui.bmfstown.building.story_label"),
-                cx - W / 2 + PAD, top + TITLE_H + 48, 0xFFB8A87E, false);
+    public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
+        super.renderBackground(gfx, mx, my, tick);
+        int cx = width / 2;
+        int top = (height - H) / 2;
+        int left = cx - W / 2 + PAD;
+        UiStyle.frame(gfx, cx - W / 2, top, W, H);
+        gfx.drawString(font, title, cx - font.width(title) / 2, top + 10, UiStyle.TITLE, false);
+        UiStyle.rule(gfx, left, top + 22, W - 2 * PAD);
+        gfx.drawString(font, I18n.get("gui.bmfstown.handbook.name_label"),
+                left, top + TITLE_H + 2, UiStyle.INK, false);
+        gfx.drawString(font, I18n.get("gui.bmfstown.building.story_label"),
+                left, top + TITLE_H + 42, UiStyle.INK, false);
 
         // 描述折行预览：让玩家看到"这段话最终长什么样"
         String story = storyBox == null ? "" : storyBox.getValue();
         if (!story.isEmpty()) {
             List<net.minecraft.util.FormattedCharSequence> lines =
                     this.font.split(Component.literal(story), W - PAD * 2);
-            int y = top + TITLE_H + 82;
+            int y = top + TITLE_H + 78;
             for (int i = 0; i < lines.size() && i < 4; i++) {
-                gfx.drawString(this.font, lines.get(i), cx - W / 2 + PAD, y, 0xFF9C8F6E, false);
+                gfx.drawString(this.font, lines.get(i), cx - W / 2 + PAD, y, UiStyle.INK_MUTED, false);
                 y += LINE_H;
             }
         }
 
-        super.render(gfx, mouseX, mouseY, partialTick);
+        UiStyle.rule(gfx, left, top + H - 38, W - 2 * PAD);
     }
 
     /** 回车 = 保存（玩家在名字框里敲完直接回车，符合直觉）。 */
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
-                || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER) {
+        if ((nameBox.isFocused() || storyBox.isFocused())
+                && (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
+                || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) {
             save();
             return true;
         }

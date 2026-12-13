@@ -117,9 +117,25 @@ public final class Growth {
         this.perks.putAll(other.perks);
     }
 
-    /** 实例级读回（GATTACA 快照复原用）。 */
+    /**
+     * 存档和模仿快照均按记录自身的职业迁移，不能读尚未刷新的同步快照。
+     * 旧档没有逐职业经验明细：只给当前分出的主技能补足，不扣合成、不触发晋级。
+     * 新档无论是否有经验都写标记，换职或读档不能再次继承。
+     */
+    public void loadFrom(CompoundTag tag, ProfessionType savedProfession) {
+        loadFrom(tag);
+        if (tag.getBoolean("ProductionSkillsSplit")) return;
+        if (savedProfession == ProfessionType.ALCHEMIST || savedProfession == ProfessionType.FIREWORKSMAN
+                || savedProfession == ProfessionType.STONEMASON) {
+            SkillType target = savedProfession.mainSkill();
+            int crafting = skillXp(SkillType.CRAFTING);
+            if (crafting > skillXp(target)) setSkillXp(target, crafting);
+        }
+    }
+
+    /** 仅按原值复原（没有职业信息时不派发任何补偿）。 */
     public void loadFrom(CompoundTag tag) {
-        Growth loaded = load(tag, false);
+        Growth loaded = load(tag, tag.contains("Perks", Tag.TAG_LIST));
         copyFrom(loaded);
     }
 
@@ -129,6 +145,7 @@ public final class Growth {
 
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
+        tag.putBoolean("ProductionSkillsSplit", true);
         CompoundTag skillTag = new CompoundTag();
         for (Map.Entry<SkillType, Integer> e : this.skills.entrySet()) {
             if (e.getValue() > 0) {

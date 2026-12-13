@@ -1816,7 +1816,7 @@ public class Resident extends PathfinderMob {
             // 新格式：六域各读各的
             CompoundTag domains = tag.getCompound("Domains");
             this.identity.loadFrom(domains.getCompound("Identity"));
-            this.growth.loadFrom(domains.getCompound("Growth"));
+            this.growth.loadFrom(domains.getCompound("Growth"), this.identity.profession());
             this.prefs.loadFrom(domains.getCompound("Prefs"));
             CompoundTag statusTag = domains.getCompound("Status");
             this.status.loadFrom(statusTag);
@@ -1914,7 +1914,7 @@ public class Resident extends PathfinderMob {
         // Identity：旧 C 组 + 职业
         this.identity.loadFrom(profileTag);
         // Growth：Skills 原样；Perks 平铺 List 按前缀分拣
-        this.growth.loadFrom(profileTag);
+        this.growth.loadFrom(profileTag, this.identity.profession());
         // Prefs：口味/喜欢职业在 profileTag，其余在 moodTag——拼一份合并标签再读
         CompoundTag mergedPrefs = (moodTag != null) ? moodTag.copy() : new CompoundTag();
         for (String key : new String[]{"HobbyFood", "LikedProfession"}) {

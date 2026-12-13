@@ -5,7 +5,6 @@ import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.domain.JobState;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
-import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.entity.profile.WorkshopCraft;
 import com.bmf.bmfstown.entity.profile.WorkshopCrafts;
 import com.bmf.bmfstown.town.Town;
@@ -567,7 +566,7 @@ public class WorkerGoal extends Goal {
         } else {
             this.resident.getInventory().addItem(new ItemStack(this.craft.result(), count));
         }
-        this.resident.addSkillXp(SkillType.CRAFTING, Config.CRAFT_XP_PER_ITEM.get());
+        this.resident.addSkillXp(ProfessionType.WORKER.mainSkill(), Config.CRAFT_XP_PER_ITEM.get());
         // 终身统计（2026-11-28）：按实际件数记（含开源 perk 多出的那一份）
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.ITEMS_CRAFTED, count);

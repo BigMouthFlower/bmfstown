@@ -4,7 +4,6 @@ import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
 
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
-import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.material.MasonMaterials;
 import com.bmf.bmfstown.material.MasonRecycling;
@@ -601,7 +600,7 @@ public class StonemasonGoal extends Goal {
             this.pending.add(stack);
             left -= stack.getCount();
         }
-        this.resident.addSkillXp(SkillType.CRAFTING, round.count() * Config.SALVAGE_XP_PER_UNIT.get());
+        this.resident.addSkillXp(ProfessionType.STONEMASON.mainSkill(), round.count() * Config.SALVAGE_XP_PER_UNIT.get());
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.MATERIALS_SAVED, round.count());
         if (++this.roundIndex < this.plan.rounds().size()) {
@@ -761,8 +760,7 @@ public class StonemasonGoal extends Goal {
      *   <li>专注段：±5%；</li>
      *   <li>特殊书 {@code CRAFT_SPEED}（《天工开物》《考工记》）。</li>
      * </ol>
-     * 技能线是 {@code SkillType.CRAFTING}（拆解算合成手艺），
-     * 所以工人练出来的合成熟练度可以直接用来拆——同一只手艺。
+     * 效率公式与工人共用，熟练度只读取石工。
      */
     private int salvageTicks() {
         return ResidentEfficiency.timed(Config.SALVAGE_TICKS_PER_BATCH.get(), ResidentEfficiency.work(this.resident, ProfessionType.STONEMASON));

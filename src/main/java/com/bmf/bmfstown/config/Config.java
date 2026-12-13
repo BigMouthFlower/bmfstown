@@ -668,14 +668,14 @@ public final class Config {
             .defineInRange("salvage.ticksPerBatch", 140, 10, 24000);
 
     /**
-     * 石匠每产出 1 份通货涨多少合成经验。
+     * 石匠每产出 1 份通货涨多少石工经验。
      *
      * <p>按"份"结算而不是按"件"：拆 64 个台阶（=32 份料）与拆 32 个楼梯
      * （=32 份料）工作量相当，经验也该相当——用件数结算会让台阶流不合理地肥。
      */
     public static final ModConfigSpec.IntValue SALVAGE_XP_PER_UNIT = BUILDER
-            .comment("石匠每产出 1 份通货（石材/木材/碎沙）获得的合成经验",
-                    "Crafting xp the stonemason gains per unit of salvaged material")
+            .comment("石匠每产出 1 份通货（石材/木材/碎沙）获得的石工经验",
+                    "Masonry xp the stonemason gains per unit of salvaged material")
             .defineInRange("salvage.xpPerUnit", 1, 0, 100);
 
     /**
@@ -735,8 +735,8 @@ public final class Config {
 
     /** 烟火经验：每件成品 +30（决策 #40 用户定稿，注册键 firework.xpPerItem）。 */
     public static final ModConfigSpec.IntValue FIREWORK_XP_PER_ITEM = BUILDER
-            .comment("烟火工匠每件成品（每次组装 3 支为一件）获得的合成经验（决策 #40）",
-                    "Fireworksman crafting xp per finished item (one batch of 3 rockets)")
+            .comment("烟火工匠每件成品（每次组装 3 支为一件）获得的烟火制作经验",
+                    "Firework crafting xp per finished item (one batch of 3 rockets)")
             .defineInRange("firework.xpPerItem", 30, 0, 1000);
 
     /** 烟火'惜色'perk：造星掷一次，命中该星染料（主色+渐变）全免消耗（百分比）。 */

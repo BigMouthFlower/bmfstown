@@ -613,7 +613,7 @@ public class FireworksmanGoal extends Goal {
         }
         stampMark(rocket);
         this.townOrder.produce(level, rocket);
-        this.resident.addSkillXp(this.resident.getProfession().mainSkill(),
+        this.resident.addSkillXp(ProfessionType.FIREWORKSMAN.mainSkill(),
                 Config.FIREWORK_XP_PER_ITEM.get());
         this.rocketRemaining--;
         this.craftTicksLeft = craftTicks();

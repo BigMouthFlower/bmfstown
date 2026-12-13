@@ -105,8 +105,12 @@ public final class TradeAnimals {
         if (animal == null || !matches(animal, lot) || !animal.isAlive()) return CaravanTrade.key("missing");
         if (owned(animal) || animal.isPassenger() || animal.isVehicle() || animal.getLeashData() != null)
             return CaravanTrade.key("occupied");
-        if (player != null && (!animal.canBeLeashed() || player.distanceToSqr(animal) > 49
-                || player.level() != animal.level() || !player.hasLineOfSight(animal))) return CaravanTrade.key("near");
+        if (player != null) {
+            if (!animal.canBeLeashed()) return CaravanTrade.key("unleashable");
+            if (player.level() != animal.level()) return CaravanTrade.key("missing");
+            if (player.distanceToSqr(animal) > 49) return CaravanTrade.key("near");
+            if (!player.hasLineOfSight(animal)) return CaravanTrade.key("animal_sight");
+        }
         return "";
     }
 

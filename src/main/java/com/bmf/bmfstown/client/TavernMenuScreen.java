@@ -1,16 +1,16 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiStyle;
 import com.bmf.bmfstown.network.ModNetworking;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.resources.language.I18n;
-import net.minecraft.core.HolderSet;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.TagKey;
-import net.minecraft.util.Mth;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import org.lwjgl.glfw.GLFW;
@@ -32,309 +32,192 @@ import java.util.List;
  */
 public class TavernMenuScreen extends Screen {
 
-    private static final int W = 232;
-    private static final int ROW_H = 18;
+    private static final int W = 292;
+    private static final int ROW_H = 21;
     private static final int VISIBLE_ROWS = 7;
-    private static final int CHROME_H = 46; // 标题+底部按钮带
+    private static final int H = 26 + ROW_H * VISIBLE_ROWS + 39;
+    private static final int[] STEPS = {-5, -1, 1, 5};
     private static final TagKey<Item> DRINKS_TAG = TagKey.create(BuiltInRegistries.ITEM.key(),
             ResourceLocation.fromNamespaceAndPath("bmfstown", "tavern_drinks"));
 
-    /** 0=总览 1=添加酒品。 */
-    private int stage;
-    private int scroll;
+    private boolean picking;
+    private int menuScroll;
+    private int drinkScroll;
     private boolean confirmClear;
+    private List<Item> choices = List.of();
+    private List<ClientTavernMenu.Entry> menu = List.of();
 
     public TavernMenuScreen() {
         super(Component.translatable("gui.bmfstown.menu_board.title"));
     }
 
+    private static Component label(String key) {
+        return Component.translatable("gui.bmfstown.menu_board." + key);
+    }
+
+    private int left() { return (width - W) / 2; }
+    private int top() { return (height - H) / 2; }
+    private int rowY(int index) { return top() + 26 + index * ROW_H; }
+    private int scroll() { return picking ? drinkScroll : menuScroll; }
+    private int size() { return picking ? choices.size() : menu.size(); }
+    private int maxScroll() { return Math.max(0, size() - VISIBLE_ROWS); }
+
     @Override
     protected void init() {
         ClientTavernMenu.setRefreshListener(this::refresh);
-        this.confirmClear = false;
+        menu = ClientTavernMenu.entries();
+        if (!ClientTavernMenu.editable()) picking = false;
+        choices = picking ? drinks() : List.of();
+        menuScroll = Math.clamp(menuScroll, 0, Math.max(0, menu.size() - VISIBLE_ROWS));
+        if (picking) drinkScroll = Math.clamp(drinkScroll, 0, Math.max(0, choices.size() - VISIBLE_ROWS));
+        int x = left() + 9, bottom = top() + H - 30;
+        for (int i = 0; i < VISIBLE_ROWS && i + scroll() < size(); i++) {
+            int idx = i + scroll(), y = rowY(i);
+            if (picking) {
+                Item item = choices.get(idx);
+                var text = item.getDefaultInstance().getHoverName();
+                button(x + 21, y, W - 43, 19, text, () -> {
+                    send(0, BuiltInRegistries.ITEM.getKey(item).toString(), 4);
+                    pick(false);
+                }).setTooltip(Tooltip.create(text));
+            } else if (ClientTavernMenu.editable()) {
+                var entry = menu.get(idx);
+                if (entry.exempt()) continue;
+                for (int n = 0; n < STEPS.length; n++) {
+                    int step = STEPS[n];
+                    int target = Math.clamp(entry.target() + step, 1, 32);
+                    Button change = button(x + 161 + n * 22, y, 21, 19,
+                            Component.literal((step > 0 ? "+" : "") + step), () -> send(0, entry.itemId(), target));
+                    change.active = target != entry.target();
+                }
+                button(x + 253, y, 19, 19, Component.literal("×"), () -> send(1, entry.itemId(), 0))
+                        .setTooltip(Tooltip.create(Component.translatable("selectWorld.delete")));
+            }
+        }
+        if (picking) {
+            button(width / 2 - 55, bottom, 110, 20, label("back"), () -> pick(false));
+        } else {
+            if (ClientTavernMenu.editable()) {
+                button(x, bottom, 83, 20, label("add"), () -> pick(true));
+                button(x + 87, bottom, 106, 20, label(confirmClear ? "confirm_clear" : "clear"), () -> {
+                    if (confirmClear) send(2, "", 0);
+                    else confirmClear = true;
+                    rebuildWidgets();
+                }).active = !menu.isEmpty();
+            }
+            button(x + 198, bottom, 76, 20, label("done"), this::onClose);
+        }
     }
 
-    /** 编辑回包刷新（清确认态/钳滚动）。 */
+    private Button button(int x, int y, int w, int h, Component text, Runnable action) {
+        return addRenderableWidget(Button.builder(text, b -> action.run()).bounds(x, y, w, h).build());
+    }
+
+    private List<Item> drinks() {
+        var items = new ArrayList<Item>();
+        BuiltInRegistries.ITEM.getTag(DRINKS_TAG).ifPresent(set -> set.forEach(item -> items.add(item.value())));
+        return items;
+    }
+
+    private void pick(boolean value) {
+        picking = value;
+        confirmClear = false;
+        rebuildWidgets();
+    }
+
     private void refresh() {
-        this.confirmClear = false;
-        clampScroll();
+        confirmClear = false;
+        rebuildWidgets();
     }
 
-    private int listH() {
-        return VISIBLE_ROWS * ROW_H;
-    }
-
-    private int totalH() {
-        return CHROME_H + listH();
-    }
-
-    private void clampScroll() {
-        this.scroll = Mth.clamp(this.scroll, 0, Math.max(0, rows() - VISIBLE_ROWS));
-    }
-
-    /** 当前段要渲染的行数（总览=菜单+豁免；添加页=tag 成员）。 */
-    private int rows() {
-        return this.stage == 0
-                ? ClientTavernMenu.entries().size()
-                : Math.max(1, drinks().size());
-    }
-
-    /** 段二候选：tavern_drinks tag 全成员（BAC 不在=只剩原版三样）。 */
-    private static List<Item> drinks() {
-        List<Item> out = new ArrayList<>();
-        var holders = BuiltInRegistries.ITEM.getTag(DRINKS_TAG);
-        holders.ifPresent(named -> {
-            for (var h : named) {
-                out.add(h.value());
-            }
-        });
-        return out;
-    }
-
-    private boolean editable() {
-        return ClientTavernMenu.editable();
-    }
-
-    private void sendEdit(int op, String itemId, int target) {
+    private void send(int action, String id, int target) {
+        if (minecraft.screen != this || !ClientTavernMenu.editable()) return;
+        confirmClear = false;
         ModNetworking.sendToServer(new ModNetworking.TavernMenuEditPayload(
-                op, itemId, target, ClientTavernMenu.boardPos()));
+                action, id, target, ClientTavernMenu.boardPos()));
     }
 
     @Override
-    public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(gfx, mouseX, mouseY, partialTick);
-        int x0 = (this.width - W) / 2;
-        int y0 = (this.height - totalH()) / 2;
-        gfx.fill(x0, y0, x0 + W, y0 + totalH(), 0xF0202028);
-        gfx.fill(x0, y0, x0 + W, y0 + 1, 0xFF8A7A55);
-        gfx.drawCenteredString(this.font, this.title, this.width / 2, y0 + 6, 0xFFE0C878);
-
-        if (this.stage == 0) {
-            renderMenuList(gfx, x0, y0, mouseX, mouseY);
-        } else {
-            renderDrinkPicker(gfx, x0, y0, mouseX, mouseY);
-        }
-        renderBottomBar(gfx, x0, y0, mouseX, mouseY);
-    }
-
-    private void renderMenuList(GuiGraphics gfx, int x0, int y0, int mx, int my) {
-        var entries = ClientTavernMenu.entries();
-        int listY = y0 + 20;
-        if (entries.isEmpty()) {
-            gfx.drawCenteredString(this.font, I18n.get("gui.bmfstown.menu_board.empty"),
-                    this.width / 2, listY + 6, 0xFF9A9A9A);
-            return;
-        }
-        clampScroll();
-        for (int v = 0; v < VISIBLE_ROWS; v++) {
-            int idx = this.scroll + v;
-            if (idx >= entries.size()) {
-                break;
-            }
-            ClientTavernMenu.Entry e = entries.get(idx);
-            int ry = listY + v * ROW_H;
-            boolean hov = mx >= x0 && mx < x0 + W && my >= ry && my < ry + ROW_H;
-            gfx.fill(x0 + 1, ry, x0 + W - 1, ry + ROW_H - 1,
-                    hov ? 0x40C0A070 : 0x00000000);
-            Item item = BuiltInRegistries.ITEM.get(
-                    ResourceLocation.tryParse(e.itemId()));
-            gfx.renderItem(new ItemStack(item), x0 + 3, ry + 1);
-            String label = new ItemStack(item).getHoverName().getString()
-                    + (e.exempt() ? " " + I18n.get("gui.bmfstown.menu_board.exempt") : "");
-            gfx.drawString(this.font, this.font.plainSubstrByWidth(label, 84),
-                    x0 + 22, ry + 5, e.exempt() ? 0xFF707070 : 0xFFE8E8E8, false);
-            String stock = e.stock() + "/" + e.target();
-            gfx.drawString(this.font, stock, x0 + 110, ry + 5,
-                    e.stock() >= e.target() ? 0xFF70C070 : 0xFFE0C878, false);
-            if (editable() && !e.exempt()) {
-                button(gfx, x0 + 134, ry + 2, 14, "−5", mx, my);
-                button(gfx, x0 + 150, ry + 2, 14, "−1", mx, my);
-                button(gfx, x0 + 166, ry + 2, 14, "+1", mx, my);
-                button(gfx, x0 + 182, ry + 2, 14, "+5", mx, my);
-                button(gfx, x0 + 200, ry + 2, 14, "✕", mx, my);
+    public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
+        super.renderBackground(gfx, mx, my, tick);
+        int x = left() + 9;
+        UiStyle.frame(gfx, left(), top(), W, H);
+        var heading = picking ? label("add") : title;
+        gfx.drawString(font, heading, (width - font.width(heading)) / 2, top() + 10, UiStyle.TITLE, false);
+        UiStyle.rule(gfx, x, top() + 22, W - 18);
+        UiStyle.rule(gfx, x, top() + H - 35, W - 18);
+        if (size() == 0) {
+            int y = height / 2 - 12;
+            for (var line : font.split(label(picking ? "no_drinks" : "empty"), W - 36)) {
+                gfx.drawString(font, line, (width - font.width(line)) / 2, y, UiStyle.INK_MUTED, false);
+                y += 12;
             }
         }
-    }
-
-    private void renderDrinkPicker(GuiGraphics gfx, int x0, int y0, int mx, int my) {
-        List<Item> drinks = drinks();
-        int listY = y0 + 20;
-        if (drinks.isEmpty()) {
-            gfx.drawCenteredString(this.font, I18n.get("gui.bmfstown.menu_board.no_drinks"),
-                    this.width / 2, listY + 6, 0xFF9A9A9A);
-            return;
-        }
-        clampScroll();
-        for (int v = 0; v < VISIBLE_ROWS; v++) {
-            int idx = this.scroll + v;
-            if (idx >= drinks.size()) {
-                break;
+        if (!ClientTavernMenu.editable())
+            gfx.drawString(font, label("not_editable"), x + 2, top() + H - 24, UiStyle.INK_MUTED, false);
+        for (int i = 0; i < VISIBLE_ROWS && i + scroll() < size(); i++) {
+            int idx = i + scroll(), y = rowY(i);
+            UiStyle.well(gfx, x, y, 18, 18);
+            if (picking) {
+                gfx.renderItem(new ItemStack(choices.get(idx)), x + 1, y + 1);
+                continue;
             }
-            Item item = drinks.get(idx);
-            int ry = listY + v * ROW_H;
-            boolean hov = mx >= x0 && mx < x0 + W && my >= ry && my < ry + ROW_H;
-            gfx.fill(x0 + 1, ry, x0 + W - 1, ry + ROW_H - 1,
-                    hov ? 0x40C0A070 : 0x00000000);
-            gfx.renderItem(new ItemStack(item), x0 + 3, ry + 1);
-            gfx.drawString(this.font,
-                    this.font.plainSubstrByWidth(new ItemStack(item).getHoverName().getString(), 190),
-                    x0 + 22, ry + 5, 0xFFE8E8E8, false);
+            var entry = menu.get(idx);
+            var id = ResourceLocation.tryParse(entry.itemId());
+            if (id == null) continue;
+            var stack = new ItemStack(BuiltInRegistries.ITEM.get(id));
+            gfx.renderItem(stack, x + 1, y + 1);
+            var name = stack.getHoverName();
+            boolean hover = mx >= x && mx < x + 159 && my >= y && my < y + 19;
+            if (hover) UiStyle.row(gfx, x + 20, y, 139, 19, true, false);
+            String stock = entry.stock() + "/" + entry.target();
+            int end = x + 156 - font.width(stock);
+            String text = font.plainSubstrByWidth(name.getString(), Math.max(1, end - x - 28));
+            gfx.drawString(font, text, x + 23, y + 5, UiStyle.INK, false);
+            gfx.drawString(font, stock, end, y + 5,
+                    entry.stock() >= entry.target() ? 0xff28542b : 0xff793b21, false);
+            if (entry.exempt()) gfx.drawString(font, label("exempt"), x + 164, y + 5, UiStyle.INK_MUTED, false);
+            if (hover) setTooltipForNextRenderPass(name);
         }
-    }
-
-    /** 底部按钮带（两段共用坐标，标签随段切换）。 */
-    private void renderBottomBar(GuiGraphics gfx, int x0, int y0, int mx, int my) {
-        int by = y0 + totalH() - 16;
-        if (this.stage == 0) {
-            String clearLabel = I18n.get(this.confirmClear
-                    ? "gui.bmfstown.menu_board.confirm_clear" : "gui.bmfstown.menu_board.clear");
-            int color = this.confirmClear ? 0xFFC05050 : 0xFF403828;
-            wideButton(gfx, x0 + 4, by, 64, I18n.get("gui.bmfstown.menu_board.add"), mx, my,
-                    0xFF403828, editable());
-            wideButton(gfx, x0 + 72, by, 78, clearLabel, mx, my, color, editable());
-            wideButton(gfx, x0 + W - 52, by, 48, I18n.get("gui.bmfstown.menu_board.done"),
-                    mx, my, 0xFF403828, true);
-            if (!editable()) {
-                gfx.drawCenteredString(this.font, I18n.get("gui.bmfstown.menu_board.not_editable"),
-                        x0 + 110, y0 + totalH() - 26, 0xFFC05050);
-            }
-        } else {
-            wideButton(gfx, x0 + 4, by, 48, I18n.get("gui.bmfstown.menu_board.back"), mx, my,
-                    0xFF403828, true);
+        if (maxScroll() > 0) {
+            int track = VISIBLE_ROWS * ROW_H;
+            int thumb = Math.max(9, track * VISIBLE_ROWS / size());
+            int y = rowY(0) + (track - thumb) * scroll() / maxScroll();
+            gfx.fill(left() + W - 8, rowY(0), left() + W - 6, rowY(VISIBLE_ROWS), 0xffc7b899);
+            gfx.fill(left() + W - 8, y, left() + W - 6, y + thumb, 0xff795b34);
         }
-    }
-
-    private void button(GuiGraphics gfx, int x, int y, int w, String label, int mx, int my) {
-        boolean hov = mx >= x && mx < x + w && my >= y && my < y + 14;
-        gfx.fill(x, y, x + w, y + 14, hov ? 0xFF6A5A40 : 0xFF403828);
-        gfx.drawCenteredString(this.font, label, x + w / 2, y + 3, 0xFFE0C878);
-    }
-
-    private void wideButton(GuiGraphics gfx, int x, int y, int w, String label,
-            int mx, int my, int color, boolean enabled) {
-        boolean hov = enabled && mx >= x && mx < x + w && my >= y && my < y + 14;
-        gfx.fill(x, y, x + w, y + 14, hov ? 0xFF6A5A40 : color);
-        gfx.drawCenteredString(this.font, this.font.plainSubstrByWidth(label, w - 4),
-                x + w / 2, y + 3, enabled ? 0xFFE0C878 : 0xFF707070);
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button != 0) {
-            return super.mouseClicked(mouseX, mouseY, button);
+    public boolean mouseScrolled(double mx, double my, double dx, double dy) {
+        if (mx < left() || mx >= left() + W || my < rowY(0) || my >= rowY(VISIBLE_ROWS))
+            return super.mouseScrolled(mx, my, dx, dy);
+        int next = Math.clamp(scroll() - (int) Math.signum(dy), 0, maxScroll());
+        if (next != scroll()) {
+            if (picking) drinkScroll = next;
+            else menuScroll = next;
+            refresh();
         }
-        int x0 = (this.width - W) / 2;
-        int y0 = (this.height - totalH()) / 2;
-        int listY = y0 + 20;
-        int by = y0 + totalH() - 16;
-        int mxi = (int) mouseX;
-        int myi = (int) mouseY;
-
-        // 底部按钮带
-        if (myi >= by && myi < by + 14) {
-            if (this.stage == 0) {
-                if (mxi >= x0 + 4 && mxi < x0 + 68) {
-                    if (editable()) {
-                        this.stage = 1;
-                        this.scroll = 0;
-                    }
-                    return true;
-                }
-                if (mxi >= x0 + 72 && mxi < x0 + 150 && editable()) {
-                    if (this.confirmClear) {
-                        sendEdit(2, "", 0);
-                        this.confirmClear = false;
-                    } else {
-                        this.confirmClear = true; // 二次点击确认（设计稿 §3）
-                    }
-                    return true;
-                }
-                if (mxi >= x0 + W - 52 && mxi < x0 + W - 4) {
-                    onClose();
-                    return true;
-                }
-            } else {
-                if (mxi >= x0 + 4 && mxi < x0 + 52) {
-                    this.stage = 0;
-                    this.scroll = 0;
-                    return true;
-                }
-            }
-        }
-
-        // 列表行
-        if (myi >= listY && myi < listY + listH()) {
-            int v = (int) ((myi - listY) / ROW_H);
-            if (this.stage == 0) {
-                var entries = ClientTavernMenu.entries();
-                int idx = this.scroll + v;
-                if (idx < entries.size() && editable() && !entries.get(idx).exempt()) {
-                    ClientTavernMenu.Entry e = entries.get(idx);
-                    int step = hasShiftDown() ? 5 : 1;
-                    if (mxi >= x0 + 134 && mxi < x0 + 148) {
-                        sendEdit(0, e.itemId(), Math.max(1, e.target() - step));
-                        return true;
-                    }
-                    if (mxi >= x0 + 150 && mxi < x0 + 164) {
-                        sendEdit(0, e.itemId(), Math.max(1, e.target() - 1));
-                        return true;
-                    }
-                    if (mxi >= x0 + 166 && mxi < x0 + 180) {
-                        sendEdit(0, e.itemId(), Math.min(32, e.target() + 1));
-                        return true;
-                    }
-                    if (mxi >= x0 + 182 && mxi < x0 + 196) {
-                        sendEdit(0, e.itemId(), Math.min(32, e.target() + step));
-                        return true;
-                    }
-                    if (mxi >= x0 + 200 && mxi < x0 + 214) {
-                        sendEdit(1, e.itemId(), 0);
-                        return true;
-                    }
-                }
-            } else {
-                List<Item> drinks = drinks();
-                int idx = this.scroll + v;
-                if (idx < drinks.size() && editable()) {
-                    // 常规设计：重复添加=改量合并；默认目标 4（≈一周的量）
-                    sendEdit(0, BuiltInRegistries.ITEM.getKey(drinks.get(idx)).toString(), 4);
-                    this.stage = 0;
-                    this.scroll = 0;
-                    return true;
-                }
-            }
-        }
-        return super.mouseClicked(mouseX, mouseY, button);
-    }
-
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double dx, double dy) {
-        this.scroll -= (int) Math.signum(dy);
-        clampScroll();
         return true;
     }
 
     @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_E) {
-            if (this.stage == 1) {
-                this.stage = 0;
-                return true;
-            }
-            onClose();
+    public boolean keyPressed(int key, int scan, int modifiers) {
+        boolean inventory = UiNavigation.inventoryKey(minecraft, key, scan);
+        if (key == GLFW.GLFW_KEY_ESCAPE || inventory) {
+            if (confirmClear) refresh();
+            else if (picking && !inventory) pick(false);
+            else onClose();
             return true;
         }
-        return super.keyPressed(keyCode, scanCode, modifiers);
+        return super.keyPressed(key, scan, modifiers);
     }
 
     @Override
-    public void onClose() {
+    public void removed() {
         ClientTavernMenu.setRefreshListener(null);
-        Minecraft.getInstance().setScreen(null);
+        super.removed();
     }
 
-    @Override
-    public boolean isPauseScreen() {
-        return false;
-    }
+    @Override public boolean isPauseScreen() { return false; }
 }

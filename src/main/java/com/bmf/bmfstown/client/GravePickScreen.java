@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -48,32 +50,14 @@ import java.util.List;
  * 排序口径与碑文/命令共用 {@code GraveText} 一份。
  */
 public class GravePickScreen extends Screen {
+    private static final UiTheme THEME = UiTheme.INVENTORY;
 
-    private static final int W = 214;
-    private static final int HEADER_H = 10;
+    private static final int W = 266;
+    private static final int HEADER_H = 14;
     private static final int ROW_H = 14;
     private static final int VISIBLE_ROWS = 5;
-    /**
-     * 名字列宽；余下宽度给"死因 + 死亡日"。
-     *
-     * <p>2026-11-28 实测问题：面板首版只有 190 宽、名字占 92，右侧只剩 98px，
-     * 右侧那列被 {@code plainSubstrByWidth} 截断，表头也挤成一坨。
-     * 现在 214 宽、名字固定 88（姓名字号本就短），右侧留 126。
-     *
-     * <p>⚠ 右侧死因用 {@code GraveText.causeShortKey} 的<b>短类目</b>
-     * （"被杀"/"烧死"），不是碑文那句原版整句（"被僵尸杀死"）——
-     * 126px 塞不下整句，截断后比短词更难读（#147）。
-     */
-    private static final int NAME_W = 88;
-    /** 每行空行也要占位（生平分段之间留白），所以用 12 行固定窗口。 */
+    private static final int NAME_W = 112;
     private static final int BIO_LINE_H = 11;
-
-    /**
-     * 生平区最多显示几行正文（装不下就滚，面板不无限长高）。
-     *
-     * <p>9 行 ≈ 99px + 名字行与留白，配 5 行名单（70px）+ 表头 + 标题，
-     * 整屏约 260px，1080p 下留足上下余量。
-     */
     private static final int BIO_MAX_LINES = 9;
 
     /** 生平滚动位置（px 太碎，按"屏幕行"滚）。 */
@@ -88,6 +72,7 @@ public class GravePickScreen extends Screen {
     private final List<ModNetworking.GraveCandidate> candidates;
 
     private int scroll;
+    private List<ModNetworking.GraveCandidate> ordered;
 
     /** 当前选中的行（在 {@link #sorted()} 里的下标）；-1 = 没选。 */
     private int selected = -1;
@@ -98,9 +83,9 @@ public class GravePickScreen extends Screen {
      */
     private java.util.UUID pendingConfirm;
 
-    /** 排序：0 = 按死亡日，1 = 按名字。默认按死亡日升序（最早死的排最前）。 */
-    private static int sortCol = 0;
-    private static int sortDir = 0;
+    /** 排序：0 = 按名字，1 = 按死亡日。默认按死亡日升序（最早死的排最前）。 */
+    private int sortCol = 1;
+    private int sortDir;
 
     private GravePickScreen(BlockPos pos, List<ModNetworking.GraveCandidate> candidates) {
         super(Component.translatable("gui.bmfstown.grave_pick.title"));
@@ -111,8 +96,11 @@ public class GravePickScreen extends Screen {
     /** 打开入口（网络线程调用）：切主线程开屏。 */
     public static void openWith(ModNetworking.GravePickListPayload payload) {
         Minecraft mc = Minecraft.getInstance();
-        mc.execute(() -> mc.setScreen(
-                new GravePickScreen(payload.pos(), payload.candidates())));
+        mc.execute(() -> {
+            // Both interactions originate in the world. A delayed reply must not
+            // replace another editor, container, or the disconnect screen.
+            if (mc.player != null && mc.screen == null) mc.setScreen(new GravePickScreen(payload.pos(), payload.candidates()));
+        });
     }
 
     // ==========================================================
@@ -128,20 +116,18 @@ public class GravePickScreen extends Screen {
      * （坑83 的纵向版：面板高度是各段的账，不是拍脑袋）。
      */
     private int bioH() {
-        // 13 = 名字行占的高度；+8 = 上下各 4px 留白
-        return 13 + this.visibleBioLines() * BIO_LINE_H + 8;
+        return 13 + visibleBioLines() * BIO_LINE_H + 4;
     }
 
-    /** 生平区一次能显示几行正文（未选中 = 1 行提示；选中后按内容夹上限）。 */
+    // Keep row hit targets stationary after the first click; never grow the panel
+    // under a double-click. The footer and header are not part of the scroll area.
     private int visibleBioLines() {
-        if (this.bioLines.isEmpty()) {
-            return 1;
-        }
-        return Mth.clamp(this.bioLines.size(), 1, BIO_MAX_LINES);
+        int fixed = 22 + HEADER_H + VISIBLE_ROWS * ROW_H + 6 + 17 + 20;
+        return Mth.clamp((height - 20 - fixed) / BIO_LINE_H, 1, BIO_MAX_LINES);
     }
 
     private int totalH() {
-        return 22 + HEADER_H + VISIBLE_ROWS * ROW_H + this.bioH() + 14;
+        return 22 + HEADER_H + VISIBLE_ROWS * ROW_H + 6 + bioH() + 20;
     }
 
     private int x0() {
@@ -167,14 +153,15 @@ public class GravePickScreen extends Screen {
     // ==========================================================
 
     private List<ModNetworking.GraveCandidate> sorted() {
+        if (ordered != null) return ordered;
         List<ModNetworking.GraveCandidate> list = new java.util.ArrayList<>(this.candidates);
         list.sort((a, b) -> {
-            int cmp = sortCol == 0
+            int cmp = sortCol == 1
                     ? Long.compare(a.deathDay(), b.deathDay())
                     : a.name().compareToIgnoreCase(b.name());
             return sortDir == 0 ? cmp : -cmp;
         });
-        return list;
+        return ordered = List.copyOf(list);
     }
 
     /** 当前选中的那个人（没选/越界返回 null）。 */
@@ -227,22 +214,19 @@ public class GravePickScreen extends Screen {
 
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(gfx, mouseX, mouseY, partialTick);
+        super.render(gfx, mouseX, mouseY, partialTick);
         this.refreshBio(); // 选中的人变了就重算折行（否则高度/滚动都是错的）
         int x0 = this.x0();
         int y0 = this.y0();
-        gfx.fill(x0, y0, x0 + W, y0 + totalH(), 0xF0202028);
-        gfx.fill(x0, y0, x0 + W, y0 + 1, 0xFF8A7A55);
-        gfx.drawCenteredString(this.font, this.title, this.width / 2, y0 + 6, 0xFFE0C878);
-
-        // ---- 名单为空：直接说清楚，不画一个空列表 ----
-        if (this.candidates.isEmpty()) {
-            gfx.drawCenteredString(this.font,
-                    I18n.get("gui.bmfstown.grave_pick.none"),
-                    this.width / 2, y0 + totalH() / 2, 0xFFB0B0B0);
-            gfx.drawCenteredString(this.font,
-                    I18n.get("gui.bmfstown.grave_pick.none_hint"),
-                    this.width / 2, y0 + totalH() / 2 + 12, 0xFF7A7A7A);
+        THEME.frame(gfx, x0 - 8, y0, W + 16, totalH());
+        center(gfx, title.getString(), y0 + 9, THEME.title());
+        if (candidates.isEmpty()) {
+            center(gfx, I18n.get("gui.bmfstown.grave_pick.none"), height / 2 - 14, THEME.ink());
+            int ty = height / 2 + 2;
+            for (var line : font.split(Component.translatable("gui.bmfstown.grave_pick.none_hint"), W - 12)) {
+                gfx.drawString(font, line, (width - font.width(line)) / 2, ty, THEME.muted(), false);
+                ty += BIO_LINE_H;
+            }
             return;
         }
 
@@ -262,13 +246,12 @@ public class GravePickScreen extends Screen {
             int cx = colX[col];
             boolean hov = mouseX >= cx && mouseX < cx + colW[col]
                     && mouseY >= headerY && mouseY < headerY + HEADER_H;
-            gfx.fill(cx, headerY, cx + colW[col], headerY + HEADER_H,
-                    hov ? 0xFF6A5A40 : 0xFF403828);
+            THEME.row(gfx, cx, headerY, colW[col] - 1, HEADER_H, hov, false);
             String label = labels[col];
             if (sortCol == col) {
                 label += sortDir == 0 ? " ▲" : " ▼";
             }
-            gfx.drawString(this.font, label, cx + 3, headerY + 1, 0xFFE0C878, false);
+            gfx.drawString(this.font, label, cx + 4, headerY + 3, THEME.title(), false);
         }
 
         // ---- 行 ----
@@ -289,11 +272,10 @@ public class GravePickScreen extends Screen {
                     && mouseY >= ry && mouseY < ry + ROW_H;
             boolean sel = idx == this.selected;
             // 选中行常亮，悬停行淡亮：两种状态不能长得一样，否则玩家不知道点了没点上
-            gfx.fill(x0, ry, x0 + W, ry + ROW_H,
-                    sel ? 0x60C0A070 : (hov ? 0x30C0A070 : 0x00000000));
+            if (hov || sel) THEME.row(gfx, x0, ry, W, ROW_H, hov, sel);
             String name = this.font.plainSubstrByWidth(c.name(), NAME_W - 6);
             gfx.drawString(this.font, name, x0 + 3, ry + 3,
-                    sel ? 0xFFFFE8B0 : 0xFFE8E8E8, false);
+                    THEME.ink(), false);
             // 右侧：死因短标签 + 死亡日。标签走 {@code GraveText.causeShortKey}
             // （"被杀"/"老死"…），**不是**原版整句——整句在下面的生平区里。
             //
@@ -304,19 +286,20 @@ public class GravePickScreen extends Screen {
                     + "　" + I18n.get("gui.bmfstown.grave_pick.day", c.deathDay());
             gfx.drawString(this.font,
                     this.font.plainSubstrByWidth(right, W - NAME_W - 6),
-                    x0 + NAME_W + 3, ry + 3, 0xFF9A9A9A, false);
+                    x0 + NAME_W + 3, ry + 3, THEME.muted(), false);
         }
 
         // ---- 生平区 ----
         int bioY = this.bioY();
-        gfx.fill(x0 + 4, bioY - 4, x0 + W - 4, bioY - 3, 0xFF5A5A5A);
+        THEME.rule(gfx, x0, bioY - 4, W);
         var chosen = selectedCandidate();
         if (chosen == null) {
-            gfx.drawCenteredString(this.font,
-                    I18n.get("gui.bmfstown.grave_pick.pick_hint"),
-                    this.width / 2, bioY + 6, 0xFF7A7A7A);
+            center(gfx, I18n.get("gui.bmfstown.grave_pick.pick_hint"), bioY + 6, THEME.muted());
         } else {
-            gfx.drawString(this.font, chosen.name(), x0 + 6, bioY, 0xFFE0C878, false);
+            gfx.drawString(font, font.plainSubstrByWidth(chosen.name(), W - 12), x0 + 6, bioY, THEME.title(), false);
+            if (font.width(chosen.name()) > W - 12 && mouseY >= bioY && mouseY < bioY + 12
+                    && mouseX >= x0 && mouseX < x0 + W)
+                gfx.renderTooltip(font, Component.literal(chosen.name()), mouseX, mouseY);
             // 生平 = 折好行的 FormattedCharSequence 列表（refreshBio 算好的）。
             // ⚠ 不能再 split("\n")：中文没有空格，靠 "\n" 分段的话每一段
             // 都会超宽被截断，玩家看到的就是"只有一个死因"（2026-11-28 实测）。
@@ -331,7 +314,7 @@ public class GravePickScreen extends Screen {
                     break;
                 }
                 gfx.drawString(this.font, this.bioLines.get(idx),
-                        x0 + 8, ly, 0xFFB8B8B8, false);
+                        x0 + 8, ly, THEME.ink(), false);
                 ly += BIO_LINE_H;
             }
             // 生平也能滚（人多、统计多时超一屏）：右缘一条窄轨道
@@ -339,11 +322,11 @@ public class GravePickScreen extends Screen {
                 int trackX = x0 + W - 5;
                 int trackTop = bioY + 13;
                 int trackH = shown * BIO_LINE_H;
-                gfx.fill(trackX, trackTop, trackX + 2, trackTop + trackH, 0x40FFFFFF);
+                gfx.fill(trackX, trackTop, trackX + 2, trackTop + trackH, 0xff9d9d9d);
                 int thumbH = Math.max(8, trackH * shown / this.bioLines.size());
                 int thumbY = trackTop + (trackH - thumbH) * this.bioScroll
                         / Math.max(1, maxScroll);
-                gfx.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0xFF8A7A55);
+                gfx.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, 0xff5c5c5c);
             }
         }
 
@@ -354,9 +337,14 @@ public class GravePickScreen extends Screen {
         Component hint = chosen == null
                 ? Component.translatable("gui.bmfstown.grave_pick.hint")
                 : Component.translatable("gui.bmfstown.grave_pick.hint_confirm",
-                        chosen.name());
-        gfx.drawCenteredString(this.font, hint,
-                this.width / 2, y0 + totalH() - 11, 0xFF8A8A8A);
+                        font.plainSubstrByWidth(chosen.name(), W - 132));
+        THEME.rule(gfx, x0, y0 + totalH() - 21, W);
+        center(gfx, hint.getString(), y0 + totalH() - 16, THEME.muted());
+    }
+
+    private void center(GuiGraphics g, String text, int y, int color) {
+        String shown = font.plainSubstrByWidth(text, W - 4);
+        g.drawString(font, shown, (width - font.width(shown)) / 2, y, color, false);
     }
 
     // ==========================================================
@@ -365,6 +353,7 @@ public class GravePickScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
         if (button != 0) {
             return super.mouseClicked(mouseX, mouseY, button);
         }
@@ -386,6 +375,9 @@ public class GravePickScreen extends Screen {
                     }
                     // 排序变了，pendingConfirm 按下标确认就错了 ⇒ 清掉，重新点
                     this.pendingConfirm = null;
+                    ordered = null;
+                    this.selected = -1;
+                    this.scroll = 0;
                     return true;
                 }
             }
@@ -401,7 +393,7 @@ public class GravePickScreen extends Screen {
             int idx = sc + v;
             if (idx >= 0 && idx < list.size()) {
                 var c = list.get(idx);
-                if (this.selected != idx) {
+                if (this.selected != idx || !c.id().equals(pendingConfirm)) {
                     // 换人 = 只看不刻（这一下是"选中"）
                     this.selected = idx;
                     this.pendingConfirm = c.id();
@@ -419,14 +411,20 @@ public class GravePickScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double dx, double dy) {
-        this.scroll -= (int) Math.signum(dy);
+        if (mouseX >= x0() && mouseX < x0() + W && mouseY >= bioY() && mouseY < bioY() + bioH()) {
+            this.bioScroll = Mth.clamp(this.bioScroll - (int) Math.signum(dy), 0,
+                    Math.max(0, bioLines.size() - visibleBioLines()));
+            return true;
+        }
+        this.scroll = Mth.clamp(this.scroll - (int) Math.signum(dy), 0,
+                Math.max(0, candidates.size() - VISIBLE_ROWS));
         return true;
     }
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         // ESC / E 关闭（与手册/列表屏一致）
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_E) {
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE || UiNavigation.inventoryKey(minecraft, keyCode, scanCode)) {
             onClose();
             return true;
         }
@@ -444,12 +442,12 @@ public class GravePickScreen extends Screen {
             } else if (this.selected >= this.scroll + VISIBLE_ROWS) {
                 this.scroll = this.selected - VISIBLE_ROWS + 1;
             }
-            this.pendingConfirm = null;
+            this.pendingConfirm = list.get(selected).id();
             return true;
         }
         if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
             var chosen = selectedCandidate();
-            if (chosen != null) {
+            if (chosen != null && chosen.id().equals(pendingConfirm)) {
                 ModNetworking.sendToServer(
                         new ModNetworking.GraveCarvePayload(this.pos, chosen.id()));
                 onClose();
@@ -461,7 +459,7 @@ public class GravePickScreen extends Screen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(null);
+        UiNavigation.back(minecraft, null);
     }
 
     @Override
