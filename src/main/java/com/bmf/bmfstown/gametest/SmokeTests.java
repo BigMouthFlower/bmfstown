@@ -47,6 +47,10 @@ public class SmokeTests {
                 empty, paper, empty,
                 empty, new ItemStack(Items.BIRCH_SIGN), empty,
                 new ItemStack(Items.SPRUCE_PLANKS), new ItemStack(Items.BIRCH_PLANKS), new ItemStack(Items.OAK_PLANKS))));
+        checkTownRecipe(helper, ModItems.BOOKKEEPING_DESK.get(), "bookkeeping_desk", CraftingInput.of(3, 3, List.of(
+                empty, new ItemStack(Items.BOOK), new ItemStack(Items.FEATHER),
+                new ItemStack(Items.SPRUCE_PLANKS), new ItemStack(Items.CHEST), new ItemStack(Items.OAK_PLANKS),
+                new ItemStack(Items.OAK_PLANKS), new ItemStack(Items.OAK_PLANKS), new ItemStack(Items.OAK_PLANKS))));
         checkTownRecipe(helper, ModItems.WALL_CALENDAR.get(), "wall_calendar",
                 CraftingInput.of(1, 3, List.of(stick, new ItemStack(Items.CLOCK), paper)));
         helper.succeed();

@@ -33,6 +33,7 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
     private static int pendingEntity;
     private static ResidentReturn pendingReturn;
     private ResidentReturn parent;
+    private BookkeepingDeskScreen desk;
     private String draft = "";
     private boolean editing = true;
 
@@ -98,6 +99,8 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
             var screen = new BookkeeperSearchScreen(payload.entityId(), payload.townName(),
                     payload.precision(), payload.unchecked(), List.copyOf(entries));
             screen.parent = pendingReturn;
+            if (pendingScreen.get() instanceof BookkeepingDeskScreen desk) screen.desk = desk;
+            if (pendingScreen.get() instanceof BookkeeperSearchScreen old) screen.desk = old.desk;
             pendingReturn = null;
             if (pendingScreen.get() instanceof BookkeeperSearchScreen old) {
                 screen.draft = old.searchBox.getValue();
@@ -362,7 +365,8 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
 
     @Override
     public void onClose() {
-        if (parent != null) parent.reopen(this);
+        if (desk != null) minecraft.setScreen(desk);
+        else if (parent != null) parent.reopen(this);
         else UiNavigation.back(minecraft, null);
     }
 

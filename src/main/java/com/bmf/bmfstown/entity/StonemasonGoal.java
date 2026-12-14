@@ -313,7 +313,7 @@ public class StonemasonGoal extends Goal {
         this.testPlanned = false;
         this.phase = Phase.SCAN;
         this.retryCooldown = IDLE_RETRY_TICKS;
-        this.resident.setWorkerVisual(false);
+        WorkIcon.MASONRY.workshop(this.resident, false);
     }
 
     @Override
@@ -340,7 +340,8 @@ public class StonemasonGoal extends Goal {
             case STORE_GO -> tickStoreGo(level);
             case STORE_PUT -> tickStorePut(level);
         }
-        this.resident.setWorkerVisual(this.phase != Phase.SCAN && this.phase != Phase.GO_POST);
+        WorkIcon.MASONRY.workshop(this.resident, this.retryCooldown == 0 && this.phase == Phase.WORK
+                && workstation.operating());
     }
 
     // ==========================================================
@@ -356,7 +357,7 @@ public class StonemasonGoal extends Goal {
                 return;
             }
         }
-        switch (this.workstation.approach(this.resident, this.postPos,
+        switch (this.workstation.work(this.resident, this.postPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 到不了这台：拉黑并换一台
@@ -455,7 +456,6 @@ public class StonemasonGoal extends Goal {
         } else {
             this.fetchTarget = null;
             this.phase = Phase.WORK_GO;
-            navigateToPost();
         }
     }
 
@@ -538,10 +538,9 @@ public class StonemasonGoal extends Goal {
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 return;
             }
-            navigateToPost();
             return;
         }
-        switch (this.workstation.approach(this.resident, this.postPos,
+        switch (this.workstation.work(this.resident, this.postPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 走不回岗位：把这批料退回箱子，避免揣着料卡死
@@ -564,15 +563,16 @@ public class StonemasonGoal extends Goal {
             abandon(level);
             return;
         }
-        if (!NavOps.canInteract(this.resident, this.postPos, OPEN_RANGE)) {
-            if (this.workstation.approach(this.resident, this.postPos, OPEN_RANGE, Config.STROLL_SPEED.get())
-                    == NavOps.Nav.STUCK) {
+        NavOps.Nav atBench = this.workstation.work(this.resident, this.postPos, OPEN_RANGE, Config.STROLL_SPEED.get());
+        if (atBench != NavOps.Nav.ARRIVED) {
+            if (atBench == NavOps.Nav.STUCK) {
                 abandon(level);
                 releaseClaim();
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             return;
         }
+        com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.postPos);
         if (--this.workTicksLeft > 0) {
             this.resident.getNavigation().stop();
             this.resident.getLookControl().setLookAt(
@@ -919,12 +919,6 @@ public class StonemasonGoal extends Goal {
     private void navigateTo(BlockPos pos) {
         this.resident.getNavigation().moveTo(
                 pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, Config.STROLL_SPEED.get());
-    }
-
-    private void navigateToPost() {
-        if (this.postPos != null) {
-            navigateTo(this.postPos);
-        }
     }
 
     private ServerLevel serverLevel() {

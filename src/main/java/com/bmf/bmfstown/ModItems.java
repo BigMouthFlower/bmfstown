@@ -79,6 +79,8 @@ public final class ModItems {
     /** 镇公告栏：阅读所在镇纪事与切换过客刷新。 */
     public static final DeferredItem<net.minecraft.world.item.BlockItem> BULLETIN_BOARD =
             ITEMS.registerSimpleBlockItem(com.bmf.bmfstown.block.ModBlocks.BULLETIN_BOARD);
+    public static final DeferredItem<net.minecraft.world.item.BlockItem> BOOKKEEPING_DESK =
+            ITEMS.registerSimpleBlockItem(com.bmf.bmfstown.block.ModBlocks.BOOKKEEPING_DESK);
 
     /**
      * 酒吧菜单板（#86 升格）：区内右键开菜单编辑 UI，区外只读；数据在镇级。

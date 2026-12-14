@@ -39,12 +39,14 @@ final class PlazaGatherActivity implements LeisureActivity {
     private TownZone zone;
     private BlockPos spot;
     private int walkTicks;
+    private long renewStandAt;
     private int walkLimit = 300;
     private boolean gathered;
     private boolean joiningExisting;
     private long leaveAt;
     private long visitDay;
     private Sparring sparring;
+    private SparringAudience.Watch spectator;
     PlazaGatherActivity() {
         this(null);
     }
@@ -81,14 +83,18 @@ final class PlazaGatherActivity implements LeisureActivity {
     public boolean start(Resident resident, ServerLevel level) {
         if (this.spot != null) {
             traceTest(resident, "开始前往广场");
-            return true;
+            if (LeisurePositions.holdPublic(level, resident, this.spot)) return true;
+            this.spot = null;
+            if (this.sparring != null && this.sparring.isTest()) {
+                return prepareSparApproach(resident, level) && LeisurePositions.holdPublic(level, resident, this.spot);
+            }
         }
         BlockPos center = center(this.zone);
         var random = resident.getRandom();
         BlockPos around = center.offset(random.nextInt(5) - 2, 0, random.nextInt(5) - 2);
         this.spot = NavOps.findStandable(level, around, 6, this.zone.min().getY(), this.zone.max().getY(),
-                null, pos -> level.hasChunkAt(pos) && this.zone.contains(pos));
-        return this.spot != null;
+                null, pos -> this.zone.contains(pos) && LeisurePositions.publicAvailable(level, resident, pos));
+        return LeisurePositions.holdPublic(level, resident, this.spot);
     }
 
     /** 只是本人本次空闲决策的可选去处，不替旁人排程、不改工作/睡眠窗口。 */
@@ -132,7 +138,8 @@ final class PlazaGatherActivity implements LeisureActivity {
             Set<BlockPos> tried = new HashSet<>();
             while (remainingPaths > 0) {
                 BlockPos stand = NavOps.findStandable(level, anchor, 6, lowY, highY, null,
-                        pos -> activity.zone.contains(pos) && !tried.contains(pos));
+                        pos -> activity.zone.contains(pos) && !tried.contains(pos)
+                                && LeisurePositions.publicAvailable(level, resident, pos));
                 if (stand == null) break;
                 remainingPaths--;
                 if (NavOps.canReachStandingSpot(level, resident, stand, pathRange(resident, stand))) {
@@ -150,7 +157,7 @@ final class PlazaGatherActivity implements LeisureActivity {
     }
 
     TownZone openPlaza(long tick) {
-        return this.gathered && !this.isSparring() && this.leaveAt - tick >= MIN_TIME_TO_JOIN ? this.zone : null;
+        return this.gathered && spectator == null && !this.isSparring() && this.leaveAt - tick >= MIN_TIME_TO_JOIN ? this.zone : null;
     }
 
     boolean prepareSparApproach(Resident resident, ServerLevel level) {
@@ -159,11 +166,12 @@ final class PlazaGatherActivity implements LeisureActivity {
         }
         BlockPos center = center(this.zone);
         this.spot = NavOps.findStandable(level, center, 8, this.zone.min().getY(), this.zone.max().getY(), null,
-                pos -> this.zone.contains(pos) && NavOps.canReachStandingSpot(level, resident, pos, pathRange(resident, pos)));
+                pos -> this.zone.contains(pos) && LeisurePositions.publicAvailable(level, resident, pos)
+                        && NavOps.canReachStandingSpot(level, resident, pos, pathRange(resident, pos)));
         if (this.spot == null) {
             return false;
         }
-        this.walkLimit += Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(this.spot))) * 8;
+        this.walkLimit = 300 + Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(this.spot))) * 8;
         return true;
     }
 
@@ -183,7 +191,8 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     static boolean arrivedAtGathering(Resident resident, ServerLevel level, TownZone zone, BlockPos spot) {
         double squared = resident.distanceToSqr(spot.getBottomCenter());
-        return containsResident(zone, resident) && Math.abs(resident.getY() - spot.getY()) <= 0.25
+        return LeisurePositions.publicFloor(level, spot) && containsResident(zone, resident)
+                && Math.abs(resident.getY() - spot.getY()) <= 0.25
                 && squared <= MEETING_REACH * MEETING_REACH
                 && (squared <= 0.85 * 0.85 || level.clip(new ClipContext(resident.position().add(0, .4, 0),
                         spot.getBottomCenter().add(0, .4, 0), ClipContext.Block.COLLIDER,
@@ -206,9 +215,33 @@ final class PlazaGatherActivity implements LeisureActivity {
             abort(resident, level);
             return false;
         }
+        long now = level.getGameTime();
+        if (spectator != null) {
+            if (now >= leaveAt) {
+                abort(resident, level);
+                return false;
+            }
+            if (spectator.tick(resident, level)) return true;
+            spectator = null;
+            renewStandAt = 0;
+        }
+        if ((!this.gathered || this.sparring == null) && now >= this.renewStandAt) {
+            this.renewStandAt = now + 12;
+            if (!LeisurePositions.holdPublic(level, resident, this.spot)) {
+                BlockPos former = this.spot;
+                this.spot = NavOps.findStandable(level, former, 3, this.zone.min().getY(), this.zone.max().getY(),
+                        former, pos -> this.zone.contains(pos) && LeisurePositions.publicAvailable(level, resident, pos));
+                LeisurePositions.release(level, resident, former);
+                if (!LeisurePositions.holdPublic(level, resident, this.spot)) {
+                    abort(resident, level);
+                    return false;
+                }
+            }
+        }
         if (!this.gathered) {
             boolean sparTest = this.sparring != null && this.sparring.isTest();
-            boolean arrived = arrivedAtGathering(resident, level, this.zone, this.spot);
+            boolean arrived = arrivedAtGathering(resident, level, this.zone, this.spot)
+                    && (sparTest || LeisurePositions.arrived(resident, this.spot));
             int range = sparTest ? pathRange(resident, this.spot) : 0;
             NavOps.Nav nav = NavOps.approachWithRange(resident, this.spot, Speeds.normal(), arrived, range);
             if (++this.walkTicks > this.walkLimit || nav == NavOps.Nav.STUCK) {
@@ -251,10 +284,38 @@ final class PlazaGatherActivity implements LeisureActivity {
             abort(resident, level);
             return false;
         }
-        if (level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0) {
+        if (this.sparring == null && resident.distanceToSqr(this.spot.getBottomCenter()) > 1.35 * 1.35) {
+            this.conversation.interrupt();
+            if (NavOps.approachWithRange(resident, this.spot, Speeds.normal(),
+                    LeisurePositions.arrived(resident, this.spot), 0) == NavOps.Nav.STUCK) {
+                abort(resident, level);
+                return false;
+            }
+            return true;
+        }
+        if (containsResident(zone, resident)) LeisureIcon.PLAZA.signal(resident);
+        if (conversation.due(level.getGameTime())) {
             converse(resident, level);
         }
         return true;
+    }
+
+    boolean mayWatch(Resident resident, ServerLevel level, TownZone plaza) {
+        // A gathered resident can have moved off the original gathering tile; participation
+        // and being inside this plaza are required, not ownership of that old location.
+        return gatheringIn(plaza, level.getGameTime()) && !isSparring()
+                && !conversation.awaitingReply() && containsResident(plaza, resident);
+    }
+
+    void observe(Resident resident, ServerLevel level, SparringAudience.Watch watch) {
+        conversation.interrupt();
+        spectator = watch;
+        if (!spot.equals(watch.position())) LeisurePositions.release(level, resident, spot);
+        resident.getNavigation().stop();
+    }
+
+    boolean watching(SparringAudience.Watch watch, long now) {
+        return spectator == watch && gathered && leaveAt > now;
     }
 
     private void converse(Resident resident, ServerLevel level) {
@@ -266,7 +327,8 @@ final class PlazaGatherActivity implements LeisureActivity {
             this.conversation.interrupt();
             return;
         }
-        if (level.random.nextInt(Config.PLAZA_SPAR_ONE_IN.get()) == 0 && trySpar(level, gathering)) {
+        if (!conversation.awaitingReply() && level.random.nextInt(Config.PLAZA_SPAR_ONE_IN.get()) == 0
+                && trySpar(level, gathering)) {
             this.conversation.interrupt();
             return;
         }
@@ -294,7 +356,7 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     boolean canReserveSpar(Resident resident, ServerLevel level, TownZone zone) {
         var town = resident.boundTown();
-        return this.sparring == null && zone.equals(this.zone) && town != null
+        return spectator == null && this.sparring == null && zone.equals(this.zone) && town != null
                 && town.zones(TownWandMode.PLAZA).contains(zone) && clearWeather(level)
                 && TownCalendar.absoluteDay(level) == this.visitDay && Sparring.eligible(resident, this.visitDay)
                 && (this.gathered || NavOps.canReachStandingSpot(level, resident, this.spot, pathRange(resident, this.spot)));
@@ -302,7 +364,7 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     private boolean readyForTest(Resident resident, ServerLevel level) {
         var town = resident.boundTown();
-        return this.gathered && !isSparring() && town != null && containsResident(this.zone, resident)
+        return this.gathered && spectator == null && !isSparring() && town != null && containsResident(this.zone, resident)
                 && town.zones(TownWandMode.PLAZA).contains(this.zone) && clearWeather(level)
                 && TownCalendar.absoluteDay(level) == this.visitDay;
     }
@@ -337,12 +399,14 @@ final class PlazaGatherActivity implements LeisureActivity {
         second.getLeisureGoal().joinSparring(bout);
     }
 
+    BlockPos gatheringSpot() { return spot; }
+
     boolean gatheringIn(TownZone zone) {
-        return this.gathered && this.zone.equals(zone);
+        return this.gathered && spectator == null && this.zone.equals(zone);
     }
 
     boolean gatheringIn(TownZone zone, long tick) {
-        return this.gathered && this.leaveAt > tick && this.zone.equals(zone);
+        return this.gathered && spectator == null && this.leaveAt > tick && this.zone.equals(zone);
     }
 
     boolean attending(Resident resident, ServerLevel level, TownZone destination) {
@@ -384,8 +448,13 @@ final class PlazaGatherActivity implements LeisureActivity {
     @Override
     public void abort(Resident resident, ServerLevel level) {
         cancelSparring();
+        if (spectator != null) {
+            spectator.abort(resident, level);
+            spectator = null;
+        }
         this.conversation.reset();
         this.gathered = false;
+        LeisurePositions.release(level, resident, this.spot);
         resident.getNavigation().stop();
     }
 }

@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.entity;
 
+import com.bmf.bmfstown.network.BookkeepingDesk;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -84,6 +85,7 @@ public class BookkeeperGoal extends Goal {
         this.particleCooldown = 0;
         BlockPos target = this.resident.getBookkeeperFindTarget();
         this.activeTarget = target;
+        WorkIcon.FIND.set(resident, true);
         com.mojang.logging.LogUtils.getLogger().info(
                 "[BmfTown][簿记] {} 接单出发 → {}（开始计算路径）",
                 this.resident.getName().getString(), target.toShortString());
@@ -97,12 +99,14 @@ public class BookkeeperGoal extends Goal {
 
     @Override
     public void stop() {
+        WorkIcon.FIND.set(resident, false);
         this.workstation.reset();
         if (this.running) {
             com.mojang.logging.LogUtils.getLogger().info(
                     "[BmfTown][簿记] {} 带路结束（撒粒子剩余={} tick）",
                     this.resident.getName().getString(), Math.max(this.markTimer, 0));
         }
+        if (this.running) this.resident.getNavigation().stop();
         this.running = false;
     }
 
@@ -110,6 +114,7 @@ public class BookkeeperGoal extends Goal {
     public void tick() {
         BlockPos target = this.resident.getBookkeeperFindTarget();
         if (target == null) {
+            WorkIcon.FIND.set(resident, false);
             return;
         }
         ServerLevel level = (ServerLevel) this.resident.level();
@@ -144,21 +149,27 @@ public class BookkeeperGoal extends Goal {
             }
             this.resident.getNavigation().stop();
             if (markTimer <= 0) {
+                WorkIcon.FIND.set(resident, false);
+                BookkeepingDesk.finish(resident, null);
                 this.resident.setBookkeeperFindTarget(null); // 差事完成
             }
             return;
         }
 
         // 前往目标容器（NavOps：有限重试，到不了就放弃这趟差事）
-        NavOps.Nav nav = this.workstation.approach(this.resident, target, 3.0D,
+        NavOps.Nav nav = this.workstation.approach(this.resident, target,
+                BookkeepingDesk.meeting(resident) ? 2.25D : ARRIVE_RANGE,
                 com.bmf.bmfstown.config.Config.STROLL_SPEED.get());
         if (nav == NavOps.Nav.STUCK) {
+            WorkIcon.FIND.set(resident, false);
+            BookkeepingDesk.finish(resident, "blocked");
             this.resident.setBookkeeperFindTarget(null); // 差事作废，下轮换目标
             return;
         }
         if (nav != NavOps.Nav.ARRIVED) {
             return;
         }
+        if (BookkeepingDesk.meet(resident)) return;
         this.markTimer = MARK_TICKS;
         this.particleCooldown = 0;
     }

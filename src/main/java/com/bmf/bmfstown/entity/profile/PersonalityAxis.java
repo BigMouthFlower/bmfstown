@@ -21,7 +21,7 @@ import java.util.Locale;
  *   <li>嫉妒 ENVY = 攀比（评判玩家随身装备）；</li>
  *   <li>社交 SOCIAL = 爱热闹（社交事件概率，系统未建先记心情）；</li>
  *   <li>专注 FOCUS = 工作效率 ±5% + 摸鱼；</li>
- *   <li>好奇 CURIOUS = 闲暇随机事件概率（系统未建，休眠占位）；</li>
+ *   <li>好奇 CURIOUS = 造物观察偏向及追问意愿；</li>
  *   <li>晨夜 CHRONO = 作息偏移（夜猫子⇌早鸟）。</li>
  * </ul>
  */
@@ -48,7 +48,7 @@ public enum PersonalityAxis {
     /** 晨夜：夜猫子 ⇄ 早鸟。 */
     CHRONO("晨夜");
 
-    /** 轴数量（快照预留 32 槽位，首批用 10）。 */
+    /** 轴数量。存档、网络与欣赏键依赖原十轴；扩展前必须迁移。 */
     public static final int COUNT = values().length;
 
     /** 正态中心（中性值）。 */

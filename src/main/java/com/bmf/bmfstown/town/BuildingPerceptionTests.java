@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.entity.profile.EverydayTemperament.Sightseeing;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -29,6 +30,30 @@ import java.util.UUID;
 public final class BuildingPerceptionTests {
     private static final String ROOM = "buildingtests.void13x14x11";
     private static final long NOW = 4000;
+
+    @GameTest(template = ROOM, skyAccess = true)
+    public static void attentionNeedsTheExactRecentLiveEdit(GameTestHelper helper) {
+        var level = helper.getLevel();
+        Town town = town(helper);
+        BuildingPerception data = new BuildingPerception();
+        long now = level.getServer().overworld().getGameTime();
+        var feature = new BlockPos(5, 1, 5);
+        var other = new BlockPos(6, 1, 5);
+        edit(helper, data, town, feature, Blocks.STONE, now, 1);
+        edit(helper, data, town, other, Blocks.STONE, now, 2);
+        var p = data.known(town).places.values().iterator().next();
+        var target = helper.absolutePos(feature);
+        var stand = helper.absolutePos(new BlockPos(5, 1, 2));
+        var actual = new BuildingPerception.Observation(p.id, stand, target);
+        helper.assertTrue(data.isRecentVisibleEdit(level, town.id(), actual), "selected live change should be eligible");
+        helper.assertTrue(!data.isRecentVisibleEdit(level, UUID.randomUUID(), actual), "wrong town is not evidence");
+        var wrong = new BuildingPerception.Observation(p.id, stand, helper.absolutePos(new BlockPos(5, 2, 5)));
+        helper.assertTrue(!data.isRecentVisibleEdit(level, town.id(), wrong), "nearby change cannot substitute for feature");
+        helper.setBlock(5, 1, 5, Blocks.AIR);
+        helper.assertTrue(!data.isRecentVisibleEdit(level, town.id(), actual), "removed feature cancels the icon");
+        helper.succeed();
+    }
+
 
     @GameTest(template = ROOM, skyAccess = true)
     public static void checksDistinctChangesAndBothWindows(GameTestHelper helper) {
@@ -178,6 +203,41 @@ public final class BuildingPerceptionTests {
         helper.assertTrue(!a.stand().equals(b.stand()), "有多个站位时优先分开站");
         data.finish(town.id(), first, a);
         helper.assertTrue(data.known(town).places.get(a.place()).strolling.size() == 1, "结束时只撤自己的到访记录");
+        helper.succeed();
+    }
+
+    @GameTest(template = ROOM, skyAccess = true)
+    public static void residentBiasNeedsAnActualDestination(GameTestHelper helper) {
+        Town town = town(helper);
+        BuildingPerception data = new BuildingPerception();
+        floor(helper);
+        UUID id = UUID.randomUUID();
+        var level = helper.getLevel();
+        var here = helper.absolutePos(new BlockPos(5, 1, 1));
+        var curious = new Sightseeing(80, 50, null);
+        var settled = new Sightseeing(20, 50, null);
+        var rng = RandomSource.create(41L);
+        for (int i = 0; i < 64; i++) {
+            helper.assertTrue(data.choose(level, town, here, id, null, rng, curious) == null,
+                    "个性不能创造不存在的建筑");
+        }
+        for (int x = 3; x < 9; x++) edit(helper, data, town, new BlockPos(x, 1, 5), Blocks.STONE, NOW, x);
+        advance(helper, data, town, NOW, 40);
+        var place = data.known(town).places.values().iterator().next();
+        place.lastActive = -1;
+        int[] accepted = new int[3];
+        var cases = new Sightseeing[] { curious, Sightseeing.NEUTRAL, settled };
+        for (int j = 0; j < cases.length; j++) {
+            var paired = RandomSource.create(12345L);
+            for (int i = 0; i < 2048; i++) {
+                var chosen = data.choose(level, town, here, id, null, paired, cases[j]);
+                if (chosen == null) continue;
+                accepted[j]++;
+                data.finish(town.id(), id, chosen);
+            }
+        }
+        helper.assertTrue(0 < accepted[0] && accepted[0] < accepted[1] && accepted[1] < accepted[2]
+                && accepted[2] < 2048, "同一座冷却建筑、相同随机流：" + java.util.Arrays.toString(accepted));
         helper.succeed();
     }
 

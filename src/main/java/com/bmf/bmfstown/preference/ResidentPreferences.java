@@ -171,7 +171,16 @@ public final class ResidentPreferences {
         final EventType event = !hit.liked() ? EventType.PREFERENCE_DISLIKED
                 : id.startsWith("bmfstown:biome/") ? EventType.BIOME_LIKED : EventType.PREFERENCE_LIKED;
         // 命中的是偏好定义（如橙色），不是某个具体物件或位置。
-        Events.happen(resident, level, event, null, ThoughtText.preference(id, PreferenceContent.name(level, id)));
+        // Visual variety only: no extra mood penalty, gameplay RNG draw or per-tick polling.
+        boolean happened = Events.happen(resident, level, event, null,
+                ThoughtText.preference(id, PreferenceContent.name(level, id)));
+        if (happened) {
+            int sample = resident.getUUID().hashCode() ^ id.hashCode() ^ Long.hashCode(day);
+            if (event == EventType.PREFERENCE_DISLIKED && (sample & 1) == 0)
+                com.bmf.bmfstown.entity.LifeEmote.DISPLEASED.show(resident);
+            else if (event == EventType.PREFERENCE_LIKED && (sample & 3) == 0)
+                com.bmf.bmfstown.entity.LifeEmote.ADMIRE.show(resident);
+        }
     }
 
     private static Map<String, Boolean> migrate(CompoundTag tag, boolean cowardly) {

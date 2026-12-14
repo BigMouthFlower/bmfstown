@@ -221,6 +221,8 @@ public class FireworksmanGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
+        if (this.tablePos != null && NavOps.blocked(resident, tablePos)
+                && (phase == Phase.GO_POST || phase == Phase.CRAFT)) return false;
         if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
@@ -261,9 +263,6 @@ public class FireworksmanGoal extends Goal {
             finishBatch();
             this.phase = this.townOrder.hasCargo() ? Phase.STORE_GO : Phase.GO_POST;
             this.afterPostFetch = true;
-            if (this.phase == Phase.GO_POST) {
-                navigateToTable();
-            }
             return;
         }
         // 恢复被打断的批次：星/材料还在背包、还剩没做完的件数 → 直接回岗接着做
@@ -271,7 +270,6 @@ public class FireworksmanGoal extends Goal {
                 || !this.starsToCraft.isEmpty());
         this.phase = Phase.GO_POST;
         this.afterPostFetch = !resumeBatch;
-        navigateToTable();
         LOGGER.debug("[BmfTown][烟火] {} 开工（订单={}，岗位={}，{}）",
                 this.resident.getName().getString(),
                 this.resident.getJobState().orderItem(),
@@ -283,7 +281,7 @@ public class FireworksmanGoal extends Goal {
     public void stop() {
         this.workstation.reset();
         this.running = false;
-        this.resident.setWorkerVisual(false);
+        WorkIcon.FIREWORKS.workshop(this.resident, false);
         ServerLevel level = serverLevel();
         if (this.townOrder.active() && level != null) {
             if (!this.townOrder.hasCargo()) {
@@ -333,6 +331,7 @@ public class FireworksmanGoal extends Goal {
         if (this.order == null) {
             this.order = FireworksCatalog.parse(this.townOrder.key());
             if (this.order == null) {
+                WorkIcon.FIREWORKS.workshop(this.resident, false);
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 return;
             }
@@ -356,7 +355,8 @@ public class FireworksmanGoal extends Goal {
             case TIDY_GO -> tickTidyGo(level);
             case TIDY_PUT -> tickTidyPut(level);
         }
-        this.resident.setWorkerVisual(this.phase != Phase.GO_POST);
+        WorkIcon.FIREWORKS.workshop(this.resident, this.retryCooldown == 0 && this.phase == Phase.CRAFT
+                && workstation.operating());
     }
 
     // ==========================================================
@@ -369,12 +369,11 @@ public class FireworksmanGoal extends Goal {
             // 认领不占住就给共池的工人留机会，等料来了再抢回
             if (claimPost(level)) {
                 this.afterPostFetch = true;
-                navigateToTable();
             }
             this.retryCooldown = IDLE_RETRY_TICKS;
             return;
         }
-        switch (this.workstation.approach(this.resident, this.tablePos,
+        switch (this.workstation.work(this.resident, this.tablePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑）
@@ -502,13 +501,14 @@ public class FireworksmanGoal extends Goal {
      * 星造完 → 组装 → 整批做完去入库。
      */
     private void tickCraft(ServerLevel level) {
-        if (!NavOps.canInteract(this.resident, this.tablePos, OPEN_RANGE)) {
-            if (this.workstation.approach(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get())
-                    == NavOps.Nav.STUCK) {
+        NavOps.Nav atBench = this.workstation.work(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get());
+        if (atBench != NavOps.Nav.ARRIVED) {
+            if (atBench == NavOps.Nav.STUCK) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             return;
         }
+        com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.tablePos);
         if (--this.craftTicksLeft > 0) {
             this.resident.getNavigation().stop();
             return;
@@ -1284,12 +1284,6 @@ public class FireworksmanGoal extends Goal {
         return this.resident.level() instanceof ServerLevel sl ? sl : null;
     }
 
-    private void navigateToTable() {
-        if (this.tablePos != null) {
-            navigateTo(this.tablePos);
-        }
-    }
-
     private void navigateTo(BlockPos pos) {
         this.resident.getNavigation().moveTo(
                 pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D,
@@ -1297,7 +1291,7 @@ public class FireworksmanGoal extends Goal {
     }
 
     private static boolean isCraftingTable(ServerLevel level, BlockPos pos) {
-        return level.getBlockState(pos).is(Blocks.CRAFTING_TABLE);
+        return level.hasChunkAt(pos) && level.getBlockState(pos).is(Blocks.CRAFTING_TABLE);
     }
 
     private Container containerAt(ServerLevel level, BlockPos pos) {

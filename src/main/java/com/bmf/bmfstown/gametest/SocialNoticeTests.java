@@ -96,7 +96,7 @@ public final class SocialNoticeTests {
                     "注入旧档初识");
             for (int day = 2; day <= 5; day++) data.record(level, a, b, day);
             audience.forEach(player -> player.check(h, 0, 0));
-            data.record(level, b, a, 6);
+            data.record(level, b, a, 6, true);
             audience.forEach(player -> player.check(h, 0, 1));
             unrelated.check(h, 0, 0);
 
@@ -107,7 +107,7 @@ public final class SocialNoticeTests {
             restored.record(level, a, b, 7);
             var replay = new Friendships();
             for (int day = 1; day <= 5; day++) replay.record(level, b, a, day);
-            replay.record(level, a, b, 6);
+            replay.record(level, a, b, 6, true);
             h.assertTrue(replay.areFriends(a.getUUID(), b.getUUID()), "反序重放确实达到结友条件");
             audience.forEach(player -> player.check(h, 0, 1));
             unrelated.check(h, 0, 0);

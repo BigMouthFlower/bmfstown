@@ -65,7 +65,9 @@ final class TeachKnowledgeActivity implements LeisureActivity {
 
     private static boolean canStudy(Resident student, TownZone zone, long day) {
         return student.isAlive() && student.getStatus().lastTaughtDay() != day
-                && zone.contains(student.blockPosition()) && student.getLeisureGoal().isReadingNow();
+                && zone.contains(student.blockPosition())
+                && student.getLeisureGoal().currentVisit() instanceof LibraryReadActivity reading
+                && reading.readingInPlace(student);
     }
 
     @Override
@@ -96,6 +98,10 @@ final class TeachKnowledgeActivity implements LeisureActivity {
         }
         teacher.getNavigation().stop();
         teacher.getLookControl().setLookAt(student);
+        if (teacher.hasLineOfSight(student)) {
+            LeisureIcon.TEACH.signal(teacher);
+            LeisureIcon.LEARN.signal(student);
+        }
         if (!this.openingSpoken && this.teachTicks == this.nextLine) {
             // 只有到场才选句。嘴忙重试仍说同一句，不提前结算。
             if (this.openingLine == null) {

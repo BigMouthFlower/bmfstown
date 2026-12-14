@@ -21,6 +21,9 @@ public final class LeisureReactions {
     private LeisureReactions() {}
 
     public static void declare(EventSpecs.Registry registry) {
+        registry.register(new EventSpec(EventType.LIFE_FOLLOW_UP)
+                .thought("life_follow_up").neutral().clamp(ClampPolicy.NONE));
+
         registry.register(new EventSpec(EventType.CAMPFIRE_REST)
                 .behavior((resident, level) -> CampfireRestActivity.sit(resident, level, 600, 1200))
                 .mood(3).thought("campfire_rest").positive().clamp(ClampPolicy.NONE));

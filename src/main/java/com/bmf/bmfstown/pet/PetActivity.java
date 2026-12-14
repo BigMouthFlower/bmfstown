@@ -93,6 +93,7 @@ public final class PetActivity implements LeisureActivity {
         if (now == lastWatch) return true;
         if (now != lastWatch + 1) watched = 0;
         lastWatch = now;
+        com.bmf.bmfstown.leisure.LeisureIcon.PET.signal(r);
         if (++watched < WATCH) return true;
         complete(r, level);
         abort(r, level);

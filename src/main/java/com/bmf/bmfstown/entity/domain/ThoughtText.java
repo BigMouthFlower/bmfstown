@@ -108,6 +108,9 @@ public final class ThoughtText {
     private static boolean personOnly(String type) {
         return switch (type) {
             case "social_first", "social_friend", "social_close", "social_reunion", "social_progress",
+                    "life_follow_up_book", "life_follow_up_study", "life_follow_up_build",
+                    "life_follow_up_drink", "life_follow_up_watch", "life_follow_up_fire",
+                    "life_follow_up_meal", "life_follow_up_work", "life_follow_up_spar",
                     "friend_loss", "spar_won", "spar_lost" -> true;
             default -> false;
         };

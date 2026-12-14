@@ -170,6 +170,26 @@ public class Resident extends PathfinderMob {
     private static final EntityDataAccessor<String> DATA_SKIN =
             SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.STRING);
 
+    // Append only: transient presentation, never copied into the resident's archive or NBT.
+    private static final EntityDataAccessor<Integer> DATA_LIFE_AIM =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Long> DATA_LIFE_UNTIL =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.LONG);
+    private static final EntityDataAccessor<Long> DATA_ATTENTION_UNTIL =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.LONG);
+
+    private static final EntityDataAccessor<Integer> DATA_WORK_ICON =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Long> DATA_LIFE_EMOTE =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.LONG);
+
+    private static final EntityDataAccessor<Long> DATA_LEISURE_ICON =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.LONG);
+
+    LifeGestures.Lease lifeGesture;
+    long lifeGestureSequence;
+    private TownBoundedStrollGoal strollGoal;
+
     /**
      * 背包（27 格）。
      *
@@ -706,7 +726,8 @@ public class Resident extends PathfinderMob {
 
         // 优先级 5：随便溜达（避开水面，免得走进去淹死）。
         // 有城镇归属时，漫步目标会被限制在城镇长方体内（见 TownBoundedStrollGoal）
-        this.goalSelector.addGoal(5, new TownBoundedStrollGoal(this, Config.STROLL_SPEED.get()));
+        this.strollGoal = new TownBoundedStrollGoal(this, Config.STROLL_SPEED.get());
+        this.goalSelector.addGoal(5, this.strollGoal);
 
         // 优先级 6：看向附近的玩家
         this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 8.0F));
@@ -792,6 +813,12 @@ public class Resident extends PathfinderMob {
         builder.define(DATA_WORKER_STATUS, 0);
         builder.define(DATA_WEAPONPREF_SYNC, 0);
         builder.define(DATA_SKIN, "");
+        builder.define(DATA_LIFE_AIM, 0);
+        builder.define(DATA_LIFE_UNTIL, 0L);
+        builder.define(DATA_ATTENTION_UNTIL, 0L);
+        builder.define(DATA_WORK_ICON, 0);
+        builder.define(DATA_LIFE_EMOTE, 0L);
+        builder.define(DATA_LEISURE_ICON, 0L);
     }
 
     /**
@@ -829,6 +856,72 @@ public class Resident extends PathfinderMob {
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
+    }
+
+    public boolean isFreeStrolling() {
+        return strollGoal != null && strollGoal.strolling && strollGoal.buildingTarget == null
+                && !getNavigation().isDone() && (hazardEscape == null || !hazardEscape.active());
+    }
+
+    /** Server-only; a visual lease must always yield to the actual activity, including MOVE-only escape. */
+    public boolean isLifeGestureUnsafe() {
+        return unsafeAmbientAction(false);
+    }
+
+    /** Watching needs no free hand or dialogue channel. Still yield to using items and other tasks. */
+    public boolean isPublicWatchUnsafe() {
+        return unsafeAmbientAction(true);
+    }
+
+    private boolean unsafeAmbientAction(boolean watching) {
+        if (!(level() instanceof ServerLevel level) || !isAlive() || isRemoved() || isNoAi()
+                || isSleeping() || isSleepRoutineActive() || isPassenger() || isUsingItem()
+                || hurtTime > 0 || isOnFire() || isInWaterOrBubble() || isInLava() || isUnderThreat()
+                || isWorkerVisual() || isScholarVisual() || isInteractionValid()
+                || isForaging() || getBookkeeperFindTarget() != null
+                || !watching && (!getMainHandItem().isEmpty() || !getOffhandItem().isEmpty())
+                // WRITE / COPY describe a standing assignment, not current work: off-duty scholars can read.
+                || localDutyBlocked() || getWorkMode() == WorkMode.FOLLOW || getWorkMode() == WorkMode.GUARD_POST
+                || !watching && leisureGoal != null && leisureGoal.hasQueuedLeisure()
+                || !watching && !com.bmf.bmfstown.social.DialogEngine.isMouthFree(this, level.getGameTime())
+                || hazardEscape != null && (hazardEscape.active() || hazardEscape.canUse())) return true;
+        for (var running : this.goalSelector.getAvailableGoals()) {
+            if (!running.isRunning() || running.getGoal() == strollGoal) continue;
+            // A reading visit owns MOVE itself. An unrelated visit must preempt a previous observation.
+            if (running.getGoal() == leisureGoal && (lifeGesture == null || lifeGesture.kind == LifeGestures.RECALL)) continue;
+            if (running.getFlags().contains(Goal.Flag.MOVE)) return true;
+        }
+        return false;
+    }
+
+    public int lifeGestureAim() { return this.entityData.get(DATA_LIFE_AIM); }
+    public long lifeGestureUntil() { return this.entityData.get(DATA_LIFE_UNTIL); }
+    public long lifeAttentionUntil() { return this.entityData.get(DATA_ATTENTION_UNTIL); }
+
+    public int workIconId() { return this.entityData.get(DATA_WORK_ICON); }
+    public long lifeEmote() { return this.entityData.get(DATA_LIFE_EMOTE); }
+
+    public void setWorkIconId(int id) {
+        if (this.level() instanceof ServerLevel) this.entityData.set(DATA_WORK_ICON, id);
+    }
+
+    public long leisureIcon() { return this.entityData.get(DATA_LEISURE_ICON); }
+
+    public void setLeisureIcon(long stamp) {
+        if (this.level() instanceof ServerLevel) this.entityData.set(DATA_LEISURE_ICON, stamp);
+    }
+
+    public void setLifeEmote(long value) {
+        if (this.level() instanceof ServerLevel) this.entityData.set(DATA_LIFE_EMOTE, value);
+    }
+
+    void syncLifeGesture(int aim, long until) {
+        this.entityData.set(DATA_LIFE_AIM, aim);
+        this.entityData.set(DATA_LIFE_UNTIL, until);
+    }
+
+    public void setLifeAttentionUntil(long until) {
+        if (this.level() instanceof ServerLevel) this.entityData.set(DATA_ATTENTION_UNTIL, until);
     }
 
     /** 工人"工作中"可视化标记（气泡渲染读客户端同步值）。 */
@@ -1109,6 +1202,11 @@ public class Resident extends PathfinderMob {
     @Override
     public void aiStep() {
         super.aiStep();
+        if (this.lifeGesture != null && this.level() instanceof ServerLevel activeLevel) {
+            LifeGestures.tick(this, activeLevel);
+        }
+        if (this.leisureGoal != null && this.level() instanceof ServerLevel server)
+            this.leisureGoal.updateIcon(server.getGameTime());
         if (this.checkFriendLossesOnJoin && this.level() instanceof ServerLevel level
                 && level.getEntity(this.getUUID()) == this) {
             this.checkFriendLossesOnJoin = false;
@@ -1815,6 +1913,14 @@ public class Resident extends PathfinderMob {
     @Override
     public void readAdditionalSaveData(CompoundTag tag) {
         super.readAdditionalSaveData(tag);
+        if (this.level() instanceof ServerLevel) {
+            LifeGestures.reset(this);
+            setWorkIconId(0);
+            setLifeEmote(0L);
+            if (leisureGoal != null) leisureGoal.resetIcon();
+            setWorkerVisual(false);
+            setScholarVisual(false);
+        }
         this.hungerZeroSince = tag.contains("HungerZeroSince", Tag.TAG_LONG)
                 ? tag.getLong("HungerZeroSince") : Long.MIN_VALUE;
 
@@ -3754,6 +3860,9 @@ public class Resident extends PathfinderMob {
             if (town != null && perception.observed(level, town, this.buildingTarget, resident.getEyePosition())) {
                 var feature = this.buildingTarget.feature();
                 resident.getLookControl().setLookAt(feature.getX() + 0.5, feature.getY() + 0.5, feature.getZ() + 0.5);
+                if (LifeGestures.tryObserve(resident, feature) != 0) {
+                    com.bmf.bmfstown.town.BuildingAttention.onObserved(level, resident, this.buildingTarget);
+                }
                 this.observedBuilding = true;
                 this.lastObservedAt = level.getGameTime();
                 this.lastObservedPlace = this.buildingTarget.place();
@@ -3769,9 +3878,11 @@ public class Resident extends PathfinderMob {
                 if (town != null) {
                     if (resident.level() instanceof ServerLevel level
                             && town.id().equals(resident.getIdentity().townId())) {
-                        var recent = level.getGameTime() - this.lastObservedAt < 1200 ? this.lastObservedPlace : null;
+                        long elapsed = level.getGameTime() - this.lastObservedAt;
+                        var recent = elapsed >= 0 && elapsed < 1200 ? this.lastObservedPlace : null;
                         this.buildingTarget = com.bmf.bmfstown.town.BuildingPerception.get(level).choose(
-                                level, town, resident.blockPosition(), resident.getUUID(), recent, resident.getRandom());
+                                level, town, resident.blockPosition(), resident.getUUID(), recent, resident.getRandom(),
+                                com.bmf.bmfstown.entity.profile.EverydayTemperament.sightseeing(resident));
                         if (this.buildingTarget != null) {
                             this.observationTown = town.id();
                             return Vec3.atBottomCenterOf(this.buildingTarget.stand());
@@ -4277,6 +4388,7 @@ public class Resident extends PathfinderMob {
         this.status.setHunger(beforeHunger + nutrition);
         if (this.level() instanceof ServerLevel server) {
             this.status.noteFed(this, server);
+            com.bmf.bmfstown.leisure.LifeStories.ate(server, this, consumed);
             this.notePreferenceFood(FoodPreferenceIndex.get(server).consumed(consumed), consumed);
         }
         this.syncClient();

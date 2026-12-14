@@ -229,6 +229,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     @Override
     public void stop() {
+        WorkIcon.TAVERN.set(resident, false);
+        WorkIcon.MUSIC.set(resident, false);
         this.workstation.reset();
         // 被掐断（出工作窗/睡觉/开饭）不占着货：手上的货（含主手展示品）当场
         // 回窖——与客人"还杯铁律"同源（#65），也杜绝"货卡在停用 Goal 里"的竞态
@@ -299,6 +301,10 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             case GO_MUSIC -> tickGoMusic(level);
             case MUSIC_ACT -> tickMusicAct(level);
         }
+        boolean active = retryCooldown == 0 && (phase == Phase.GO_PATRON
+                || (workstation.operating() && (phase == Phase.POUR || phase == Phase.GO_MUSIC || phase == Phase.MUSIC_ACT)));
+        WorkIcon.TAVERN.set(resident, active && kind != Kind.DJ);
+        WorkIcon.MUSIC.set(resident, active && kind == Kind.DJ);
     }
 
     /** FETCH 分发：上瓶装酒取瓶 / 酿造取料 / 接酒取空瓶（#81）/ DJ 取唱片。 */
@@ -1470,7 +1476,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             return;
         }
         this.phase = Phase.GO_KEG;
-        navigateTo(this.kegPos);
     }
 
     /**
@@ -1517,7 +1522,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         }
         this.phase = Phase.GO_KEG;
         carryVisible(cargo().remove(0)); // 端着空杯去接（看得见的"拿杯子"）
-        navigateTo(this.kegPos);
     }
 
     /** FETCH：到酒窖取一个空杯（点单现场接酒用——#81/#83 杯型跟饮品走）。 */
@@ -1556,7 +1560,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         }
         carryVisible(taken); // 端着空杯去接
         this.phase = Phase.GO_KEG;
-        navigateTo(this.kegPos);
     }
 
     // ------------------------------------------------------------
@@ -1574,7 +1577,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (this.workstation.approachKeg(this.resident, this.kegPos,
+        switch (this.workstation.work(this.resident, this.kegPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 returnCargoToCellar(level);
@@ -1688,7 +1691,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             backToScan();
             return;
         }
-        switch (this.workstation.approachKeg(this.resident, this.kegPos,
+        switch (this.workstation.work(this.resident, this.kegPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 投料途中桶被围死：手上货回窖（已倒进桶的基液归续桶自愈）
@@ -1702,6 +1705,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             case ARRIVED -> {
             }
         }
+        com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.kegPos);
         if (this.pourCooldown > 0) {
             this.pourCooldown--;
             return;
@@ -1995,7 +1999,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             // 口径错乱兜底：没新盘计划却进了取货——若还要收旧盘就空手去机器
             if (this.djRetrieve && this.djMachinePos != null) {
                 this.phase = Phase.GO_MUSIC;
-                navigateTo(this.djMachinePos);
             } else {
                 backToScan();
             }
@@ -2035,7 +2038,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             // 被人拿走了：还要收旧盘就继续空跑收盘，否则收摊
             if (this.djRetrieve && this.djMachinePos != null) {
                 this.phase = Phase.GO_MUSIC;
-                navigateTo(this.djMachinePos);
             } else {
                 backToScan();
             }
@@ -2050,7 +2052,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         carryVisible(taken);
         diag("dj", "取盘：" + TavernDj.cdTitle(taken));
         this.phase = Phase.GO_MUSIC;
-        navigateTo(this.djMachinePos);
     }
 
     /** GO_MUSIC：走到唱片机旁，停一拍再动手。 */
@@ -2064,7 +2065,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             djAbort(level);
             return;
         }
-        switch (this.workstation.approach(this.resident, this.djMachinePos,
+        switch (this.workstation.work(this.resident, this.djMachinePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 djAbort(level); // 唱片机到不了：拉黑，周期作废
@@ -2089,6 +2090,11 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     /** MUSIC_ACT：先收旧盘（有标记的）再放新盘——用户拍板的行为起点。 */
     private void tickMusicAct(ServerLevel level) {
+        NavOps.Nav position = workstation.work(resident, djMachinePos, OPEN_RANGE, Config.STROLL_SPEED.get());
+        if (position != NavOps.Nav.ARRIVED) {
+            if (position == NavOps.Nav.STUCK) djAbort(level);
+            return;
+        }
         if (this.lidTimer > 0) {
             this.lidTimer--;
             return;
@@ -3212,7 +3218,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (empties <= 0) {
             this.waterTarget = null;
             this.phase = Phase.GO_KEG;
-            navigateTo(this.kegPos);
             return;
         }
         net.minecraft.world.level.block.state.BlockState state =
@@ -3258,7 +3263,6 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 cauldron ? "炼药锅扣格" : "水源/含水方块");
         this.waterTarget = null;
         this.phase = Phase.GO_KEG;
-        navigateTo(this.kegPos);
     }
 
     // ==========================================================

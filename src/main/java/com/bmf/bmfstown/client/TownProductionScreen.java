@@ -35,6 +35,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private static int openingEntity;
     private static String openingToken = "";
     private final int entity;
+    private BookkeepingDeskScreen desk;
     private final FireworkOrderEditor recipeEditor = new FireworkOrderEditor();
     private final List<String> products = new ArrayList<>();
     private CompoundTag snapshot;
@@ -79,8 +80,11 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     public static void open(int entity) {
         var game = Minecraft.getInstance();
-        if (!(game.screen instanceof ResidentScreen source) || game.player == null
-                || source.getMenu() != game.player.containerMenu || !source.getMenu().getCarried().isEmpty()) return;
+        Screen source = game.screen;
+        if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) return;
+        if (entity < 0) {
+            if (!(source instanceof BookkeepingDeskScreen) || game.player.containerMenu != game.player.inventoryMenu) return;
+        } else if (!(source instanceof ResidentScreen resident) || resident.getMenu() != game.player.containerMenu) return;
         opener = new java.lang.ref.WeakReference<>(source);
         openingEntity = entity;
         // For "open" only, the protocol's otherwise unused key is echoed verbatim as Product.
@@ -93,14 +97,19 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         Minecraft game = Minecraft.getInstance();
         if (packet.open() && openingEntity == packet.entity() && !openingToken.isEmpty()
                 && openingToken.equals(packet.data().getString("Product"))
-                && game.screen instanceof ResidentScreen source && source == opener.get()) {
+                && game.screen != null && game.screen == opener.get()) {
             opener.clear();
             openingToken = "";
-            if (game.player == null || game.player.containerMenu != source.getMenu()
-                    || !source.getMenu().getCarried().isEmpty()) return;
-            var origin = source.returnPoint();
-            game.player.closeContainer();
-            game.setScreen(new TownProductionScreen(packet, origin));
+            if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) return;
+            if (game.screen instanceof BookkeepingDeskScreen desk && packet.entity() < 0) {
+                var screen = new TownProductionScreen(packet, null);
+                screen.desk = desk;
+                game.setScreen(screen);
+            } else if (game.screen instanceof ResidentScreen source && game.player.containerMenu == source.getMenu()) {
+                var origin = source.returnPoint();
+                game.player.closeContainer();
+                game.setScreen(new TownProductionScreen(packet, origin));
+            }
         } else if (!packet.open() && game.screen instanceof TownProductionScreen screen && screen.entity == packet.entity()) {
             CompoundTag previousSelection = screen.rows().getCompound(screen.selected);
             CompoundTag data = packet.data();
@@ -544,6 +553,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             fireworksOpen = recipeEditor.back();
         } else if (editing) {
             backToList();
+        } else if (desk != null) {
+            minecraft.setScreen(desk);
         } else if (returnPoint != null) {
             returnPoint.reopen(this);
         } else super.onClose();

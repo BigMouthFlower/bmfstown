@@ -894,6 +894,34 @@ public final class Config {
             .comment("允许围火参加闲暇等概率抽取", "Enable campfire rest in the equal leisure draw")
             .define("leisure.campfireEnabled", true);
 
+    public static final ModConfigSpec.IntValue INGAME_ACQUAINTANCE_INVITE_RANGE = BUILDER
+            .comment("闲暇邀约：发起时寻找熟人的范围（格），不改变面对面邀请及同行距离",
+                    "Search radius in blocks for acquaintance invitations; does not change face-to-face distance")
+            .defineInRange("leisure.acquaintanceInviteRange", 12, 4, 16);
+    public static final ModConfigSpec.IntValue INGAME_FRIEND_INVITE_RANGE = BUILDER
+            .comment("闲暇邀约：发起时寻找朋友的范围（格），不改变面对面邀请及同行距离",
+                    "Search radius in blocks for friend invitations; does not change face-to-face distance")
+            .defineInRange("leisure.friendInviteRange", 24, 16, 32);
+
+    public static final ModConfigSpec.BooleanValue SPARRING_PREP_ENABLED = BUILDER
+            .comment("广场切磋前预告；关闭仅跳过准备阶段，不停用切磋",
+                    "Announce plaza sparring; disabling skips the preparation, not the bout")
+            .define("plaza.sparPrepEnabled", true);
+    public static final ModConfigSpec.IntValue SPARRING_PREP_SECONDS = BUILDER
+            .comment("切磋预告时长（秒，每秒20游戏刻）", "Sparring preparation duration in seconds (20 ticks each)")
+            .defineInRange("plaza.sparPrepSeconds", 7, 5, 8);
+    public static final ModConfigSpec.BooleanValue SPARRING_CUES_ENABLED = BUILDER
+            .comment("切磋预告期间，向身处本镇的玩家播放倒计时和开场音；不改变切磋和围观",
+                    "Play countdown and start notes to players inside this town; does not change the bout or spectators")
+            .define("plaza.sparCuesEnabled", true);
+    public static final ModConfigSpec.IntValue SPARRING_AUDIENCE_RANGE = BUILDER
+            .comment("切磋预告时寻找围观镇民的范围（格），不影响玩家听到提示音的范围",
+                    "Radius in blocks to find resident spectators; independent of the player sound audience")
+            .defineInRange("plaza.sparAudienceRange", 12, 4, 24);
+    public static final ModConfigSpec.IntValue SPARRING_AUDIENCE_LIMIT = BUILDER
+            .comment("每场切磋招呼围观镇民的人数上限；0 不招呼",
+                    "Maximum resident spectators to invite per bout; 0 disables invitations")
+            .defineInRange("plaza.sparAudienceLimit", 4, 0, 8);
     public static final ModConfigSpec.IntValue PLAZA_WEIGHT = BUILDER
             .comment("休闲时去广场：0 禁用，正值启用，参加等概率抽取",
                     "Plaza leisure: 0 disables, positive values enable one equal share")

@@ -338,7 +338,7 @@ public class MilestoneTests {
         c.isTrue(relations.record(level, a, b, 14), "第五天");
         c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "普通交流五天尚未达到六点");
         c.eq(0, Chronicle.entries(level, town.id()).size(), "未结友不写镇史");
-        c.isTrue(relations.record(level, b, a, 15), "第六天逆向发起");
+        c.isTrue(relations.record(level, b, a, 15, true), "第六天逆向发起");
         c.isTrue(relations.areFriends(a.getUUID(), b.getUUID()), "双向有效日后成友");
         c.isTrue(relations.record(level, a, b, 16), "结友后继续计日但不重复结友");
         c.eq(2, a.experiences().size(), "结友另记一条（甲方）");

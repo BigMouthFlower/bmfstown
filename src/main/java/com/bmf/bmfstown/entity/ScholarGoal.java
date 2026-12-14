@@ -193,16 +193,17 @@ public class ScholarGoal extends Goal {
         if (level == null) {
             return;
         }
+        boolean writing = false;
         switch (this.phase) {
             case GO_INPUT -> tickGoInput(level);
             case FETCH_OPEN -> tickFetchOpen(level);
             case FETCH_TAKE -> tickFetchTake(level);
             case GO_LECTERN -> tickGoLectern(level);
-            case WRITE -> tickWrite(level);
+            case WRITE -> writing = tickWrite(level);
             case STORE_GO -> tickStoreGo(level);
             case STORE_PUT -> tickStorePut(level);
         }
-        this.resident.setScholarVisual(this.phase == Phase.WRITE);
+        this.resident.setScholarVisual(writing);
 
         if (this.resident.tickCount % 100 == 0) {
             ItemStack dbgWip = activeWip();
@@ -222,7 +223,8 @@ public class ScholarGoal extends Goal {
     /** 去料箱：没认领（或失效）先在图书馆区里认领一个含书墨的容器。 */
     private void tickGoInput(ServerLevel level) {
         // 断点续写：WIP 已含书墨（取料时合成过），不用再去料箱
-        if (!activeWip().isEmpty()) {
+        if (!activeWip().isEmpty()
+                || (hasItem(resident.getInventory(), Items.BOOK) && hasItem(resident.getInventory(), Items.INK_SAC))) {
             this.phase = Phase.GO_LECTERN;
             return;
         }
@@ -288,6 +290,7 @@ public class ScholarGoal extends Goal {
         if (input == null
                 || (!hasBook && !takeFromContainer(input, Items.BOOK))
                 || (!hasInk && !takeFromContainer(input, Items.INK_SAC))) {
+            this.inputPos = null;
             this.jobState().putLibraryInput(null); // 料没了：换一个容器
             this.retryCooldown = IDLE_RETRY_TICKS;
             this.phase = Phase.GO_INPUT;
@@ -296,18 +299,28 @@ public class ScholarGoal extends Goal {
         this.phase = Phase.GO_LECTERN;
     }
 
+    // A player may remove supplies while the writer is navigating or waiting for a free stand.
+    private boolean consumeSupplies() {
+        if (!hasItem(resident.getInventory(), Items.BOOK)
+                || !hasItem(resident.getInventory(), Items.INK_SAC)) return false;
+        return consumeFromInventory(Items.BOOK) && consumeFromInventory(Items.INK_SAC);
+    }
+
     /** 去讲台：没认领先认领；到位后开写（消耗随身书墨合成 WIP）。 */
     private void tickGoLectern(ServerLevel level) {
         if (!validLectern(level)) {
+            workstation.reset();
             if (!claimLectern(level)) {
+                resident.getNavigation().stop();
                 this.retryCooldown = IDLE_RETRY_TICKS;
-                return; // 馆里没有讲台
+                return; // 没有空闲讲台：保留已有书稿与随身材料
             }
         }
-        switch (this.workstation.approach(this.resident, this.lecternPos,
+        switch (this.workstation.work(this.resident, this.lecternPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
-                this.retryCooldown = IDLE_RETRY_TICKS; // 讲台到不了：待机（台已拉黑）
+                this.lecternPos = null;
+                this.retryCooldown = IDLE_RETRY_TICKS; // 台不可用，换台后仍续写同一份书稿
                 return;
             }
             case MOVING -> {
@@ -331,8 +344,7 @@ public class ScholarGoal extends Goal {
                     this.phase = Phase.GO_INPUT;
                     return; // 背包里没有成书可抄：待机等放书
                 }
-                if (!consumeFromInventory(Items.BOOK)
-                        || !consumeFromInventory(Items.INK_SAC)) {
+                if (!consumeSupplies()) {
                     this.phase = Phase.GO_INPUT; // 随身料没了：回料箱
                     return;
                 }
@@ -349,8 +361,7 @@ public class ScholarGoal extends Goal {
                         .withAdditionalAuthor(this.resident.getName().getString());
             } else {
                 // ---- 写书：奖池/闲书抽奖（原有链路） ----
-                if (!consumeFromInventory(Items.BOOK)
-                        || !consumeFromInventory(Items.INK_SAC)) {
+                if (!consumeSupplies()) {
                     this.phase = Phase.GO_INPUT; // 随身料没了：回料箱
                     return;
                 }
@@ -378,25 +389,27 @@ public class ScholarGoal extends Goal {
     }
 
     /** 写作/抄写：在岗 tick 累计（效率乘数）；perk 书 50% 卡点（抄本自带通过标记不停笔）。 */
-    private void tickWrite(ServerLevel level) {
+    private boolean tickWrite(ServerLevel level) {
         ItemStack stack = activeWip();
         BookContent content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         if (content == null || content.isFinished()) {
             this.phase = content != null ? Phase.STORE_GO : Phase.GO_INPUT;
-            return;
+            return false;
         }
-        if (!NavOps.canInteract(this.resident, this.lecternPos, OPEN_RANGE)) {
+        if (!validLectern(level) || this.workstation.work(this.resident, this.lecternPos,
+                OPEN_RANGE, Config.STROLL_SPEED.get()) != NavOps.Nav.ARRIVED) {
             this.phase = Phase.GO_LECTERN;
-            return;
+            return false;
         }
         // ---- 50% 卡点（仅 perk 书）：传奇判定 + 自动跟随实践 ----
         if (content.isStuck() && !legendPresent(level, content)) {
             sayStuckOnce(level);
             pickPracticeTarget(level, content);
-            return; // 本 Goal 让位给 ScholarFollowGoal
+            return false; // 本 Goal 让位给 ScholarFollowGoal
         }
 
         // ---- 在岗 tick 累计（效率乘数，小数桶积少成多）----
+        com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.lecternPos);
         double tickEfficiency = ResidentEfficiency.scholarship(this.resident, content, copying());
         this.fraction += tickEfficiency;
         long amount = (long) this.fraction;
@@ -411,6 +424,7 @@ public class ScholarGoal extends Goal {
                     this.resident.getName().getString());
             this.phase = Phase.STORE_GO;
         }
+        return this.phase == Phase.WRITE;
     }
 
     /** 去书架：实时在图书馆区找有空槽的雕纹书架。 */
@@ -460,13 +474,15 @@ public class ScholarGoal extends Goal {
     }
 
     private boolean validInput(ServerLevel level) {
-        return this.inputPos != null && level.getBlockEntity(this.inputPos)
+        return this.inputPos != null && level.hasChunkAt(this.inputPos) && !NavOps.blocked(resident, this.inputPos)
+                && level.getBlockEntity(this.inputPos)
                 instanceof Container;
     }
 
     private boolean validLectern(ServerLevel level) {
-        return this.lecternPos != null
-                && level.getBlockState(this.lecternPos).getBlock() == Blocks.LECTERN;
+        return this.lecternPos != null && level.hasChunkAt(this.lecternPos)
+                && !NavOps.blocked(this.resident, this.lecternPos) && level.getBlockState(this.lecternPos).getBlock() == Blocks.LECTERN
+                && !StandingClaims.inUse(level, this.lecternPos, resident);
     }
 
     private boolean validShelf(ServerLevel level, BlockPos pos) {
@@ -482,8 +498,10 @@ public class ScholarGoal extends Goal {
         return false;
     }
 
-    /** 认领料箱：图书馆区内容器里找一个"同时含书和墨"的。 */
+    /** 到其他箱子补缺料时，不能再要求箱中也有已经随身的那一份。 */
     private boolean claimSupplies(ServerLevel level) {
+        boolean carriedBook = hasItem(resident.getInventory(), Items.BOOK);
+        boolean carriedInk = hasItem(resident.getInventory(), Items.INK_SAC);
         for (BlockPos pos : libraryContainers(level)) {
             if (NavOps.blocked(this.resident, pos)) {
                 continue; // 寻路黑名单：放弃过的料箱 10 秒内不认领
@@ -492,8 +510,8 @@ public class ScholarGoal extends Goal {
             if (c == null) {
                 continue;
             }
-            boolean book = false;
-            boolean ink = false;
+            boolean book = carriedBook;
+            boolean ink = carriedInk;
             for (int i = 0; i < c.getContainerSize(); i++) {
                 ItemStack st = c.getItem(i);
                 book |= st.is(Items.BOOK);
@@ -508,17 +526,19 @@ public class ScholarGoal extends Goal {
         return false;
     }
 
-    /** 认领讲台：图书馆区里第一个讲台。 */
+    /** Never share a lectern; a waiting scholar keeps the original manuscript. */
     private boolean claimLectern(ServerLevel level) {
+        BlockPos first = null;
         for (BlockPos pos : libraryBlocks(level, Blocks.LECTERN)) {
-            if (NavOps.blocked(this.resident, pos)) {
-                continue; // 寻路黑名单：放弃过的讲台 10 秒内不认领
+            if (NavOps.blocked(this.resident, pos)) continue;
+            if (!StandingClaims.inUse(level, pos, resident)) {
+                first = pos;
+                break;
             }
-            this.lecternPos = pos;
-            this.jobState().putLibraryLectern(pos);
-            return true;
         }
-        return false;
+        this.lecternPos = first;
+        if (first != null) jobState().putLibraryLectern(first);
+        return first != null;
     }
 
     @Occurrence(value = "book.publish", topic = "book.publication")
@@ -549,7 +569,7 @@ public class ScholarGoal extends Goal {
         if (town != null) {
             for (TownZone zone : town.zones(TownWandMode.WORK)) {
                 for (BlockPos pos : TownZone.iterate(zone)) {
-                    if (level.getBlockState(pos).getBlock() == match) {
+                    if (level.hasChunkAt(pos) && level.getBlockState(pos).getBlock() == match) {
                         out.add(pos.immutable());
                     }
                 }
@@ -565,7 +585,7 @@ public class ScholarGoal extends Goal {
         if (town != null) {
             for (TownZone zone : town.zones(TownWandMode.WORK)) {
                 for (BlockPos pos : TownZone.iterate(zone)) {
-                    if (level.getBlockEntity(pos) instanceof Container) {
+                    if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof Container) {
                         out.add(pos.immutable());
                     }
                 }
@@ -631,9 +651,7 @@ public class ScholarGoal extends Goal {
         for (int i = 0; i < container.getContainerSize(); i++) {
             ItemStack stack = container.getItem(i);
             if (!stack.isEmpty() && stack.is(item)) {
-                this.resident.getInventory().addItem(stack.split(1));
-                container.setChanged();
-                return true;
+                return JobKit.takeIntoBag(this.resident, container, i, 1) == 1;
             }
         }
         return false;

@@ -46,6 +46,9 @@ public final class CampfireRestActivity implements LeisureActivity {
     private int totalWalkTicks;
     private int travelAllowance;
     private int restTicks;
+    private int seatedTicks;
+    private UUID listeningTo;
+    private long listenUntil;
     private final LeisureConversation conversation = new LeisureConversation(Friendships.Venue.CAMPFIRE);
     private UUID place;
 
@@ -216,9 +219,23 @@ public final class CampfireRestActivity implements LeisureActivity {
                 abort(resident, level);
                 return false;
             }
-            resident.getLookControl().setLookAt(this.fire.getX() + .5, this.fire.getY() + .5, this.fire.getZ() + .5);
+            LeisureIcon.FIRE.signal(resident);
+            if (++seatedTicks == 100 && stillSeated(resident, level, fire)) {
+                LifeStories.witnessed(level, resident, LifeStories.Kind.FIRE);
+            }
+            if (listeningTo != null && level.getGameTime() < listenUntil
+                    && level.getEntity(listeningTo) instanceof Resident speaker
+                    && speaker.getLeisureGoal().currentVisit() instanceof CampfireRestActivity other
+                    && other.stillSeated(speaker, level, fire) && Resident.isSameTown(resident, speaker)
+                    && resident.distanceToSqr(speaker) <= 64 && resident.hasLineOfSight(speaker)) {
+                resident.getLookControl().setLookAt(speaker, 25F, 20F);
+            } else {
+                listeningTo = null;
+                resident.getLookControl().setLookAt(this.fire.getX() + .5, this.fire.getY() + .5, this.fire.getZ() + .5);
+            }
             this.seat.ping();
-            if (level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0) converse(resident, level);
+            SeatPresence.observe(resident, level, this, this.fire, this.seat);
+            if (conversation.due(level.getGameTime())) converse(resident, level);
             return true;
         }
         if (++this.totalWalkTicks > TOTAL_WALK_LIMIT + this.travelAllowance) {
@@ -257,6 +274,11 @@ public final class CampfireRestActivity implements LeisureActivity {
             return false;
         }
         return tryAnotherSeat(resident, level, "已到位但落座结算未通过");
+    }
+
+    void listenTo(Resident speaker) {
+        listeningTo = speaker.getUUID();
+        listenUntil = speaker.level().getGameTime() + 32;
     }
 
     boolean stillSeated(Resident r, ServerLevel level, BlockPos target) {
@@ -357,6 +379,8 @@ public final class CampfireRestActivity implements LeisureActivity {
 
     @Override
     public void abort(Resident resident, ServerLevel level) {
+        seatedTicks = 0;
+        listeningTo = null;
         conversation.reset();
         if (this.seat != null) {
             this.seat.evict();

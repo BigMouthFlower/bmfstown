@@ -2405,6 +2405,10 @@ public final class ModNetworking {
             if (!(player instanceof ServerPlayer serverPlayer)) {
                 return;
             }
+            if (payload.entityId() < 0) {
+                BookkeepingDesk.census(serverPlayer, payload.entityId(), payload.token());
+                return;
+            }
             if (!(serverPlayer.level().getEntity(payload.entityId())
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
@@ -2434,7 +2438,7 @@ public final class ModNetworking {
     public static void playCensusSync(ServerPlayer player,
             com.bmf.bmfstown.entity.Resident resident,
             com.bmf.bmfstown.town.Town town,
-            com.bmf.bmfstown.town.TownCensusManager.Census census, int token) {
+            com.bmf.bmfstown.town.TownCensusManager.Census census, int token, int handle) {
         int bkTier = com.bmf.bmfstown.entity.profile.SkillTiers.tierOf(
                 resident.getGrowth().skillXp(com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING));
         int precision = bkTier < 2 ? 0 : bkTier < 4 ? 1 : 2;
@@ -2445,7 +2449,7 @@ public final class ModNetworking {
                     e.getValue()));
         }
         player.connection.send(new CensusDataPayload(
-                resident.getId(), town.name(), precision, census.unchecked(), token, entries));
+                handle, town.name(), precision, census.unchecked(), token, entries));
     }
 
     /** 簿记员寻物：找最近的装着该物品的容器，挂带路目标。 */
@@ -2453,6 +2457,10 @@ public final class ModNetworking {
         ctx.enqueueWork(() -> {
             Player player = ctx.player();
             if (!(player instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            if (payload.entityId() < 0) {
+                BookkeepingDesk.find(serverPlayer, payload.entityId(), payload.item());
                 return;
             }
             if (!(serverPlayer.level().getEntity(payload.entityId())
@@ -2478,6 +2486,10 @@ public final class ModNetworking {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.bookkeeper.not_found",
                         item.getDefaultInstance().getHoverName()), false);
+                return;
+            }
+            if (BookkeepingDesk.reserved(resident)) {
+                BookkeepingDesk.tell(serverPlayer, "busy");
                 return;
             }
             resident.setBookkeeperFindTarget(best);
@@ -3635,11 +3647,13 @@ public final class ModNetworking {
         PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
         TownProductionNetwork.register(registrar);
+        BookkeepingDesk.register(registrar);
         MasonDecorationNetwork.register(registrar);
         ChroniclePackets.register(registrar);
         DiplomacyPackets.register(registrar);
         CaravanPackets.register(registrar);
         SpeechPackets.register(registrar);
+        SparringNotice.register(registrar);
         StoryPackets.register(registrar);
         BookshelfPreviewPackets.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,

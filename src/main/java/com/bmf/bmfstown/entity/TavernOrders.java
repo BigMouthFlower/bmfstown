@@ -99,8 +99,9 @@ public final class TavernOrders {
     public static Entity claim(ServerLevel level, java.util.List<BlockPos> anchors) {
         Entity best = null;
         double bestDist = Double.MAX_VALUE;
-        BlockPos bestAnchor = null;
-        for (Map.Entry<UUID, BlockPos> e : ORDERS.entrySet()) {
+        var orders = ORDERS.entrySet().iterator();
+        while (orders.hasNext()) {
+            Map.Entry<UUID, BlockPos> e = orders.next();
             boolean mine = false;
             for (BlockPos a : anchors) {
                 if (a != null && a.equals(e.getValue())) {
@@ -118,11 +119,10 @@ public final class TavernOrders {
                 if (d < bestDist) {
                     bestDist = d;
                     best = le;
-                    bestAnchor = e.getValue();
                 }
             } else {
-                // 死了/下线：清掉
-                ORDERS.remove(e.getKey());
+                // 离场订单必须通过当前迭代器移除，否则继续查找下一单时会抛并发修改异常。
+                orders.remove();
             }
         }
         if (best != null) {

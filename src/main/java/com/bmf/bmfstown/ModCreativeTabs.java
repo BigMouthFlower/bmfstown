@@ -31,6 +31,7 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.TOWN_HANDBOOK.get());
                         output.accept(ModItems.WALL_CALENDAR.get());
                         output.accept(ModItems.BULLETIN_BOARD.get());
+                        output.accept(ModItems.BOOKKEEPING_DESK.get());
                         output.accept(ModItems.TAVERN_MENU_BOARD.get());
                         output.accept(ModItems.TAVERN_MENU_BOOK.get());
                         // 墓碑：8 种材质共用一个物品，但**各给一条**——

@@ -27,7 +27,11 @@ import java.util.WeakHashMap;
 public final class TownProductionNetwork {
     private static final Map<ServerPlayer, PlanningSession> SESSIONS = new WeakHashMap<>();
 
-    record PlanningSession(UUID bookkeeper, UUID town, BlockPos openedAt) {
+    record PlanningSession(UUID bookkeeper, UUID town, BlockPos openedAt, int handle) {
+        PlanningSession(UUID bookkeeper, UUID town, BlockPos openedAt) {
+            this(bookkeeper, town, openedAt, 0);
+        }
+
         boolean allows(ServerPlayer player, Resident resident, Town currentTown) {
             return bookkeeper.equals(resident.getUUID()) && town.equals(currentTown.id())
                     && openedAt.closerToCenterThan(player.position(), 8);
@@ -68,13 +72,16 @@ public final class TownProductionNetwork {
             }
             boolean opening = message.action().equals("open");
             boolean toggling = message.action().equals("toggle");
-            if (!(player.serverLevel().getEntity(message.entity()) instanceof Resident resident)
-                    || !resident.isAlive()) {
+            boolean desk = message.entity() < 0;
+            BookkeepingDesk.Access access = desk ? BookkeepingDesk.resolve(player, message.entity()) : null;
+            Resident resident = desk ? (access == null ? null : access.clerk())
+                    : player.serverLevel().getEntity(message.entity()) instanceof Resident r ? r : null;
+            if (resident == null || !resident.isAlive() || (desk && toggling)) {
                 reject(player, message, "unavailable");
                 return;
             }
             Town town = resident.boundTown();
-            if (town == null || ((opening || toggling) && player.distanceToSqr(resident) > 64)) {
+            if (town == null || (!desk && (opening || toggling) && player.distanceToSqr(resident) > 64)) {
                 reject(player, message, "unavailable");
                 return;
             }
@@ -95,10 +102,11 @@ public final class TownProductionNetwork {
                 return;
             }
             if (opening) {
-                SESSIONS.put(player, new PlanningSession(resident.getUUID(), town.id(), player.blockPosition()));
+                SESSIONS.put(player, new PlanningSession(resident.getUUID(), town.id(),
+                        desk ? access.pos() : player.blockPosition(), message.entity()));
             } else {
                 PlanningSession session = SESSIONS.get(player);
-                if (session == null || !session.allows(player, resident, town)) {
+                if (session == null || session.handle() != message.entity() || !session.allows(player, resident, town)) {
                     reject(player, message, "unavailable");
                     return;
                 }

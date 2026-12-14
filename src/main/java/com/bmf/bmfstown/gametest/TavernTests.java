@@ -12,6 +12,7 @@ import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.BookDrafting;
 import com.bmf.bmfstown.entity.KegAccess;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.TavernOrders;
 import com.bmf.bmfstown.entity.TavernkeepGoal;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.town.TownSaveData;
@@ -140,6 +141,45 @@ public class TavernTests {
     // ==========================================================
     //  消费：点单 → 上酒 → 喝 → 还杯（决策 #65）
     // ==========================================================
+
+    /** 两张失效单确保无论 HashMap 遍历顺序如何，移除第一张后都需继续遍历。 */
+    @GameTest(template = "room11x4x11")
+    public static void keeperSkipsDepartedPatronsWhileClaiming(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        Resident left = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 2));
+        Resident gone = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(3, 1, 2));
+        Resident near = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 2));
+        Resident far = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(7, 1, 2));
+        Resident other = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(8, 1, 2));
+        BlockPos anchor = left.blockPosition();
+        BlockPos next = other.blockPosition();
+        try {
+            for (Resident patron : List.of(left, gone, near, far)) {
+                TavernOrders.place(patron, anchor);
+            }
+            TavernOrders.place(other, next);
+            left.discard();
+            gone.discard();
+            if (TavernOrders.claim(level, List.of(anchor)) != near || !TavernOrders.isClaimed(near)
+                    || TavernOrders.isClaimed(left) || TavernOrders.isClaimed(gone)
+                    || TavernOrders.isClaimed(far) || TavernOrders.isClaimed(other)) {
+                helper.fail("两名顾客离场后，首次领单只应选中仍在场且距本区锚点最近的顾客");
+            }
+            TavernOrders.close(near);
+            if (TavernOrders.isClaimed(near) || TavernOrders.claim(level, List.of(anchor)) != far
+                    || TavernOrders.claim(level, List.of(anchor)) != null
+                    || TavernOrders.hasOrderNear(level, List.of(anchor))
+                    || TavernOrders.claim(level, List.of(next)) != other) {
+                helper.fail("不应重复领单，也不能删除或认领相邻酒馆的订单");
+            }
+        } finally {
+            for (Resident patron : List.of(left, gone, near, far, other)) {
+                TavernOrders.cancel(patron);
+                patron.discard();
+            }
+        }
+        helper.succeed();
+    }
 
     /**
      * 消费闭环（决策 #65 营业版）：镇民落座点单 → 酒保送酒到主手 →

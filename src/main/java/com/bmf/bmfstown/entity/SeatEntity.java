@@ -8,6 +8,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.Level;
 
 /**
@@ -95,8 +98,44 @@ public class SeatEntity extends Entity {
         return this.groundSeat ? 0.05D : yOffset;
     }
 
+    /** 允许与自带靠背的座位方块接触，但方块上方必须容得下乘客。 */
+    public static boolean usableFurniture(Resident rider, BlockPos anchor) {
+        return clearFor(rider, anchor, false, anchor.getY() + yOffset);
+    }
+
+    private static boolean clearFor(Resident rider, BlockPos anchor, boolean ground, double ridingY) {
+        Level level = rider.level();
+        if (!level.hasChunkAt(anchor) || NavOps.hazardousColumn(level, ground ? anchor : anchor.above())) return false;
+        if (!ground && !SeatBlocks.isSeat(level.getBlockState(anchor))) return false;
+        double half = rider.getBbWidth() * 0.5D;
+        double start = Math.max(ridingY + 0.015D, ground ? anchor.getY() : anchor.getY() + 1.0D);
+        double top = Math.max(start + 0.025D, ridingY + rider.getBbHeight());
+        var space = new AABB(anchor.getX() + 0.5D - half, start, anchor.getZ() + 0.5D - half,
+                anchor.getX() + 0.5D + half, top, anchor.getZ() + 0.5D + half);
+        return !level.getBlockCollisions(rider, space).iterator().hasNext();
+    }
+
+    public boolean mountResident(Resident rider) {
+        return isAlive() && anchor != null && rider.level() == level()
+                && (getFirstPassenger() == null || getFirstPassenger() == rider)
+                && clearFor(rider, anchor, groundSeat, getPassengerRidingPosition(rider).y)
+                && rider.startRiding(this, true);
+    }
+
+    @Override
+    public Vec3 getDismountLocationForPassenger(LivingEntity passenger) {
+        if (anchor != null && passenger instanceof Resident resident
+                && !clearFor(resident, anchor, groundSeat, getPassengerRidingPosition(resident).y)) {
+            var safe = NavOps.findStandable(level(), anchor, 3, anchor.getY()-2, anchor.getY()+1,
+                    anchor, p -> level().hasChunkAt(p));
+            if (safe != null) return Vec3.atBottomCenterOf(safe);
+        }
+        return super.getDismountLocationForPassenger(passenger);
+    }
+
     private static SeatEntity seat(Resident rider, BlockPos seatPos, boolean groundSeat) {
-        if (!(rider.level() instanceof ServerLevel sl)) {
+        if (!(rider.level() instanceof ServerLevel sl)
+                || !clearFor(rider, seatPos, groundSeat, seatPos.getY() + (groundSeat ? 0.05D : yOffset))) {
             return null;
         }
         SeatEntity seat = ModEntities.SEAT.get().create(sl);
@@ -110,7 +149,7 @@ public class SeatEntity extends Entity {
         seat.moveTo(seatPos.getX() + 0.5D, seatPos.getY() + seat.seatOffset(),
                 seatPos.getZ() + 0.5D, 0.0F, 0.0F);
         sl.addFreshEntity(seat);
-        if (!rider.startRiding(seat, true)) {
+        if (!seat.mountResident(rider)) {
             seat.discard();
             return null;
         }
@@ -142,11 +181,13 @@ public class SeatEntity extends Entity {
         }
         // 座位方块没了（被挖/被改成别的）：弹人自毁——用锚点判，实体本体
         // 在负偏移下 blockPosition 已经落到隔壁方块了
-        if (this.anchor == null
+        if (this.anchor == null || !this.level().hasChunkAt(this.anchor)
                 || !(this.groundSeat
                         ? this.level().getBlockState(this.anchor.below()).isFaceSturdy(
                                 this.level(), this.anchor.below(), net.minecraft.core.Direction.UP)
-                        : SeatBlocks.isSeat(this.level().getBlockState(this.anchor)))) {
+                        : SeatBlocks.isSeat(this.level().getBlockState(this.anchor)))
+                || getFirstPassenger() instanceof Resident rider
+                        && !clearFor(rider, anchor, groundSeat, getPassengerRidingPosition(rider).y)) {
             this.evict();
         }
     }

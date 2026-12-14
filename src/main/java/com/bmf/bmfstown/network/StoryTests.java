@@ -204,12 +204,13 @@ public final class StoryTests {
             f.record(level, a, b, 1);
             f.record(level, b, a, 2);
             f.record(level, b, a, 3);
-            f.record(level, a, b, 4);
+            // 第四日谈到双方都喜欢的事，固定结友证据，不依赖随机性格恰好互相欣赏。
+            f.record(level, a, b, 4, true);
             for (long d = 5; d <= 8; d++) f.jointActivity(level, a, b, d, Friendships.JointActivity.SPARRING);
             var pair = Friendships.Pair.of(a.getUUID(), b.getUUID());
             h.assertTrue(Chronicle.entries(level, town.id()).size() == 1
                     && Chronicle.has(level, town.id(), "social:friend:" + pair.low() + ":" + pair.high()),
-                    "四日交谈再加四日切磋达到六点，镇史只记正式结友");
+                    "四日交谈含一次同好，再加四日切磋，镇史只记正式结友");
             var left = a.experiences().stream().filter(e -> e.key().startsWith("social:habit:")).toList();
             var right = b.experiences().stream().filter(e -> e.key().startsWith("social:habit:")).toList();
             h.assertTrue(left.size() == 1 && right.size() == 1 && left.getFirst().key().equals(right.getFirst().key()),

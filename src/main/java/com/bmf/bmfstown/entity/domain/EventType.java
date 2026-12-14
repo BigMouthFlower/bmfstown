@@ -114,7 +114,9 @@ public enum EventType implements SpeakTrigger {
     FRIEND_LOSS,
     PET_ADOPTED,
     PET_LOST,
-    ANIMAL_INTERACTION;
+    ANIMAL_INTERACTION,
+    /** A resident asked the original speaker about a story on another day and got an answer. */
+    LIFE_FOLLOW_UP;
 
 
     @Override

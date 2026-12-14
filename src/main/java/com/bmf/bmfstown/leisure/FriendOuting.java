@@ -2,12 +2,15 @@ package com.bmf.bmfstown.leisure;
 
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.chronicle.Friendships;
+import com.bmf.bmfstown.preference.SocialPreferences;
 import com.bmf.bmfstown.config.Speeds;
+import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.social.DialogEngine;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
@@ -22,7 +25,6 @@ final class FriendOuting implements LeisureActivity {
     static final int SEARCH_INTERVAL = 200;
     private static final int RETRY = 1200;
     private static final int JOIN = 40, MEET = 300, RESPONSE = 24, ANSWER = 80, TRAVEL = 480;
-    private static final int RANGE = 24;
     private static final int WAIT_DISTANCE = 4;
     private enum Phase { JOINING, MEETING, INVITED, TRAVELLING, SHARING, DONE }
 
@@ -33,6 +35,8 @@ final class FriendOuting implements LeisureActivity {
     private Phase phase = Phase.JOINING;
     private long deadline;
     private long answerAt;
+    private BlockPos sidestep;
+    private static final double GAP = .9;
     private long conversation;
     private OutingDestination route;
     private long inviterTick;
@@ -54,29 +58,48 @@ final class FriendOuting implements LeisureActivity {
                 || !a.getLeisureGoal().availableForOuting(level) || a.boundTown() == null) return false;
         Resident chosen = null;
         double total = 0;
-        var bonds = Friendships.get(level);
-        for (var b : level.getEntitiesOfClass(Resident.class, a.getBoundingBox().inflate(RANGE, 6, RANGE),
-                b -> Resident.isSameTown(a, b) && a.distanceToSqr(b) <= RANGE * RANGE
-                        && Math.abs(a.getY() - b.getY()) <= 6)) {
-            var bond = bonds.bond(a.getUUID(), b.getUUID());
-            if (bond == null || !bond.friends() || !b.getLeisureGoal().availableForOuting(level)) continue;
-            double weight = LeisureConversation.partnerWeight(a, b) * (close(bond) ? 1.5 : 1);
+        int range = Config.INGAME_FRIEND_INVITE_RANGE.get();
+        for (var b : level.getEntitiesOfClass(Resident.class, a.getBoundingBox().inflate(range, 6, range),
+                b -> Resident.isSameTown(a, b) && EncounterGeometry.within(a, b, range, 6))) {
+            if (!available(b, level)) continue;
+            int rank = FamiliarFaces.rank(level, a, b);
+            if (!nearEnough(a, b, rank)) continue;
+            double weight = LeisureConversation.partnerWeight(a, b) * (rank >= 4 ? 1.5 : rank == 3 ? 1 : .4);
             total += weight;
             if (a.getRandom().nextDouble() * total < weight) chosen = b;
         }
         return chosen != null && reserve(a, chosen, level);
     }
 
-    private static boolean close(Friendships.Snapshot bond) {
-        return bond.stage().ordinal() >= Friendships.Stage.CLOSE.ordinal();
+    private static boolean available(Resident r, ServerLevel level) {
+        return !r.getLeisureGoal().hasQueuedLeisure() && !RoadGreeting.occupied(r)
+                && !r.isUsingItem() && !r.isInLava()
+                && r.getLeisureGoal().availableForOuting(level);
+    }
+
+    private static boolean nearEnough(Resident a, Resident b, int rank) {
+        int limit = rank >= 3 ? Config.INGAME_FRIEND_INVITE_RANGE.get()
+                : Config.INGAME_ACQUAINTANCE_INVITE_RANGE.get();
+        return rank >= 2 && EncounterGeometry.within(a, b, limit, 6);
+    }
+
+    /** 熟人只约无消费的公共场所；不绕过原有地点、空位和路径校验。 */
+    static OutingDestination plan(ServerLevel level, Resident a, Resident b) {
+        int rank = FamiliarFaces.rank(level, a, b);
+        if (rank >= 3) return OutingDestination.choose(level, a, b);
+        if (rank != 2) return null;
+        var plaza = OutingDestination.Kind.PLAZA;
+        var fire = OutingDestination.Kind.CAMPFIRE;
+        boolean plazaFirst = a.getRandom().nextBoolean();
+        var route = OutingDestination.plan(level, a, b, plazaFirst ? plaza : fire);
+        return route == null ? OutingDestination.plan(level, a, b, plazaFirst ? fire : plaza) : route;
     }
 
     /** 服务端单线程：双边资格检查完毕才同时占用；没有只锁一边的中间回调。 */
     static boolean reserve(Resident a, Resident b, ServerLevel level) {
-        if (!Resident.isSameTown(a, b) || a.boundTown() == null || a.distanceToSqr(b) > RANGE * RANGE
-                || Math.abs(a.getY() - b.getY()) > 6
-                || !a.getLeisureGoal().availableForOuting(level) || !b.getLeisureGoal().availableForOuting(level)
-                || !Friendships.get(level).areFriends(a.getUUID(), b.getUUID())) return false;
+        if (!Resident.isSameTown(a, b) || a.boundTown() == null || a.boundTown() != b.boundTown()
+                || !available(a, level) || !available(b, level)
+                || !nearEnough(a, b, FamiliarFaces.rank(level, a, b))) return false;
         long now = level.getGameTime();
         var pair = new FriendOuting(a, b, now);
         a.getLeisureGoal().reserveOuting(pair, now + RETRY);
@@ -108,6 +131,8 @@ final class FriendOuting implements LeisureActivity {
         boolean first = inviter(r);
         if (phase == Phase.DONE || now > deadline
                 || !(level.getEntity(first ? friend : inviter) instanceof Resident peer)
+                || r.isUsingItem() || peer.isUsingItem()
+                || r.isInLava() || peer.isInLava()
                 || !r.getLeisureGoal().availableDuringOuting(level)
                 || !peer.getLeisureGoal().availableDuringOuting(level)
                 || !town.equals(r.getIdentity().townId()) || !Resident.isSameTown(r, peer)
@@ -130,10 +155,13 @@ final class FriendOuting implements LeisureActivity {
             if (!route.stillOpen(level, r.boundTown())) return finish(r);
             if (first && walk != null) walk.sample(r, peer, route.spot().getBottomCenter());
             if (route.arrived(r)) {
-                r.getNavigation().stop();
+                if (!first || sidestep == null || !route.arrived(peer) || !crowded(r, peer)) r.getNavigation().stop();
                 r.getLookControl().setLookAt(peer, 30, 30);
                 // 到达只交接活动，真正的落座、点单、对话和奖励仍由各自原入口判定。
+                if (!route.arrived(peer)) LeisureIcon.WAIT.signal(r);
                 if (first && route.arrived(peer)) {
+                    if (crowded(r, peer)) return separate(level, r, peer, true);
+                    releaseStep(r);
                     if (!route.arrive(level, r, peer)) return finish(r);
                     if (route.kind() == OutingDestination.Kind.WALK) {
                         if (walk != null && walk.completed()) participated(level, r, peer);
@@ -148,32 +176,50 @@ final class FriendOuting implements LeisureActivity {
                 return true;
             }
             if (shouldWait(r, peer, route)) {
+                LeisureIcon.WAIT.signal(r);
                 r.getNavigation().stop();
                 r.getLookControl().setLookAt(peer, 30, 30);
                 return true;
             }
-            return advance(r, route.spot());
+            if (!advance(r, route.spot())) return false;
+            if (!r.getNavigation().isDone())
+                (route.kind() == OutingDestination.Kind.WALK ? LeisureIcon.PAIR : LeisureIcon.OUTING).signal(r);
+            return true;
         }
 
         r.getLookControl().setLookAt(peer, 30, 30);
         if (!faceToFace(r, peer)) {
             if (phase == Phase.INVITED) return finish(r);
-            return !first || advance(r, peer.blockPosition());
+            if (!first) return true;
+            if (crowded(r, peer) && Math.abs(r.getY() - peer.getY()) <= 1.5)
+                return separate(level, r, peer, false);
+            releaseStep(r);
+            return advance(r, peer.blockPosition());
         }
         r.getNavigation().stop();
+        if (first) releaseStep(r);
+        // 静止面对面时不能只转头、身体仍朝向上一次寻路目标。
+        r.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, peer.getEyePosition());
+        r.setYBodyRot(r.getYRot());
         if (first && phase == Phase.MEETING && DialogEngine.isMouthFree(r, now)
                 && DialogEngine.isMouthFree(peer, now)) {
-            route = OutingDestination.choose(level, r, peer);
+            route = plan(level, r, peer);
             if (route == null || !invite(r)) return finish(r);
             phase = Phase.INVITED;
             answerAt = now + RESPONSE;
             deadline = now + ANSWER;
         } else if (!first && phase == Phase.INVITED && now >= answerAt && DialogEngine.isMouthFree(r, now)) {
-            var bond = Friendships.get(level).bond(inviter, friend);
-            if (bond == null || !bond.friends()) return finish(r);
-            double probability = .45 + .0035 * r.axisValue(PersonalityAxis.SOCIAL) + (close(bond) ? .10 : 0);
+            int rank = FamiliarFaces.rank(level, r, peer);
+            if (rank < 2) return finish(r);
+            double probability = (rank == 2 ? .22 : rank == 3 ? .45 : .55)
+                    + .0035 * r.axisValue(PersonalityAxis.SOCIAL)
+                    + (SocialPreferences.admiresForSelection(r.effectivePreferenceViews(), peer) ? .06 : 0);
             boolean accepts = route.stillOpen(level, r.boundTown()) && r.getRandom().nextDouble() < probability;
-            if (!answer(r, accepts) || !accepts) return finish(r);
+            if (!answer(r, accepts)) return finish(r);
+            // Declining does not imply dislike. Only project an acknowledged answer, without advancing RNG.
+            if (((conversation ^ r.getUUID().getLeastSignificantBits()) & 1L) == 0)
+                (accepts ? com.bmf.bmfstown.entity.LifeEmote.AGREE : com.bmf.bmfstown.entity.LifeEmote.THINK).show(r);
+            if (!accepts) return finish(r);
             phase = Phase.TRAVELLING;
             if (route.kind() == OutingDestination.Kind.WALK) walk = new WalkProgress(peer, r);
             deadline = now + TRAVEL;
@@ -220,7 +266,10 @@ final class FriendOuting implements LeisureActivity {
     @Occurrence(value = "social.outing.participated", resumes = "social.outing.answer", topic = "social.outing")
     private void participated(ServerLevel level, Resident a, Resident b) {
         phase = Phase.DONE;
-        Friendships.get(level).recordOutingDay(level, a, b, TownCalendar.absoluteDay(level));
+        // 无论是熟人还是朋友，参与本身不加交友分。共同活动日仍只按好友规则计。
+        if (Friendships.get(level).areFriends(a.getUUID(), b.getUUID())) {
+            Friendships.get(level).recordOutingDay(level, a, b, TownCalendar.absoluteDay(level));
+        }
     }
 
     /** 仿照普通散步的水平一格要求，只累计在同行距离内向终点走的进度，不认瞬移。 */
@@ -258,9 +307,55 @@ final class FriendOuting implements LeisureActivity {
         }
     }
 
+    private static boolean crowded(Resident a, Resident b) {
+        return a.position().subtract(b.position()).horizontalDistanceSqr() < GAP * GAP;
+    }
+
+    /** 邀请和到达共用一个临时落脚点；只让发起者让开，另一人停留，仍受原超时限制。 */
+    private boolean separate(ServerLevel level, Resident a, Resident b, boolean atVenue) {
+        if (sidestep == null) {
+            a.getNavigation().stop();
+            // 靠近时先挑离自己近但不穿过对方的格。到达后只能在原会合范围内挪动。
+            var origin = atVenue ? route.spot() : b.blockPosition();
+            var options = new java.util.ArrayList<BlockPos>();
+            int radius = atVenue ? 1 : 2;
+            for (int x = -radius; x <= radius; x++) for (int z = -radius; z <= radius; z++) {
+                var p = origin.offset(x, 0, z);
+                var center = p.getBottomCenter();
+                double gap = center.subtract(b.position()).horizontalDistanceSqr();
+                if (gap < (atVenue ? 1 : 1.4 * 1.4) || center.distanceToSqr(b.position()) > 9
+                        || !a.boundTown().containsEntity(p) || p.equals(a.blockPosition())) continue;
+                if (atVenue && (route.kind() == OutingDestination.Kind.PLAZA
+                        || route.kind() == OutingDestination.Kind.TAVERN) && !route.zone().contains(p)) continue;
+                if (atVenue && route.kind() == OutingDestination.Kind.LIBRARY
+                        && !p.closerThan(route.anchor(), 2.5)) continue;
+                if (LeisurePositions.available(level, a, p)) options.add(p);
+            }
+            options.sort(java.util.Comparator.comparingDouble(p -> a.distanceToSqr(p.getBottomCenter())));
+            int checks = 0;
+            for (var p : options) {
+                if (++checks > 6) break;
+                if (NavOps.canReachStandingSpot(level, a, p, 0) && LeisurePositions.hold(level, a, p)) {
+                    sidestep = p;
+                    break;
+                }
+            }
+        }
+        if (sidestep == null || !LeisurePositions.hold(level, a, sidestep)) return finish(a);
+        // 坐标 moveTo 默认允许在邻格停止，挪一步时会原地烧尽重试；实际路径必须精确到脚格。
+        if (NavOps.approachWithRange(a, sidestep, Speeds.normal(), false, 12) == NavOps.Nav.STUCK) return finish(a);
+        return true;
+    }
+
+    private void releaseStep(Resident r) {
+        if (sidestep == null || !inviter(r)) return;
+        if (r.level() instanceof ServerLevel level) LeisurePositions.release(level, r, sidestep);
+        sidestep = null;
+    }
+
     static boolean faceToFace(Resident a, Resident b) {
-        return a.distanceToSqr(b) <= 9 && Math.abs(a.getY() - b.getY()) <= 1.5
-                && a.hasLineOfSight(b) && b.hasLineOfSight(a);
+        return !crowded(a, b) && EncounterGeometry.within(a, b, 3, 1.5)
+                && EncounterGeometry.mutualSight(a, b);
     }
 
     static boolean shouldWait(Resident r, Resident peer, OutingDestination route) {
@@ -291,6 +386,7 @@ final class FriendOuting implements LeisureActivity {
     }
 
     private boolean finish(Resident r) {
+        releaseStep(r);
         cancel();
         r.getNavigation().stop();
         return false;

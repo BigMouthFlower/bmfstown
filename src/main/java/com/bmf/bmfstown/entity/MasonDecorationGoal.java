@@ -60,10 +60,12 @@ final class MasonDecorationGoal extends Goal {
     public void tick() {
         if (!(resident.level() instanceof ServerLevel level) || job == null
                 || !MasonDecorationJobs.get(level.getServer()).available()) {
+            WorkIcon.MASONRY.set(resident, false);
             return;
         }
         BlockPos next = job.next(level);
         if (next == null) {
+            WorkIcon.MASONRY.set(resident, false);
             return;
         }
         if (!next.equals(target)) {
@@ -73,7 +75,7 @@ final class MasonDecorationGoal extends Goal {
             working = 0;
         }
         if (!NavOps.canInteract(resident, target, REACH)) {
-            working = 0;
+            WorkIcon.MASONRY.set(resident, false);
             if (++approached > APPROACH_LIMIT
                     || approach.approach(resident, target, REACH, Config.STROLL_SPEED.get()) == NavOps.Nav.STUCK) {
                 job.work(level, false);
@@ -81,7 +83,9 @@ final class MasonDecorationGoal extends Goal {
             return;
         }
         resident.getNavigation().stop();
-        resident.getLookControl().setLookAt(target.getX() + .5, target.getY() + .5, target.getZ() + .5);
+        WorkIcon.MASONRY.set(resident, true);
+        com.bmf.bmfstown.leisure.SharedPresence.worked(resident, target);
+        WorkPosition.face(resident, target);
         if (++working == 1) {
             Events.happen(resident, level, EventType.MASON_DECORATION_SWING);
         }
@@ -92,6 +96,7 @@ final class MasonDecorationGoal extends Goal {
 
     @Override
     public void stop() {
+        WorkIcon.MASONRY.set(resident, false);
         resident.getNavigation().stop();
         approach.reset();
         target = null;

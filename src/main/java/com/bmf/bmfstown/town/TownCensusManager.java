@@ -29,7 +29,7 @@ public final class TownCensusManager {
     private TownCensusManager() {}
 
     public record Census(Map<Item, Integer> totals, int unchecked) {}
-    private record Request(int entityId, UUID residentId, int token) {}
+    private record Request(int entityId, UUID residentId, int token, int handle) {}
 
     private static final class CensusJob {
         final List<BlockPos> boxes;
@@ -67,9 +67,13 @@ public final class TownCensusManager {
     }
 
     public static void request(ServerLevel level, Town town, Resident bookkeeper, ServerPlayer player, int token) {
+        request(level, town, bookkeeper, player, token, bookkeeper.getId());
+    }
+
+    public static void request(ServerLevel level, Town town, Resident bookkeeper, ServerPlayer player, int token, int handle) {
         var jobs = JOBS.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
         var job = jobs.computeIfAbsent(town.id(), ignored -> new CensusJob(town));
-        job.viewers.put(player.getUUID(), new Request(bookkeeper.getId(), bookkeeper.getUUID(), token));
+        job.viewers.put(player.getUUID(), new Request(bookkeeper.getId(), bookkeeper.getUUID(), token, handle));
     }
 
     public static void tick(ServerLevel level) {
@@ -97,10 +101,12 @@ public final class TownCensusManager {
                     || !(level.getEntity(request.entityId()) instanceof Resident resident)
                     || !resident.getUUID().equals(request.residentId()) || !resident.isAlive()
                     || resident.getProfession() != ProfessionType.BOOKKEEPER
-                    || !town.id().equals(resident.getIdentity().townId()) || player.distanceToSqr(resident) > 64) {
+                    || !town.id().equals(resident.getIdentity().townId()) || (request.handle() < 0
+                    ? !com.bmf.bmfstown.network.BookkeepingDesk.mayReceive(player, request.handle(), resident, town)
+                    : player.distanceToSqr(resident) > 64)) {
                 return;
             }
-            ModNetworking.playCensusSync(player, resident, town, census, request.token());
+            ModNetworking.playCensusSync(player, resident, town, census, request.token(), request.handle());
         });
     }
 

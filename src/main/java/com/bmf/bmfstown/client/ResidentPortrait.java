@@ -16,6 +16,10 @@ final class ResidentPortrait {
 
     private ResidentPortrait() {}
 
+    // InventoryScreen renders the live entity on the render thread. Guard this call only.
+    private static int portraitDepth;
+    static boolean rendering() { return portraitDepth > 0; }
+
     static boolean contains(int panelX, int panelY, double mx, double my) {
         return mx >= panelX - WIDTH && mx < panelX
                 && my >= panelY + TOP && my < panelY + TOP + HEIGHT;
@@ -37,10 +41,15 @@ final class ResidentPortrait {
         g.fill(x + 22, y + 105, x + WIDTH - 22, y + 113, 0xff19191e);
         // Use the live renderer (skin model, armor and held items). Keep extreme angles
         // small so the face is still visible when sorting items at the far edge.
-        InventoryScreen.renderEntityInInventoryFollowsMouse(g, x + 8, y + 8,
-                x + WIDTH - 8, y + 118, 46, 0.02f,
-                center + Mth.clamp((mx - center) * .32f, -34, 34),
-                y + 63 + Mth.clamp((my - y - 63) * .22f, -20, 20), resident);
+        portraitDepth++;
+        try {
+            InventoryScreen.renderEntityInInventoryFollowsMouse(g, x + 8, y + 8,
+                    x + WIDTH - 8, y + 118, 46, 0.02f,
+                    center + Mth.clamp((mx - center) * .32f, -34, 34),
+                    y + 63 + Mth.clamp((my - y - 63) * .22f, -20, 20), resident);
+        } finally {
+            portraitDepth--;
+        }
         centered(g, font, resident.getName().getString(), center, y + 124, INVENTORY.title());
         INVENTORY.rule(g, x + 13, y + 135, WIDTH - 26);
         centered(g, font, I18n.get(resident.getArchive().profession().displayName()),

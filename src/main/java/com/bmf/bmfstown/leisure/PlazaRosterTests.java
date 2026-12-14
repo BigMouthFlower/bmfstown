@@ -22,17 +22,22 @@ import java.util.UUID;
 @GameTestHolder(BmfTown.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class PlazaRosterTests {
-    @GameTest(template = "smoketests.empty3x3x3", batch = "plazaRoster")
+    @GameTest(template = "fireworkstests.room13x6x11", batch = "plazaRoster")
     public static void twoActualParticipantsCanAnswer(GameTestHelper h) {
         var level = h.getLevel();
         long time = level.getDayTime();
         float rain = level.getRainLevel(1);
         BlockPos feet = new BlockPos(1, 1, 1);
-        h.setBlock(feet.below(), Blocks.STONE);
+        for (int x = 1; x <= 5; x++) for (int z = 1; z <= 4; z++) {
+            h.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+            h.setBlock(new BlockPos(x, 1, z), Blocks.AIR);
+            h.setBlock(new BlockPos(x, 2, z), Blocks.AIR);
+        }
         var spot = h.absolutePos(feet);
+        var max = h.absolutePos(new BlockPos(5, 1, 4));
         var town = new Town(UUID.randomUUID(), "Plaza", "GameTest",
-                level.dimension().location().toString(), spot.below(), spot.above());
-        var zone = new TownZone(UUID.randomUUID(), "Plaza", spot, spot);
+                level.dimension().location().toString(), spot.below(), max.above());
+        var zone = new TownZone(UUID.randomUUID(), "Plaza", spot, max);
         town.addZone(TownWandMode.PLAZA, zone);
         var towns = TownSaveData.get(level);
         towns.add(town);
@@ -40,22 +45,24 @@ public final class PlazaRosterTests {
             level.setDayTime(time - Math.floorMod(time, 24000L) + 6000);
             level.setRainLevel(0);
             Resident a = h.spawn(ModEntities.RESIDENT.get(), feet);
-            Resident b = h.spawn(ModEntities.RESIDENT.get(), feet);
-            Resident idle = h.spawn(ModEntities.RESIDENT.get(), feet);
+            Resident b = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 3));
+            Resident idle = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 4));
             idle.getIdentity().setTownId(town.id());
             idle.getMemoryState().addImpression("starving", 1, 35, "");
             for (Resident r : List.of(a, b)) {
-                r.moveTo(spot.getBottomCenter());
                 r.getIdentity().setTownId(town.id());
                 r.setNoAi(false);
                 var goal = r.getLeisureGoal();
                 h.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.PLAZA, level) == LeisureGoal.TestResult.QUEUED
                         && goal.canUse(), "应能开始广场活动");
                 goal.start();
+                var visit = (PlazaGatherActivity) goal.currentVisit();
+                r.moveTo(visit.gatheringSpot().getBottomCenter());
                 goal.tick();
                 h.assertTrue(goal.gatheringIn(zone), "应实际到场");
                 r.getMemoryState().addImpression("starving", 1, 35, "");
             }
+            h.assertTrue(!a.getBoundingBox().intersects(b.getBoundingBox()), "两位参与者不占同一脚位");
             var data = Friendships.get(level);
             h.assertTrue(!Resident.isSameTown(a, a), "广场不能改变同镇判定的排己语义");
             h.assertTrue(a.getLeisureGoal().requestSocialTest(LeisureGoal.SocialTest.TALK, level)

@@ -346,7 +346,6 @@ public class AlchemistGoal extends Goal {
         }
         // 步进状态（stepIndex/steps/recipe）不清零：回台后 reconcileStand
         // 按台上实物裁决进度，被打断/隔夜/换单统一走这条恢复路
-        navigateToStand();
         LOGGER.debug("[BmfTown][炼金] {} 开工（订单={}，台={}）",
                 this.resident.getName().getString(),
                 this.resident.getJobState().orderItem(),
@@ -357,7 +356,7 @@ public class AlchemistGoal extends Goal {
     public void stop() {
         this.workstation.reset();
         this.running = false;
-        this.resident.setWorkerVisual(false);
+        WorkIcon.BREW.workshop(this.resident, false);
         ServerLevel level = serverLevel();
         // 工作料回容器（#84 货列对齐）：打断/下班绝不揣料——货列清空后重新
         // 开工按缺口重取（reconcileStand 只认台上实物，货列不参与对账），
@@ -448,7 +447,7 @@ public class AlchemistGoal extends Goal {
         }
         if ((this.phase == Phase.LOAD || this.phase == Phase.BREW || this.phase == Phase.TAKE)
                 && !reachStand()) {
-            this.resident.setWorkerVisual(false);
+            WorkIcon.BREW.workshop(this.resident, false);
             return;
         }
         switch (this.phase) {
@@ -463,7 +462,8 @@ public class AlchemistGoal extends Goal {
             case STORE_GO -> tickStoreGo(level);
             case STORE_PUT -> tickStorePut(level);
         }
-        this.resident.setWorkerVisual(this.phase != Phase.GO_POST);
+        WorkIcon.BREW.workshop(this.resident, this.retryCooldown == 0 && workstation.operating()
+                && (phase == Phase.LOAD || phase == Phase.BREW || phase == Phase.TAKE));
     }
 
     // ==========================================================
@@ -489,7 +489,7 @@ public class AlchemistGoal extends Goal {
             this.standUnreachable = true;
             return false;
         }
-        return switch (this.workstation.approach(this.resident, this.standPos, OPEN_RANGE, Config.STROLL_SPEED.get())) {
+        return switch (this.workstation.work(this.resident, this.standPos, OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case ARRIVED -> true;
             case MOVING -> false;
             case STUCK -> {
@@ -625,7 +625,6 @@ public class AlchemistGoal extends Goal {
         LOGGER.debug("[BmfTown][炼金] {} 订单变更：{}，回台对账复用/回收",
                 this.resident.getName().getString(), this.currentOrderKey);
         this.phase = Phase.GO_POST;
-        navigateToStand();
     }
 
     /** 一条缺料需求：匹配器 + 还差几件（对库存求过差额）+ 展示名（播报点名用）。 */
@@ -1269,6 +1268,7 @@ public class AlchemistGoal extends Goal {
         int brewTime = ((com.bmf.bmfstown.mixin.BrewingStandBlockEntityAccessor)
                 (Object) stand).bmfstown$getBrewTime();
         if (!stand.getItem(3).isEmpty() && brewTime > 0) {
+            com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.standPos);
             this.brewStallTicks = 0; // 正在酿，安静等
             return;
         }
@@ -1878,12 +1878,6 @@ public class AlchemistGoal extends Goal {
 
     private ServerLevel serverLevel() {
         return this.resident.level() instanceof ServerLevel sl ? sl : null;
-    }
-
-    private void navigateToStand() {
-        if (this.standPos != null) {
-            navigateTo(this.standPos);
-        }
     }
 
     private void navigateTo(BlockPos pos) {

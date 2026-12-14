@@ -7,6 +7,12 @@ import com.bmf.bmfstown.entity.CourageGoals;
 import com.bmf.bmfstown.entity.ResidentAggroHandler;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.EfficiencyMath;
+import com.bmf.bmfstown.entity.profile.EverydayTemperament;
+import com.bmf.bmfstown.entity.profile.EverydayTemperament.Sightseeing;
+import com.bmf.bmfstown.entity.profile.PersonalitySummary;
+import com.bmf.bmfstown.entity.profile.TraitType;
+import com.bmf.bmfstown.entity.domain.TraitState;
+import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.PersonalityFormulas;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
@@ -93,6 +99,107 @@ public class PersonalityAxisTests {
     // ==========================================================
     //  一、纯公式：心态乘区（用户四例验算锁死）
     // ==========================================================
+
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    public static void standoutAxesAreNotAdmirationOrBiography(GameTestHelper helper) {
+        Checks c = new Checks();
+        int[] axes = {25, 75, 60, 40, 39, 61, 50, 50, 50, 50};
+        c.isTrue(PersonalitySummary.keys(axes).isEmpty(), "中间值不编写侧写");
+        axes[PersonalityAxis.CHRONO.ordinal()] = 24;
+        axes[PersonalityAxis.SOCIAL.ordinal()] = 76;
+        c.eq(List.of("personality.bmfstown.summary.chrono.low", "personality.bmfstown.summary.social.high"),
+                PersonalitySummary.keys(axes), "同幅度时固定排序，不随刷新变动");
+        axes[PersonalityAxis.CURIOUS.ordinal()] = 85;
+        c.eq(List.of("personality.bmfstown.summary.curious.high", "personality.bmfstown.summary.chrono.low"),
+                PersonalitySummary.keys(axes), "最多两项，单改轴值更新");
+        c.isTrue(PersonalitySummary.keys(null).isEmpty() && PersonalitySummary.keys(new int[9]).isEmpty(),
+                "不能用不完整数据编写侧写");
+        var wire = ResidentSnapshot.defaults().save();
+        wire.remove("Axes");
+        c.isTrue(ResidentSnapshot.load(ResidentSnapshot.load(wire).save()).axes() == null, "未生成不变成全零");
+        wire.putIntArray("Axes", new int[10]);
+        c.eq(2, PersonalitySummary.keys(ResidentSnapshot.load(wire).axes()).size(), "合法全零仍有效");
+        c.throwIfAny(helper, "standoutAxes");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void everydayChoiceDoesNotBypassEligibility(GameTestHelper helper) {
+        Checks c = new Checks();
+        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
+        r.getTraitState().setTraitForCommand(TraitType.EGGMAN);
+        r.getStatus().setAxis(PersonalityAxis.CURIOUS, 60);
+        r.getStatus().setAxis(PersonalityAxis.SOCIAL, 40);
+        var neutral = EverydayTemperament.sightseeing(r);
+        c.eq(.3375, neutral.acceptance(.5, 2, false), 1e-8, "中性保留原概率");
+        c.eq(2.5 / 2 / 3 * .25, neutral.weight(.5, 24, 2, true), 1e-8, "中性保留原权重");
+        c.eq(.55, EverydayTemperament.followUpChance(r, .55), 1e-8, "中性不额外追问");
+        r.getStatus().setAxis(PersonalityAxis.CURIOUS, 20);
+        var settled = EverydayTemperament.sightseeing(r);
+        r.getStatus().setAxis(PersonalityAxis.CURIOUS, 80);
+        var curious = EverydayTemperament.sightseeing(r);
+        c.isTrue(settled.acceptance(0, 0, false) > curious.acceptance(0, 0, false)
+                && settled.acceptance(1, 0, false) < curious.acceptance(1, 0, false), "新旧环境有取舍");
+        c.isTrue(new Sightseeing(50, 20, null).acceptance(.5, 2, false)
+                < new Sightseeing(50, 80, null).acceptance(.5, 2, false), "喜静者避开人群");
+        c.eq(.73, EverydayTemperament.followUpChance(r, .55), 1e-8, "高好奇追问");
+        r.getTraitState().setTraitForCommand(TraitType.STORY_LISTENER);
+        c.eq(.9325, EverydayTemperament.followUpChance(r, .55), 1e-8, "听故事与好奇叠加");
+        c.eq(0., EverydayTemperament.followUpChance(r, 0.), 1e-8, "无话题不能凭空追问");
+        c.eq(1., EverydayTemperament.followUpChance(r, 1.), 1e-8, "必定选用不变");
+        r.getTraitState().setTraitForCommand(TraitType.RAMBLER);
+        c.isTrue(EverydayTemperament.sightseeing(r).weight(.5, 36, 0, false)
+                > curious.weight(.5, 36, 0, false), "爱逛街减弱距离影响");
+        r.getTraitState().setTraitForCommand(TraitType.REGULAR);
+        var regular = EverydayTemperament.sightseeing(r);
+        c.eq(curious.acceptance(.5, 0, false), regular.acceptance(.5, 0, false), 1e-8, "未去过没有回访偏好");
+        c.isTrue(regular.acceptance(.5, 0, true) > curious.acceptance(.5, 0, true), "实际近期看过才放宽");
+        c.throwIfAny(helper, "everydayChoice");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void oldTraitsAndMimicRetainIdentity(GameTestHelper helper) {
+        Checks c = new Checks();
+        var state = new TraitState();
+        var unknown = new CompoundTag();
+        unknown.putString("TraitId", "future_trait");
+        var payload = new CompoundTag();
+        payload.putInt("a", 4);
+        payload.putInt("b", 5);
+        unknown.put("Data", payload);
+        state.loadFrom(unknown);
+        state.loadFrom(state.save());
+        state.ensureTrait(RandomSource.create(1L));
+        c.eq("future_trait", state.save().getString("TraitId"), "未知特性不补抽");
+        c.eq(payload, state.save().getCompound("Data"), "专属数据未丢失");
+        for (TraitType type : TraitType.values()) {
+            CompoundTag old = new CompoundTag();
+            old.putString("TraitId", type.id());
+            state.loadFrom(old);
+            state.ensureTrait(RandomSource.create(2L));
+            c.eq(type, state.trait(), "旧新 ID 均不重抽");
+        }
+        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
+        Resident other = spawnResident(helper, new BlockPos(2, 1, 5));
+        r.getTraitState().setTraitForCommand(TraitType.GATTACA);
+        other.getTraitState().setTraitForCommand(TraitType.REGULAR);
+        for (var axis : PersonalityAxis.values()) r.getStatus().setAxis(axis, axis.ordinal() * 9);
+        int[] before = r.getStatus().axesView();
+        r.getTraitState().startMimic(r, other, 10);
+        CompoundTag saved = new CompoundTag();
+        r.addAdditionalSaveData(saved);
+        r.setWorkIconId(1);
+        r.setLifeEmote(33L);
+        r.setWorkerVisual(true);
+        r.setScholarVisual(true);
+        r.readAdditionalSaveData(saved);
+        c.isTrue(r.workIconId() == 0 && r.lifeEmote() == 0L && !r.isWorkerVisual() && !r.isScholarVisual(),
+                "重载不保留过期图标");
+        c.eq(TraitType.REGULAR, r.getTraitState().trait(), "重载中的模仿保留普通新特性");
+        r.getTraitState().restoreMimic(r);
+        c.eq(TraitType.GATTACA, r.getTraitState().trait(), "恢复原特性");
+        c.isTrue(java.util.Arrays.equals(before, r.getStatus().axesView()), "旧十轴原值原序");
+        c.throwIfAny(helper, "oldTraits");
+    }
 
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void formulaHopeResolve(GameTestHelper helper) {

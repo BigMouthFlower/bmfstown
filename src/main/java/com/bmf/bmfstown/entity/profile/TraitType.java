@@ -5,14 +5,15 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * 镇民特性（v0.8.1 用户新增词条体系）：与喜好、性格并列的第三类人格词条，
- * 每个 NPC 等概率随机获得一个（用户定稿：目前 14 条概率相等）。
+ * 每个 NPC 按配置获得一个；新特性仅在末尾追加，不替换旧存档中的选择。
  *
- * <h2>实现状态（v0.18.1）</h2>
+ * <h2>部分效果入口</h2>
  * <ul>
  *   <li>✅ 效果已实装（7）：轻浮（TraitState 漂浮检定）/ 鼓手主唱（Resident.hurt）/
  *       海象（ClientMoodState 语泡）/ 大智若愚（Perks.canChoose 门禁）/
  *       末影步（TraitState 路径瞬移）/ GATTACA（模仿四件套）/ 漫游癖（按所属城镇边界修正格斗倍率与有效心情；不自动出城）；</li>
- *   <li>⏳ 词条在抽取池、行为待实装（5）：自毁倾向、蛋蛋人、
+ *   <li>日常选择：爱逛街、认地方、爱听故事，由 EverydayTemperament 调节合法机会。</li>
+ *   <li>⏳ 词条在抽取池、行为待实装：自毁倾向、
  *       Dylar实验对象、舍己为人、口是心非；</li>
  *   <li>⏸ 占位（依赖未建系统）（2）：狗骑兵（骑乘系统）、第二作者（神器/出版物，
  *       BookContent 完成钩子已留位）。用户原话："神器是一个坑，以后我跟你说"。</li>
@@ -33,7 +34,10 @@ public enum TraitType {
     GHOSTWRITER("ghostwriter", "第二作者"),
     SELFLESS("selfless", "舍己为人"),
     DUPLICITY("duplicity", "口是心非"),
-    FOOL_SAGE("fool_sage", "大智若愚");
+    FOOL_SAGE("fool_sage", "大智若愚"),
+    RAMBLER("rambler", "爱逛街"),
+    REGULAR("regular", "认地方"),
+    STORY_LISTENER("story_listener", "爱听故事");
 
     private final String id;
     private final String displayName;
@@ -63,7 +67,7 @@ public enum TraitType {
      * 加权随机抽一个（v0.9.1：权重数据结构，为词条扩容打底）。
      *
      * <p>权重来自 {@code Config.TRAITS_WEIGHT_OVERRIDES} 覆盖表（"特性id:权重"），
-     * 未列出的默认 1——默认空表 = 14 条等概率，与旧版行为一致。
+     * 未列出的默认 1——默认空表 = 全部候选等概率。
      * 权重 0 = 该特性禁用；全部为 0 时兜底回等概率。
      * <b>永远返回非 null</b>——不设"空特性"（用户定稿：全员必抽，只做概率结构）。
      */
@@ -107,7 +111,7 @@ public enum TraitType {
         return random(random); // 理论不可达，防御兜底
     }
 
-    /** 读回：无效 id（改档/删条目）返回 null，由调用方重抽。 */
+    /** 读回：不认识的 id 返回 null，由特性域单独保留。 */
     @Nullable
     public static TraitType byId(String id) {
         for (TraitType t : values()) {

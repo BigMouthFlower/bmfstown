@@ -42,6 +42,8 @@ public class LeisureGoal extends Goal {
     private LeisureActivity current;
     private TavernSong tavernChorus;
     private FriendOuting queuedOuting;
+    private SparringAudience.Watch queuedWatch;
+    private long watchExpires;
     private FriendOuting sharedVisit;
     private long nextOuting;
     private SocialTest requestedTestActivity;
@@ -51,6 +53,45 @@ public class LeisureGoal extends Goal {
     private long nextPlazaOpportunity;
     private long wanderObservationUntil = Long.MIN_VALUE;
     private long wanderSegmentStarted = Long.MIN_VALUE;
+    private long observedStroll = Long.MIN_VALUE;
+    private long strollUntil;
+    private LeisureIcon signal;
+    private long signalledAt = Long.MIN_VALUE;
+    private long waitStarted = Long.MIN_VALUE;
+
+    // One local heartbeat per actual activity. The teacher may tick just before or after the reader.
+    void signal(LeisureIcon icon, long now) {
+        if (signal == LeisureIcon.LEARN && (icon == LeisureIcon.READ || icon == LeisureIcon.STUDY)
+                && signalledAt >= now - 1 && signalledAt <= now) return;
+        if (icon == LeisureIcon.WAIT) {
+            if (signalledAt < now - 1 || signal != icon) waitStarted = now;
+        }
+        signal = icon;
+        signalledAt = now;
+    }
+
+    public void updateIcon(long now) {
+        if (signal == null && resident.leisureIcon() == 0) return;
+        if (signalledAt < now - 1 || signalledAt > now || resident.isSleeping() || resident.isOnFire()
+                || resident.hurtTime > 0 || resident.getTarget() != null || resident.isRemoved() || resident.isNoAi()) {
+            resetIcon();
+            return;
+        }
+        // Do not oscillate when the leading walker only pauses to take one step.
+        if (signal == LeisureIcon.WAIT && now - waitStarted < 5) return;
+        if (signal != null) {
+            long stamp = resident.leisureIcon();
+            long age = now - (stamp >>> 8);
+            if (!signal.matches(stamp) || age < 0 || age >= 960)
+                resident.setLeisureIcon(signal.stamp(now));
+        }
+    }
+
+    public void resetIcon() {
+        signal = null;
+        signalledAt = Long.MIN_VALUE;
+        resident.setLeisureIcon(0L);
+    }
     private final RandomSource random = RandomSource.create();
 
     public LeisureGoal(Resident resident) {
@@ -155,6 +196,13 @@ public class LeisureGoal extends Goal {
                         this.resident.getName().getString(), level.getGameTime() > this.testRequestExpires,
                         windowOpen(level));
             }
+        }
+        if (queuedWatch != null) {
+            var watch = queuedWatch;
+            queuedWatch = null;
+            if (current == null && level.getGameTime() <= watchExpires && tryStart(watch, level)) return true;
+            // An unstarted spectator does not own navigation. Never stop an unrelated goal here.
+            watch.withdraw(this.resident, level);
         }
         if (this.breakCooldown > 0) {
             this.breakCooldown--;
@@ -319,7 +367,36 @@ public class LeisureGoal extends Goal {
 
     /** 普通闲逛应让位给有效预约，工作、避险和正常作息仍会抢占。 */
     public boolean hasQueuedLeisure() {
-        return hasQueuedSpar() || hasQueuedOuting();
+        long now = resident.level().getGameTime();
+        return hasQueuedSpar() || hasQueuedOuting()
+                || queuedWatch != null && now <= watchExpires && queuedWatch.pending(now);
+    }
+
+    boolean watchSafe(ServerLevel level) {
+        return sharedVisit == null && !hasQueuedOuting() && !hasPendingSocialTest(level.getGameTime())
+                && availableDuringOuting(level) && !resident.isPublicWatchUnsafe() && resident.getTarget() == null
+                && !isPerformingTavernSong();
+    }
+
+    boolean mayNoticeBout(ServerLevel level, TownZone zone) {
+        if (queuedWatch != null || !watchSafe(level)) return false;
+        if (current instanceof PlazaGatherActivity plaza) return plaza.mayWatch(resident, level, zone);
+        return current == null && (resident.isFreeStrolling()
+                || level.getGameTime() < wanderObservationUntil && resident.getNavigation().isDone());
+    }
+
+    void offerWatch(ServerLevel level, SparringAudience.Watch watch) {
+        if (current instanceof PlazaGatherActivity plaza) {
+            plaza.observe(resident, level, watch);
+        } else {
+            queuedWatch = watch;
+            watchExpires = level.getGameTime() + 20;
+        }
+    }
+
+    boolean watchingNow(SparringAudience.Watch watch, ServerLevel level) {
+        return (current == watch || current instanceof PlazaGatherActivity plaza
+                && plaza.watching(watch, level.getGameTime())) && watchSafe(level);
     }
 
     private boolean hasQueuedOuting() {
@@ -547,7 +624,7 @@ public class LeisureGoal extends Goal {
     }
 
     private boolean tryStartLibrary(ServerLevel level) {
-        return tryStart(new TeachKnowledgeActivity(), level) || tryStart(new LibraryReadActivity(), level);
+        return tryStart(new TeachKnowledgeActivity(), level) || tryStart(new LibraryReadActivity(true), level);
     }
 
     private boolean tryStart(LeisureActivity activity, ServerLevel level) {
@@ -561,6 +638,7 @@ public class LeisureGoal extends Goal {
 
     /** 闲逛一段：定长度（{@code LEISURE_WANDER_*}，与段间冷却分开）+ 掷随机事件。 */
     private boolean wanderOff(ServerLevel level) {
+        if (level.isRaining() && tryStart(new RainShelter(), level)) return true;
         this.breakCooldown = this.randomWander();
         this.wanderSegmentStarted = level.getGameTime();
         this.wanderObservationUntil = this.wanderSegmentStarted + this.breakCooldown;
@@ -570,11 +648,18 @@ public class LeisureGoal extends Goal {
 
     /** Only the existing voluntary stroll goal calls this, after its navigation has actually moved horizontally. */
     public void observeStrollMotion(ServerLevel level, long pathStart, double startX, double startZ) {
+        if (pathStart == observedStroll && level.getGameTime() < strollUntil && resident.isFreeStrolling()
+                && windowOpen(level) && !resident.isUnderThreat()) LeisureIcon.WALK.signal(resident);
         if (wanderObservationUntil == Long.MIN_VALUE || level.getGameTime() >= wanderObservationUntil) return;
         // A path already running before this leisure segment cannot be credited for its earlier movement.
         if (pathStart < wanderSegmentStarted) return;
         double dx = resident.getX() - startX, dz = resident.getZ() - startZ;
         if (dx * dx + dz * dz < 1 || !windowOpen(level) || resident.isUnderThreat()) return;
+        if (resident.isFreeStrolling()) {
+            observedStroll = pathStart;
+            strollUntil = wanderObservationUntil;
+            LeisureIcon.WALK.signal(resident);
+        }
         wanderObservationUntil = Long.MIN_VALUE;
         PreferenceActivities.observed(resident, PreferenceActivities.WANDERING);
     }

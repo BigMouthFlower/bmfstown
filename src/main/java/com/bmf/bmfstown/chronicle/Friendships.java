@@ -1,6 +1,9 @@
 package com.bmf.bmfstown.chronicle;
 
 import com.bmf.bmfstown.event.Occurrence;
+import com.bmf.bmfstown.entity.LifeEmote;
+import com.bmf.bmfstown.leisure.FamiliarFaces;
+import com.bmf.bmfstown.preference.SocialPreferences;
 import com.bmf.bmfstown.entity.domain.PreferenceView;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.entity.Resident;
@@ -23,7 +26,7 @@ import java.util.UUID;
  * 同镇与具名来访者朋友账本：只记真正发生过的一对一回应，按排序后的 UUID 对稀疏存放。
  *
  * <p>一次交流必须由发起者成功发言、且被选中的伙伴在后续轮次也真实成功发言才入账。
- * 同一对每天只计一个交往日，真实共同爱好或活动可另加半点；跨多日且双向主动才转为朋友。
+ * 同一对每天只计一个交往日，真实共同爱好或活动可另加半点；跨多日、双向主动且有明确的投缘依据才转为朋友。
  * 关系不随时间衰减，也不限制朋友人数。
  */
 public final class Friendships extends SavedData {
@@ -73,7 +76,11 @@ public final class Friendships extends SavedData {
     private static final int PLACES_PER_VENUE = 2;
     private static final int TOPICS_PER_VENUE = 6;
     private static final int RECENT_WINDOW = 7;
+    private static final int HISTORY_MASK = (1 << 15) - 1; // 当日及此前十四天
     private static final int DAILY_CAP = 3;
+    // 证据属于这对人，不由当前画像或相遇次数倒推。两位分别主动且被回应时才可能留下双向欣赏。
+    private static final int COMMON_INTEREST = 1, LOW_ADMIRES = 2, HIGH_ADMIRES = 4, SHARED_HISTORY = 8;
+    private static final int MUTUAL = LOW_ADMIRES | HIGH_ADMIRES;
 
     public enum Stage {
         ACQUAINTANCE("相识"), FRIEND("朋友"), CLOSE("亲密朋友"), HIGHEST("挚友");
@@ -121,6 +128,12 @@ public final class Friendships extends SavedData {
         int days;
         long lastDay = Long.MIN_VALUE;
         long lastTick = Long.MIN_VALUE;
+        int dayMask;
+
+        int recent(long day) {
+            if (lastDay == Long.MIN_VALUE || day < lastDay || day - lastDay > 14) return 0;
+            return (dayMask << (int) (day - lastDay)) & HISTORY_MASK;
+        }
     }
 
     public enum Venue { PLAZA, TAVERN, CAMPFIRE }
@@ -136,6 +149,15 @@ public final class Friendships extends SavedData {
         boolean highInitiated;
         boolean friends;
         boolean legacyClose;
+        int evidence;
+        long friendDay = Long.MIN_VALUE;
+
+        boolean compatibleEvidence() {
+            int admiration = evidence & MUTUAL;
+            // 普通切磋、教学不是重大人生事件。必须还确有一方主动欣赏，才补足另一向。
+            return (evidence & COMMON_INTEREST) != 0 || admiration == MUTUAL
+                    || admiration != 0 && (evidence & SHARED_HISTORY) != 0;
+        }
         long units;
         int todayUnits;
         boolean sharedToday;
@@ -156,7 +178,9 @@ public final class Friendships extends SavedData {
 
         Stage stage() {
             if (!friends) return Stage.ACQUAINTANCE;
-            if (!legacyClose && (units < CLOSE_UNITS || !meetsCloseActivityGate())) {
+            // 多年相识后刚刚结友的那天不跨两档；旧档不反推结友日期。
+            if (!legacyClose && (units < CLOSE_UNITS || !meetsCloseActivityGate()
+                    || friendDay != Long.MIN_VALUE && Math.max(lastDay, lastJointDay) <= friendDay)) {
                 return Stage.FRIEND;
             }
             // 最高档的必要条件是经确认的特殊共同经历；目前没有合资格事件，
@@ -218,7 +242,12 @@ public final class Friendships extends SavedData {
         boolean initiatedLow = socialId(initiator).equals(pair.low());
         boolean newDirection = initiatedLow ? !bond.lowInitiated : !bond.highInitiated;
         boolean bonus = sharedInterest && (nextDay || !bond.sharedToday);
-        if (!nextDay && !newDirection && !bonus) return false;
+        int admiration = initiatedLow ? LOW_ADMIRES : HIGH_ADMIRES;
+        boolean express = (bond.evidence & admiration) == 0
+                && SocialPreferences.admiresForSelection(initiator.effectivePreferenceViews(), responder);
+        if (!nextDay && !newDirection && !bonus && !express) return false;
+        if (sharedInterest) bond.evidence |= COMMON_INTEREST;
+        if (express) bond.evidence |= admiration;
 
         if (nextDay) {
             bond.days++;
@@ -230,6 +259,7 @@ public final class Friendships extends SavedData {
         bond.sharedToday |= sharedInterest;
         setDirty();
         checkFriendship(level, bond, initiator, responder);
+        if (express) LifeEmote.ADMIRE.show(initiator);
         feedback(level, initiator, responder, before, bond.stage(), first, reunion,
                 credited && firstEncounterToday);
         return credited || before != bond.stage();
@@ -244,7 +274,11 @@ public final class Friendships extends SavedData {
     public void recordReply(ServerLevel level, Resident initiator, Resident responder, long day,
                             Venue venue, UUID zone, PreferenceView interest) {
         if (!validPair(level, initiator, responder) || day != TownCalendar.absoluteDay(level)) return;
+        if (interest != null && (!interest.liked() || SocialPreferences.CATEGORY.equals(interest.category()))) {
+            interest = null;
+        }
         record(level, initiator, responder, day, interest != null);
+        FamiliarFaces.afterReply(level, initiator, responder, day);
         if (zone == null || venue == null) return;
         Bond bond = bonds.get(Pair.of(socialId(initiator), socialId(responder)));
         if (bond == null || day < bond.lastEncounter || day < bond.lastJointDay) return;
@@ -340,7 +374,10 @@ public final class Friendships extends SavedData {
         boolean firstEncounterToday = day > bond.lastEncounter;
         boolean newActivityDay = day > summary.lastDay;
         summary.count++;
-        if (newActivityDay) summary.days++;
+        if (newActivityDay) {
+            summary.dayMask = summary.recent(day) | 1;
+            summary.days++;
+        }
         summary.lastDay = day;
         summary.lastTick = tick;
         bond.noteJointDay(day);
@@ -404,8 +441,18 @@ public final class Friendships extends SavedData {
     }
 
     private void checkFriendship(ServerLevel level, Bond bond, Resident initiator, Resident responder) {
-        if (!bond.friends && bond.days >= FRIEND_DAYS && bond.units >= FRIEND_UNITS
-                && bond.lowInitiated && bond.highInitiated) {
+        if (bond.friends) return;
+        // 散落多年的三次活动可以成为人生故事，但不永久发放结友凭据。
+        // 在候选阶段每次有效来往重新核验；正式结友时冻结当时的依据。
+        bond.evidence &= ~SHARED_HISTORY;
+        for (var activity : bond.activities.values()) {
+            if (Integer.bitCount(activity.recent(bond.lastEncounter)) >= HABIT_DAYS) {
+                bond.evidence |= SHARED_HISTORY;
+                break;
+            }
+        }
+        if (bond.days >= FRIEND_DAYS && bond.units >= FRIEND_UNITS
+                && bond.lowInitiated && bond.highInitiated && bond.compatibleEvidence()) {
             becomeFriends(level, bond, initiator, responder);
         }
     }
@@ -414,6 +461,7 @@ public final class Friendships extends SavedData {
     @Occurrence(value = "social.friendship", topic = "social.exchange")
     private void becomeFriends(ServerLevel level, Bond bond, Resident a, Resident b) {
         bond.friends = true;
+        bond.friendDay = bond.lastEncounter;
         this.setDirty();
         Milestones.social(level, a, b, true);
     }
@@ -427,6 +475,13 @@ public final class Friendships extends SavedData {
         return bond == null ? null : new Snapshot(bond.days, bond.firstDay, bond.lastDay,
                 bond.lowInitiated, bond.highInitiated, bond.friends,
                 bond.units / 2.0, bond.stage(), bond.jointDays, bond.lastEncounter, bond.recentMask);
+    }
+
+    /** 读出本对已经发生的同好、两个方向的主动欣赏和长期共同活动，非好感分。 */
+    public int evidence(UUID first, UUID second) {
+        if (first == null || second == null || first.equals(second)) return 0;
+        Bond bond = bonds.get(Pair.of(first, second));
+        return bond == null ? 0 : bond.evidence;
     }
 
     public boolean hasMet(UUID first, UUID second) {
@@ -475,6 +530,8 @@ public final class Friendships extends SavedData {
             entry.putBoolean("HighInitiated", bond.highInitiated);
             entry.putBoolean("Friends", bond.friends);
             entry.putBoolean("LegacyClose", bond.legacyClose);
+            entry.putInt("Evidence", bond.evidence);
+            if (bond.friendDay != Long.MIN_VALUE) entry.putLong("FriendDay", bond.friendDay);
             entry.putLong("DepthHalfPoints", bond.units);
             entry.putInt("TodayHalfPoints", bond.todayUnits);
             entry.putBoolean("SharedToday", bond.sharedToday);
@@ -490,6 +547,7 @@ public final class Friendships extends SavedData {
                 t.putInt("Days", summary.days);
                 t.putLong("LastDay", summary.lastDay);
                 t.putLong("LastTick", summary.lastTick);
+                t.putInt("RecentActivityDays", summary.dayMask);
                 activities.put(activity.id, t);
             });
             if (!activities.isEmpty()) entry.put("Activities", activities);
@@ -537,6 +595,8 @@ public final class Friendships extends SavedData {
             bond.lowInitiated = entry.getBoolean("LowInitiated");
             bond.highInitiated = entry.getBoolean("HighInitiated");
             bond.friends = entry.getBoolean("Friends");
+            bond.evidence = entry.getInt("Evidence") & (COMMON_INTEREST | MUTUAL | SHARED_HISTORY);
+            if (bond.friends && entry.contains("FriendDay", Tag.TAG_LONG)) bond.friendDay = entry.getLong("FriendDay");
             // 老存档只有有效日和是否已结友；一日折一点，保留已成友，不伪造额外经历。
             boolean legacy = !entry.contains("DepthHalfPoints");
             bond.units = legacy ? 2L * bond.days : Math.max(0L, entry.getLong("DepthHalfPoints"));
@@ -563,6 +623,9 @@ public final class Friendships extends SavedData {
                 summary.days = t.getInt("Days");
                 summary.lastDay = t.getLong("LastDay");
                 summary.lastTick = t.getLong("LastTick");
+                summary.dayMask = t.getInt("RecentActivityDays") & HISTORY_MASK;
+                // 旧活动摘要只提供最后一次的日期，不能补出不存在的连续三日。
+                if (summary.days > 0 && summary.lastDay != Long.MIN_VALUE) summary.dayMask |= 1;
                 bond.activities.put(activity, summary);
             }
             int[] places = new int[Venue.values().length];

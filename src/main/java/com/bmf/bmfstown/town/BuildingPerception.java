@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.entity.SeatBlocks;
+import com.bmf.bmfstown.entity.profile.EverydayTemperament.Sightseeing;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -821,6 +822,12 @@ public final class BuildingPerception extends SavedData {
     @Nullable
     public Observation choose(ServerLevel level, Town town, BlockPos from, UUID resident,
                               @Nullable UUID recent, RandomSource random) {
+        return choose(level, town, from, resident, recent, random, Sightseeing.NEUTRAL);
+    }
+
+    @Nullable
+    public Observation choose(ServerLevel level, Town town, BlockPos from, UUID resident,
+                              @Nullable UUID recent, RandomSource random, Sightseeing preference) {
         TownPlaces data = towns.get(town.id());
         if (data == null || data.destinations.isEmpty() || !town.dimension().equals(dimension(level))
                 || random.nextDouble() >= BUILDING_CHANCE) {
@@ -834,10 +841,7 @@ public final class BuildingPerception extends SavedData {
                 continue;
             }
             double distance = Math.sqrt(place.visits.getFirst().stand().distSqr(from));
-            double weight = (1 + 3 * place.heat(now)) / (1 + distance / 24) / (1 + place.strolling.size());
-            if (place.id.equals(recent)) {
-                weight *= 0.25;
-            }
+            double weight = preference.weight(place.heat(now), distance, place.strolling.size(), place.id.equals(recent));
             total += weight;
             if (random.nextDouble() * total < weight) {
                 chosen = place;
@@ -847,10 +851,7 @@ public final class BuildingPerception extends SavedData {
         if (chosen == null) {
             return null;
         }
-        double acceptance = (0.35 + 0.65 * chosen.heat(now)) / (1 + chosen.strolling.size() / 2.0);
-        if (chosen.id.equals(recent)) {
-            acceptance *= 0.4;
-        }
+        double acceptance = preference.acceptance(chosen.heat(now), chosen.strolling.size(), chosen.id.equals(recent));
         if (random.nextDouble() >= acceptance) {
             return null;
         }
@@ -880,6 +881,17 @@ public final class BuildingPerception extends SavedData {
             data.index(place);
         }
         return true;
+    }
+
+    /** Only the exact, still-live feature already selected by the real observer. Never look for a substitute. */
+    boolean isRecentVisibleEdit(ServerLevel level, UUID townId, Observation source) {
+        TownPlaces data = towns.get(townId);
+        Place place = data == null ? null : data.places.get(source.place());
+        Edit edit = place == null ? null : place.edits.get(source.feature());
+        if (edit == null || !edit.solid()) return false;
+        long age = level.getServer().overworld().getGameTime() - edit.time();
+        return age >= 0 && age <= 24000L && level.hasChunkAt(source.feature())
+                && level.getBlockState(source.feature()).is(edit.current());
     }
 
     public void finish(UUID townId, UUID resident, Observation goal) {

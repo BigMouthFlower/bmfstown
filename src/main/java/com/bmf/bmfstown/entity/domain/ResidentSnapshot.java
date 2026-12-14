@@ -530,8 +530,8 @@ public final class ResidentSnapshot {
         if (this.dislikedMob != null) {
             tag.putString("DislikedMob", this.dislikedMob.name());
         }
-        tag.putIntArray("Axes", this.axes == null
-                ? new int[com.bmf.bmfstown.entity.profile.PersonalityAxis.COUNT] : this.axes);
+        // 未生成不等于十项全为零；后者是合法的极端人格。
+        if (this.axes != null) tag.putIntArray("Axes", this.axes.clone());
         CompoundTag knowledge = new CompoundTag();
         knowledge.putString("Equipped", this.equippedBookId);
         ListTag learnedTag = new ListTag();

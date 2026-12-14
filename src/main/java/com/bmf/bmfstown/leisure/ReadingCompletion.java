@@ -28,6 +28,7 @@ public final class ReadingCompletion {
         }
 
         Events.happen(reader, level, EventType.LEARNED, null, "book:" + bookId);
+        LifeStories.witnessed(level, reader, LifeStories.Kind.STUDY);
         rememberBook(level, reader, bookId);
         // 兜底首见（如管理员生成的书），再发读者本次学成通知；首见不能作为学成条件。
         BookBroadcast.discovered(level, reader.getIdentity().townId(), bookId);
@@ -57,5 +58,6 @@ public final class ReadingCompletion {
     static void finishIdleBook(Resident reader, ServerLevel level, long seed, int moodGain) {
         Events.happen(reader, level, EventType.READING, (double) moodGain, "idle:" + seed);
         reader.getKnowledge().onIdleBookFinished(seed);
+        LifeStories.witnessed(level, reader, LifeStories.Kind.BOOK);
     }
 }

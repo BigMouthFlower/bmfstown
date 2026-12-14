@@ -153,6 +153,7 @@ public final class WarriorGoals {
 
         @Override
         public void stop() {
+            WorkIcon.PATROL.set(resident, false);
             resident.getNavigation().stop();
             moving = false;
             destination = null;
@@ -166,6 +167,7 @@ public final class WarriorGoals {
         @Override
         public void tick() {
             Player player = leader();
+            dutyIcon(resident, player != null && player.isAlive() && !emergency);
             if (player == null) return;
             if (emergency && far(resident, player)) {
                 if (resident.getTarget() != null) resident.setTarget(null);
@@ -339,6 +341,13 @@ public final class WarriorGoals {
         private static final int[] STAGING_RINGS = {4,6,8,12};
     }
 
+    // Patrol and escort may last all day. Stagger short signals; do not show a permanent title.
+    private static void dutyIcon(Resident resident, boolean active) {
+        int phase = Math.floorMod(resident.tickCount + resident.getId() * 181, 960);
+        WorkIcon.PATROL.set(resident, active && phase < 52 && resident.isWarrior()
+                && resident.getTarget() == null && !resident.isSleeping());
+    }
+
     // ==========================================================
     //  站岗巡逻
     // ==========================================================
@@ -374,6 +383,7 @@ public final class WarriorGoals {
 
         @Override
         public void stop() {
+            WorkIcon.PATROL.set(resident, false);
             this.resident.getNavigation().stop();
         }
 
@@ -385,6 +395,7 @@ public final class WarriorGoals {
         @Override
         public void tick() {
             BlockPos post = this.resident.getGuardPost();
+            dutyIcon(resident, post != null);
             if (post == null) {
                 return;
             }

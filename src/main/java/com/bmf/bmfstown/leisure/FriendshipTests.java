@@ -276,10 +276,10 @@ public final class FriendshipTests {
                 && a.getStatus().mood() == mood, "初识有原因，重复不刷想法或心情");
         for (int day = 11; day <= 14; day++) f.record(l, a, b, day);
         h.assertTrue(!f.areFriends(x,y), "普通五日不足六点");
-        f.record(l, a, b, 15);
+        f.record(l, a, b, 15, true);
         h.assertTrue(f.areFriends(x,y), "同日反向证据可用于以后结友");
         for (int day = 16; day < 150; day++) f.record(l, a, b, day);
-        h.assertTrue(f.days(x,y) == 140 && f.bond(x,y).depth() == 140,
+        h.assertTrue(f.days(x,y) == 140 && f.bond(x,y).depth() == 140.5,
                 "结友后持续积累，不维护第二套分数");
         h.assertTrue(f.bond(x,y).stage() == Friendships.Stage.CLOSE, "再久也不能自动进入最高档");
         h.assertTrue(f.bond(x,y).recentDays(149) == 7 && f.bond(x,y).recentDays(156) == 0
@@ -822,5 +822,224 @@ public final class FriendshipTests {
             level.setDayTime(time);
         }
         h.succeed();
+    }
+
+    private static void neutralPair(Resident a, Resident b) {
+        sameTown(a, b);
+        for (var axis : PersonalityAxis.values()) {
+            a.getStatus().setAxis(axis, 50);
+            b.getStatus().setAxis(axis, 50);
+        }
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void repeatedSmallTalkCannotBypassEvidenceGate(GameTestHelper h) {
+        var l = h.getLevel();
+        var a = resident(h, 1, 1);
+        var b = resident(h, 2, 1);
+        neutralPair(a, b);
+        var data = new Friendships();
+        UUID x = a.getUUID(), y = b.getUUID();
+        for (int day = 1; day <= 365; day++) data.record(l, day % 2 == 0 ? a : b, day % 2 == 0 ? b : a, day);
+        h.assertTrue(!data.areFriends(x, y) && data.evidence(x, y) == 0 && data.days(x, y) == 365,
+                "一年轮流寒暄不凭空变成朋友");
+        data = Friendships.load(data.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
+        data.record(l, a, b, 365, true);
+        h.assertTrue(data.bond(x, y).stage() == Friendships.Stage.FRIEND && data.evidence(y, x) == 1,
+                "同日谈到确切同好可以结友，但不直升亲密");
+        data.jointActivity(l, a, b, 365, Friendships.JointActivity.SPARRING);
+        data = Friendships.load(data.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
+        h.assertTrue(data.bond(y, x).stage() == Friendships.Stage.FRIEND, "同日活动和重载均不跨档");
+        data.record(l, b, a, 366);
+        h.assertTrue(data.bond(y, x).stage() == Friendships.Stage.CLOSE, "后来真实来往可满足亲密");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void appreciationNeedsBothRealInitiatives(GameTestHelper h) {
+        var l = h.getLevel();
+        var a = resident(h, 1, 1);
+        var b = resident(h, 2, 1);
+        neutralPair(a, b);
+        var data = new Friendships();
+        UUID x = a.getUUID(), y = b.getUUID();
+        b.getStatus().setAxis(PersonalityAxis.HOPE, 85);
+        data.record(l, b, a, 1);
+        h.assertTrue(data.evidence(x, y) == 0, "被欣赏者主动并不证明对方主动接近");
+        for (int day = 2; day <= 8; day++) data.record(l, a, b, day);
+        int direction = x.compareTo(y) < 0 ? 2 : 4;
+        h.assertTrue(data.evidence(x, y) == direction && !data.areFriends(x, y), "单向欣赏不足成友");
+        data = Friendships.load(data.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
+        a.getStatus().setAxis(PersonalityAxis.WARLIKE, 85);
+        data.record(l, a, b, 9);
+        h.assertTrue(data.evidence(y, x) == direction, "画像变化不是交往行为");
+        data.record(l, b, a, 9);
+        h.assertTrue(data.evidence(x, y) == 6 && data.areFriends(x, y) && data.bond(x, y).depth() == 9,
+                "双方主动且欣赏的实际交往完成，反向证据不增分");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void meaningfulHistoryIsNotMereJointDays(GameTestHelper h) {
+        var l = h.getLevel();
+        var a = resident(h, 1, 1);
+        var b = resident(h, 2, 1);
+        neutralPair(a, b);
+        var data = new Friendships();
+        UUID x = a.getUUID(), y = b.getUUID();
+        for (int day = 1; day <= 7; day++) data.record(l, day == 1 ? a : b, day == 1 ? b : a, day);
+        data.jointActivity(l, a, b, 7, Friendships.JointActivity.SPARRING);
+        data.jointActivity(l, b, a, 8, Friendships.JointActivity.SPARRING);
+        data.jointActivity(l, a, b, 9, Friendships.JointActivity.TEACHING);
+        h.assertTrue(data.bond(x, y).jointDays() == 3 && !data.areFriends(x, y), "不同活动不能混充长期经历");
+        data.jointActivity(l, b, a, 23, Friendships.JointActivity.SPARRING);
+        h.assertTrue(!data.areFriends(x, y), "累计三日但前两次已过窗口，只写故事不成友");
+        data.jointActivity(l, b, a, 24, Friendships.JointActivity.SPARRING);
+        data = Friendships.load(data.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
+        data.jointActivity(l, b, a, 37, Friendships.JointActivity.SPARRING);
+        h.assertTrue(data.evidence(y, x) == 8 && !data.areFriends(x, y),
+                "读档后恰好十四日前至今共三日，普通共同活动不能脱离欣赏自动结友");
+        b.getStatus().setAxis(PersonalityAxis.HOPE, 85);
+        data.record(l, a, b, 37);
+        h.assertTrue(data.areFriends(x, y), "单向主动欣赏加近期切磋足以支持关系");
+        data.record(l, b, a, 400);
+        h.assertTrue(data.areFriends(x, y), "共同活动过期不撤销正式友谊");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void repeatedPracticeWithoutAppreciationStaysAcquaintance(GameTestHelper h) {
+        var level = h.getLevel();
+        var a = resident(h, 1, 1);
+        var b = resident(h, 2, 1);
+        neutralPair(a, b);
+        var data = new Friendships();
+        for (int day = 1; day <= 30; day++) {
+            data.record(level, day % 2 == 0 ? a : b, day % 2 == 0 ? b : a, day);
+            data.jointActivity(level, a, b, day, Friendships.JointActivity.TEACHING);
+        }
+        h.assertTrue(!data.areFriends(a.getUUID(), b.getUUID()) && data.evidence(a.getUUID(), b.getUUID()) == 8,
+                "连续三十日教学和双向交谈，不能伪装出欣赏或重大经历");
+        b.getStatus().setAxis(PersonalityAxis.HOPE, 85);
+        data.record(level, a, b, 45);
+        h.assertTrue(!data.areFriends(a.getUUID(), b.getUUID()) && (data.evidence(a.getUUID(), b.getUUID()) & 8) == 0,
+                "实际主动欣赏晚到，已经过期的教学经历不能凑成投缘证据");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void familiarDaysDeduplicateAndForgetWithoutInventingHistory(GameTestHelper h) {
+        var provider = h.getLevel().registryAccess();
+        var faces = new FamiliarFaces();
+        var pair = Friendships.Pair.of(UUID.randomUUID(), UUID.randomUUID());
+        UUID town = UUID.randomUUID(), elsewhere = UUID.randomUUID();
+        for (long day : new long[]{2, 4, 16}) {
+            h.assertTrue(faces.remember(pair, town, day) && !faces.remember(pair, town, day), "不同来源同日合一");
+        }
+        var tag = faces.save(new CompoundTag(), provider);
+        faces = FamiliarFaces.load(tag, provider);
+        h.assertTrue(faces.recentDays(pair, town, 16) == 3 && faces.recentDays(pair, town, 17) == 2
+                && faces.recentDays(pair, elsewhere, 16) == 0 && faces.recentDays(pair, town, 15) == 0,
+                "读档不补间隔日，跨镇、过期、回拨不算");
+        tag.getList("Pairs", Tag.TAG_COMPOUND).getCompound(0).remove("DaysMask");
+        h.assertTrue(FamiliarFaces.load(tag, provider).recentDays(pair, town, 16) == 1, "旧档只确认最后一日");
+        h.assertTrue(faces.remember(pair, elsewhere, 17) && faces.recentDays(pair, elsewhere, 17) == 1, "新镇重新累计");
+        h.succeed();
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void acquaintancesInviteOnlyToGatherOrWarmUp(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident a = resident(h, 3, 4), b = resident(h, 5, 4);
+        var town = outingTown(h, a, b);
+        try {
+            level.setDayTime(3 * 24000L + 6000);
+            var data = Friendships.get(level);
+            data.record(level, a, b, 1);
+            h.assertTrue(FamiliarFaces.rank(level, a, b) == 1 && !FriendOuting.reserve(a, b, level), "只交谈一天不足邀约");
+            data.record(level, b, a, 2);
+            h.assertTrue(FamiliarFaces.rank(level, a, b) == 2 && FriendOuting.plan(level, a, b) == null,
+                    "没有广场和营火不能改约散步");
+            h.setBlock(new BlockPos(8, 1, 4), net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            var destination = FriendOuting.plan(level, a, b);
+            h.assertTrue(destination != null && destination.kind() == OutingDestination.Kind.CAMPFIRE,
+                    "熟人可邀约同火");
+            var before = data.bond(a.getUUID(), b.getUUID());
+            h.assertTrue(FriendOuting.reserve(a, b, level) && !FriendOuting.reserve(b, a, level), "熟人双向争抢互斥");
+            h.assertTrue(b.getLeisureGoal().canUse(), "被邀请人接手");
+            a.hurtTime = 1;
+            b.getLeisureGoal().tick();
+            a.getLeisureGoal().tick();
+            h.assertTrue(!a.getLeisureGoal().hasCurrent() && !b.getLeisureGoal().hasCurrent()
+                    && before.equals(data.bond(a.getUUID(), b.getUUID())), "受伤即中止，无额外共同活动日与奖励");
+        } finally {
+            a.getLeisureGoal().stop();
+            b.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    /** 夹具只投递成功心跳，复用真实维度收尾。不是职业产出或自然停留频率测试。 */
+    @GameTest(template = OUTING_ROOM, batch = "sharedPresence", timeoutTicks = 80)
+    public static void jointWorkNeedsRealOverlapAndLookingNeedsSameFeature(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident a = resident(h, 2, 4), b = resident(h, 4, 4), c = resident(h, 5, 4);
+        var town = outingTown(h, a, b, c);
+        var faces = FamiliarFaces.get(level);
+        long day = Math.max(Math.floorDiv(time, 24000L), faces.save(new CompoundTag(), level.registryAccess()).getLong("Day"));
+        level.setDayTime(day * 24000L + 6000);
+        for (var r : List.of(a, b, c)) r.setNoAi(true);
+        UUID building = UUID.randomUUID();
+        var workers = Friendships.Pair.of(a.getUUID(), b.getUUID());
+        var viewers = Friendships.Pair.of(a.getUUID(), c.getUUID());
+        var station = h.absolutePos(new BlockPos(3, 1, 5));
+        h.setBlock(new BlockPos(3, 1, 5), net.minecraft.world.level.block.Blocks.CRAFTING_TABLE);
+        int[] ticks = {0};
+        boolean[] valid = {true};
+        java.util.function.Consumer<net.neoforged.neoforge.event.tick.LevelTickEvent.Post> step = event -> {
+            if (event.getLevel() != level || ticks[0] >= 38) return;
+            int tick = ++ticks[0];
+            for (var r : List.of(a, b, c)) r.setNoAi(false);
+            if (tick == 1) {
+                SharedPresence.observeBuilding(level, a, building);
+                SharedPresence.observeBuilding(level, c, UUID.randomUUID());
+                valid[0] &= faces.recentDays(viewers, town.id(), day) == 0;
+                SharedPresence.observeBuilding(level, c, building);
+                valid[0] &= faces.recentDays(viewers, town.id(), day) == 1;
+            }
+            SharedPresence.worked(a, station);
+            if (tick <= 8 || tick >= 19) SharedPresence.worked(b, station);
+            SharedPresence.observeActivity(level, a);
+            SharedPresence.observeActivity(level, b);
+            SharedPresence.observeActivity(level, c);
+            if (tick <= 24) valid[0] &= faces.recentDays(workers, town.id(), day) == 0;
+        };
+        java.util.function.Consumer<net.neoforged.neoforge.event.tick.LevelTickEvent.Post> stop = event -> {
+            if (event.getLevel() == level) for (var r : List.of(a, b, c)) r.setNoAi(true);
+        };
+        var bus = net.neoforged.neoforge.common.NeoForge.EVENT_BUS;
+        var type = net.neoforged.neoforge.event.tick.LevelTickEvent.Post.class;
+        bus.addListener(net.neoforged.bus.api.EventPriority.HIGH, type, step);
+        bus.addListener(net.neoforged.bus.api.EventPriority.LOWEST, type, stop);
+        h.runAfterDelay(42, () -> {
+            bus.unregister(step);
+            bus.unregister(stop);
+            try {
+                h.assertTrue(ticks[0] == 38 && valid[0], "同造物才认可，断工不拼接");
+                h.assertTrue(faces.recentDays(workers, town.id(), day) == 1
+                        && faces.recentDays(Friendships.Pair.of(b.getUUID(), c.getUUID()), town.id(), day) == 0,
+                        "持续共工才算，旁人不会被带入");
+                h.assertTrue(!Friendships.get(level).hasMet(a.getUUID(), b.getUUID()), "共工不创建交谈或友谊");
+            } finally {
+                for (var r : List.of(a, b, c)) r.discard();
+                TownSaveData.get(level).remove(town.id().toString(), null);
+                level.setDayTime(time);
+            }
+            h.succeed();
+        });
     }
 }

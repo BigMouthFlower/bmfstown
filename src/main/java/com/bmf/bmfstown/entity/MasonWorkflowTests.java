@@ -226,6 +226,8 @@ public final class MasonWorkflowTests {
         var scene = scene(helper);
         var level = helper.getLevel();
         var mason = scene.mason();
+        // This empty template has no floor: provide a legal working tile for the manual goal ticks.
+        helper.setBlock(POST.south().below(), Blocks.SMOOTH_STONE);
         var goal = mason.stonemasonGoalForTest();
         var chest = box(helper, FIRST);
         chest.setItem(0, new ItemStack(Items.COPPER_BLOCK, 16));

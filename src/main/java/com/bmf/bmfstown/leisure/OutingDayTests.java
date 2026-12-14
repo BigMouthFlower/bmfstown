@@ -40,6 +40,29 @@ public final class OutingDayTests {
     private static final long DAY = 8;
 
     @GameTest(template = ROOM)
+    public static void overlappingInviterStepsAsideBeforeSpeaking(GameTestHelper h) {
+        fixture(h, Kind.PLAZA, pair -> {
+            Resident a = pair.a, b = pair.b;
+            a.moveTo(b.position().add(.0068, 0, 0));
+            h.assertTrue(!FriendOuting.faceToFace(a, b), "同一点不算面对面");
+            h.assertTrue(FriendOuting.reserve(a, b, pair.level) && b.getLeisureGoal().canUse(), "预约结伴");
+            var outing = (FriendOuting) a.getLeisureGoal().currentVisit();
+            a.getLeisureGoal().tick();
+            var step = (BlockPos) field(outing, "sidestep");
+            h.assertTrue(step != null && !a.getNavigation().isDone() && a.distanceToSqr(b) < .01
+                    && "MEETING".equals(field(outing, "phase").toString()), "不瞬移，先向独立落脚点寻路");
+            var path = a.getNavigation().getPath();
+            h.assertTrue(path != null && path.getEndNode() != null && path.getEndNode().asBlockPos().equals(step),
+                    "不能把仍然重合的邻格路径当作让位成功");
+            a.moveTo(step.getBottomCenter());
+            a.getLeisureGoal().tick();
+            h.assertTrue(FriendOuting.faceToFace(a, b) && "INVITED".equals(field(outing, "phase").toString())
+                    && field(outing, "sidestep") == null, "分开后可真实邀约并释放临时位置");
+            pair.assertDays(0, "刚发出邀请");
+        });
+    }
+
+    @GameTest(template = ROOM)
     public static void bothMustGather(GameTestHelper h) {
         fixture(h, Kind.PLAZA, Pair::participate);
     }
@@ -114,8 +137,12 @@ public final class OutingDayTests {
     public static void lostBookCancelsJointReading(GameTestHelper h) {
         fixture(h, Kind.LIBRARY, pair -> {
             pair.handoff();
-            pair.a.getLeisureGoal().tick();
+            pair.startAtVenue(pair.a);
             h.assertTrue(!pair.a.getMainHandItem().isEmpty(), "第一人已取书");
+            var second = (LibraryReadActivity) pair.b.getLeisureGoal().currentVisit();
+            var first = (LibraryReadActivity) pair.a.getLeisureGoal().currentVisit();
+            h.assertTrue(!second.readingStand().equals(first.readingStand()), "同一书架分配两个不同站位");
+            pair.b.moveTo(second.readingStand().getBottomCenter());
             ((Container) pair.level.getBlockEntity(pair.route.anchor())).clearContent();
             pair.tick();
             h.assertTrue(!pair.b.getLeisureGoal().hasCurrent(), "另一人无书可取");
@@ -202,8 +229,8 @@ public final class OutingDayTests {
         }
 
         void moveBothToSpot() {
-            a.moveTo(route.spot().getBottomCenter());
-            b.moveTo(route.spot().getBottomCenter());
+            a.moveTo(route.spot().getBottomCenter().add(.46, 0, 0));
+            b.moveTo(route.spot().getBottomCenter().add(-.46, 0, 0));
         }
 
         void handoff() {
@@ -235,7 +262,11 @@ public final class OutingDayTests {
                 case PLAZA -> r.moveTo(((BlockPos) field(visit, "spot")).getBottomCenter());
                 case CAMPFIRE -> r.moveTo(((CampfireRestActivity) visit).seatSpot().getBottomCenter());
                 case TAVERN -> r.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.HONEY_BOTTLE));
-                case LIBRARY -> h.assertTrue(r.getMainHandItem().isEmpty(), "取书前空手");
+                case LIBRARY -> {
+                    h.assertTrue(r.getMainHandItem().isEmpty(), "到位取书前保持空手");
+                    var reading = (LibraryReadActivity) visit;
+                    r.moveTo(reading.readingStand().getBottomCenter());
+                }
                 case WALK -> throw new AssertionError();
             }
             r.getLeisureGoal().tick();

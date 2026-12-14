@@ -56,11 +56,28 @@ public final class SpeechOverlay {
     private static int maxRows;
     private static long lastLevelUnload = Long.MIN_VALUE;
 
+    // One server-authorized, short-lived announcement; never a speech receipt or a chat message.
+    private record SparCue(UUID id, Vec3 spot, long until) {}
+    private static final int NOTICE_COLOR = 0xE2B8FF;
+    private static final Component NOTICE_TEXT = Component.translatable("overlay.bmfstown.spar.notice");
+    private static SparCue cue;
+    private static List<Row> noticeRows;
+
+    public static void sparNotice(UUID boutId, Vec3 spot, long until) {
+        var level = Minecraft.getInstance().level;
+        if (level == null || until <= level.getGameTime()) {
+            if (cue != null && cue.id().equals(boutId)) cue = null;
+            return;
+        }
+        cue = new SparCue(boutId, spot, until);
+    }
+
     private SpeechOverlay() {
     }
 
     @SubscribeEvent
     public static void disconnected(ClientPlayerNetworkEvent.LoggingOut event) {
+        cue = null;
         source = null;
         latest.clear();
         layouts.clear();
@@ -70,6 +87,7 @@ public final class SpeechOverlay {
     public static void levelUnloaded(LevelEvent.Unload event) {
         if (event.getLevel() instanceof net.minecraft.client.multiplayer.ClientLevel) {
             // History stays available across dimensions; old speech can no longer point at an entity.
+            cue = null;
             lastLevelUnload = System.nanoTime();
         }
     }
@@ -82,13 +100,15 @@ public final class SpeechOverlay {
                 latest.put(entry.line().speakerUuid(), entry);
             }
             // Discard old text as soon as it leaves the bounded history.
-            if (!layouts.isEmpty()) {
+            if (entries.isEmpty()) layouts.clear();
+            else if (!layouts.isEmpty()) {
                 layouts.keySet().removeIf(entry -> entry.receivedNanos() < entries.getFirst().receivedNanos());
             }
         }
         if (language != Language.getInstance() || options != settings) {
             language = Language.getInstance();
             options = settings;
+            noticeRows = null;
             layouts.clear();
         }
     }
@@ -163,6 +183,7 @@ public final class SpeechOverlay {
     @SubscribeEvent
     public static void subtitles(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
+        if (cue != null && (mc.level == null || cue.until() <= mc.level.getGameTime())) cue = null;
         if (mc.level == null || mc.player == null || mc.gameMode == null || mc.screen != null || mc.options.hideGui) {
             return;
         }
@@ -172,7 +193,8 @@ public final class SpeechOverlay {
         }
         List<Received> entries = ClientSpeech.recent();
         long now = System.nanoTime();
-        if (entries.isEmpty() || (now - entries.getLast().receivedNanos()) * 1e-9 >= Math.max(12, settings.subtitleSeconds())) {
+        if (cue == null && (entries.isEmpty()
+                || (now - entries.getLast().receivedNanos()) * 1e-9 >= Math.max(12, settings.subtitleSeconds()))) {
             return;
         }
         GuiGraphics graphics = event.getGuiGraphics();
@@ -195,11 +217,17 @@ public final class SpeechOverlay {
         while (true) {
             int top = SpeechPresentation.topOfLane(height, bottom, ROW_STEP);
             int rows = Math.min(4, (bottom - top) / ROW_STEP);
-            if (rows < 1) return;
+            if (rows < 1 && cue == null) return;
             if (available != textWidth || maxRows != rows) {
                 textWidth = available;
+                noticeRows = null;
                 maxRows = rows;
                 layouts.clear();
+            }
+            if (rows < 1) {
+                // Unusually tall health / mount bars can leave no room for ordinary speech.
+                drawSparNotice(mc, graphics, cue, Math.min(top, bottom), icons);
+                return;
             }
             if (ChatHudBounds.any()) {
                 int safe = layoutStack(mc, graphics, entries, settings, now, top, bottom, icons, false);
@@ -209,6 +237,7 @@ public final class SpeechOverlay {
                 }
             }
             layoutStack(mc, graphics, entries, settings, now, top, bottom, icons, true);
+            if (cue != null) drawSparNotice(mc, graphics, cue, top, icons);
             return;
         }
     }
@@ -269,25 +298,47 @@ public final class SpeechOverlay {
         return safe;
     }
 
+    private static void drawSparNotice(Minecraft mc, GuiGraphics graphics, SparCue notice, int laneTop, int icons) {
+        if (noticeRows == null) noticeRows = wrap(mc.font, NOTICE_TEXT, textWidth, 2);
+        int center = graphics.guiWidth() / 2;
+        int half = (textWidth + icons + 1) / 2 + 4;
+        int height = noticeRows.size() * ROW_STEP;
+        int crosshair = graphics.guiHeight() / 2;
+        // Own lane above the full caption budget, even when a new line is sliding in.
+        int y = laneTop - 3 - height;
+        while (y >= 4) {
+            if (y < crosshair + 10 && y + height > crosshair - 10) y = crosshair - 10 - height;
+            int safe = ChatHudBounds.clearAbove(center - half, y, center + half, y + height, y + height);
+            if (safe == y + height) {
+                drawAtTarget(mc, graphics, notice.spot(), noticeRows, center, y, 255, NOTICE_COLOR);
+                return;
+            }
+            y = safe - height;
+        }
+    }
+
     private static void drawCaption(Minecraft mc, GuiGraphics graphics, Received entry, List<Row> lines, int center, int y, int alpha) {
         Line line = entry.line();
-        float angle = Float.NaN;
-        int elevation = 0;
+        Vec3 target = null;
         if (entry.receivedNanos() > lastLevelUnload && (options.showArrow() || options.showHeight())) {
             Entity speaker = mc.level.getEntity(line.entityId());
-            if (speaker instanceof Resident && speaker.isAlive() && speaker.getUUID().equals(line.speakerUuid())) {
-                Camera camera = mc.gameRenderer.getMainCamera();
-                float partial = camera.getPartialTickTime();
-                Vec3 origin = mc.player.getPosition(partial);
-                Vec3 target = speaker.getPosition(partial);
-                if (options.showArrow()) {
-                    // Camera.setup already reverses yaw in third-person front view. Do not flip it twice.
-                    angle = SpeechPresentation.bearing(target.x - origin.x, target.z - origin.z, camera.getYRot());
-                }
-                if (options.showHeight()) {
-                    elevation = SpeechPresentation.elevation(target.y - origin.y);
-                }
-            }
+            if (speaker instanceof Resident && speaker.isAlive() && speaker.getUUID().equals(line.speakerUuid()))
+                target = speaker.getPosition(mc.gameRenderer.getMainCamera().getPartialTickTime());
+        }
+        drawAtTarget(mc, graphics, target, lines, center, y, alpha, 0xFFFFFF);
+    }
+
+    private static void drawAtTarget(Minecraft mc, GuiGraphics graphics, Vec3 target, List<Row> lines,
+                                     int center, int y, int alpha, int rgb) {
+        float angle = Float.NaN;
+        int elevation = 0;
+        if (target != null && (options.showArrow() || options.showHeight())) {
+            Camera camera = mc.gameRenderer.getMainCamera();
+            Vec3 origin = mc.player.getPosition(camera.getPartialTickTime());
+            // Camera.setup already reverses yaw in third-person front view. Do not flip it twice.
+            if (options.showArrow())
+                angle = SpeechPresentation.bearing(target.x - origin.x, target.z - origin.z, camera.getYRot());
+            if (options.showHeight()) elevation = SpeechPresentation.elevation(target.y - origin.y);
         }
         int prefix = (Float.isNaN(angle) ? 0 : ARROW_WIDTH) + (elevation == 0 ? 0 : HEIGHT_WIDTH);
         int background = (int) Math.round(alpha * options.backgroundOpacity()) << 24;
@@ -298,7 +349,7 @@ public final class SpeechOverlay {
             }
             if (prefix > 0) {
                 if (!Float.isNaN(angle)) {
-                    drawArrow(graphics, x + 5, y + 5, angle, alpha);
+                    drawArrow(graphics, x + 5, y + 5, angle, alpha, rgb == NOTICE_COLOR ? rgb : 0x88F7F0);
                     x += ARROW_WIDTH;
                 }
                 if (elevation != 0) {
@@ -307,17 +358,17 @@ public final class SpeechOverlay {
                 }
                 prefix = 0;
             }
-            graphics.drawString(mc.font, row.text(), x, y + 1, (alpha << 24) | 0xFFFFFF, true);
+            graphics.drawString(mc.font, row.text(), x, y + 1, (alpha << 24) | rgb, true);
             y += ROW_STEP;
         }
     }
 
-    private static void drawArrow(GuiGraphics g, int x, int y, float radians, int alpha) {
+    private static void drawArrow(GuiGraphics g, int x, int y, float radians, int alpha, int rgb) {
         PoseStack pose = g.pose();
         pose.pushPose();
         pose.translate(x + 0.5F, y + 0.5F, 0);
         pose.mulPose(Axis.ZP.rotation(radians));
-        int color = (alpha << 24) | 0x88F7F0;
+        int color = (alpha << 24) | rgb;
         g.fill(-1, -4, 1, 4, color);
         for (int i = 1; i <= 3; i++) {
             g.fill(-1 - i, i - 4, -i, i - 2, color);
@@ -336,6 +387,36 @@ public final class SpeechOverlay {
         g.fill(x - 2, y - sign * 3, x + 3, y - sign * 3 + 1, color);
     }
 
+    /** Shared visibility decision so an icon never competes with an actual overhead line. */
+    public static boolean hasVisibleOverheadSpeech(Resident resident) {
+        return visibleOverheadEntry(resident, SpeechSettings.get()) != null;
+    }
+
+    /** Width in world units for a short reaction placed beside, never over, the dialogue. */
+    public static float overheadHalfWidth(Resident resident) {
+        Received entry = visibleOverheadEntry(resident, SpeechSettings.get());
+        if (entry == null) return 0;
+        Layout layout = layouts.computeIfAbsent(entry, Layout::new);
+        float edge = 0;
+        for (Row row : layout.rows(Minecraft.getInstance().font, entry.line(), true))
+            edge = Math.max(edge, row.width() * 0.5F + 2);
+        return edge * 0.021F;
+    }
+
+    private static Received visibleOverheadEntry(Resident resident, SpeechSettings settings) {
+        if (settings.mode() != SpeechSettings.Mode.BUBBLES && settings.mode() != SpeechSettings.Mode.BOTH) return null;
+        List<Received> entries = ClientSpeech.recent();
+        if (entries.isEmpty()) return null;
+        prepare(entries, settings);
+        Received entry = latest.get(resident.getUUID());
+        if (entry == null || entry.receivedNanos() <= lastLevelUnload || entry.line().entityId() != resident.getId()) return null;
+        double age = (System.nanoTime() - entry.receivedNanos()) * 1e-9;
+        if (age >= Math.max(12, settings.bubbleSeconds())) return null;
+        Layout layout = layouts.computeIfAbsent(entry, Layout::new);
+        int seconds = settings.bubbleSeconds() == 0 ? layout.autoSeconds : settings.bubbleSeconds();
+        return Math.round(255 * SpeechPresentation.opacity(age, seconds)) >= 4 ? entry : null;
+    }
+
     /** Vanilla has already culled and interpolated this resident. No client-side entity or world scan. */
     @SubscribeEvent
     public static void bubble(RenderLivingEvent.Post<?, ?> event) {
@@ -347,28 +428,11 @@ public final class SpeechOverlay {
             return;
         }
         SpeechSettings settings = SpeechSettings.get();
-        if (settings.mode() != SpeechSettings.Mode.BUBBLES && settings.mode() != SpeechSettings.Mode.BOTH) {
-            return;
-        }
-        List<Received> entries = ClientSpeech.recent();
-        if (entries.isEmpty()) {
-            return;
-        }
-        prepare(entries, settings);
-        Received entry = latest.get(resident.getUUID());
-        if (entry == null || entry.receivedNanos() <= lastLevelUnload || entry.line().entityId() != resident.getId()) {
-            return;
-        }
-        double age = (System.nanoTime() - entry.receivedNanos()) * 1e-9;
-        if (age >= Math.max(12, settings.bubbleSeconds())) {
-            return;
-        }
+        Received entry = visibleOverheadEntry(resident, settings);
+        if (entry == null) return;
         Layout layout = layouts.computeIfAbsent(entry, Layout::new);
         int seconds = settings.bubbleSeconds() == 0 ? layout.autoSeconds : settings.bubbleSeconds();
-        int alpha = Math.round(255 * SpeechPresentation.opacity(age, seconds));
-        if (alpha < 4) {
-            return;
-        }
+        int alpha = Math.round(255 * SpeechPresentation.opacity((System.nanoTime() - entry.receivedNanos()) * 1e-9, seconds));
         List<Row> lines = layout.rows(mc.font, entry.line(), true);
         PoseStack pose = event.getPoseStack();
         pose.pushPose();

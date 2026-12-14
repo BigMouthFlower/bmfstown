@@ -5,6 +5,7 @@ import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.PreferenceView;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.PersonalitySummary;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import java.util.ArrayList;
 import java.util.List;
@@ -164,6 +165,7 @@ final class ResidentPreferencesPage extends ResidentPage {
 
     private record HobbyLine(FormattedCharSequence text, int color) {}
     private List<PreferenceView> lastPreferenceViews;
+    private int[] lastPreferenceAxes;
     private boolean lastPreferencesSynced;
     private net.minecraft.locale.Language lastPreferenceLanguage;
     private int lastPreferenceWidth = -1;
@@ -172,25 +174,32 @@ final class ResidentPreferencesPage extends ResidentPage {
     private List<HobbyLine> preferenceLines(ResidentSnapshot snapshot) {
         List<PreferenceView> rows = snapshot.preferenceViews();
         boolean synced = snapshot.hasPreferenceViews();
+        int[] axes = synced ? snapshot.axes() : null;
         int width = hobbyContentRight(false) - TEXT_PAD - 5;
         var language = net.minecraft.locale.Language.getInstance();
         if (lastPreferencesSynced == synced && language == lastPreferenceLanguage
-                && width == lastPreferenceWidth && rows.equals(lastPreferenceViews)) return cachedPreferenceLines;
+                && width == lastPreferenceWidth && rows.equals(lastPreferenceViews)
+                && java.util.Arrays.equals(axes, lastPreferenceAxes)) return cachedPreferenceLines;
         // 先按完整宽度换行；内容溢出才为滚动条让位。两次测量均只在缓存失效时进行。
-        List<HobbyLine> lines = wrapPreferences(rows, synced, width);
+        List<String> summary = PersonalitySummary.keys(axes);
+        List<HobbyLine> lines = wrapPreferences(rows, synced, width, summary);
         if (hobbyContentHeight(lines.size()) > hobbyListBottom() - hobbyListTop()) {
-            lines = wrapPreferences(rows, synced, hobbyContentRight(true) - TEXT_PAD - 5);
+            lines = wrapPreferences(rows, synced, hobbyContentRight(true) - TEXT_PAD - 5, summary);
         }
         lastPreferenceLanguage = language;
         lastPreferencesSynced = synced;
         lastPreferenceWidth = width;
         lastPreferenceViews = rows;
+        lastPreferenceAxes = axes;
         cachedPreferenceLines = List.copyOf(lines);
         return cachedPreferenceLines;
     }
 
-    private List<HobbyLine> wrapPreferences(List<PreferenceView> rows, boolean synced, int width) {
+    private List<HobbyLine> wrapPreferences(List<PreferenceView> rows, boolean synced, int width, List<String> summary) {
         List<HobbyLine> lines = new ArrayList<>();
+        for (String phrase : summary) {
+            addHobbyLine(lines, Component.translatable(phrase), width, CHARCOAL.ink());
+        }
         String key = "gui.bmfstown.resident.preference.";
         if (rows.isEmpty()) {
             addHobbyLine(lines, Component.translatable(key + (synced ? "empty" : "syncing")), width, CHARCOAL.muted());

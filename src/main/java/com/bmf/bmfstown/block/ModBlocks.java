@@ -37,6 +37,11 @@ public final class ModBlocks {
                             .noOcclusion()
                             .pushReaction(PushReaction.DESTROY));
 
+    public static final DeferredBlock<BookkeepingDeskBlock> BOOKKEEPING_DESK =
+            BLOCKS.registerBlock("bookkeeping_desk", BookkeepingDeskBlock::new,
+                    BlockBehaviour.Properties.of().mapColor(MapColor.WOOD)
+                            .strength(2.0F).sound(SoundType.WOOD).pushReaction(PushReaction.BLOCK));
+
     /** 镇公告栏：阅读所在镇纪事，潜行切换过客。 */
     public static final DeferredBlock<BulletinBoardBlock> BULLETIN_BOARD =
             BLOCKS.registerBlock("bulletin_board", BulletinBoardBlock::new,

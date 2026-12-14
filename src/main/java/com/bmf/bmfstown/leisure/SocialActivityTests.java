@@ -60,6 +60,7 @@ public final class SocialActivityTests {
 
     @GameTest(template = TEMPLATE)
     public static void plazaNaturalArrivalRequiresSameZoneFloorAndClearReach(GameTestHelper helper) {
+        helper.setBlock(new BlockPos(2, 0, 1), Blocks.STONE);
         var level = helper.getLevel();
         var resident = resident(helper, 0);
         var spot = helper.absolutePos(new BlockPos(2, 1, 1));
@@ -551,8 +552,16 @@ public final class SocialActivityTests {
         var reading = student.getLeisureGoal();
         try {
             level.setDayTime(time - Math.floorMod(time, 24000L) + 6000);
+            // The room fixture has no guaranteed floor. Give the reader a real, free stand
+            // at the shelf face and the teacher a separate adjacent tile.
+            for (int x = 3; x <= 5; x++) {
+                h.setBlock(new BlockPos(x, 0, 4), Blocks.STONE);
+                h.setBlock(new BlockPos(x, 1, 4), Blocks.AIR);
+                h.setBlock(new BlockPos(x, 2, 4), Blocks.AIR);
+            }
             teacher.moveTo(h.absolutePos(new BlockPos(3, 1, 4)).getBottomCenter());
             student.moveTo(h.absolutePos(new BlockPos(4, 1, 4)).getBottomCenter());
+            student.setOnGround(true);
             student.setNoAi(false);
             teacher.getIdentity().setTownId(id);
             student.getIdentity().setTownId(id);
@@ -560,7 +569,9 @@ public final class SocialActivityTests {
             teacher.getGrowth().setSkillXp(SkillType.MASONRY, 500);
             teacher.getIdentity().setProfession(ProfessionType.WORKER);
             var shelfPos = new BlockPos(5, 1, 4);
-            h.setBlock(shelfPos, Blocks.CHISELED_BOOKSHELF);
+            h.setBlock(shelfPos, Blocks.CHISELED_BOOKSHELF.defaultBlockState().setValue(
+                    net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
+                    net.minecraft.core.Direction.WEST));
             var shelf = (ChiseledBookShelfBlockEntity) level.getBlockEntity(h.absolutePos(shelfPos));
             var book = new ItemStack(ModItems.FINISHED_BOOK.get());
             book.set(ModDataComponents.BOOK_CONTENT.get(),
@@ -571,6 +582,14 @@ public final class SocialActivityTests {
                     == LeisureGoal.TestResult.QUEUED && reading.canUse(), "阅读未启动");
             reading.tick();
             h.assertTrue(reading.isReadingNow(), "学生未取到闲书");
+            var seat = student.position();
+            student.moveTo(seat.add(0, 0, 1));
+            h.assertTrue(!new TeachKnowledgeActivity().canStart(teacher, level), "离开阅读位不能开始授课");
+            student.moveTo(seat);
+            var original = student.getMainHandItem();
+            student.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, original.copy());
+            h.assertTrue(!new TeachKnowledgeActivity().canStart(teacher, level), "同名副本不能冒充借出的原书");
+            student.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, original);
             var lesson = new TeachKnowledgeActivity();
             h.assertTrue(lesson.canStart(teacher, level) && lesson.start(teacher, level), "转职者应能教旧技能");
             try (var a = new Ear(level, teacher.position()); var b = new Ear(level, student.position())) {
@@ -700,7 +719,7 @@ public final class SocialActivityTests {
         helper.succeed();
     }
 
-    @GameTest(template = "fireworkstests.room13x6x11")
+    @GameTest(template = "fireworkstests.room13x6x11", batch = "sparTimeline", timeoutTicks = 300)
     public static void sparCommandSendsBothAndWaitsForArrival(GameTestHelper helper) {
         var level = helper.getLevel();
         for (int x = 1; x <= 11; x++) {
@@ -731,6 +750,7 @@ public final class SocialActivityTests {
         first.getIdentity().setTownId(townId);
         second.getIdentity().setTownId(townId);
         long time = level.getDayTime();
+        boolean scheduled = false;
         try {
             level.setDayTime(time - Math.floorMod(time, 24000L) + 10_100);
             var source = level.getServer().createCommandSourceStack().withLevel(level)
@@ -759,55 +779,96 @@ public final class SocialActivityTests {
             Path oldStroll = second.getNavigation().getPath();
             level.getServer().getCommands().performPrefixedCommand(source, "bmfstown socialtest spar");
             helper.assertTrue(firstGoal.canUse(), "指令应为第一人安排前往广场");
+            firstGoal.start();
             second.goalSelector.tick();
             helper.assertTrue(!stroll.isRunning() && secondGoal.hasCurrent(), "比武赴约应接管同优先级的普通闲逛");
             helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring(), "应预订同一场比武");
             firstGoal.tick();
             secondGoal.tick();
-            // 普通闲逛若恰巧指向中心，原版导航会复用终点偏一格的路径。
-            // 精确落点筛选可以改选广场内的邻格；要验证接管和赴约，而非强求同一格。
-            BlockPos secondSpot = second.getNavigation().getTargetPos();
+            // 两人保持独立站位，导航目标由当时的租约和地形决定，不锁旧中心。
+            var firstSpot = ((PlazaGatherActivity) firstGoal.currentVisit()).gatheringSpot();
+            var secondSpot = ((PlazaGatherActivity) secondGoal.currentVisit()).gatheringSpot();
+            var firstPath = first.getNavigation().getPath();
             Path approach = second.getNavigation().getPath();
-            helper.assertTrue(spot.equals(first.getNavigation().getTargetPos()) && !first.getNavigation().isDone()
-                    && secondSpot != null && plaza.contains(secondSpot) && approach != null
-                    && approach != oldStroll && !approach.isDone() && approach.canReach()
-                    && approach.getEndNode() != null && plaza.contains(approach.getEndNode().asBlockPos()),
-                    "双方应实际寻路前往同一广场，不能沿用闲逛路径");
-            first.moveTo(spot.getBottomCenter());
+            helper.assertTrue(firstSpot != null && secondSpot != null && !firstSpot.equals(secondSpot)
+                    && plaza.contains(firstSpot) && plaza.contains(secondSpot)
+                    && firstPath != null && !firstPath.isDone()
+                    && approach != null && approach != oldStroll && !approach.isDone(),
+                    "两人实际改走赴约路线，终点在同一广场内但不共格");
+            first.moveTo(firstSpot.getBottomCenter());
             for (int i = 0; i < 45; i++) {
                 firstGoal.tick();
             }
             helper.assertTrue(firstGoal.gatheringIn(plaza) && first.getGrowth().skillXp(SkillType.COMBAT) == 0
                     && firstGoal.isSparring(), "先到的人应该等候，不能结算或取消");
-            second.moveTo(spot.equals(secondSpot) ? spot.getBottomCenter().add(1.2, 0, 0)
-                    : secondSpot.getBottomCenter());
+            second.moveTo(secondSpot.getBottomCenter());
             secondGoal.tick();
             helper.assertTrue(secondGoal.gatheringIn(plaza), "第二人到齐后才可以开打");
-            for (int i = 0; i < 40; i++) {
-                firstGoal.tick();
-                secondGoal.tick();
+            if (first.distanceToSqr(second) > 4) {
+                // 如果分配在斜对角，走近一格再演示完整切磋节拍，不靠重叠触发。
+                var oneStepCloser = second.position().lerp(first.position(), .35);
+                second.moveTo(oneStepCloser);
             }
+            // 不让选择器与夹具重复推进；按真实服务器时间逐刻驱动同一对已预约的活动。
+            first.setNoAi(true);
+            second.setNoAi(true);
+            first.getNavigation().stop();
+            second.getNavigation().stop();
             int killXp = Config.WARRIOR_XP_PER_KILL.get();
-            helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
-                    && second.getGrowth().skillXp(SkillType.COMBAT) == killXp, "到齐后双方各领取一次比武经验");
-            for (int i = 0; i < 39; i++) {
+            int preparation = Config.SPARRING_PREP_ENABLED.get() ? Config.SPARRING_PREP_SECONDS.get() * 20 : 0;
+            int result = preparation + 20;
+            long day = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
+            for (int i = 0; i < 180; ++i) {
                 firstGoal.tick();
                 secondGoal.tick();
             }
-            helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring(), "胜负反应应留足两秒");
-            firstGoal.tick();
-            secondGoal.tick();
-            helper.assertTrue(!firstGoal.hasCurrent() && !secondGoal.hasCurrent(),
-                    "比武收尾后双方应释放广场活动和移动控制");
-            helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
-                    && second.getGrowth().skillXp(SkillType.COMBAT) == killXp, "比武收尾不得重复结算经验");
-            firstGoal.stop();
-            secondGoal.stop();
+            helper.assertTrue(first.getStatus().lastSparDay() != day && second.getStatus().lastSparDay() != day
+                    && first.getGrowth().skillXp(SkillType.COMBAT) == 0 && second.getGrowth().skillXp(SkillType.COMBAT) == 0,
+                    "同刻重复调用不得加快倒计时或提前给经验");
+            for (int i = 1; i <= result + 40; i++) {
+                final int age = i;
+                helper.runAfterDelay(age, () -> {
+                    boolean clean = true;
+                    try {
+                        firstGoal.tick();
+                        secondGoal.tick();
+                        if (age < result) {
+                            helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring()
+                                    && first.getGrowth().skillXp(SkillType.COMBAT) == 0
+                                    && second.getGrowth().skillXp(SkillType.COMBAT) == 0
+                                    && first.getStatus().lastSparDay() != day && second.getStatus().lastSparDay() != day,
+                                    "准备及交手中不能提前结算：" + age);
+                        } else {
+                            helper.assertTrue(first.getGrowth().skillXp(SkillType.COMBAT) == killXp
+                                    && second.getGrowth().skillXp(SkillType.COMBAT) == killXp
+                                    && first.getStatus().lastSparDay() == day && second.getStatus().lastSparDay() == day,
+                                    "到齐交手后双方各领取一次经验，收尾不重复：" + age);
+                        }
+                        if (age == result + 39) helper.assertTrue(firstGoal.isSparring() && secondGoal.isSparring(),
+                                "胜负反应应留足两秒");
+                        if (age == result + 40) {
+                            helper.assertTrue(!firstGoal.hasCurrent() && !secondGoal.hasCurrent(),
+                                    "比武收尾后双方释放活动和移动控制");
+                            helper.succeed();
+                        }
+                        clean = age == result + 40;
+                    } finally {
+                        if (clean) {
+                            firstGoal.stop();
+                            secondGoal.stop();
+                            level.setDayTime(time);
+                            towns.remove(townId.toString(), null);
+                        }
+                    }
+                });
+            }
+            scheduled = true;
         } finally {
-            level.setDayTime(time);
-            towns.remove(townId.toString(), null);
+            if (!scheduled) {
+                level.setDayTime(time);
+                towns.remove(townId.toString(), null);
+            }
         }
-        helper.succeed();
     }
 
     @GameTest(template = TEMPLATE)

@@ -1,6 +1,8 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.LifeGestures;
+import net.minecraft.util.Mth;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.model.ArmedModel;
 import net.minecraft.client.model.HumanoidModel;
@@ -43,6 +45,37 @@ public class ResidentModel extends HumanoidModel<Resident> {
 
     public ResidentModel(ModelPart root) {
         super(root);
+    }
+
+    /** Blend only this frame; the incoming vanilla pose remains the owner on cancellation. */
+    @Override
+    public void setupAnim(Resident entity, float limbSwing, float limbSwingAmount,
+                          float ageInTicks, float netHeadYaw, float headPitch) {
+        super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+        if (ResidentPortrait.rendering() || !entity.isAlive() || entity.isPassenger()
+                || entity.isSleeping() || entity.hurtTime > 0 || entity.isUsingItem()
+                || entity.isWorkerVisual() || entity.isScholarVisual()) return;
+        int aim = entity.lifeGestureAim();
+        int kind = aim >>> 24;
+        int duration = LifeGestures.duration(kind);
+        long remaining = entity.lifeGestureUntil() - entity.level().getGameTime();
+        if (duration == 0 || remaining <= 0 || remaining > duration) return;
+        float part = Mth.clamp(ageInTicks - entity.tickCount, 0f, 1f);
+        float t = duration - remaining + part;
+        float mix = Mth.clamp(Math.min(t, duration - t) / 4f, 0f, 1f);
+        mix *= mix * (3f - 2f * mix);
+        float body = Mth.rotLerp(part, entity.yBodyRotO, entity.yBodyRot);
+        float yaw = Mth.clamp(Mth.wrapDegrees((short) (aim >>> 8) - body), -64f, 64f);
+        float pitch = Mth.clamp((float) (byte) aim, -45f, 45f);
+        if (kind == LifeGestures.NOD && t >= 4f && t < 10f) {
+            pitch += 11f * Mth.sin((t - 4f) * ((float) Math.PI / 6f));
+        } else if (kind == LifeGestures.RECALL) {
+            // A small second glance separates recognition from an ordinary reach for a book.
+            pitch -= 5f * Mth.sin((float) Math.PI * t / duration);
+        }
+        this.head.yRot = Mth.lerp(mix, this.head.yRot, (float) Math.toRadians(yaw));
+        this.head.xRot = Mth.lerp(mix, this.head.xRot, (float) Math.toRadians(pitch));
+        this.hat.copyFrom(this.head);
     }
 
     /**

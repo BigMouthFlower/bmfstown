@@ -122,6 +122,7 @@ public class TavernVisitActivity implements LeisureActivity {
     private static final java.util.Map<Resident,TavernVisitActivity> pending = new java.util.WeakHashMap<>();
     private boolean vanillaFinished;
     private boolean vanillaConsumed;
+    private TownZone enjoyedAt;
     public static void observeUseFinished(Resident resident, ItemStack original, ItemStack result) {
         var visit=pending.get(resident);
         if (visit!=null && resident.getUsedItemHand()==InteractionHand.MAIN_HAND
@@ -324,7 +325,7 @@ public class TavernVisitActivity implements LeisureActivity {
     private static BlockPos pickSeat(ServerLevel level, TownZone zone, Resident resident) {
         List<BlockPos> seats = new ArrayList<>();
         for (BlockPos pos : TownZone.iterate(zone)) {
-            if (!level.hasChunkAt(pos) || !SeatBlocks.isSeat(level.getBlockState(pos))) {
+            if (!SeatEntity.usableFurniture(resident, pos)) {
                 continue;
             }
             if (!level.getEntitiesOfClass(SeatEntity.class, new AABB(pos)).isEmpty()) {
@@ -427,6 +428,7 @@ public class TavernVisitActivity implements LeisureActivity {
                 (nearest.min().getX() + nearest.max().getX()) / 2,
                 nearest.min().getY(),
                 (nearest.min().getZ() + nearest.max().getZ()) / 2);
+        enjoyedAt = null;
         this.seatTarget = pickSeat(level, nearest, resident);
         this.seat = null;
         this.goSeatTicks = 0;
@@ -658,6 +660,8 @@ public class TavernVisitActivity implements LeisureActivity {
             return false;
         }
         if (resident.isUsingItem()) {
+            if (!drink.isEmpty() && ItemStack.isSameItemSameComponents(resident.getUseItem(), drink))
+                LeisureIcon.DRINK.signal(resident);
             return true; // 正在喝
         }
         // Interrupted externally (hand director, canceled use): only settle an existing item.
@@ -762,6 +766,7 @@ public class TavernVisitActivity implements LeisureActivity {
     /** 仅在收到原版完成信号，或即时路径实际消耗了一杯后结算；保留两条路径各自的药效和声音。 */
     @Occurrence(value = "tavern.drink", resumes = "tavern.receive", topic = "tavern.drink")
     private void completeDrink(Resident resident, ServerLevel level, DrinkPath path) {
+        enjoyedAt = conversationZone(level, resident);
         recordPreferences(resident, level);
         if (path == DrinkPath.VANILLA) {
             reconcileVanillaHand(resident);
@@ -776,6 +781,7 @@ public class TavernVisitActivity implements LeisureActivity {
             KegAccess.applyPotionContentsOnly(level, resident, this.drink);
         }
         resident.getStatus().setLastTavernDay(level.getDayTime() / 24000L);
+        LifeStories.witnessed(level, resident, LifeStories.Kind.DRINK);
     }
 
     private void reconcileVanillaHand(Resident resident) {
@@ -852,16 +858,19 @@ public class TavernVisitActivity implements LeisureActivity {
             discardSeat();
             return false; // 遇险起身：酒已喝完杯已还，没什么好收尾的
         }
+        if (enjoyedAt != null && enjoyedAt.contains(resident.blockPosition())
+                && (seat != null ? resident.getVehicle() == seat : resident.getNavigation().isDone()))
+            LeisureIcon.LOUNGE.signal(resident);
         if (!this.songAttempted && finishSongAttempt(resident, level)) {
             resident.getNavigation().stop();
             return true;
         }
-        if (level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0) converse(resident, level);
+        if (conversation.due(level.getGameTime())) converse(resident, level);
         if (this.seat != null) {
             // 坐着逗留：还杯途中离座了就走回去再骑上
             if (!resident.isPassenger()) {
                 if (closeEnough(resident, this.seatTarget)) {
-                    if (resident.startRiding(this.seat, true)) {
+                    if (this.seat.mountResident(resident)) {
                         resident.getNavigation().stop();
                     }
                 } else if (resident.getNavigation().isDone()) {
@@ -928,6 +937,11 @@ public class TavernVisitActivity implements LeisureActivity {
     }
 
     /** 进门、找座、等单、取酒和还杯都还不是共同消遣。 */
+    TownZone afterDrink(Resident resident, ServerLevel level) {
+        return enjoyedAt != null && available(resident) && enjoyedAt.equals(conversationZone(level, resident))
+                ? enjoyedAt : null;
+    }
+
     boolean enjoyingVisit(Resident resident, ServerLevel level, TownZone destination) {
         return destination.equals(requestedZone)
                 && (phase == Phase.LINGER || phase == Phase.DRINKING && resident.isUsingItem()

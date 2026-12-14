@@ -30,6 +30,8 @@ public final class TraitState {
 
     /** 特性本体；null = 老档未抽，首 tick 补抽（ensureTrait）。 */
     private TraitType trait;
+    // 未识别不代表空槽。原样保留，既不派发效果，也不以新特性覆盖。
+    private String unknownTraitId = "";
 
     /** 通用数据槽：每条特性自己的持久化键值（当前为空，留给后续特性）。 */
     private final CompoundTag data = new CompoundTag();
@@ -91,13 +93,14 @@ public final class TraitState {
     /** 调试命令直设特性（/bmfstown trait；置 null 再补抽等价于重抽）。 */
     public void setTraitForCommand(TraitType trait) {
         this.trait = trait;
+        this.unknownTraitId = "";
     }
 
     /**
      * 特性补抽：老档特性键缺失时靠每 tick 的 null 判断补抽（幂等、廉价）。
      */
     public void ensureTrait(RandomSource random) {
-        if (this.trait == null) {
+        if (this.trait == null && this.unknownTraitId.isEmpty()) {
             this.trait = TraitType.weightedRandom(random);
         }
     }
@@ -260,6 +263,7 @@ public final class TraitState {
         }
         // 双保险：复原后本尊特性恒为 GATTACA
         this.trait = TraitType.GATTACA;
+        this.unknownTraitId = "";
         this.mimicTargetName = "";
         this.mimicTraitId = "";
         this.mimicExpireDay = Integer.MIN_VALUE;
@@ -273,7 +277,7 @@ public final class TraitState {
 
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
-        tag.putString("TraitId", this.trait == null ? "" : this.trait.id());
+        tag.putString("TraitId", this.trait == null ? this.unknownTraitId : this.trait.id());
         tag.putString("MimicTarget", this.mimicTargetName);
         tag.putString("MimicTraitId", this.mimicTraitId);
         tag.putInt("MimicExpireDay", this.mimicExpireDay);
@@ -281,7 +285,7 @@ public final class TraitState {
             tag.put("MimicSnapshot", this.mimicSnapshot);
         }
         if (!this.data.isEmpty()) {
-            tag.put("Data", this.data);
+            tag.put("Data", this.data.copy());
         }
         return tag;
     }
@@ -290,11 +294,12 @@ public final class TraitState {
     public void loadFrom(CompoundTag tag) {
         TraitState loaded = load(tag, false);
         this.trait = loaded.trait;
+        this.unknownTraitId = loaded.unknownTraitId;
         this.mimicTargetName = loaded.mimicTargetName;
         this.mimicTraitId = loaded.mimicTraitId;
         this.mimicExpireDay = loaded.mimicExpireDay;
         this.mimicSnapshot = loaded.mimicSnapshot;
-        for (String k : this.data.getAllKeys()) {
+        for (String k : java.util.Set.copyOf(this.data.getAllKeys())) {
             this.data.remove(k);
         }
         this.data.merge(loaded.data);
@@ -305,6 +310,7 @@ public final class TraitState {
         TraitState t = new TraitState();
         String traitId = tag.contains("TraitId") ? tag.getString("TraitId") : "";
         t.trait = traitId.isEmpty() ? null : TraitType.byId(traitId);
+        if (t.trait == null) t.unknownTraitId = traitId;
         t.mimicTargetName = tag.contains("MimicTarget") ? tag.getString("MimicTarget") : "";
         t.mimicTraitId = tag.getString("MimicTraitId");
         t.mimicExpireDay = tag.contains("MimicExpireDay")

@@ -201,6 +201,8 @@ public class WorkerGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
+        if (this.tablePos != null && NavOps.blocked(resident, tablePos)
+                && (phase == Phase.GO_POST || phase == Phase.CRAFT)) return false;
         if (this.resident.localDutyBlocked()) {
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
@@ -246,7 +248,6 @@ public class WorkerGoal extends Goal {
         boolean resumeBatch = this.craft != null && this.craftRemaining > 0;
         this.phase = Phase.GO_POST;
         this.afterPostFetch = !resumeBatch;
-        navigateToTable();
         LOGGER.debug("[BmfTown][工人] {} 开工（订单={}，岗位={}，{}）",
                 this.resident.getName().getString(),
                 this.resident.getJobState().orderItem(),
@@ -258,7 +259,7 @@ public class WorkerGoal extends Goal {
     public void stop() {
         this.workstation.reset();
         this.running = false;
-        this.resident.setWorkerVisual(false);
+        WorkIcon.CRAFT.workshop(this.resident, false);
         ServerLevel level = serverLevel();
         if (this.townWork && level != null) {
             if (this.lidTimer > 0 && this.phase == Phase.FETCH_TAKE && this.fetchTarget != null) {
@@ -326,6 +327,7 @@ public class WorkerGoal extends Goal {
             return;
         }
         if (this.townWork && this.townOrder == null) {
+            WorkIcon.CRAFT.workshop(this.resident, false);
             return;
         }
         boolean quotaExhausted = applyStockQuota();
@@ -337,6 +339,7 @@ public class WorkerGoal extends Goal {
             }
             if (this.resident.townOrderCargo().isEmpty()) {
                 releaseTownOrder(level);
+                WorkIcon.CRAFT.workshop(this.resident, false);
                 return;
             }
             if (this.phase != Phase.STORE_GO && this.phase != Phase.STORE_PUT) {
@@ -357,7 +360,9 @@ public class WorkerGoal extends Goal {
             case STORE_PUT -> tickStorePut(level);
         }
         // 可视化标记：进工坊干活才亮，走路去工坊不亮
-        this.resident.setWorkerVisual(this.phase != Phase.GO_POST);
+        WorkIcon.CRAFT.workshop(this.resident, this.retryCooldown == 0 && this.phase == Phase.CRAFT
+                && workstation.operating()
+                && (!this.townWork || this.townOrder != null));
     }
 
     /** A fresh stock count may withdraw part of a batch while the worker is fetching or crafting. */
@@ -399,7 +404,7 @@ public class WorkerGoal extends Goal {
             this.retryCooldown = IDLE_RETRY_TICKS;
             return;
         }
-        switch (this.workstation.approach(this.resident, this.tablePos,
+        switch (this.workstation.work(this.resident, this.tablePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑）
@@ -524,13 +529,14 @@ public class WorkerGoal extends Goal {
 
     /** 合成：**逐件**——每件单独计时，到点扣一套料出一个成品；整批做完才去入库。 */
     private void tickCraft(ServerLevel level) {
-        if (!NavOps.canInteract(this.resident, this.tablePos, OPEN_RANGE)) {
-            if (this.workstation.approach(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get())
-                    == NavOps.Nav.STUCK) {
+        NavOps.Nav atBench = this.workstation.work(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get());
+        if (atBench != NavOps.Nav.ARRIVED) {
+            if (atBench == NavOps.Nav.STUCK) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             return;
         }
+        com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.tablePos);
         if (--this.craftTicksLeft > 0) {
             this.resident.getNavigation().stop();
             return;
@@ -986,12 +992,6 @@ public class WorkerGoal extends Goal {
         return this.resident.level() instanceof ServerLevel sl ? sl : null;
     }
 
-    private void navigateToTable() {
-        if (this.tablePos != null) {
-            navigateTo(this.tablePos);
-        }
-    }
-
     private void navigateTo(BlockPos pos) {
         this.resident.getNavigation().moveTo(
                 pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D,
@@ -999,7 +999,7 @@ public class WorkerGoal extends Goal {
     }
 
     private static boolean isCraftingTable(ServerLevel level, BlockPos pos) {
-        return level.getBlockState(pos).is(Blocks.CRAFTING_TABLE);
+        return level.hasChunkAt(pos) && level.getBlockState(pos).is(Blocks.CRAFTING_TABLE);
     }
 
     private Container containerAt(ServerLevel level, BlockPos pos) {
