@@ -20,8 +20,6 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
@@ -33,12 +31,13 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 
 public final class MasonDecorationNetwork {
-    private static final String SELECTING = "mason-decoration";
+    public static final String SELECTING = "mason-decoration";
     private static final Map<ServerPlayer, OpenedMenu> MENUS = new WeakHashMap<>();
     private static final Map<ServerPlayer, Selection> SELECTIONS = new WeakHashMap<>();
     private static final Map<ServerPlayer, Preview> PREVIEWS = new WeakHashMap<>();
 
-    private record Selection(UUID town, UUID mason, MasonDecoration.Surface surface, Direction face) {}
+    private record Selection(UUID town, UUID mason, MasonDecoration.Surface surface, Direction face,
+                             boolean waitingForEmptyHand) {}
     private record OpenedMenu(UUID mason, long expiresAt) {}
     private record Preview(UUID ticket, UUID town, UUID mason, String dimension, List<MasonDecoration.Plan> plans,
                            long expiresAt) {}
@@ -75,7 +74,7 @@ public final class MasonDecorationNetwork {
         return ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, path);
     }
 
-    private static void handle(ServerPlayer player, Request request) {
+    static void handle(ServerPlayer player, Request request) {
         int action = request.action();
         if (action >= 10) {
             confirm(player, request);
@@ -134,7 +133,7 @@ public final class MasonDecorationNetwork {
             }
             PREVIEWS.remove(player);
             SELECTIONS.put(player, new Selection(town.id(), mason.getUUID(), MasonDecoration.Surface.values()[action],
-                    Direction.UP));
+                    Direction.UP, !player.getMainHandItem().isEmpty()));
             ZoneSelectSessions.start(player.getUUID(), town.id(), SELECTING);
             ModNetworking.sendZoneSelectSync(player, true);
             tell(player, "select");
@@ -145,13 +144,57 @@ public final class MasonDecorationNetwork {
         return SELECTING.equals(ZoneSelectSessions.editTarget(player.getUUID()));
     }
 
-    public static boolean pick(ServerPlayer player, BlockPos pos, Direction clickedFace) {
+    public static void forget(ServerPlayer player) {
+        SELECTIONS.remove(player);
+        PREVIEWS.remove(player);
+        MENUS.remove(player);
+    }
+
+    /** 只在刚进入委托、尚未腾空主手时给切换宽限；首次空手后拿起物品即退出。 */
+    public static void tickSelection(ServerPlayer player, long graceMs) {
         Selection selection = SELECTIONS.get(player);
-        Town town = selection == null ? null : town(player, selection.town());
-        if (town == null || player.isSpectator()) {
+        if (!isSelecting(player)) {
+            // 共享选区过期或已被其他用途替换。不能取消新会话。
+            if (selection != null) {
+                SELECTIONS.remove(player);
+                if (!ZoneSelectSessions.active(player.getUUID())) {
+                    ModNetworking.sendZoneSelectSync(player, false);
+                }
+            }
+            return;
+        }
+        if (selection == null || !player.isAlive() || player.isSpectator()
+                || town(player, selection.town()) == null) {
             stopSelecting(player);
             tell(player, "permission");
-            return true;
+        } else if (player.getMainHandItem().isEmpty()) {
+            if (selection.waitingForEmptyHand()) {
+                SELECTIONS.put(player, new Selection(selection.town(), selection.mason(),
+                        selection.surface(), selection.face(), false));
+            }
+        } else if (!selection.waitingForEmptyHand() || ZoneSelectSessions.ageMs(player.getUUID()) >= graceMs) {
+            cancelSelection(player);
+        }
+    }
+
+    private static void cancelSelection(ServerPlayer player) {
+        stopSelecting(player);
+        tell(player, "selection_cancelled");
+    }
+
+    /** 只接受原版使用方块事件，绝不从魔杖的远距离选点包进入。 */
+    public static boolean pick(ServerPlayer player, BlockPos pos, Direction face) {
+        if (!isSelecting(player)) return false;
+        Selection selection = SELECTIONS.get(player);
+        Town town = selection == null ? null : town(player, selection.town());
+        if (town == null || player.isSpectator() || !player.isAlive()) {
+            stopSelecting(player);
+            tell(player, "permission");
+            return false;
+        }
+        if (!player.getMainHandItem().isEmpty() || player.isShiftKeyDown()) {
+            cancelSelection(player);
+            return player.getMainHandItem().isEmpty();
         }
         if (!player.serverLevel().hasChunkAt(pos) || !pos.closerToCenterThan(player.getEyePosition(), 48)
                 || !town.contains(pos)) {
@@ -159,28 +202,27 @@ public final class MasonDecorationNetwork {
             return true;
         }
         if (ZoneSelectSessions.firstPoint(player.getUUID()) == null) {
-            Direction face = clickedFace;
-            if (face == null) {
-                HitResult ray = player.pick(48, 1, false);
-                if (ray instanceof BlockHitResult hit && ray.getType() == HitResult.Type.BLOCK
-                        && hit.getBlockPos().equals(pos)) {
-                    face = hit.getDirection();
-                }
-            }
             if (selection.surface() == MasonDecoration.Surface.WALL
                     && (face == null || !face.getAxis().isHorizontal())) {
                 tell(player, "face");
                 return true;
             }
             SELECTIONS.put(player, new Selection(selection.town(), selection.mason(), selection.surface(),
-                    selection.surface() == MasonDecoration.Surface.WALL ? face : Direction.UP));
-            ZoneSelectSessions.pick(player.getUUID(), pos);
+                    selection.surface() == MasonDecoration.Surface.WALL ? face : Direction.UP, false));
+            if (ZoneSelectSessions.pick(player.getUUID(), pos) == null) {
+                cancelSelection(player);
+                return true;
+            }
             ModNetworking.sendZoneSelectSync(player, true);
             tell(player, "second");
             return true;
         }
         var points = ZoneSelectSessions.pick(player.getUUID(), pos);
         stopSelecting(player);
+        if (points == null || points.second() == null) {
+            tell(player, "selection_cancelled");
+            return true;
+        }
         try {
             var level = player.serverLevel();
             long seed = player.getUUID().getLeastSignificantBits() ^ points.first().asLong() ^ points.second().asLong();

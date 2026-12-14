@@ -49,7 +49,10 @@ public final class TownPhotoScreen extends Screen {
     static boolean available(TownView town) {
         Minecraft mc = Minecraft.getInstance();
         var server = mc.getSingleplayerServer();
-        return server != null && !server.isPublished() && mc.level != null && mc.player != null
+        // Sharing a world does not change who hosts it. Never grant access to a network client.
+        return server != null && mc.level != null && mc.player != null
+                && mc.player.connection.getConnection().isMemoryConnection()
+                && server.isSingleplayerOwner(mc.player.getGameProfile())
                 && mc.getCameraEntity() == mc.player && !mc.player.isDeadOrDying() && !mc.player.isSleeping()
                 && mc.level.dimension().location().toString().equals(town.dimension());
     }
@@ -239,6 +242,9 @@ public final class TownPhotoScreen extends Screen {
                     () -> minecraft.setScreen(book), title, line(reason)));
         }
     }
+
+    // Keep the integrated server running for both framing and preview. The screen still owns input.
+    @Override public boolean isPauseScreen() { return false; }
 
     @Override public void tick() {
         if (!valid()) {

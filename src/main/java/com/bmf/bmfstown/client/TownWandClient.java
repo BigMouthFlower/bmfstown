@@ -3,6 +3,10 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.network.ModNetworking;
+import com.bmf.bmfstown.network.MasonDecorationNetwork;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import com.bmf.bmfstown.town.TownHandbookItem;
 import com.bmf.bmfstown.town.TownWandItem;
 import com.bmf.bmfstown.town.TownWandMode;
@@ -119,6 +123,20 @@ public final class TownWandClient {
      */
     private static long nextClickMs = 0; // 按住右键连发节流
 
+    private static boolean decorating() {
+        return MasonDecorationNetwork.SELECTING.equals(TownHandbookClient.zoneSelectEditTarget());
+    }
+
+    /** 仅消费本地预测，原版仍发送一次 UseItemOn。SUCCESS 阻止继续尝试副手。 */
+    @SubscribeEvent
+    public static void onDecorationClick(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getLevel().isClientSide() && event.getHand() == InteractionHand.MAIN_HAND
+                && event.getItemStack().isEmpty() && !event.getEntity().isSpectator() && decorating()) {
+            event.setCancellationResult(InteractionResult.SUCCESS);
+            event.setCanceled(true);
+        }
+    }
+
     @SubscribeEvent
     public static void onUseKey(InputEvent.InteractionKeyMappingTriggered event) {
         Minecraft mc = Minecraft.getInstance();
@@ -141,7 +159,7 @@ public final class TownWandClient {
         // 现在这条分支**既不走魔杖、也不交给原版**：
         // 原版会静默拒收够不到的方块（选高处角块时第 2 点悄悄丢），
         // 所以用客户端命中的方块直接发包，和魔杖当年治这个坑的办法一致。
-        if (TownHandbookClient.isZoneSelecting()) {
+        if (TownHandbookClient.isZoneSelecting() && !decorating()) {
             event.setCanceled(true);
             long nowSelect = System.currentTimeMillis();
             if (nowSelect < nextClickMs) {
@@ -280,9 +298,9 @@ public final class TownWandClient {
         // 手里就是魔杖——于是「改范围」时世界里一点预览都没有，
         // 完全看不出自己正在重新框哪一条（配合"右键被魔杖抢走"就是那次
         // "改酒馆变成新建酒馆"的双重事故）。
-        boolean zoneSelecting = TownHandbookClient.isZoneSelecting()
-                && (held.getItem() instanceof TownHandbookItem
-                    || held.getItem() instanceof TownWandItem);
+        boolean zoneSelecting = TownHandbookClient.isZoneSelecting() && (decorating()
+                ? held.isEmpty()
+                : held.getItem() instanceof TownHandbookItem || holdingWand);
         if (zoneSelecting) {
             // "把各种预览情况都打开"（用户原话）：与手持魔杖完全同规格——
             // ① 已建城镇/区块/功能区的常驻棱边；② 已登记建筑的精确形状；
@@ -294,7 +312,7 @@ public final class TownWandClient {
             renderSavedBuildings(event, mc, player);
             renderHoverHighlight(event, mc, player, getAimedBlock(mc));
             renderZoneSelectPreview(event, mc, player, getAimedBlock(mc));
-            renderResizeTargetHighlight(event, mc, player);
+            if (!decorating()) renderResizeTargetHighlight(event, mc, player);
             renderOutlinerBatches(event);
             return;
         }

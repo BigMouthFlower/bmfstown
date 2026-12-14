@@ -3641,6 +3641,7 @@ public final class ModNetworking {
         CaravanPackets.register(registrar);
         SpeechPackets.register(registrar);
         StoryPackets.register(registrar);
+        BookshelfPreviewPackets.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);
         registrar.playToServer(WandPointPayload.TYPE, WandPointPayload.STREAM_CODEC,

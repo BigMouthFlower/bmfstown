@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.network.MasonDecorationNetwork;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.core.BlockPos;
 
@@ -8,6 +9,8 @@ import java.util.UUID;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.neoforged.bus.api.EventPriority;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -22,6 +25,7 @@ import net.neoforged.neoforge.event.tick.PlayerTickEvent;
  * <h2>交互表（会话激活时）</h2>
  * <table>
  *   <tr><th>操作</th><th>效果</th></tr>
+ *   <tr><td>装饰委托（独立用途）</td><td>主手空手右键两角；潜行空手右键取消；拿起物品退出</td></tr>
  *   <tr><td>手持手册/魔杖右键方块</td><td>依次选第 1、第 2 个角；两点齐 → 立即落地（新建追加区块或重设已有目标范围）</td></tr>
  *   <tr><td>主手换成别的物品</td><td><b>取消选区</b>（与魔杖"离开主手即作废"同款，用户定稿）</td></tr>
  * </table>
@@ -99,17 +103,12 @@ public final class ZoneSelectEvents {
      * @return true = 这一次点击被选区吃掉了（调用方应取消原版交互）
      */
     public static boolean handlePoint(ServerPlayer player, BlockPos pos) {
-        return handlePoint(player, pos, null);
-    }
-
-    private static boolean handlePoint(ServerPlayer player, BlockPos pos, net.minecraft.core.Direction clickedFace) {
         UUID playerId = player.getUUID();
         if (!ZoneSelectSessions.active(playerId)) {
             return false;
         }
-        if (com.bmf.bmfstown.network.MasonDecorationNetwork.isSelecting(player)) {
-            return com.bmf.bmfstown.network.MasonDecorationNetwork.pick(player, pos, clickedFace);
-        }
+        // 魔杖的客户端选点包只允许通用地块会话，不能改写装饰委托。
+        if (MasonDecorationNetwork.isSelecting(player)) return false;
         ZoneSelectSessions.Session session = ZoneSelectSessions.pick(playerId, pos);
         if (session == null) {
             return false; // 理论不可达（active 已判）
@@ -139,6 +138,17 @@ public final class ZoneSelectEvents {
         return true;
     }
 
+    // 先于开门、开容器、叫醒镇民等普通交互。客户端预测见 TownWandClient。
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void onDecorationClick(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getHand() == InteractionHand.MAIN_HAND
+                && event.getEntity() instanceof ServerPlayer player
+                && MasonDecorationNetwork.pick(player, event.getPos(), event.getFace())) {
+            event.setCancellationResult(InteractionResult.CONSUME);
+            event.setCanceled(true);
+        }
+    }
+
     @SubscribeEvent
     public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
         if (event.getLevel().isClientSide()) {
@@ -160,14 +170,17 @@ public final class ZoneSelectEvents {
         // 会话激活：这一下右键只属于选区（拦截后手册不会打开屏幕、魔杖不会选点）
         event.setCanceled(true);
         if (player instanceof ServerPlayer serverPlayer) {
-            handlePoint(serverPlayer, event.getPos(), event.getFace());
+            handlePoint(serverPlayer, event.getPos());
         }
     }
 
     /** 登出清会话（会话本来就只存内存，这里只是显式收尸）。 */
     @SubscribeEvent
     public static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
-        ZoneSelectSessions.cancel(event.getEntity().getUUID());
+        if (event.getEntity() instanceof ServerPlayer player) {
+            MasonDecorationNetwork.forget(player);
+            ZoneSelectSessions.cancel(player.getUUID());
+        }
     }
 
     /**
@@ -191,7 +204,8 @@ public final class ZoneSelectEvents {
             return;
         }
         UUID playerId = player.getUUID();
-        if (!ZoneSelectSessions.active(playerId)) {
+        MasonDecorationNetwork.tickSelection(player, GRACE_MS);
+        if (!ZoneSelectSessions.active(playerId) || MasonDecorationNetwork.isSelecting(player)) {
             return;
         }
         if (holdsSelector(player)) {

@@ -178,6 +178,9 @@ public final class CampfireRestActivity implements LeisureActivity {
         if (town != null && !town.containsEntity(pos)) {
             return "座位在城镇外";
         }
+        if (NavOps.hazardousColumn(level, pos)) {
+            return "座位接触危险方块";
+        }
         if (!level.getBlockState(pos.below()).isFaceSturdy(level, pos.below(), Direction.UP)) {
             return "脚下支撑不足";
         }
@@ -207,7 +210,8 @@ public final class CampfireRestActivity implements LeisureActivity {
             return false;
         }
         if (this.seat != null) {
-            if (resident.getVehicle() != this.seat || !isLit(level) || --this.restTicks <= 0) {
+            if (resident.getVehicle() != this.seat || !isLit(level) || NavOps.hazardousColumn(level, this.spot)
+                    || --this.restTicks <= 0) {
                 trace(resident, this.restTicks <= 0 ? "坐满时长" : "座位已失效");
                 abort(resident, level);
                 return false;
@@ -258,7 +262,8 @@ public final class CampfireRestActivity implements LeisureActivity {
     boolean stillSeated(Resident r, ServerLevel level, BlockPos target) {
         return target.equals(fire) && seat != null && seat.isAlive() && r.getVehicle() == seat
                 && r.isAlive() && !r.isSleeping() && !r.isUnderThreat() && restTicks > 0
-                && town == r.boundTown() && (town == null || town.contains(fire)) && isLit(level);
+                && town == r.boundTown() && (town == null || town.contains(fire)) && isLit(level)
+                && !NavOps.hazardousColumn(level, spot);
     }
 
     /** 主持权属于同一堆火旁实际在座且 UUID 最小的镇民。每轮重新查座位，不沿用上轮名单。 */

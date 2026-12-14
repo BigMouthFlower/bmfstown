@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.client.TownHandbookClient;
+import com.bmf.bmfstown.network.MasonDecorationNetwork;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.player.Player;
@@ -35,7 +36,12 @@ public class TownHandbookItem extends Item {
         // 选区会话进行中：手册是选区工具，右键选点而非打开屏幕（双端都拦，
         // 客户端拦"本地开屏预测"，服务端拦"发同步"——事件层已经把
         // 指向方块的右键吃掉了，这里兜的是指向空气/实体的右键）
-        if (ZoneSelectSessions.active(player.getUUID())) {
+        // 装饰委托只认空手，不占用手册；客户端读取同步镜像而非集成服务器的会话表。
+        if (level.isClientSide
+                ? TownHandbookClient.isZoneSelecting()
+                    && !MasonDecorationNetwork.SELECTING.equals(TownHandbookClient.zoneSelectEditTarget())
+                : ZoneSelectSessions.active(player.getUUID())
+                    && !MasonDecorationNetwork.SELECTING.equals(ZoneSelectSessions.editTarget(player.getUUID()))) {
             return InteractionResultHolder.pass(player.getItemInHand(hand));
         }
         // 建筑登记会话同理（v0.17.6）：右键是"扫描这一层"。

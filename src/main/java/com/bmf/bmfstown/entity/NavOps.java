@@ -1,8 +1,12 @@
 package com.bmf.bmfstown.entity;
 
-import net.minecraft.server.level.ServerLevel;
-
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.pathfinder.NodeEvaluator;
 
 import javax.annotation.Nullable;
 import java.util.Collections;
@@ -326,13 +330,27 @@ public final class NavOps {
     }
 
     /** 可站立判定：脚下实心、本格与头顶无碰撞。 */
-    private static boolean isStandable(net.minecraft.world.level.Level level, BlockPos p) {
-        return !level.getBlockState(p.below())
-                .getCollisionShape(level, p.below()).isEmpty()
-                && level.getBlockState(p)
-                .getCollisionShape(level, p).isEmpty()
-                && level.getBlockState(p.above())
-                .getCollisionShape(level, p.above()).isEmpty();
+    static boolean isStandable(Level level, BlockPos p) {
+        if (!level.hasChunkAt(p)) return false;
+        BlockState floor = level.getBlockState(p.below());
+        BlockState feet = level.getBlockState(p);
+        BlockState head = level.getBlockState(p.above());
+        return !floor.getCollisionShape(level, p.below()).isEmpty()
+                && feet.getCollisionShape(level, p).isEmpty()
+                && head.getCollisionShape(level, p.above()).isEmpty()
+                && !dangerous(floor) && !dangerous(feet) && !dangerous(head);
+    }
+
+    /** 只排除直接接触的危险，不把火堆旁正常的围火座位一并排除。 */
+    public static boolean hazardousColumn(Level level, BlockPos feet) {
+        return !level.hasChunkAt(feet) || dangerous(level.getBlockState(feet.below()))
+                || dangerous(level.getBlockState(feet)) || dangerous(level.getBlockState(feet.above()));
+    }
+
+    static boolean dangerous(BlockState state) {
+        return !state.isAir() && (NodeEvaluator.isBurningBlock(state) || state.getFluidState().is(FluidTags.LAVA)
+                || state.is(Blocks.CACTUS) || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.WITHER_ROSE)
+                || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.POINTED_DRIPSTONE));
     }
 
     /**

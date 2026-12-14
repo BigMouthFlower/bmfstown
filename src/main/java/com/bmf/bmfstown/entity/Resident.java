@@ -46,6 +46,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -606,6 +607,8 @@ public class Resident extends PathfinderMob {
      */
     public Resident(EntityType<? extends Resident> type, Level level) {
         super(type, level);
+        // 原版把火伤格视为高代价但可通行。仅禁实际火伤节点，保留相邻 DANGER_FIRE。
+        this.setPathfindingMalus(PathType.DAMAGE_FIRE, -1.0F);
         // 阻止自然消失：原版生物离玩家太远会被清除，镇民不该这样
         this.setPersistenceRequired();
         // 名字常显（配合下面的 shouldShowName）
@@ -694,6 +697,8 @@ public class Resident extends PathfinderMob {
     protected void registerGoals() {
         // 优先级 0：掉水里先浮上来。几乎所有陆地生物都有这条
         this.goalSelector.addGoal(0, new FloatGoal(this));
+        this.hazardEscape = new HazardEscapeGoal(this);
+        this.goalSelector.addGoal(0, this.hazardEscape);
 
         // 优先级 1：面板被玩家查看时面向玩家站定（原版村民同款）。
         // 占 MOVE+LOOK 旗标，压过漫步(5)与战斗移动(3/4)——有人开着面板时他不干活
@@ -1309,6 +1314,7 @@ public class Resident extends PathfinderMob {
     }
     @Nullable
     private WorkerGoal workerGoal;
+    private HazardEscapeGoal hazardEscape;
     /** 烟火工匠 Goal 引用（v0.13；面板状态显示用）。 */
     @Nullable
     private FireworksmanGoal fireworksGoal;
@@ -2045,12 +2051,15 @@ public class Resident extends PathfinderMob {
         // ---- 3.5 perk 主动技能（坚盾/追猎：战斗中自动施放，30 秒冷却） ----
         this.tickActivePerks();
 
+        // 这些移动逻辑不经 GoalSelector。脱险时不能让回城、觅食或回床覆盖逃离路线。
+        boolean escaping = this.hazardEscape != null && this.hazardEscape.active();
+
         // ---- 3.6 楔死分级脱困（独立于城检节流：20t 轮询一次，内部自带
         //      100t 门槛+轻量两级——2026-11-19 实测反馈"兜底能用但太慢、
         //      缺轻量修正"。跟随玩家时同样可能楔进方块缝，不做 FOLLOW 豁免）
         if (this.level() instanceof net.minecraft.server.level.ServerLevel sl
                 && this.level().getGameTime() % 20L == 0L) {
-            this.unstickIfWedged(sl);
+            if (!escaping) this.unstickIfWedged(sl);
         }
 
         // ---- 3.7 转圈监测（2026-11-20 用户点名：复现不了的现场靠实时采样
@@ -2060,7 +2069,7 @@ public class Resident extends PathfinderMob {
 
         // ---- 4. 城镇归属约束（跟随玩家时允许出领地，跳过） ----
         if (this.identity.isForeignVisitor() || this.getWorkMode() != WorkMode.FOLLOW) {
-            this.tickTownConfinement();
+            if (!escaping) this.tickTownConfinement();
         }
 
         // ---- 5. 觅食（就餐区箱子补给；睡着/回家路上/跟随玩家时不觅食）----
@@ -2068,7 +2077,7 @@ public class Resident extends PathfinderMob {
         if (!this.identity.isForeignVisitor() && this.sleepState == SleepState.AWAKE
                 && this.getWorkMode() != WorkMode.FOLLOW && this.getBookkeeperFindTarget() == null
                 && !this.leisureGoal.isPerformingTavernSong()) {
-            this.tickForaging();
+            if (!escaping) this.tickForaging();
         }
 
         // ---- 5.5 真·挨饿判定（v0.9.3，窗口式——用户定稿）----
@@ -2100,7 +2109,7 @@ public class Resident extends PathfinderMob {
         WorkMode sleepGate = this.getWorkMode();
         if (!this.identity.isForeignVisitor() && sleepGate != WorkMode.FOLLOW && sleepGate != WorkMode.GUARD_POST
                 && !this.leisureGoal.isPerformingTavernSong()) {
-            this.tickSleep();
+            if (!escaping) this.tickSleep();
         }
     }
 
@@ -2953,17 +2962,7 @@ public class Resident extends PathfinderMob {
      * （找不到路径）同样视为失败——调用方决定换点还是放弃。
      */
     private boolean tryMoveToStandable(BlockPos pos, double speed) {
-        var level = this.level();
-        var at = level.getBlockState(pos);
-        var above = level.getBlockState(pos.above());
-        var below = level.getBlockState(pos.below());
-        if (!at.getCollisionShape(level, pos).isEmpty()
-                || !above.getCollisionShape(level, pos.above()).isEmpty()) {
-            return false; // 目标格被占，站不进去
-        }
-        if (below.getCollisionShape(level, pos.below()).isEmpty()) {
-            return false; // 悬空，跳不上去
-        }
+        if (!NavOps.isStandable(this.level(), pos)) return false;
         return this.getNavigation().moveTo(
                 pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D, speed);
     }
@@ -3837,7 +3836,8 @@ public class Resident extends PathfinderMob {
                 min.getZ(), max.getZ());
         int y = Mth.clamp(this.blockPosition().getY(),
                 min.getY(), max.getY());
-        return Vec3.atBottomCenterOf(new BlockPos(x, y, z));
+        BlockPos target = new BlockPos(x, y, z);
+        return NavOps.hazardousColumn(this.level(), target) ? null : Vec3.atBottomCenterOf(target);
     }
 
     /**
