@@ -183,7 +183,7 @@ final class FriendOuting implements LeisureActivity {
             }
             if (!advance(r, route.spot())) return false;
             if (!r.getNavigation().isDone())
-                (route.kind() == OutingDestination.Kind.WALK ? LeisureIcon.PAIR : LeisureIcon.OUTING).signal(r);
+                (route.kind() == OutingDestination.Kind.WALK ? LeisureIcon.WALK : LeisureIcon.OUTING).signal(r);
             return true;
         }
 

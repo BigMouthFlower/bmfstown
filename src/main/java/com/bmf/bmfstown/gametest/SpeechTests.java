@@ -88,6 +88,47 @@ public final class SpeechTests {
         }
     }
 
+    @GameTest(template = ROOM)
+    public static void equipmentAdmirationKeepsItsRealPerceptionAndComparativeMood(GameTestHelper h) {
+        var level = h.getLevel();
+        Resident ordinary = speaker(h, 2), comparator = speaker(h, 5);
+        for (Resident r : List.of(ordinary, comparator)) {
+            var traits = new net.minecraft.nbt.CompoundTag();
+            traits.putBoolean("LegacyDispositionMigrated", true);
+            r.getTraitState().loadFrom(traits);
+            r.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.HOPE, 50);
+            r.getStatus().setMood(50);
+        }
+        var envy = com.bmf.bmfstown.entity.profile.PersonalityAxis.ENVY;
+        ordinary.getStatus().setAxis(envy, 100); // 保存旧槽不等于继续读取它。
+        comparator.getStatus().setAxis(envy, 0);
+        comparator.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.COMPARATIVE);
+        var spot = h.absolutePos(new BlockPos(3, 1, 3));
+        try (var ear = new Ear(level, Vec3.atBottomCenterOf(spot))) {
+            // 先穿普通装备，再换钻石剑。夹具只布置玩家，实际扫描、选句、网络投递不模拟。
+            ear.player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+            for (int i = 0; i < 200; i++) {
+                ordinary.getStatus().tickSenses(ordinary, level);
+                comparator.getStatus().tickSenses(comparator, level);
+            }
+            h.assertTrue(ear.linesFrom(ordinary).stream().noneMatch(t -> t.contains("gear_"))
+                            && ear.linesFrom(comparator).stream().noneMatch(t -> t.contains("gear_"))
+                            && comparator.getMood() == 50, "普通铁剑不触发装备评价");
+            ear.player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.DIAMOND_SWORD));
+            for (int i = 0; i < 300; i++) {
+                ordinary.getStatus().tickSenses(ordinary, level);
+                comparator.getStatus().tickSenses(comparator, level);
+            }
+            h.assertTrue(ear.linesFrom(ordinary).stream().filter(t -> t.contains("gear_praise")).count() == 1
+                            && ear.linesFrom(comparator).stream().filter(t -> t.contains("gear_mock")).count() == 1,
+                    "可见的钻石剑：普通者称赞，攀比者嘲讽；重复扫描仍受限流");
+            h.assertTrue(ordinary.getStatus().thoughts().stream().noneMatch(t -> t.key().endsWith("gear_envy"))
+                            && comparator.getStatus().thoughts().stream().filter(t -> t.key().endsWith("gear_envy")).count() == 1,
+                    "装备负面想法只给有攀比特性的人，保持独立的每日上限");
+        }
+        h.succeed();
+    }
+
     private static Resident speaker(GameTestHelper h, int x) {
         var r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(x, 1, 3));
         r.setNoAi(true);

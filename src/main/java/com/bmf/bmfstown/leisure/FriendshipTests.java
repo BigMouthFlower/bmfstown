@@ -81,10 +81,10 @@ public final class FriendshipTests {
         List<Resident> group = List.of(first, second);
         first.getMemoryState().addImpression("starving", 1, 35, "");
         second.getMemoryState().addImpression("starving", 1, 35, "");
-        helper.assertTrue(activity.talk(level, group), "真实共同印象开口");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "真实共同印象开口");
         helper.assertTrue(!Friendships.get(level).hasMet(first.getUUID(), second.getUUID()),
                 "仅开口尚不能相识");
-        helper.assertTrue(activity.talk(level, group), "另一位当事人接话");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "另一位当事人接话");
         Friendships data = Friendships.get(level);
         helper.assertTrue(data.days(first.getUUID(), second.getUUID()) == 1, "一次真实回应应记一天");
         for (int round = 0; round < 6; round++) {
@@ -96,7 +96,7 @@ public final class FriendshipTests {
     }
 
     @GameTest(template = TEMPLATE)
-    public static void friendshipNeedsDaysAndBothSidesThenSurvives(GameTestHelper helper) {
+    public static void friendshipNeedsDaysAndPointsThenSurvives(GameTestHelper helper) {
         var level = helper.getLevel();
         Resident first = resident(helper, 1, 1);
         Resident second = resident(helper, 2, 1);
@@ -156,7 +156,7 @@ public final class FriendshipTests {
         List<Resident> group = List.of(first, second, bystander);
         first.getMemoryState().addImpression("starving", 1, 35, "");
         second.getMemoryState().addImpression("starving", 1, 35, "");
-        helper.assertTrue(activity.talk(level, group), "真实共同印象开口");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "真实共同印象开口");
         helper.assertTrue(!Friendships.get(level).hasMet(first.getUUID(), second.getUUID()),
                 "仅开口尚不能相识");
         helper.assertTrue(com.bmf.bmfstown.social.DialogEngine.sayDirect(bystander,
@@ -164,7 +164,7 @@ public final class FriendshipTests {
         Friendships data = Friendships.get(level);
         helper.assertTrue(!data.hasMet(first.getUUID(), bystander.getUUID()), "旁听者发言不能算交流");
 
-        helper.assertTrue(activity.talk(level, group), "被选伙伴回应");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "被选伙伴回应");
         helper.assertTrue(data.days(first.getUUID(), second.getUUID()) == 1, "被选伙伴真实回应后才应入账");
         helper.assertTrue(!data.hasMet(first.getUUID(), bystander.getUUID()), "旁听者不应被连带加分");
         helper.succeed();
@@ -180,11 +180,12 @@ public final class FriendshipTests {
         fixedInterests(b, 1, true);
         PlazaGatherActivity activity = new PlazaGatherActivity();
         a.getMemoryState().addImpression("eat_favored", 1, 35, "minecraft:bread");
-        helper.assertTrue(activity.talk(level, List.of(a, b)), "甲应能向乙开口");
+        helper.assertTrue(activity.talk(level, List.of(a, b), () -> 0), "甲应能向乙开口");
         c.getMemoryState().addImpression("eat_favored", 1, 35, "minecraft:bread");
-        helper.assertTrue(activity.talk(level, List.of(c, b)), "甲离场后丙应能向乙开口");
+        helper.assertTrue(!activity.talk(level, List.of(c, b), () -> 0), "离场中断拍不能补开新会话");
+        helper.assertTrue(activity.talk(level, List.of(c, b), () -> 0), "甲离场后丙应能向乙开口");
         helper.assertTrue(!Friendships.get(level).hasMet(c.getUUID(), b.getUUID()), "丙开口前后都未收到回应");
-        helper.assertTrue(activity.talk(level, List.of(a, b, c)), "乙应能回应丙");
+        helper.assertTrue(activity.talk(level, List.of(a, b, c), () -> 0), "乙应能回应丙");
         Friendships data = Friendships.get(level);
         helper.assertTrue(data.hasMet(c.getUUID(), b.getUUID()), "乙回应的丙应入账");
         helper.assertTrue(!data.hasMet(a.getUUID(), b.getUUID()), "乙的一句回应不应同时结算离场又回来的甲");
@@ -200,9 +201,9 @@ public final class FriendshipTests {
         PlazaGatherActivity activity = new PlazaGatherActivity();
         List<Resident> group = List.of(a, b);
         a.getMemoryState().addImpression("starving", 1, 35, "");
-        helper.assertTrue(activity.talk(level, group), "甲应能谈起挨饿");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "甲应能谈起挨饿");
         b.getMemoryState().addImpression("sleepless", 1, 35, "");
-        helper.assertTrue(activity.talk(level, group), "乙应能另起话题");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "乙应能另起话题");
         helper.assertTrue(!Friendships.get(level).hasMet(a.getUUID(), b.getUUID()),
                 "乙谈起失眠不能算作回应甲挨饿的话题");
         helper.succeed();
@@ -218,10 +219,10 @@ public final class FriendshipTests {
         PlazaGatherActivity activity = new PlazaGatherActivity();
         List<Resident> group = List.of(a, b);
         a.getMemoryState().addImpression("eat_favored", 1, 35, "minecraft:bread");
-        helper.assertTrue(activity.talk(level, group), "甲先发言");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "甲先发言");
         helper.assertTrue(com.bmf.bmfstown.social.DialogEngine.sayDirect(b,
                 net.minecraft.network.chat.Component.literal("占用气泡")), "预置发言成功");
-        helper.assertTrue(!activity.talk(level, group), "嘴忙时回应必须失败");
+        helper.assertTrue(!activity.talk(level, group, () -> 0), "嘴忙时回应必须失败");
         helper.assertTrue(!Friendships.get(level).hasMet(a.getUUID(), b.getUUID()), "发言失败不能相识");
         helper.succeed();
     }
@@ -236,8 +237,8 @@ public final class FriendshipTests {
         PlazaGatherActivity activity = new PlazaGatherActivity();
         List<Resident> group = List.of(a, b);
         a.getMemoryState().addImpression("eat_favored", 1, 35, "minecraft:bread");
-        helper.assertTrue(activity.talk(level, group), "甲先谈面包");
-        helper.assertTrue(activity.talk(level, group), "乙只凭有效喜好也能回应");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "甲先谈面包");
+        helper.assertTrue(activity.talk(level, group, () -> 0), "乙只凭有效喜好也能回应");
         helper.assertTrue(Friendships.get(level).hasMet(a.getUUID(), b.getUUID()), "同好回应应推进相识");
         helper.assertTrue(b.getMemoryState().impressions().isEmpty(), "不得给回应者补造进餐印象");
         helper.succeed();
@@ -251,9 +252,9 @@ public final class FriendshipTests {
         var group = List.of(a, b);
         var activity = new PlazaGatherActivity();
         a.getMemoryState().addImpression("starving", 1, 35, "");
-        h.assertTrue(activity.talk(l, group), "只有甲有印象，只能独白");
+        h.assertTrue(activity.talk(l, group, () -> 0), "只有甲有印象，只能独白");
         b.getMemoryState().addImpression("starving", 1, 35, "");
-        h.assertTrue(activity.talk(l, group), "乙后来有相同经历，可以另开话题");
+        h.assertTrue(activity.talk(l, group, () -> 0), "乙后来有相同经历，可以另开话题");
         h.assertTrue(!Friendships.get(l).hasMet(a.getUUID(), b.getUUID()),
                 "独白不能因为后来才有共同话题而追认成双向回答");
         h.succeed();
@@ -277,7 +278,7 @@ public final class FriendshipTests {
         for (int day = 11; day <= 14; day++) f.record(l, a, b, day);
         h.assertTrue(!f.areFriends(x,y), "普通五日不足六点");
         f.record(l, a, b, 15, true);
-        h.assertTrue(f.areFriends(x,y), "同日反向证据可用于以后结友");
+        h.assertTrue(f.areFriends(x,y), "友情达标后有真实同好才结友");
         for (int day = 16; day < 150; day++) f.record(l, a, b, day);
         h.assertTrue(f.days(x,y) == 140 && f.bond(x,y).depth() == 140.5,
                 "结友后持续积累，不维护第二套分数");
@@ -343,10 +344,24 @@ public final class FriendshipTests {
         sameTown(a,b);
         UUID x = a.getUUID(), y = b.getUUID();
         Friendships data = new Friendships();
-        for(int i=0;i<10;i++) data.record(l,a,b,i,true);
-        h.assertTrue(!data.areFriends(x,y), "单方主动再久也不算双方主动");
-        h.assertTrue(data.record(l,b,a,9,false) && data.areFriends(x,y),
-                "同日对方主动可完成缺少证据的关系");
+        for (int i = 0; i < 3; i++) data.record(l, a, b, i, true);
+        h.assertTrue(!data.areFriends(x, y) && data.bond(x, y).depth() == 4.5, "三日同好仍不足六点");
+        data = Friendships.load(data.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
+        data.record(l, a, b, 3, true);
+        var befriended = data.bond(x, y);
+        h.assertTrue(befriended.friends() && !befriended.bothInitiated()
+                && befriended.days() == 4 && befriended.depth() == 6, "同一方四次发起，同好双方真实对答足以成友");
+        var saved = data.save(new CompoundTag(), l.registryAccess());
+        data = Friendships.load(saved, l.registryAccess());
+        h.assertTrue(data.bond(y, x).equals(befriended) && !data.record(l, a, b, 3, true),
+                "单方发起结友后读档保留，重复不再加分");
+        // 模拟旧门槛留下的已达标未结友关系；加载本身不能虚构一次交谈或公告。
+        var pending = saved.getList("Bonds", Tag.TAG_COMPOUND).getCompound(0);
+        pending.putBoolean("Friends", false);
+        pending.remove("FriendDay");
+        data = Friendships.load(saved, l.registryAccess());
+        h.assertTrue(!data.areFriends(x, y) && data.record(l, a, b, 3, false)
+                && data.bond(y, x).equals(befriended), "同日后续有效对话复核旧档，不重复给分或补发起方向");
         var old = new CompoundTag();
         var entries = new net.minecraft.nbt.ListTag();
         var entry = new CompoundTag();
@@ -360,6 +375,45 @@ public final class FriendshipTests {
                 && restored.bond(x,y).recentDays(30)==1 && restored.bond(x,y).jointDays()==0,
                 "旧三日朋友仍是朋友，不猜以往共同经历");
         h.assertTrue(restored.record(l,a,b,31) && restored.days(x,y)==4, "旧档结友后继续累计");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void coPresenceAndDailyRepliesShareOneFamiliarDayNotOneCredit(GameTestHelper h) {
+        var level = h.getLevel();
+        long previous = level.getDayTime();
+        var faces = FamiliarFaces.get(level);
+        var lookup = level.registryAccess();
+        long day = Math.max(previous / 24000L, faces.save(new CompoundTag(), lookup).getLong("Day"));
+        try {
+            level.setDayTime(day * 24000L + 6000);
+            var a = resident(h, 1, 1);
+            var b = resident(h, 2, 1);
+            neutralPair(a, b);
+            var x = a.getUUID();
+            var y = b.getUUID();
+            var town = a.getIdentity().townId();
+            var pair = Friendships.Pair.of(x, y);
+            var data = Friendships.get(level);
+            h.assertTrue(faces.remember(pair, town, day) && !data.hasMet(x, y), "有效共处不代替真实交谈");
+            data.recordReply(level, a, b, day, Friendships.Venue.PLAZA, UUID.randomUUID(), null);
+            data.recordReply(level, b, a, day, Friendships.Venue.CAMPFIRE, UUID.randomUUID(), null);
+            h.assertTrue(faces.recentDays(pair, town, day) == 1 && data.days(x, y) == 1
+                    && data.bond(x, y).depth() == 1 && data.evidence(x, y) == 0,
+                    "先共处再换场所对答，熟悉不重复、友情独立记一分、不冒充同好");
+
+            var c = resident(h, 1, 2);
+            c.getIdentity().setTownId(town);
+            var other = Friendships.Pair.of(x, c.getUUID());
+            data.recordReply(level, a, c, day, Friendships.Venue.TAVERN, UUID.randomUUID(), null);
+            h.assertTrue(!faces.remember(other, town, day) && faces.recentDays(other, town, day) == 1
+                    && data.bond(x, c.getUUID()).depth() == 1, "陌生人先对答后共处，熟悉同日仍只记一次");
+            var saved = FamiliarFaces.load(faces.save(new CompoundTag(), lookup), lookup);
+            h.assertTrue(!saved.remember(pair, town, day) && !saved.remember(other, town, day),
+                    "两种顺序重载后均去重");
+        } finally {
+            level.setDayTime(previous);
+        }
         h.succeed();
     }
 
@@ -542,7 +596,7 @@ public final class FriendshipTests {
         h.succeed();
     }
 
-    @GameTest(template = TEMPLATE, timeoutTicks = 700, batch = "storyTalk")
+    @GameTest(template = TEMPLATE, timeoutTicks = 5000, batch = "storyTalk")
     public static void repeatedRealRepliesRetainSpokenInterest(GameTestHelper h) {
         var level = h.getLevel();
         Resident a = resident(h, 1, 1), b = resident(h, 2, 1), c = resident(h, 1, 2);
@@ -551,17 +605,23 @@ public final class FriendshipTests {
         fixedInterests(b, 1, true);
         var spot = a.blockPosition();
         var zone = new TownZone(UUID.randomUUID(), "Plaza", spot.offset(-2, -1, -2), spot.offset(2, 1, 2));
+        List<Resident> group = List.of(a, b, c);
+        h.runAfterDelay(211, () -> {
+            var nextVisit = new LeisureConversation(Friendships.Venue.PLAZA);
+            h.assertTrue(!nextVisit.talkAt(level, group, zone.id(), () -> 0),
+                    "已过个人嘴忙也不能立即向同伴重说同一爱好");
+        });
         for (int n = 0; n < 3; n++) {
             int day = n + 1;
-            h.runAfterDelay(1 + n * 210L, () -> {
+            // 游戏日区分习惯样本；真实运行时间仍须跨过120秒话题/原句窗口。
+            h.runAfterDelay(1 + n * 2401L, () -> {
                 long time = level.getDayTime();
                 try {
                     level.setDayTime(day * 24000L + 6000);
                     var conversation = new LeisureConversation(Friendships.Venue.PLAZA);
-                    var group = List.of(a, b, c);
-                    h.assertTrue(conversation.talk(level, group, zone), "应实际开口");
+                    h.assertTrue(conversation.talkAt(level, group, zone.id(), () -> 0), "应实际开口");
                     h.assertTrue(habits(a, "like") == 0, "只开口不得记故事");
-                    h.assertTrue(conversation.talk(level, group, zone), "同好应实际回应");
+                    h.assertTrue(conversation.talkAt(level, group, zone.id(), () -> 0), "同好应实际回应");
                     h.assertTrue(habits(a, "like") == (day == 3 ? 1 : 0) && habits(b, "plaza") == (day == 3 ? 1 : 0)
                             && c.experiences().isEmpty(), "只结算真正谈论面包的两位");
                 } finally {
@@ -587,7 +647,7 @@ public final class FriendshipTests {
         float rain = l.getRainLevel(1);
         try {
             l.setRainLevel(0);
-            h.assertTrue(chat.talk(l, List.of(a, b), zone) && chat.talk(l, List.of(a, b), zone), "晴天真实问答");
+            h.assertTrue(chat.talkAt(l, List.of(a, b), zone.id(), () -> 0) && chat.talkAt(l, List.of(a, b), zone.id(), () -> 0), "晴天真实问答");
             var data = Friendships.get(l);
             var pairs = data.save(new CompoundTag(), l.registryAccess()).getList("Bonds", Tag.TAG_COMPOUND);
             var pair = Friendships.Pair.of(a.getUUID(), b.getUUID());
@@ -621,10 +681,7 @@ public final class FriendshipTests {
             var current = LeisureGoal.class.getDeclaredField("current");
             var phase = TavernVisitActivity.class.getDeclaredField("phase");
             var attempted = TavernVisitActivity.class.getDeclaredField("songAttempted");
-            var converse = TavernVisitActivity.class.getDeclaredMethod("converse", Resident.class,
-                    net.minecraft.server.level.ServerLevel.class);
             for (var field : List.of(current, phase, attempted)) field.setAccessible(true);
-            converse.setAccessible(true);
             // 构造已进馆的两个访问实例，不绕过本次发言、接话或关系结算。
             for (Resident r : List.of(a, b)) {
                 var visit = new TavernVisitActivity();
@@ -633,18 +690,18 @@ public final class FriendshipTests {
                 attempted.setBoolean(visit, true);
                 r.getNavigation().stop();
             }
-            var host = low.getLeisureGoal().currentVisit();
+            var host = (TavernVisitActivity) low.getLeisureGoal().currentVisit();
             var data = Friendships.get(level);
-            for (int i = 0; i < 3; i++) converse.invoke(host, low, level);
+            for (int i = 0; i < 3; i++) host.converse(low, level, () -> 0);
             h.assertTrue(!data.hasMet(a.getUUID(), b.getUUID()), "同店没有可接话题时不能算相识");
             fixedInterests(a, 0, true);
             fixedInterests(b, 1, true);
             high.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.Items.BREAD.getDefaultInstance());
-            converse.invoke(host, low, level);
+            host.converse(low, level, () -> 0);
             high.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.item.ItemStack.EMPTY);
-            converse.invoke(host, low, level);
+            host.converse(low, level, () -> 0);
             h.assertTrue(!data.hasMet(a.getUUID(), b.getUUID()), "手忙时不参与，恢复空闲后只有开场");
-            converse.invoke(host, low, level);
+            host.converse(low, level, () -> 0);
             h.assertTrue(data.days(a.getUUID(), b.getUUID()) == 1, "同店真实回复后才计交往");
         } finally {
             towns.remove(town.id().toString(), null);
@@ -696,6 +753,248 @@ public final class FriendshipTests {
         campfireRound(h, "separate");
     }
 
+    @GameTest(template = OUTING_ROOM)
+    public static void optionalCampfireJoinUsesActualSeatAndOrdinaryArrival(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident host = resident(h, 4, 4), newcomer = resident(h, 8, 4);
+        var town = outingTown(h, host, newcomer);
+        var fire = new BlockPos(5, 1, 4);
+        try {
+            level.setDayTime(6000);
+            h.setBlock(fire, net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            h.assertTrue(CampfireRestActivity.joinNearby(newcomer, level, () -> {
+                throw new AssertionError("Empty fires are not an additional solo lottery.");
+            }) == null, "Without anyone actually sitting there is no join candidate");
+            var original = sitAtFixtureFire(h, host);
+            var beforeHost = host.getVehicle();
+            h.assertTrue(CampfireRestActivity.joinChance(0) == .10 && CampfireRestActivity.joinChance(50) == .25
+                    && CampfireRestActivity.joinChance(100) == .40, "Every temperament can decline and still has a chance");
+            h.assertTrue(CampfireRestActivity.joinNearby(newcomer, level, () -> .99) == null, "Optional choice");
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var choice = CampfireRestActivity.joinNearby(newcomer, level, () -> {
+                calls.incrementAndGet();
+                return 0;
+            });
+            h.assertTrue(choice != null && calls.get() == 1 && choice.canStart(newcomer, level)
+                    && choice.start(newcomer, level) && !choice.seatSpot().equals(original.seatSpot()),
+                    "One roll, one real same-fire anchor, separate expected reachable safe seats");
+            var goal = newcomer.getLeisureGoal();
+            goal.arriveTogether(choice);
+            long day = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
+            h.assertTrue(!newcomer.getStatus().visitedCampfire(day, h.absolutePos(fire)) && host.getVehicle() == beforeHost,
+                    "A route grants no reward or change to the original occupant");
+            newcomer.moveTo(choice.seatSpot().getBottomCenter());
+            goal.tick();
+            h.assertTrue(choice.stillSeated(newcomer, level, h.absolutePos(fire))
+                    && newcomer.getStatus().visitedCampfire(day, h.absolutePos(fire))
+                    && host.getVehicle() == beforeHost && newcomer.getVehicle() != beforeHost,
+                    "Original actual arrival and separate SeatEntity decide award and concurrency");
+        } finally {
+            host.getLeisureGoal().stop();
+            newcomer.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void optionalCampfireJoinEndsIfCompanionActuallyLeaves(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident host = resident(h, 4, 4), newcomer = resident(h, 8, 4);
+        var town = outingTown(h, host, newcomer);
+        var fire = new BlockPos(5, 1, 4);
+        try {
+            level.setDayTime(6000);
+            h.setBlock(fire, net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            sitAtFixtureFire(h, host);
+            var choice = CampfireRestActivity.joinNearby(newcomer, level, () -> 0);
+            h.assertTrue(choice != null && choice.canStart(newcomer, level) && choice.start(newcomer, level),
+                    "Valid original anchor");
+            newcomer.getLeisureGoal().arriveTogether(choice);
+            host.getLeisureGoal().stop(); // original sitter actually leaves rather than being held in place
+            newcomer.getLeisureGoal().tick();
+            h.assertTrue(!newcomer.isPassenger() && !newcomer.getLeisureGoal().hasCurrent()
+                    && !newcomer.getStatus().visitedCampfire(
+                        com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level), h.absolutePos(fire)),
+                    "A departed companion cancels optional travel without awarding anything");
+        } finally {
+            host.getLeisureGoal().stop();
+            newcomer.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void tavernOffersReachableFacingChairWithoutForcingIt(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident friend = resident(h, 5, 4), visitor = resident(h, 8, 5);
+        var town = outingTown(h, friend, visitor);
+        var zone = new TownZone(UUID.randomUUID(), "Tavern chairs", h.absolutePos(new BlockPos(1, 1, 2)),
+                h.absolutePos(new BlockPos(10, 3, 7)));
+        town.addZone(TownWandMode.TAVERN, zone);
+        var stool = new BlockPos(5, 1, 4);
+        var turned = new BlockPos(2, 1, 4);
+        var facing = new BlockPos(8, 1, 4);
+        var stair = net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState();
+        var east = stair.setValue(net.minecraft.world.level.block.StairBlock.FACING, net.minecraft.core.Direction.EAST);
+        var west = stair.setValue(net.minecraft.world.level.block.StairBlock.FACING, net.minecraft.core.Direction.WEST);
+        var target = h.absolutePos(new BlockPos(5, 1, 4));
+        try {
+            level.setDayTime(6000);
+            h.setBlock(stool, west); // back to the west: passenger can see east
+            var sittingVisit = new TavernVisitActivity();
+            friend.getLeisureGoal().arriveTogether(sittingVisit);
+            friend.moveTo(h.absolutePos(stool).getBottomCenter());
+            h.assertTrue(sittingVisit.start(friend, level) && sittingVisit.tick(friend, level)
+                    && friend.getVehicle() instanceof com.bmf.bmfstown.entity.SeatEntity,
+                    "Companion really occupies a tavern seat in the original arrival path");
+            h.setBlock(turned, east); // both passengers would point away from each other
+            h.setBlock(facing, east); // east side chair faces west toward companion
+            var bad = h.absolutePos(turned);
+            var good = h.absolutePos(facing);
+            visitor.moveTo(h.absolutePos(new BlockPos(8, 1, 6)).getBottomCenter());
+            h.assertTrue(com.bmf.bmfstown.entity.SeatEntity.usableFurniture(visitor, bad)
+                    && com.bmf.bmfstown.entity.SeatEntity.usableFurniture(visitor, good), "Both empty chairs are legally sittable");
+            h.assertTrue(!com.bmf.bmfstown.entity.SeatEntity.mayFaceFromFurniture(visitor, bad, target, friend, 6, 1.25)
+                    && com.bmf.bmfstown.entity.SeatEntity.mayFaceFromFurniture(visitor, good, target, friend, 6, 1.25),
+                    "Only the compatible two-way angle fits the actual chairs");
+            // Both seeds draw old random seat index zero; only 4097 takes the preference branch.
+            long favorable = 4097, fallback = 4096;
+            var before = visitor.getNavigation().getPath();
+            var targetBefore = visitor.getNavigation().getTargetPos();
+            h.assertTrue(good.equals(TavernVisitActivity.pickSeat(level, zone, visitor, target,
+                            net.minecraft.util.RandomSource.create(favorable))),
+                    "Prefer the actual reachable chair instead of the fallback behind the existing customer");
+            h.assertTrue(visitor.getNavigation().getPath() == before
+                    && java.util.Objects.equals(visitor.getNavigation().getTargetPos(), targetBefore),
+                    "Probing doesn't commandeer even the original navigator's target");
+            h.assertTrue(bad.equals(TavernVisitActivity.pickSeat(level, zone, visitor, target,
+                            net.minecraft.util.RandomSource.create(fallback))),
+                    "Keep the original seat lottery when the preference is not selected");
+            for (int y = 1; y <= 3; y++)
+                h.setBlock(7, y, 4, net.minecraft.world.level.block.Blocks.STONE);
+            h.assertTrue(bad.equals(TavernVisitActivity.pickSeat(level, zone, visitor, target,
+                            net.minecraft.util.RandomSource.create(favorable))),
+                    "Do not grant preference through a wall");
+            for (int y = 1; y <= 3; y++)
+                h.setBlock(7, y, 4, net.minecraft.world.level.block.Blocks.AIR);
+            // A separate enclosure blocks only the arrival's path, not the chairs' mutual view.
+            visitor.moveTo(h.absolutePos(new BlockPos(9, 1, 7)).getBottomCenter());
+            for (int x = 8; x <= 10; x++) for (int z = 6; z <= 8; z++) {
+                if (x == 9 && z == 7) continue;
+                for (int y = 1; y <= 3; y++)
+                    h.setBlock(x, y, z, net.minecraft.world.level.block.Blocks.STONE);
+            }
+            h.assertTrue(com.bmf.bmfstown.entity.SeatEntity.mayFaceFromFurniture(visitor, good, target, friend, 6, 1.25)
+                    && bad.equals(TavernVisitActivity.pickSeat(level, zone, visitor, target,
+                    net.minecraft.util.RandomSource.create(favorable))), "Facing alone cannot promote an unreachable chair");
+        } finally {
+            friend.getLeisureGoal().stop();
+            visitor.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void lowerUuidArrivalCannotStealCampfireReply(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        var people = new java.util.ArrayList<>(List.of(resident(h, 4, 4), resident(h, 6, 4), resident(h, 5, 6)));
+        people.sort(java.util.Comparator.comparing(Resident::getUUID));
+        Resident newcomer = people.get(0), host = people.get(1), listener = people.get(2);
+        var town = outingTown(h, newcomer, host, listener);
+        try {
+            level.setDayTime(6000);
+            h.setBlock(5, 1, 4, net.minecraft.world.level.block.Blocks.CAMPFIRE);
+            host.moveTo(h.absolutePos(new BlockPos(4, 1, 4)).getBottomCenter());
+            listener.moveTo(h.absolutePos(new BlockPos(6, 1, 4)).getBottomCenter());
+            newcomer.moveTo(h.absolutePos(new BlockPos(5, 1, 6)).getBottomCenter());
+            var original = sitAtFixtureFire(h, host);
+            sitAtFixtureFire(h, listener);
+            var bonds = Friendships.get(level);
+            h.assertTrue(original.converse(host, level, () -> 0) && !bonds.hasMet(host.getUUID(), listener.getUUID()),
+                    "An ordinary opening is not a completed exchange");
+            var rival = sitAtFixtureFire(h, newcomer);
+            h.assertTrue(!rival.converse(newcomer, level, () -> 0), "Lower UUID cannot open over the current turn");
+            h.assertTrue(original.converse(host, level, () -> 0)
+                    && bonds.hasMet(host.getUUID(), listener.getUUID())
+                    && !bonds.hasMet(host.getUUID(), newcomer.getUUID())
+                    && !bonds.hasMet(listener.getUUID(), newcomer.getUUID()),
+                    "Original physical pair can finish; new arrival was not a participant");
+        } finally {
+            for (Resident r : people) r.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
+    private static CampfireRestActivity sitAtFixtureFire(GameTestHelper h, Resident r) {
+        var level = h.getLevel();
+        r.getMemoryState().addImpression("starving", 1, 35, "");
+        var goal = r.getLeisureGoal();
+        h.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.CAMPFIRE, level) == LeisureGoal.TestResult.QUEUED
+                && goal.canUse(), "Existing fire path is available");
+        var activity = (CampfireRestActivity) goal.currentVisit();
+        r.moveTo(activity.seatSpot().getBottomCenter());
+        h.assertTrue(activity.takeSeat(r, level, 600, 1200), "Actual distinct SeatEntity");
+        return activity;
+    }
+
+    @GameTest(template = OUTING_ROOM)
+    public static void returningPlazaResidentDoesNotBlockArrivedHosts(GameTestHelper h) {
+        var level = h.getLevel();
+        long time = level.getDayTime();
+        Resident a = resident(h, 4, 4), b = resident(h, 6, 4), c = resident(h, 6, 6);
+        var people = new java.util.ArrayList<>(List.of(a, b, c));
+        people.sort(java.util.Comparator.comparing(Resident::getUUID));
+        var town = outingTown(h, a, b, c);
+        var zone = new TownZone(UUID.randomUUID(), "Plaza", h.absolutePos(new BlockPos(2, 1, 2)),
+                h.absolutePos(new BlockPos(10, 1, 7)));
+        town.addZone(TownWandMode.PLAZA, zone);
+        try {
+            level.setDayTime(6000);
+            for (Resident r : people) {
+                var goal = r.getLeisureGoal();
+                h.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.PLAZA, level) == LeisureGoal.TestResult.QUEUED
+                        && goal.canUse(), "Gathering uses actual plaza slots");
+                var activity = (PlazaGatherActivity) goal.currentVisit();
+                r.moveTo(activity.gatheringSpot().getBottomCenter());
+                goal.tick();
+                h.assertTrue(goal.gatheringIn(zone), "Actual arrival before becoming a host");
+            }
+            Resident returning = people.get(0), candidate = people.get(1);
+            var visit = (PlazaGatherActivity) candidate.getLeisureGoal().currentVisit();
+            h.assertTrue(visit.conversationParticipants(candidate, level).contains(returning), "Present host before displacement");
+            var formerSpot = ((PlazaGatherActivity) returning.getLeisureGoal().currentVisit()).gatheringSpot();
+            BlockPos far = formerSpot.getX() > (zone.min().getX() + zone.max().getX()) / 2
+                    ? zone.min() : zone.max();
+            returning.moveTo(far.getBottomCenter());
+            h.assertTrue(PlazaGatherActivity.containsResident(zone, returning)
+                    && returning.getLeisureGoal().gatheringIn(zone), "Still same plaza and current activity");
+            var group = visit.conversationParticipants(candidate, level);
+            h.assertTrue(group.size() == 2 && !group.contains(returning) && group.contains(candidate),
+                    "The returning resident no longer blocks the two real attendees");
+            var beat = new PlaceConversationHosts.Beat();
+            h.assertTrue(beat.claim(200, zone.id()) && !beat.claim(200, zone.id())
+                    && beat.claim(200, UUID.randomUUID()) && beat.claim(201, zone.id()),
+                    "No duplicate phase within a venue; separate venues remain independent");
+        } finally {
+            for (Resident r : people) r.getLeisureGoal().stop();
+            TownSaveData.get(level).remove(town.id().toString(), null);
+            level.setDayTime(time);
+        }
+        h.succeed();
+    }
+
     private static void campfireRound(GameTestHelper h, String mode) {
         var level = h.getLevel();
         long time = level.getDayTime();
@@ -713,22 +1012,22 @@ public final class FriendshipTests {
                         && goal.canUse(), "围火预检与启动");
                 var activity = (CampfireRestActivity) goal.currentVisit();
                 r.moveTo(activity.seatSpot().getBottomCenter());
-                h.assertTrue(!activity.converse(r, level), "站在座位旁不算落座");
+                h.assertTrue(!activity.converse(r, level, () -> 0), "站在座位旁不算落座");
                 h.assertTrue(activity.takeSeat(r, level, 600, 1200), "应实际骑乘座位实体");
             }
             Resident host = a.getUUID().compareTo(b.getUUID()) < 0 ? a : b;
             Resident guest = host == a ? b : a;
             var chat = (CampfireRestActivity)host.getLeisureGoal().currentVisit();
             var other = (CampfireRestActivity)guest.getLeisureGoal().currentVisit();
-            h.assertTrue(!other.converse(guest, level), "同场不能由两人分别主持");
-            boolean open = chat.converse(host, level);
+            h.assertTrue(!other.converse(guest, level, () -> 0), "同场不能由两人分别主持");
+            boolean open = chat.converse(host, level, () -> 0);
             h.assertTrue(open != mode.equals("separate"), "只有同一处营火且都已落座才可开场");
             var data = Friendships.get(level);
             h.assertTrue(!data.hasMet(a.getUUID(), b.getUUID()), "只开口不记关系");
             if (mode.equals("out")) h.setBlock(fire, net.minecraft.world.level.block.Blocks.AIR);
             if (mode.equals("left")) guest.stopRiding();
             boolean valid = mode.equals("seated");
-            h.assertTrue(chat.converse(host, level) == valid && data.hasMet(a.getUUID(), b.getUUID()) == valid,
+            h.assertTrue(chat.converse(host, level, () -> 0) == valid && data.hasMet(a.getUUID(), b.getUUID()) == valid,
                     "只有仍在同一堆燃烧营火旁的回应才记关系");
         } finally {
             a.getLeisureGoal().stop();
@@ -856,7 +1155,7 @@ public final class FriendshipTests {
     }
 
     @GameTest(template = TEMPLATE)
-    public static void appreciationNeedsBothRealInitiatives(GameTestHelper h) {
+    public static void appreciationChecksBothParticipantsRegardlessOfInitiative(GameTestHelper h) {
         var l = h.getLevel();
         var a = resident(h, 1, 1);
         var b = resident(h, 2, 1);
@@ -864,18 +1163,17 @@ public final class FriendshipTests {
         var data = new Friendships();
         UUID x = a.getUUID(), y = b.getUUID();
         b.getStatus().setAxis(PersonalityAxis.HOPE, 85);
-        data.record(l, b, a, 1);
-        h.assertTrue(data.evidence(x, y) == 0, "被欣赏者主动并不证明对方主动接近");
-        for (int day = 2; day <= 8; day++) data.record(l, a, b, day);
         int direction = x.compareTo(y) < 0 ? 2 : 4;
+        data.record(l, b, a, 1);
+        h.assertTrue(data.evidence(x, y) == direction, "真实回应者也能欣赏发起者，方向按人物身份而非开口顺序");
+        for (int day = 2; day <= 8; day++) data.record(l, b, a, day);
         h.assertTrue(data.evidence(x, y) == direction && !data.areFriends(x, y), "单向欣赏不足成友");
         data = Friendships.load(data.save(new CompoundTag(), l.registryAccess()), l.registryAccess());
         a.getStatus().setAxis(PersonalityAxis.WARLIKE, 85);
-        data.record(l, a, b, 9);
         h.assertTrue(data.evidence(y, x) == direction, "画像变化不是交往行为");
         data.record(l, b, a, 9);
-        h.assertTrue(data.evidence(x, y) == 6 && data.areFriends(x, y) && data.bond(x, y).depth() == 9,
-                "双方主动且欣赏的实际交往完成，反向证据不增分");
+        h.assertTrue(data.evidence(x, y) == 6 && data.areFriends(x, y) && !data.bond(x, y).bothInitiated()
+                && data.bond(x, y).depth() == 9, "双方确实互相欣赏，不要求轮流开口，不因欣赏额外加分");
         h.succeed();
     }
 
@@ -901,7 +1199,7 @@ public final class FriendshipTests {
                 "读档后恰好十四日前至今共三日，普通共同活动不能脱离欣赏自动结友");
         b.getStatus().setAxis(PersonalityAxis.HOPE, 85);
         data.record(l, a, b, 37);
-        h.assertTrue(data.areFriends(x, y), "单向主动欣赏加近期切磋足以支持关系");
+        h.assertTrue(data.areFriends(x, y), "单向欣赏加近期切磋足以支持关系");
         data.record(l, b, a, 400);
         h.assertTrue(data.areFriends(x, y), "共同活动过期不撤销正式友谊");
         h.succeed();
@@ -923,7 +1221,7 @@ public final class FriendshipTests {
         b.getStatus().setAxis(PersonalityAxis.HOPE, 85);
         data.record(level, a, b, 45);
         h.assertTrue(!data.areFriends(a.getUUID(), b.getUUID()) && (data.evidence(a.getUUID(), b.getUUID()) & 8) == 0,
-                "实际主动欣赏晚到，已经过期的教学经历不能凑成投缘证据");
+                "实际欣赏晚到，已经过期的教学经历不能凑成投缘证据");
         h.succeed();
     }
 

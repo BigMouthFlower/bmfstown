@@ -5,7 +5,7 @@ package com.bmf.bmfstown.entity.domain;
  *
  * <p>由 {@link Status} 内部枚举提为顶层类，供 {@link EventSpec}/{@link EventSpecs}
  * 声明表引用。成员名即存档键（{@code EventCounters} 与 {@link #name()} 双向绑定），
- * 21 个旧成员名一个都不改——改名会破存档。
+ * 保留仍在使用的成员原名；退役事件的旧次数自动忽略，历史想法以独立文案键保存。
  *
  * <p>{@code READING}/{@code TAVERN}/{@code LEARNED} 三个新成员由裸字符串升格
  * （原 "reading"/"tavern"/"learned"）。
@@ -34,9 +34,9 @@ public enum EventType implements SpeakTrigger {
     WEATHER_NEUTRAL,
     /** 感知：讨厌的生物在附近出没（5 分钟 1 次，无日上限）。 */
     MOB_DISLIKED,
-    /** 好战：击杀生物（每天上限见配置）。 */
+    /** 残暴特性：确认实际近战击杀（每天上限见配置）。 */
     KILL,
-    /** 好战：连续多天没击杀。 */
+    /** 已退役；保留旧存档与事件目录的稳定 ID。 */
     KILL_NONE,
     /** 勇气：周围有敌对生物。 */
     TIMID_SCARED,
@@ -46,13 +46,13 @@ public enum EventType implements SpeakTrigger {
     SOCIAL_CROWD,
     /** 社交：身边一个同伴都没有（对冲型，色调随轴值）。 */
     SOCIAL_LONELY,
-    /** 暴力：附近有生物死亡（色调随轴值：嗜血+仁慈−）。 */
+    /** 附近有生物死亡（残暴正面、仁慈负面）。 */
     DEATH_NEARBY,
-    /** 暴力：附近发生爆炸（烟花除外；色调随轴值）。 */
+    /** 附近发生爆炸（烟花除外；残暴正面、仁慈负面）。 */
     EXPLOSION_NEARBY,
-    /** 暴力：附近有生物繁殖（色调随轴值）。 */
+    /** 附近新生成幼体（残暴负面、仁慈正面）。 */
     BIRTH_NEARBY,
-    /** 嫉妒：看到玩家的好装备（仅轴值>80 掉心情）。 */
+    /** 看到玩家的好装备（仅有攀比特性掉心情）。 */
     GEAR_ENVY,
     /** 没睡好：昨晚整夜没躺过床，每多一夜多扣一次。 */
     NO_SLEEP,
@@ -66,10 +66,10 @@ public enum EventType implements SpeakTrigger {
     LEARNED,
 
     /**
-     * 评价玩家：看见玩家身上的好装备 → 说一句（与嫉妒轴无关，嗤/夸分档在台词条件里）。
+     * 评价玩家：看见玩家身上的好装备 → 说一句（攀比者嘲讽，其余人称赞）。
      *
      * <p>声明只含气泡 + 个人每日 1 次 + 城镇冷却，不产生心情/想法；
-     * 只有嫉妒 &gt;80 的那一路才另走 {@link #GEAR_ENVY}（扣心情、记想法）。
+     * 只有攀比特性才另走 {@link #GEAR_ENVY}（扣心情、记想法）。
      * 选句在 {@code DialogRegistry}，两者是两条独立声明。
      */
     GEAR_SEEN,
@@ -116,7 +116,9 @@ public enum EventType implements SpeakTrigger {
     PET_LOST,
     ANIMAL_INTERACTION,
     /** A resident asked the original speaker about a story on another day and got an answer. */
-    LIFE_FOLLOW_UP;
+    LIFE_FOLLOW_UP,
+    /** A witnessed negative reaction led to completed in-person company. */
+    COMFORTED;
 
 
     @Override

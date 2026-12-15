@@ -10,8 +10,7 @@ public final class AmbientReactions {
     private AmbientReactions() {}
 
     public static void declare(EventSpecs.Registry registry) {
-        // 评价玩家（通用事件）：看见好装备就说一句，与嫉妒轴无关。
-        // 只有 >80 才另走 GEAR_ENVY 扣心情、记想法——两条声明分开。
+        // 装备赞叹是普通发言；攀比改用嘲讽，且独立走 GEAR_ENVY 心情/想法声明。
         registry.register(new EventSpec(EventType.GEAR_SEEN)
                 .bubble("gear")
                 .daily(Config.AXIS_GEAR_PERSONAL_DAILY::get)         // 每人每天 N 次（默认 1）

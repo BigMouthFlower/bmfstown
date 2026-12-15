@@ -4,6 +4,11 @@ import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiStyle;
 import com.bmf.bmfstown.client.speech.ClientSpeech.Received;
 import com.bmf.bmfstown.network.SpeechPackets.Line;
+import com.bmf.bmfstown.network.ModNetworking;
+import com.bmf.bmfstown.network.TownSpeechPackets;
+import net.minecraft.client.Minecraft;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
+import java.util.UUID;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -20,7 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** 只读本连接的本地记录。按抵达顺序排列，交错的双人交谈使用相同标记。 */
+/** 本地收听与城镇记录只共用排版，不合流、不向现场重放。 */
 public final class SpeechHistoryScreen extends Screen {
     private enum Filter { ALL, PAIRED, SINGLE }
     private record Row(Received source, int indent, int color, FormattedCharSequence text) {}
@@ -37,6 +42,65 @@ public final class SpeechHistoryScreen extends Screen {
     private int left, right, bottom, first;
     private int count;
     private Button latest;
+    private static int nextToken;
+    private int token, waiting;
+    private boolean townMode;
+    private boolean prepend;
+    private UUID town = TownSpeechPackets.AUTO, nextTown = TownSpeechPackets.AUTO;
+    private String townName = "";
+    private String status = "empty_town";
+    private long older;
+    private final List<Received> archive = new ArrayList<>();
+
+    private boolean supported() {
+        var connection = minecraft.getConnection();
+        return connection != null && NetworkRegistry.hasChannel(connection, TownSpeechPackets.Request.TYPE.id())
+                && NetworkRegistry.hasChannel(connection, TownSpeechPackets.Response.TYPE.id());
+    }
+
+    private void resetTown() {
+        town = nextTown = TownSpeechPackets.AUTO;
+        townName = "";
+        older = 0;
+        waiting = 0;
+        archive.clear();
+        first = Integer.MAX_VALUE;
+    }
+
+    private void request(UUID target, long before) {
+        if (waiting > 0 || !supported()) return;
+        townMode = true;
+        prepend = before != Long.MAX_VALUE;
+        if (!prepend) resetTown();
+        status = "loading";
+        waiting = 200;
+        token = ++nextToken;
+        rebuildWidgets();
+        ModNetworking.sendToServer(new TownSpeechPackets.Request(target, before, token));
+    }
+
+    public static void receive(TownSpeechPackets.Response page) {
+        if (!(Minecraft.getInstance().screen instanceof SpeechHistoryScreen screen)
+                || !screen.townMode || screen.waiting == 0 || screen.token != page.token()) return;
+        screen.applyPage(page);
+    }
+
+    private void applyPage(TownSpeechPackets.Response page) {
+        waiting = 0;
+        if (TownSpeechPackets.AUTO.equals(page.town()) || (prepend && !town.equals(page.town()))) {
+            resetTown();
+            status = "denied";
+        } else {
+            status = "empty_town";
+            town = page.town();
+            townName = page.name();
+            nextTown = page.nextTown();
+            older = page.older();
+            archive.addAll(0, page.lines().stream().map(line -> new Received(line, 0)).toList());
+            if (prepend) first = 0;
+        }
+        rebuildWidgets();
+    }
 
     public SpeechHistoryScreen(@Nullable Screen parent) {
         super(tr("title"));
@@ -54,6 +118,19 @@ public final class SpeechHistoryScreen extends Screen {
         left = (width - panel) / 2;
         right = left + panel;
         bottom = height - 42;
+        if (supported()) {
+            addRenderableWidget(Button.builder(tr(townMode ? "local" : "town"), b -> {
+                if (townMode) {
+                    townMode = false;
+                    resetTown();
+                    rebuildWidgets();
+                } else request(TownSpeechPackets.AUTO, Long.MAX_VALUE);
+            }).bounds(left, 9, 86, 20).build());
+            if (townMode && !TownSpeechPackets.AUTO.equals(nextTown)) {
+                addRenderableWidget(Button.builder(tr("next_town"), b -> request(nextTown, Long.MAX_VALUE))
+                        .bounds(right - 86, 9, 86, 20).build()).active = waiting == 0;
+            }
+        }
         int tabWidth = (panel - 8) / 3;
         for (Filter type : Filter.values()) {
             Button tab = addRenderableWidget(Button.builder(tr(type.name().toLowerCase(Locale.ROOT)), b -> {
@@ -63,7 +140,15 @@ public final class SpeechHistoryScreen extends Screen {
             }).bounds(left + type.ordinal() * (tabWidth + 4), 32, tabWidth, 20).build());
             tab.active = type != filter;
         }
-        int buttonWidth = Math.min(136, (panel - 4) / 2);
+        int buttonWidth = townMode ? (panel - 12) / 4 : Math.min(136, (panel - 4) / 2);
+        if (townMode) {
+            addRenderableWidget(Button.builder(tr("older"), b -> request(town, older))
+                    .bounds(left + buttonWidth + 4, height - 36, buttonWidth, 20).build())
+                    .active = waiting == 0 && older > 0;
+            addRenderableWidget(Button.builder(tr("refresh"), b -> request(town, Long.MAX_VALUE))
+                    .bounds(left + 2 * (buttonWidth + 4), height - 36, buttonWidth, 20).build())
+                    .active = waiting == 0;
+        }
         latest = addRenderableWidget(Button.builder(tr("latest"), b -> scroll(maxScroll()))
                 .bounds(left, height - 36, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.back"), b -> onClose())
@@ -96,7 +181,7 @@ public final class SpeechHistoryScreen extends Screen {
         Received anchor = !follow && first < rows.size() ? rows.get(first).source : null;
         int within = 0;
         while (anchor != null && first > within && rows.get(first - within - 1).source == anchor) within++;
-        snapshot = ClientSpeech.recent();
+        snapshot = townMode ? archive : ClientSpeech.recent();
         language = Language.getInstance();
         rows.clear();
         count = 0;
@@ -108,7 +193,9 @@ public final class SpeechHistoryScreen extends Screen {
             if ((filter == Filter.PAIRED && !line.paired()) || (filter == Filter.SINGLE && line.paired())) continue;
             int start = rows.size();
             count++;
-            var head = Component.literal(clock(line.dayTime()) + "  ").append(line.speakerName());
+            var head = Component.empty();
+            if (townMode) head.append(tr("day", Math.floorDiv(line.dayTime(), 24000) + 1)).append(" ");
+            head.append(clock(line.dayTime()) + "  ").append(line.speakerName());
             int indent = 0;
             if (line.paired() && line.conversationId() > 0) {
                 int number = groups.computeIfAbsent(line.conversationId(), k -> groups.size() + 1);
@@ -128,14 +215,20 @@ public final class SpeechHistoryScreen extends Screen {
 
     @Override
     public void tick() {
-        if (snapshot != ClientSpeech.recent() || language != Language.getInstance()) layout(first == maxScroll());
+        if (townMode && waiting > 0 && --waiting == 0) {
+            resetTown();
+            status = "retry";
+            rebuildWidgets();
+        }
+        if ((!townMode && snapshot != ClientSpeech.recent()) || language != Language.getInstance())
+            layout(first == maxScroll());
     }
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
         if (rows.isEmpty()) {
-            g.drawWordWrap(font, tr(snapshot.isEmpty() ? "empty" : "no_match"), left + 7, TOP + 7,
+            g.drawWordWrap(font, tr(snapshot.isEmpty() ? (townMode ? status : "empty") : "no_match"), left + 7, TOP + 7,
                     Math.max(1, right - left - 14), INK);
         } else {
             g.enableScissor(left + 1, TOP + 1, right - 1, bottom - 1);
@@ -181,7 +274,10 @@ public final class SpeechHistoryScreen extends Screen {
     public void renderBackground(GuiGraphics g, int x, int y, float partial) {
         super.renderBackground(g, x, y, partial);
         UiStyle.frame(g, left - 9, 4, right - left + 18, height - 8);
-        var heading = title.copy().append("  " + count + " / " + snapshot.size());
+        var source = townMode ? (townName.isEmpty() ? tr("town") : Component.literal(townName)) : tr("local");
+        String suffix = "  " + count + " / " + snapshot.size();
+        String heading = font.plainSubstrByWidth(source.getString(),
+                Math.max(1, right - left - 180 - font.width(suffix))) + suffix;
         g.drawString(font, heading, width / 2 - font.width(heading) / 2, 15, UiStyle.TITLE, false);
         UiStyle.rule(g, left, TOP - 2, right - left);
         UiStyle.rule(g, left, bottom, right - left);

@@ -556,7 +556,7 @@ public class LibraryReadActivity implements LeisureActivity {
     }
 
     private static void comment(Resident resident, long now, String book, Component line) {
-        if (!com.bmf.bmfstown.social.DialogEngine.sayDirect(resident, line)) return;
+        if (!com.bmf.bmfstown.social.DialogEngine.sayOrdinary(resident, line)) return;
         resident.getPersistentData().putLong("bmfstown:reading_comment", now);
         resident.getPersistentData().putString("bmfstown:last_book", book);
     }

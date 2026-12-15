@@ -3,7 +3,13 @@ package com.bmf.bmfstown.entity;
 import com.bmf.bmfstown.ModEntities;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
@@ -35,6 +41,159 @@ import net.minecraft.world.level.Level;
  * </ul>
  */
 public class SeatEntity extends Entity {
+
+    // 只同步椅背基准、目标相对角和俯仰，不同步交谈对象、不按帧发包、不写入存档。
+    private static final EntityDataAccessor<Float> BASE =
+            SynchedEntityData.defineId(SeatEntity.class, EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Integer> LOOK =
+            SynchedEntityData.defineId(SeatEntity.class, EntityDataSerializers.INT);
+
+    private float fallbackYaw;
+    private Resident focus;
+    private Entity focusVehicle;
+    private long focusUntil;
+    private SeatFacing pose;
+    private int poseTick = -1;
+
+    private void refreshBase() {
+        var block = level().getBlockState(anchor);
+        entityData.set(BASE, groundSeat ? fallbackYaw : furnitureFacing(block, fallbackYaw));
+    }
+
+    private static float furnitureFacing(BlockState block, float fallback) {
+        // Stair FACING points toward the backrest, not where the passenger faces.
+        return block.getBlock() instanceof StairBlock ? block.getValue(StairBlock.FACING).getOpposite().toYRot() : fallback;
+    }
+
+    /**
+     * Hypothetical geometry for selecting an existing legal chair. Does not create or reserve a
+     * seat and cannot substitute for canConverse after arrival.
+     */
+    public static boolean mayFaceFromFurniture(Resident arriving, BlockPos chair, BlockPos reference,
+                                               Resident seated, double reach, double yBand) {
+        return mayFaceFromSeat(arriving, chair, reference, seated, reach, yBand, false);
+    }
+
+    /** Same geometric forecast for a safe ground spot already selected around the same fire. */
+    public static boolean mayFaceFromGround(Resident arriving, BlockPos feet, BlockPos fire,
+                                            Resident seated, double reach, double yBand) {
+        return mayFaceFromSeat(arriving, feet, fire, seated, reach, yBand, true);
+    }
+
+    private static boolean mayFaceFromSeat(Resident arriving, BlockPos chair, BlockPos reference,
+                                           Resident seated, double reach, double yBand, boolean ground) {
+        if (arriving == seated || arriving.level() != seated.level()
+                || !(arriving.level() instanceof ServerLevel level) || !(seated.getVehicle() instanceof SeatEntity other)
+                || !other.isAlive() || other.groundSeat != ground || other.anchor == null || other.getFirstPassenger() != seated
+                || !level.hasChunkAt(other.anchor) || !level.hasChunkAt(chair)
+                || !ground && (!SeatBlocks.isSeat(level.getBlockState(other.anchor))
+                    || !SeatBlocks.isSeat(level.getBlockState(chair)))) return false;
+        var center = chair.getBottomCenter();
+        // The Seat entity has zero dimensions and vanilla's default passenger attachment at its origin.
+        var feet = center.add(0, ground ? .05 : yOffset, 0).subtract(arriving.getVehicleAttachmentPoint(other));
+        // A just-mounted seat can precede the passenger's position update by one entity tick.
+        var peerFeet = other.getPassengerRidingPosition(seated).subtract(seated.getVehicleAttachmentPoint(other));
+        if (feet.distanceToSqr(peerFeet) > reach * reach || Math.abs(feet.y - peerFeet.y) > yBand) return false;
+        float base = SeatFacing.bearing(reference.getX() - chair.getX(), reference.getZ() - chair.getZ(), arriving.yBodyRot);
+        if (!ground) base = furnitureFacing(level.getBlockState(chair), base);
+        float otherBase = other.entityData.get(BASE);
+        if (!SeatFacing.reachable(base, SeatFacing.bearing(peerFeet.x - center.x, peerFeet.z - center.z, base))
+                || !SeatFacing.reachable(otherBase, SeatFacing.bearing(
+                        feet.x - other.getX(), feet.z - other.getZ(), otherBase))) return false;
+        Vec3 here = feet.add(0, arriving.getEyeHeight(), 0), there = peerFeet.add(0, seated.getEyeHeight(), 0);
+        if (!level.hasChunksAt(BlockPos.containing(here), BlockPos.containing(there))) return false;
+        return level.clip(new ClipContext(here, there, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, arriving))
+                    .getType() == HitResult.Type.MISS
+                && level.clip(new ClipContext(there, here, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, seated))
+                    .getType() == HitResult.Type.MISS;
+    }
+
+    private float bearingTo(Resident other) {
+        return SeatFacing.bearing(other.getX() - getX(), other.getZ() - getZ(), entityData.get(BASE));
+    }
+
+    private static boolean canLook(Resident actor, Resident other) {
+        if (!actor.isPassenger()) return true;
+        return actor.getVehicle() instanceof SeatEntity seat
+                && SeatFacing.reachable(seat.entityData.get(BASE), seat.bearingTo(other));
+    }
+
+    /** 只判座向；同场、距离、可见性及活动资格仍由会话判定。 */
+    public static boolean canConverse(Resident a, Resident b) {
+        return a != b && canLook(a, b) && canLook(b, a);
+    }
+
+    public static void faceEachOther(Resident a, Resident b, int ticks) {
+        if (ticks <= 0 || a.level().isClientSide || !canConverse(a, b)) return;
+        face(a, b, ticks);
+        face(b, a, ticks);
+    }
+
+    private static void face(Resident actor, Resident other, int ticks) {
+        if (actor.getVehicle() instanceof SeatEntity seat) {
+            seat.focus = other;
+            seat.focusVehicle = other.getVehicle();
+            seat.focusUntil = actor.level().getGameTime() + ticks;
+        } else {
+            actor.getLookControl().setLookAt(other, 25F, 20F);
+        }
+    }
+
+    public static void releaseFocus(Resident a, Resident b) {
+        if (a.getVehicle() instanceof SeatEntity seat && seat.focus == b) seat.clearFocus();
+        if (b.getVehicle() instanceof SeatEntity seat && seat.focus == a) seat.clearFocus();
+    }
+
+    private void clearFocus() {
+        focus = null;
+        focusVehicle = null;
+        focusUntil = 0;
+        if (!level().isClientSide) entityData.set(LOOK, 0);
+    }
+
+    private void updateFocus(Resident rider) {
+        if (focus == null) return;
+        if (level().getGameTime() >= focusUntil || !focus.isAlive() || focus.level() != level()
+                || focus.getVehicle() != focusVehicle || focus.isSleeping() || rider.hurtTime > 0
+                || focus.hurtTime > 0 || !canConverse(rider, focus) || !rider.hasLineOfSight(focus)) {
+            clearFocus();
+            return;
+        }
+        var delta = focus.getEyePosition().subtract(rider.getEyePosition());
+        int yaw = Math.round(SeatFacing.wrap(bearingTo(focus) - entityData.get(BASE)));
+        int pitch = (int) Math.round(Math.toDegrees(Math.atan2(-delta.y, delta.horizontalDistance())));
+        entityData.set(LOOK, (yaw << 16) | (pitch & 0xffff));
+    }
+
+    @Override
+    protected void removePassenger(Entity passenger) {
+        super.removePassenger(passenger);
+        clearFocus();
+        pose = null;
+        poseTick = -1;
+    }
+
+    /** 原版乘客 tick 后再定姿；沿用原版位置、坐高与 LivingEntityRenderer 的逐帧插值。 */
+    @Override
+    protected void positionRider(Entity passenger, Entity.MoveFunction move) {
+        super.positionRider(passenger, move);
+        if (!(passenger instanceof Resident rider) || !rider.isAlive()) return;
+        if (pose == null) pose = new SeatFacing(rider.yBodyRot, rider.yHeadRot, rider.getXRot());
+        if (poseTick != rider.tickCount) {
+            poseTick = rider.tickCount;
+            if (!level().isClientSide) updateFocus(rider);
+            int look = entityData.get(LOOK);
+            rider.yBodyRotO = pose.body;
+            rider.yRotO = pose.body;
+            rider.yHeadRotO = pose.head;
+            rider.xRotO = pose.pitch;
+            pose.step(entityData.get(BASE), look >> 16, (short) look);
+        }
+        rider.setYBodyRot(pose.body);
+        rider.setYRot(pose.body);
+        rider.setYHeadRot(pose.head);
+        rider.setXRot(pose.pitch);
+    }
 
     /** 续坐超时：40t 没人 ping（2 秒）就当活动已经没了。 */
     private static final int PING_TIMEOUT_TICKS = 40;
@@ -84,12 +243,20 @@ public class SeatEntity extends Entity {
 
     /** 在座位方块上放座位并让居民坐上（服务端）。返回 null = 骑乘失败。 */
     public static SeatEntity seat(Resident rider, BlockPos seatPos) {
-        return seat(rider, seatPos, false);
+        return seat(rider, seatPos, null);
+    }
+
+    public static SeatEntity seat(Resident rider, BlockPos seatPos, BlockPos target) {
+        return seat(rider, seatPos, false, target);
     }
 
     /** 以脚下的地面为座位支撑，不要求台阶或楼梯。 */
     public static SeatEntity sitOnGround(Resident rider, BlockPos seatPos) {
-        return seat(rider, seatPos, true);
+        return sitOnGround(rider, seatPos, null);
+    }
+
+    public static SeatEntity sitOnGround(Resident rider, BlockPos seatPos, BlockPos target) {
+        return seat(rider, seatPos, true, target);
     }
 
     private boolean groundSeat;
@@ -133,9 +300,16 @@ public class SeatEntity extends Entity {
         return super.getDismountLocationForPassenger(passenger);
     }
 
-    private static SeatEntity seat(Resident rider, BlockPos seatPos, boolean groundSeat) {
+    /** 只排除该锚点的座位，包括起身取物后等原乘客回来的一小段时间。 */
+    private static boolean occupied(ServerLevel level, BlockPos pos) {
+        return !level.getEntitiesOfClass(SeatEntity.class, new AABB(pos),
+                seat -> seat.isAlive() && pos.equals(seat.anchor)).isEmpty();
+    }
+
+    private static SeatEntity seat(Resident rider, BlockPos seatPos, boolean groundSeat, BlockPos target) {
         if (!(rider.level() instanceof ServerLevel sl)
-                || !clearFor(rider, seatPos, groundSeat, seatPos.getY() + (groundSeat ? 0.05D : yOffset))) {
+                || !clearFor(rider, seatPos, groundSeat, seatPos.getY() + (groundSeat ? 0.05D : yOffset))
+                || occupied(sl, seatPos)) {
             return null;
         }
         SeatEntity seat = ModEntities.SEAT.get().create(sl);
@@ -144,6 +318,9 @@ public class SeatEntity extends Entity {
         }
         seat.anchor = seatPos.immutable();
         seat.groundSeat = groundSeat;
+        seat.fallbackYaw = target == null ? rider.yBodyRot : SeatFacing.bearing(
+                target.getX() - seatPos.getX(), target.getZ() - seatPos.getZ(), rider.yBodyRot);
+        seat.refreshBase();
         // 坐高：骑乘模型髋部比实体坐标高约 0.7 格，实体要放到座面之下
         // （yOffset 详注见字段）
         seat.moveTo(seatPos.getX() + 0.5D, seatPos.getY() + seat.seatOffset(),
@@ -189,6 +366,8 @@ public class SeatEntity extends Entity {
                 || getFirstPassenger() instanceof Resident rider
                         && !clearFor(rider, anchor, groundSeat, getPassengerRidingPosition(rider).y)) {
             this.evict();
+        } else if (!groundSeat) {
+            refreshBase();
         }
     }
 
@@ -214,7 +393,8 @@ public class SeatEntity extends Entity {
 
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
-        // 无同步数据
+        builder.define(BASE, 0F);
+        builder.define(LOOK, 0);
     }
 
     @Override

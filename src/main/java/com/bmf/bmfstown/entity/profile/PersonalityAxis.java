@@ -2,10 +2,12 @@ package com.bmf.bmfstown.entity.profile;
 
 import net.minecraft.util.RandomSource;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 /**
- * 性格轴（v0.14 多轴改版，决策 #44）：每个镇民在 10 条轴上各有一个 0~100 的连续值，
+ * 性格轴（v0.14 多轴改版，决策 #44）：每个镇民在各条轴上分别有一个 0~100 的连续值，
  * 出生按正态 μ=50 σ=15 抽取、截断到 [0,100]；40~60 为中性区（无标签、效果居中）。
  *
  * <p>二元性不是抽出来的，是读出来的——极名、文案、系数全部由轴值推导。
@@ -14,12 +16,12 @@ import java.util.Locale;
  * <p>首批 10 轴（2026-11-08 用户定稿）与旧 9 条词条的迁移映射：
  * <ul>
  *   <li>心态 HOPE = 乐观/悲观合并（全局心情修正系数）；</li>
- *   <li>好战 WARLIKE = 好战+易怒合并（击杀心情 + 战斗锁敌半径修正）；</li>
+ *   <li>攻击性 WARLIKE = 原好战槽；现控制切磋倾向，勇气独立；</li>
  *   <li>坚韧 GRIT = 抗压合并（心情打折线/罢工线位移）；</li>
  *   <li>勇气 COURAGE = 胆小（遇敌心情 + 逃跑/还手/锁敌行为）；</li>
- *   <li>暴力 CRUELTY = 仁慈⇌嗜血（死亡/爆炸/繁殖，吸收和平主义与爆炸主义）；</li>
- *   <li>嫉妒 ENVY = 攀比（评判玩家随身装备）；</li>
- *   <li>社交 SOCIAL = 爱热闹（社交事件概率，系统未建先记心情）；</li>
+ *   <li>旧暴力 CRUELTY 仅供旧档迁移；</li>
+ *   <li>旧嫉妒 ENVY 仅供旧档迁移；</li>
+ *   <li>社交 SOCIAL = 爱热闹（群体活动与独处偏向，区别于表达欲）；</li>
  *   <li>专注 FOCUS = 工作效率 ±5% + 摸鱼；</li>
  *   <li>好奇 CURIOUS = 造物观察偏向及追问意愿；</li>
  *   <li>晨夜 CHRONO = 作息偏移（夜猫子⇌早鸟）。</li>
@@ -30,26 +32,39 @@ public enum PersonalityAxis {
     /** 心态：悲观 ⇄ 乐观。 */
     HOPE("心态"),
     /** 好战：温和 ⇄ 好战。 */
-    WARLIKE("好战"),
+    WARLIKE("攻击性"),
     /** 坚韧：脆弱 ⇄ 坚韧。 */
-    GRIT("坚韧"),
+    GRIT("忍耐力"),
     /** 勇气：胆小 ⇄ 勇敢。 */
     COURAGE("勇气"),
-    /** 暴力：仁慈 ⇄ 嗜血。 */
+    /** 旧暴力：冷存档槽，非玩法轴。 */
     CRUELTY("暴力"),
-    /** 嫉妒：淡泊 ⇄ 攀比。 */
+    /** 旧嫉妒：冷存档槽，非玩法轴。 */
     ENVY("嫉妒"),
     /** 社交：喜独处 ⇄ 爱扎堆。 */
     SOCIAL("社交"),
     /** 专注：毛躁 ⇄ 专注。 */
-    FOCUS("专注"),
+    FOCUS("注意力"),
     /** 好奇：懒得看 ⇄ 凑热闹。 */
-    CURIOUS("好奇"),
+    CURIOUS("好奇心"),
     /** 晨夜：夜猫子 ⇄ 早鸟。 */
-    CHRONO("晨夜");
+    CHRONO("作息"),
+    /** 表达欲：寡言 ⇄ 健谈。与是否愿意参加集体活动无关。 */
+    EXPRESSION("表达欲");
 
-    /** 轴数量。存档、网络与欣赏键依赖原十轴；扩展前必须迁移。 */
+    /** 存档槽数量。保留历史槽位；不要用它判断玩家可见轴的数量。 */
     public static final int COUNT = values().length;
+
+    private static final List<PersonalityAxis> ACTIVE = Arrays.stream(values())
+            .filter(PersonalityAxis::isActive).toList();
+
+    public boolean isActive() {
+        return this != CRUELTY && this != ENVY;
+    }
+
+    public static List<PersonalityAxis> activeAxes() {
+        return ACTIVE;
+    }
 
     /** 正态中心（中性值）。 */
     public static final int NEUTRAL = 50;
@@ -122,28 +137,39 @@ public enum PersonalityAxis {
 
     /**
      * 全轴随机抽取：每轴独立正态 μ=50 σ=15，截断 [0,100]。
-     * 用于出生懒生成与旧档迁移（用户拍板：随机重抽，不做语义映射）。
+     * 用于出生懒生成；只有不具备旧轴数据时也通过此入口。退休槽始终为中性，攻击性不限制勇气。
      */
     public static int[] rollAll(RandomSource random) {
         int[] values = new int[COUNT];
-        for (int i = 0; i < COUNT; i++) {
-            values[i] = clampAxis((int) Math.round(NEUTRAL + SIGMA * random.nextGaussian()));
+        Arrays.fill(values, NEUTRAL);
+        for (PersonalityAxis axis : ACTIVE) {
+            values[axis.ordinal()] = rollAxis(random);
         }
-        coupleAxes(values);
         return values;
     }
 
     /**
-     * 轴间耦合（用户定稿 2026-11-08）：好战端（&gt;50）的人不胆小——
-     * 勇气至少抬到还手/逃跑分界线。否则"嗜杀却永远逃跑"的人好战轴
-     * 永久休眠（永远不敢动手，killBase 形同虚设）。中位及以下不干预，
-     * 保持正态分布的随机性。
+     * 实体存档与面板快照共用解码。旧十轴不重抽、不重新套用出生耦合。
+     * 只在缺末轴时使用既有十轴的稳定散列播种，不消耗实体随机流；
+     * 相同旧档即使在首次保存前重复加载，也得到相同结果。新版直接读回。
      */
-    private static void coupleAxes(int[] values) {
-        if (values[WARLIKE.ordinal()] > NEUTRAL) {
-            values[COURAGE.ordinal()] = Math.max(values[COURAGE.ordinal()],
-                    (int) PersonalityFormulas.COURAGE_SPLIT_LINE);
+    public static int[] fromStored(int[] raw) {
+        if (raw == null || (raw.length != EXPRESSION.ordinal() && raw.length != COUNT)) {
+            return null;
         }
+        int[] out = new int[COUNT];
+        for (int i = 0; i < raw.length; i++) {
+            out[i] = clampAxis(raw[i]);
+        }
+        if (raw.length == EXPRESSION.ordinal()) {
+            long seed = 0x455850524553534CL ^ java.util.Arrays.hashCode(raw);
+            out[EXPRESSION.ordinal()] = rollAxis(RandomSource.create(seed));
+        }
+        return out;
+    }
+
+    private static int rollAxis(RandomSource random) {
+        return clampAxis((int) Math.round(NEUTRAL + SIGMA * random.nextGaussian()));
     }
 
     /** 轴值钳制。 */

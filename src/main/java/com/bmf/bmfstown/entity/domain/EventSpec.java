@@ -2,7 +2,6 @@ package com.bmf.bmfstown.entity.domain;
 
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
-import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.SkillType;
 import net.minecraft.server.level.ServerLevel;
 
@@ -24,7 +23,7 @@ import java.util.function.ToIntFunction;
  * <ul>
  *   <li><b>带 {@code mood(...)} 的事件</b>：颜色 = <b>意图方向</b>（clamp/限幅<b>之前</b>
  *       的意图增量符号，{@link #toneFor(int)}）：+绿 / −红 / 0灰。对手冲型
- *       （{@code swing}）事件，意图增量本身已由性格轴算出，所以"同一事件对不同性格
+ *       （{@code swing}）事件，意图增量本身由业务入口决定，所以"同一事件对不同镇民
  *       可好可坏"天然成立。</li>
  *   <li><b>不带 {@code mood(...)} 的事件</b>：颜色 = 声明专属色
  *       （默认 {@link Status#TONE_NEUTRAL}；{@link #knowledge()} 用
@@ -55,8 +54,8 @@ public final class EventSpec {
 
     /** 无心情事件的声明色（默认灰）；带 mood 的事件此值仅作预期方向。 */
     private int declaredTone = Status.TONE_NEUTRAL;
-    /** 对冲型事件：色调随轴值的负面清单；null = 非对冲。 */
-    private PersonalityAxis swingAxis;
+    /** 对冲型事件：色调及文案由传入的真实反应方向决定。 */
+    private boolean swing;
 
     /** 每日触发上限；IntSupplier 延迟读 Config，null = 不限。 */
     private IntSupplier dailyLimit = null;
@@ -157,10 +156,10 @@ public final class EventSpec {
         return this;
     }
 
-    /** 对冲型：色彩随轴值摆动（文案自动分 _pos/_neg）。 */
-    public EventSpec swing(PersonalityAxis axis) {
+    /** 对冲型：色彩随意图方向摆动（文案自动分 _pos/_neg）。 */
+    public EventSpec swing() {
         mutable();
-        this.swingAxis = axis;
+        this.swing = true;
         return this;
     }
 
@@ -355,11 +354,7 @@ public final class EventSpec {
     }
 
     public boolean isSwing() {
-        return this.swingAxis != null;
-    }
-
-    public PersonalityAxis swingAxis() {
-        return this.swingAxis;
+        return this.swing;
     }
 
     /** 无心情事件的颜色。 */
@@ -406,7 +401,7 @@ public final class EventSpec {
      * （positive/negative/neutral/knowledge），SOCIAL 等遗留事件由此保留现状写死色调。
      */
     public int toneFor(double intended) {
-        if (this.swingAxis != null) {
+        if (this.swing) {
             return intended > 0 ? Status.TONE_POSITIVE
                     : intended < 0 ? Status.TONE_NEGATIVE
                     : Status.TONE_NEUTRAL;

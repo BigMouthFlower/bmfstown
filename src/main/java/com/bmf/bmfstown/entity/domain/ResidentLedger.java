@@ -10,7 +10,7 @@ import java.util.Map;
  * 终身统计账本：一个人<b>这辈子干了多少活</b>（2026-11-28）。
  *
  * <h2>为什么和 {@link Status} 分开</h2>
- * {@code Status} 里那些计数（{@code eventCountToday}、{@code lastKillDay}）是
+ * {@code Status} 里的 {@code eventCountToday} 之类计数是
  * <b>每日清零的节奏量</b>，用来算心情；这里是<b>永不清零的终身量</b>，用来刻碑、
  * 填履历页。同一个字段承担两种语义就是坑65（计划 vs 真持有）的重演——
  * 一旦有人忘了清零，当天心情结算就被"他十年前杀过的怪"污染。

@@ -91,7 +91,9 @@ final class RainShelter implements LeisureActivity {
             return false;
         }
         LeisureIcon.SHELTER.signal(r);
-        if ((waiting & 15) == 1) r.getLookControl().setLookAt(exposed.getX()+0.5, exposed.getY()+1.0, exposed.getZ()+0.5);
+        if ((waiting & 15) == 1 && level.hasChunkAt(exposed) && level.isRainingAt(exposed.above())
+                && QuietObservation.visible(r, level, Vec3.atCenterOf(exposed.above())))
+            r.getLookControl().setLookAt(exposed.getX()+0.5, exposed.getY()+1.5, exposed.getZ()+0.5);
         return true;
     }
 

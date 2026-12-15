@@ -16,6 +16,8 @@ import com.bmf.bmfstown.entity.domain.ResidentLedger;
 import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.TraitType;
+import net.minecraft.nbt.CompoundTag;
 import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.town.GraveyardData;
 import com.mojang.authlib.GameProfile;
@@ -54,7 +56,9 @@ public final class AcceptedDeathTests {
     private static Resident resident(GameTestHelper h, int x) {
         Resident r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(x, 1, 3));
         r.setNoAi(true);
-        r.getStatus().setAxis(PersonalityAxis.CRUELTY, 50);
+        var traits = new CompoundTag();
+        traits.putBoolean("LegacyDispositionMigrated", true);
+        r.getTraitState().loadFrom(traits);
         r.getStatus().setAxis(PersonalityAxis.WARLIKE, 100);
         r.getStatus().setAxis(PersonalityAxis.HOPE, 50);
         return r;
@@ -62,10 +66,6 @@ public final class AcceptedDeathTests {
 
     private static int kills(Resident r) {
         return r.getLedger().get(ResidentLedger.Keys.MOBS_KILLED);
-    }
-
-    private static int killDay(Resident r) {
-        return r.getStatus().save().getInt("LastKillDay");
     }
 
     private static int quota(Resident r) {
@@ -130,7 +130,7 @@ public final class AcceptedDeathTests {
         bonds.record(level, victim, friend, 102L, true);
         h.assertTrue(bonds.areFriends(victim.getUUID(), friend.getUUID()), "好友前置条件");
         Resident observer = resident(h, 6);
-        observer.getStatus().setAxis(PersonalityAxis.CRUELTY, 0);
+        observer.getTraitState().setTraitForCommand(TraitType.MERCIFUL);
         observer.getStatus().setMood(50);
         var damage = level.damageSources().mobAttack(killer);
         int beforeXp = killer.getGrowth().skillXp(SkillType.COMBAT);
@@ -164,6 +164,7 @@ public final class AcceptedDeathTests {
     public static void executeTotemAndConfirmedKill(GameTestHelper h) {
         var level = h.getLevel();
         Resident killer = resident(h, 2);
+        killer.getTraitState().setTraitForCommand(TraitType.CRUEL);
         killer.getIdentity().setProfession(ProfessionType.WARRIOR);
         killer.getGrowth().setPerkChoice(ProfessionType.WARRIOR, Perks.NODE_LEGENDARY, "execute");
         var target = h.spawn(EntityType.COW, new BlockPos(3, 1, 3));
@@ -176,18 +177,17 @@ public final class AcceptedDeathTests {
         long time = level.getDayTime();
         try {
             level.setDayTime(time + 77 * 24000L);
-            int before = killDay(killer);
             killer.getRandom().setSeed(4096L);
             boolean hit = killer.doHurtTarget(target);
             h.assertTrue(hit && amount[0] == 1000F && target.isAlive() && target.getOffhandItem().isEmpty()
-                    && kills(killer) == 0 && before == killDay(killer) && quota(killer) == 0,
+                    && kills(killer) == 0 && quota(killer) == 0,
                     "斩杀命中但图腾救活不能记击杀");
             target.invulnerableTime = 0;
             target.removeAllEffects();
             killer.getRandom().setSeed(4096L);
             amount[0] = 0F;
             h.assertTrue(killer.doHurtTarget(target) && amount[0] == 1000F && !target.isAlive()
-                    && kills(killer) == 1 && before != killDay(killer) && quota(killer) == 1, "真斩杀只记一次");
+                    && kills(killer) == 1 && quota(killer) == 1, "真斩杀只记一次");
         } finally {
             level.setDayTime(time);
             NeoForge.EVENT_BUS.unregister(capture);
@@ -200,17 +200,17 @@ public final class AcceptedDeathTests {
         var level = h.getLevel();
         Resident killer = resident(h, 2);
         var target = h.spawn(EntityType.COW, new BlockPos(3, 1, 3));
-        int before = killDay(killer);
+        killer.getTraitState().setTraitForCommand(TraitType.CRUEL);
         h.assertTrue(killer.doHurtTarget(target) && target.isAlive() && kills(killer) == 0
-                && before == killDay(killer), "普通非致死命中");
+                && quota(killer) == 0, "普通非致死命中");
         target.setHealth(0.1F);
         target.invulnerableTime = 0;
         cancelOnly(target, EventPriority.LOWEST, () -> killer.doHurtTarget(target));
-        h.assertTrue(target.getHealth() == 0F && kills(killer) == 0 && before == killDay(killer)
+        h.assertTrue(target.getHealth() == 0F && kills(killer) == 0
                 && quota(killer) == 0, "死亡取消后只剩零血也不能记杀");
         var other = h.spawn(EntityType.COW, new BlockPos(4, 1, 3));
         other.hurt(level.damageSources().indirectMagic(target, killer), 1000F);
-        h.assertTrue(kills(killer) == 1 && quota(killer) == 0 && before == killDay(killer),
+        h.assertTrue(kills(killer) == 1 && quota(killer) == 0,
                 "非战士间接击杀有战绩，但不扩展近战心情");
         target.setHealth(0.1F);
         target.invulnerableTime = 0;
@@ -222,6 +222,7 @@ public final class AcceptedDeathTests {
     @GameTest(template = ROOM)
     public static void nestedAttackOnlyConsumesItsOwnReceipt(GameTestHelper h) {
         Resident killer = resident(h, 2);
+        killer.getTraitState().setTraitForCommand(TraitType.CRUEL);
         killer.getIdentity().setProfession(ProfessionType.WARRIOR);
         killer.getGrowth().setPerkChoice(ProfessionType.WARRIOR, Perks.NODE_LEGENDARY, "execute");
         var outer = h.spawn(EntityType.COW, new BlockPos(3, 1, 3));
@@ -249,6 +250,25 @@ public final class AcceptedDeathTests {
         h.assertTrue(killer.doHurtTarget(outer) && !outer.isAlive() && kills(killer) == 2
                 && quota(killer) == Math.min(2, com.bmf.bmfstown.config.Config.MOOD_TRAIT_KILL_DAILY_LIMIT.get()),
                 "第二次独立击杀仍应正常入账");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void actualKillJoyBelongsToCrueltyNotAggression(GameTestHelper h) {
+        Resident aggressive = resident(h, 2);
+        Resident cruel = resident(h, 7);
+        cruel.getTraitState().setTraitForCommand(TraitType.CRUEL);
+        cruel.getStatus().setAxis(PersonalityAxis.WARLIKE, 0);
+        var first = h.spawn(EntityType.COW, new BlockPos(3, 1, 3));
+        first.setHealth(0.1F);
+        var second = h.spawn(EntityType.COW, new BlockPos(8, 1, 3));
+        second.setHealth(0.1F);
+        h.assertTrue(aggressive.doHurtTarget(first) && kills(aggressive) == 1 && quota(aggressive) == 0,
+                "攻击性满格但没有残暴：实际击杀保留战绩，不给击杀反应");
+        h.assertTrue(cruel.doHurtTarget(second) && kills(cruel) == 1 && quota(cruel) == 1,
+                "温和但残暴：实际击杀应有一次击杀反应");
+        second.die(h.getLevel().damageSources().mobAttack(cruel));
+        h.assertTrue(kills(cruel) == 1 && quota(cruel) == 1, "重复死亡调用不重复给战绩和心情");
         h.succeed();
     }
 

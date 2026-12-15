@@ -15,7 +15,7 @@ import net.neoforged.neoforge.event.level.ExplosionEvent;
 import java.util.List;
 
 /**
- * 性格事件处理器（v0.8.1）：把"世界级事件"翻译给有对应性格的镇民。
+ * 性格事件处理器（v0.8.1）：把"世界级事件"翻译给有对应特性的镇民。
  *
  * <h2>为什么用即时通知而不是镇民自己的 tick 扫描</h2>
  * 死亡和爆炸都是<b>瞬时事件</b>——镇民每 5 秒扫一轮世界（tickSenses），
@@ -37,11 +37,11 @@ public final class PersonalityEventHandler {
     }
 
     /**
-     * 附近有生物死亡 → 和平主义者记一次负面想法。
+     * 附近有生物死亡 → 仁慈镇民不悦，残暴镇民兴奋。
      *
      * <p><b>任何</b>死亡都算（用户定稿："自己杀人也是不行的，就看不了死人"）：
-     * 被怪杀、被玩家杀、战士击杀、甚至和平主义者自己作为战士出手——
-     * 死亡点 16 格内的和平主义者一律受影响。死亡者本人除外。
+     * 被怪杀、被玩家杀、战士击杀、甚至仁慈特性的镇民自己作为战士出手——
+     * 通知死亡点附近 16 格包围盒内的镇民；只有相应特性有反应，死者本人除外。
      */
     @Occurrence(value = "life.death.observation", topic = "life.death")
     public static void onLivingDeath(LivingEntity victim, DamageSource source) {
@@ -73,7 +73,7 @@ public final class PersonalityEventHandler {
     }
 
     /**
-     * 附近发生爆炸 → 爆炸主义者记一次正面想法。
+     * 附近发生爆炸 → 残暴镇民兴奋，仁慈镇民不悦。
      *
      * <p>用 {@code Detonate}（爆炸结算时）而不是 {@code Start}——
      * 每个 explosion 精确触发一次。苦力怕自爆、TNT、下界床爆炸统统算数。
@@ -96,7 +96,7 @@ public final class PersonalityEventHandler {
     }
 
     /**
-     * 附近有生物繁殖（新生命诞生）→ 暴力轴镜像事件（仁慈欣喜/嗜血嫌吵，v0.14）。
+     * 附近出现新生成的幼体 → 仁慈欣喜/残暴不悦。
      * 繁殖产下的幼体走实体出生事件；{@code loadedFromDisk} 过滤掉区块加载回放的
      * 幼体（否则每次读图全镇都"看一遍"繁殖）。
      */

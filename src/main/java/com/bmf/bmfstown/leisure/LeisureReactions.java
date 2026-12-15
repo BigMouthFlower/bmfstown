@@ -21,6 +21,10 @@ public final class LeisureReactions {
     private LeisureReactions() {}
 
     public static void declare(EventSpecs.Registry registry) {
+        registry.register(new EventSpec(EventType.COMFORTED)
+                .daily(1).behavior((r, level) -> r.getStatus().beginComfort(r, level))
+                .thought("comforted").positive().clamp(ClampPolicy.NONE));
+
         registry.register(new EventSpec(EventType.LIFE_FOLLOW_UP)
                 .thought("life_follow_up").neutral().clamp(ClampPolicy.NONE));
 
@@ -66,8 +70,8 @@ public final class LeisureReactions {
                         TAVERN_SONG_RULES, Config.TAVERN_SING_CHANCE.get())));
     }
 
-    private static int sparMood(boolean won, int warlike, int courage) {
-        if (warlike > 60) {
+    private static int sparMood(boolean won, int belligerence, int courage) {
+        if (belligerence > 60) {
             return won ? 6 : -6;
         }
         return won ? 3 : courage < 35 ? -1 : -3;

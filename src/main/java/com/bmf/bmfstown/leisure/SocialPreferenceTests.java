@@ -176,7 +176,7 @@ public final class SocialPreferenceTests {
     public static void polesAreDirectionalAndNotCountedTwice(GameTestHelper h) {
         UUID town = UUID.randomUUID();
         Resident a = resident(h, 2, town), b = resident(h, 4, town);
-        for (var axis : PersonalityAxis.values()) {
+        for (var axis : PersonalityAxis.activeAxes()) {
             for (boolean high : List.of(false, true)) {
                 var shared = Map.of(SocialPreferences.admire(axis, high), true, SocialPreferences.SOLITUDE, true);
                 choices(a, shared);
@@ -200,6 +200,145 @@ public final class SocialPreferenceTests {
     }
 
     @GameTest(template = ROOM)
+    public static void retiredAppreciationIsArchivedWithoutReplacement(GameTestHelper h) {
+        UUID town = UUID.randomUUID();
+        var a = resident(h, 2, town);
+        var old = SocialPreferences.admire(PersonalityAxis.CRUELTY, true);
+        var oldEnvy = SocialPreferences.admire(PersonalityAxis.ENVY, false);
+        choices(a, Map.of(old, true, oldEnvy, false));
+        a.refreshPreferences(h.getLevel());
+        a.syncClient();
+        h.assertTrue(a.getPrefs().preferenceState().base().equals(Map.of(old, true, oldEnvy, false)),
+                "没有更换旧欣赏人的目标，也不补抽一个新目标");
+        h.assertTrue(a.effectivePreferenceViews().isEmpty(), "历史对象不参与新择伴与友谊");
+        CompoundTag saved = new CompoundTag();
+        a.addAdditionalSaveData(saved);
+        a.readAdditionalSaveData(saved);
+        h.assertTrue(a.getPrefs().preferenceState().base().equals(Map.of(old, true, oldEnvy, false))
+                && a.getArchive().preferenceViews().isEmpty(), "老欣赏原样落档但不显示");
+        h.succeed();
+    }
+
+
+    @GameTest(template = ROOM)
+    public static void conversationCourtesiesAreNotTheSameAsInitiative(GameTestHelper h) {
+        int[][] axes = {{0, 0}, {0, 100}, {100, 0}, {100, 100}};
+        double[] opening = new double[4], answering = new double[4];
+        for (int i = 0; i < axes.length; i++) {
+            int s = axes[i][0], e = axes[i][1];
+            opening[i] = LeisureConversation.openingChance(s, e, 0, 0);
+            answering[i] = LeisureConversation.responseChance(s, e, 0, 0, false);
+            h.assertTrue(answering[i] > opening[i], "同一人被问更容易回应，类别 " + i);
+        }
+        h.assertTrue(opening[1] > opening[0] + .08 && opening[2] > opening[0] + .04
+                && opening[3] > .50 && opening[3] > opening[1] + .03,
+                "物理同场时社交与表达欲都能独立影响主动意愿，不能全员固定低概率");
+        h.assertTrue(answering[1] > answering[0] + .10 && answering[2] > answering[0] + .04
+                && answering[3] > answering[2] + .08, "寡言外向者也能接话，回应不是开场第二次判定");
+        h.assertTrue(LeisureConversation.responseChance(0, 0, 0, .10, false) > answering[0] + .05
+                && LeisureConversation.responseChance(0, 0, 0, 0, true) > answering[0] + .03,
+                "关系和明确提问分别提高寡言镇民的语言回应机会");
+        h.assertTrue(LeisureConversation.openingChance(0, 0, .06, 0) > opening[0] + .04
+                && LeisureConversation.responseChance(0, 0, .06, 0, false) > answering[0] + .04,
+                "场景与话题可改变两阶段决定");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void openAndResponseSpendOnlyOneSceneDecision(GameTestHelper h) {
+        var level = h.getLevel();
+        var friendship = Friendships.get(level);
+        for (int trial = 0; trial < 7; trial++) {
+            // 四类 0/100 组合共享职业谈资与站位，另设隔墙和正常沉默反例。
+            boolean outgoing = trial == 1 || trial == 2 || trial == 5 || trial == 6;
+            boolean talkative = trial == 1 || trial == 2 || trial == 4;
+            boolean obstructed = trial == 2;
+            UUID town = UUID.randomUUID();
+            Resident a = resident(h, 2, town), b = resident(h, 6, town);
+            BlockPos divider = new BlockPos(4, 2, 4);
+            BlockPos dividerBase = divider.below();
+            var prior = level.getBlockState(h.absolutePos(divider));
+            var priorBase = level.getBlockState(h.absolutePos(dividerBase));
+            try {
+                for (var r : List.of(a, b)) {
+                    r.getStatus().setAxis(PersonalityAxis.SOCIAL, outgoing ? 100 : 0);
+                    r.getStatus().setAxis(PersonalityAxis.EXPRESSION, talkative ? 100 : 0);
+                    r.getIdentity().setProfession(ProfessionType.SCHOLAR);
+                }
+                if (obstructed) {
+                    h.setBlock(divider, net.minecraft.world.level.block.Blocks.STONE);
+                    h.setBlock(dividerBase, net.minecraft.world.level.block.Blocks.STONE);
+                    h.assertTrue(!a.hasLineOfSight(b), "隔墙夹具确有遮挡");
+                }
+                var activity = new PlazaGatherActivity();
+                var draws = new java.util.concurrent.atomic.AtomicInteger();
+                final double openRoll = trial == 3 || trial == 6 ? 0 : .48;
+                var both = List.of(a, b);
+                boolean opened = activity.talk(level, both, () -> { draws.incrementAndGet(); return openRoll; });
+                h.assertTrue(opened == (trial == 1 || trial == 3 || trial == 4 || trial == 6), "真实职业话题的开场结果 case " + trial);
+                h.assertTrue(draws.get() == (obstructed ? 0 : 1), "每个合法场景只抽一次；隔墙不抽 case " + trial);
+                h.assertTrue(!friendship.hasMet(a.getUUID(), b.getUUID()), "一句开场不算有效交往");
+                if (opened) {
+                    final double replyRoll = trial == 3 ? .999 : trial == 4 ? .75 : trial == 6 ? .61 : 0;
+                    boolean completed = activity.talk(level, both, () -> { draws.incrementAndGet(); return replyRoll; });
+                    h.assertTrue(completed == (trial != 3), "两人不自动通过回应；高抽值发生留白");
+                    h.assertTrue(draws.get() == 2, "开场后同一回应只抽一次");
+                    h.assertTrue(friendship.days(a.getUUID(), b.getUUID()) == (completed ? 1 : 0),
+                            "无声反应不计入友谊，真接话只记一日");
+                }
+            } finally {
+                h.setBlock(divider, prior);
+                h.setBlock(dividerBase, priorBase);
+                a.discard();
+                b.discard();
+            }
+        }
+        h.succeed();
+    }
+
+
+    @GameTest(template = ROOM)
+    public static void formerStrangersCanBecomeFriendsAndQuietFriendsCanAnswer(GameTestHelper h) {
+        var level = h.getLevel();
+        var ledger = Friendships.get(level);
+        long originalTime = level.getDayTime();
+        long baseDay = originalTime - Math.floorMod(originalTime, 24000L) + 24000L * 200;
+        try {
+            for (boolean friends : new boolean[]{false, true}) {
+                UUID town = UUID.randomUUID();
+                Resident a = resident(h, 2, town), b = resident(h, 6, town);
+                try {
+                    for (Resident r : List.of(a, b)) {
+                        r.getIdentity().setProfession(ProfessionType.SCHOLAR);
+                        r.getStatus().setAxis(PersonalityAxis.SOCIAL, 0);
+                        r.getStatus().setAxis(PersonalityAxis.EXPRESSION, 0);
+                    }
+                    if (friends) for (int i = 0; i < 4; i++) {
+                        level.setDayTime(baseDay + 24000L * i + 6000);
+                        var day = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
+                        ledger.record(level, i % 2 == 0 ? a : b, i % 2 == 0 ? b : a, day, true);
+                    }
+                    level.setDayTime(baseDay + 24000L * 4 + 6000);
+                    h.assertTrue(ledger.areFriends(a.getUUID(), b.getUUID()) == friends, "固定真实友谊状态");
+                    var gathering = List.of(a, b);
+                    var exchange = new PlazaGatherActivity();
+                    int days = ledger.days(a.getUUID(), b.getUUID());
+                    h.assertTrue(exchange.talk(level, gathering, () -> 0), "内向寡言同样能开场");
+                    // 陌生人约 .565；普通好友 (.025 × 3) 约 .640，不依靠口头必答。
+                    h.assertTrue(exchange.talk(level, gathering, () -> .61) == friends, "同抽值下真实朋友身份提高口头回答");
+                    h.assertTrue(ledger.days(a.getUUID(), b.getUUID()) == days + (friends ? 1 : 0), "实际应答才累计交流日");
+                } finally {
+                    a.discard();
+                    b.discard();
+                }
+            }
+        } finally {
+            level.setDayTime(originalTime);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
     public static void noMatchingWeatherLineIsSilent(GameTestHelper h) {
         var level = h.getLevel();
         UUID town = UUID.randomUUID();
@@ -215,7 +354,7 @@ public final class SocialPreferenceTests {
             choices(a, Map.of(PreferenceContent.own("weather", "clear"), false,
                     SocialPreferences.admire(PersonalityAxis.HOPE, true), true));
             a.getMemoryState().addImpression("weather_neutral", 1, 35, "");
-            h.assertTrue(!new PlazaGatherActivity().talk(level, List.of(a, b)),
+            h.assertTrue(!new PlazaGatherActivity().talk(level, List.of(a, b), () -> 0),
                     "讨厌晴天的镇民不说天气好");
             h.assertTrue(!Friendships.get(level).hasMet(a.getUUID(), b.getUUID()), "空台词不能推进关系");
         } finally {
@@ -246,7 +385,7 @@ public final class SocialPreferenceTests {
                         b.getKnowledge().progressSkillBook(book, 1);
                     }
                 }
-                h.assertTrue(!act.talk(level, group), "未命中或仅读了部分不能假装都知道 " + kind);
+                h.assertTrue(!act.talk(level, group, () -> 0), "未命中或仅读了部分不能假装都知道 " + kind);
                 switch (kind) {
                     case 0 -> choices(b, Map.of(SocialPreferences.SOLITUDE, true,
                             SocialPreferences.admire(PersonalityAxis.HOPE, false), true));
@@ -254,9 +393,9 @@ public final class SocialPreferenceTests {
                     case 2 -> b.getKnowledge().forceLearn(book);
                 }
                 var ledger = Friendships.get(level);
-                h.assertTrue(act.talk(level, group) && !ledger.hasMet(a.getUUID(), b.getUUID()),
+                h.assertTrue(act.talk(level, group, () -> 0) && !ledger.hasMet(a.getUUID(), b.getUUID()),
                         "共同事实仍需真实回应 " + kind);
-                h.assertTrue(act.talk(level, group) && ledger.days(a.getUUID(), b.getUUID()) == 1,
+                h.assertTrue(act.talk(level, group, () -> 0) && ledger.days(a.getUUID(), b.getUUID()) == 1,
                         "共同事实接话应推进一次 " + kind);
                 h.assertTrue(a.getMemoryState().impressions().isEmpty() && b.getMemoryState().impressions().isEmpty(),
                         "谈资不得生成虚假的亲历印象");
@@ -280,9 +419,9 @@ public final class SocialPreferenceTests {
                     SocialPreferences.admire(PersonalityAxis.HOPE, r == a), true));
             r.syncClient();
         }
-        h.assertTrue(act.talk(level, group), "真实共同喜好可以发言");
+        h.assertTrue(act.talk(level, group, () -> 0), "真实共同喜好可以发言");
         for (var r : group) choices(r, Map.of(SocialPreferences.admire(PersonalityAxis.HOPE, r == a), true));
-        h.assertTrue(!act.talk(level, group) && !Friendships.get(level).hasMet(a.getUUID(), b.getUUID()),
+        h.assertTrue(!act.talk(level, group, () -> 0) && !Friendships.get(level).hasMet(a.getUUID(), b.getUUID()),
                 "不能用旧快照冒充仍有相同喜好");
         h.succeed();
     }
@@ -300,7 +439,7 @@ public final class SocialPreferenceTests {
                 r.getMemoryState().addImpression(topic, 1, 35, "");
             }
             try (var ear = new Ear(level, a.position())) {
-                h.assertTrue(act.talk(level, group) && act.talk(level, group), "旧印象仍可发起并接话");
+                h.assertTrue(act.talk(level, group, () -> 0) && act.talk(level, group, () -> 0), "旧印象仍可发起并接话");
                 var heard = ear.lines();
                 h.assertTrue(heard.size() == 2 && heard.getFirst().paired() && heard.getLast().paired()
                         && heard.getFirst().conversationId() == heard.getLast().conversationId()
@@ -329,7 +468,7 @@ public final class SocialPreferenceTests {
         var act = new PlazaGatherActivity();
         var group = List.of(a, b);
         try (var ear = new Ear(level, a.position())) {
-            h.assertTrue(act.talk(level, group) && act.talk(level, group), "真实爱好可以接上面包话题");
+            h.assertTrue(act.talk(level, group, () -> 0) && act.talk(level, group, () -> 0), "真实爱好可以接上面包话题");
             var lines = ear.linesFrom(b);
             h.assertTrue(lines.stream().anyMatch(x -> x.contains("dialog.bmfstown.plaza.like"))
                     && lines.stream().noneMatch(x -> x.contains("dialog.bmfstown.eat_favored")),

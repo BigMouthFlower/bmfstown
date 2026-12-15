@@ -331,7 +331,7 @@ public class MilestoneTests {
         c.eq(1, a.experiences().size(), "反序调用不重复个人经历");
         c.eq(0, Chronicle.entries(level, town.id()).size(), "反序初识也不记镇史");
 
-        // 结友是另一条事实，门槛与双向发起缺一不可。
+        // 结友是另一条事实：交谈日、友情进度与投缘证据缺一不可。
         c.isTrue(relations.record(level, a, b, 11), "第二天");
         c.isTrue(relations.record(level, a, b, 12), "第三天");
         c.isTrue(relations.record(level, b, a, 13), "第四天逆向发起");
@@ -339,7 +339,7 @@ public class MilestoneTests {
         c.isTrue(!relations.areFriends(a.getUUID(), b.getUUID()), "普通交流五天尚未达到六点");
         c.eq(0, Chronicle.entries(level, town.id()).size(), "未结友不写镇史");
         c.isTrue(relations.record(level, b, a, 15, true), "第六天逆向发起");
-        c.isTrue(relations.areFriends(a.getUUID(), b.getUUID()), "双向有效日后成友");
+        c.isTrue(relations.areFriends(a.getUUID(), b.getUUID()), "达到六点且确认有共同爱好后成友");
         c.isTrue(relations.record(level, a, b, 16), "结友后继续计日但不重复结友");
         c.eq(2, a.experiences().size(), "结友另记一条（甲方）");
         c.eq(2, b.experiences().size(), "结友另记一条（乙方）");

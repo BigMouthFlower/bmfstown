@@ -100,14 +100,14 @@ public final class SocialActivityTests {
         for (Resident r : List.of(a, b)) {
             helper.assertTrue(DialogEngine.sayDirect(r, Component.literal("busy")), "先占用两位镇民的发言时间");
         }
-        helper.assertTrue(!activity.talk(level, List.of(a, b)), "双方嘴忙时不能假定有人开口");
+        helper.assertTrue(!activity.talk(level, List.of(a, b), () -> 0), "双方嘴忙时不能假定有人开口");
         for (Resident r : List.of(a, b)) {
             helper.assertTrue(DialogEngine.isMouthFree(r, now + 200), "被拒发言不能延长嘴忙锁");
         }
         var friendships = com.bmf.bmfstown.chronicle.Friendships.get(level);
         helper.assertTrue(!friendships.hasMet(a.getUUID(), b.getUUID()), "未发言不能结算关系");
         helper.runAfterDelay(200, () -> {
-            helper.assertTrue(activity.talk(level, List.of(a, b)), "锁释放后应重新开场");
+            helper.assertTrue(activity.talk(level, List.of(a, b), () -> 0), "锁释放后应重新开场");
             helper.assertTrue(!friendships.hasMet(a.getUUID(), b.getUUID()), "被拒发言不能让下一句算成回复");
             helper.succeed();
         });
@@ -132,7 +132,7 @@ public final class SocialActivityTests {
             long previous = level.getDayTime();
             try {
                 level.setDayTime(fixtureDay);
-                return activity.talk(level, both);
+                return activity.talk(level, both, () -> 0);
             } finally {
                 level.setDayTime(previous);
             }
@@ -142,8 +142,9 @@ public final class SocialActivityTests {
         helper.assertTrue(speak.getAsBoolean() && !ledger.hasMet(first.getUUID(), second.getUUID()),
                 "只有开口不能建立关系");
         helper.runAfterDelay(step, () -> helper.assertTrue(speak.getAsBoolean(), "第一轮接话"));
-        int reverseAt = Math.max(200, step) + step;
-        helper.runAfterDelay(reverseAt, () -> helper.assertTrue(speak.getAsBoolean(), "刚回应的人应能主动"));
+        // 反向开场同样算这名镇民近期谈过的具体话题，窗口从本人最后一次发言起算。
+        int reverseAt = step + 2401;
+        helper.runAfterDelay(reverseAt, () -> helper.assertTrue(speak.getAsBoolean(), "话题窗口结束后，上次回应的人应能主动"));
         helper.runAfterDelay(reverseAt + step, () -> {
 
             // 回应必须实际出声，否则另一方向证据不可出现。
@@ -719,6 +720,49 @@ public final class SocialActivityTests {
         helper.succeed();
     }
 
+    @GameTest(template = TEMPLATE)
+    public static void sparringTemperamentBiasesOnlyOneRealPairPerScene(GameTestHelper h) {
+        int count = 32000;
+        double previous = 0;
+        for (int axis : new int[] {0, 25, 50, 75, 100}) {
+            var random = RandomSource.create(20261215L);
+            int successes = 0;
+            for (int i = 0; i < count; i++) {
+                var pair = Sparring.choosePair(List.of(0, 1), ignored -> axis, 8, random);
+                if (pair == null) continue;
+                h.assertTrue(!pair.challenger().equals(pair.opponent()), "No self challenge");
+                successes++;
+            }
+            double rate = successes / (double) count;
+            h.assertTrue(rate > previous && Math.abs(rate - Sparring.opportunity(axis, axis, 8)) < .012,
+                    "Temperament varies a positive probability, not a mandatory challenge: " + axis + " (" + rate + ")");
+            previous = rate;
+        }
+        h.assertTrue(Sparring.opportunity(50, 50, 8) == .125
+                && Sparring.opportunity(0, 100, 8) < .125
+                && Sparring.opportunity(100, 100, 1) == 1, "Neutral cadence and edge values");
+        h.assertTrue(Sparring.choosePair(List.of(70), Integer::intValue, 1, RandomSource.create(0)) == null,
+                "Without an opponent there is no challenge");
+
+        var mixed = RandomSource.create(20261216L);
+        int gentle = 0, keen = 0;
+        for (int i = 0; i < count; i++) {
+            var pair = Sparring.choosePair(List.of(0, 100), Integer::intValue, 8, mixed);
+            if (pair == null) continue;
+            if (pair.challenger() == 0) gentle++;
+            else keen++;
+        }
+        h.assertTrue(gentle > 0 && keen >= gentle * 2.5 && keen <= gentle * 3.5,
+                "Both can initiate; the assertive candidate has three times the neutral order weight when compared to 0");
+        var beat = new Sparring.SceneBeat();
+        UUID town = UUID.randomUUID(), nextTown = UUID.randomUUID();
+        UUID plaza = UUID.randomUUID(), nextPlaza = UUID.randomUUID();
+        h.assertTrue(beat.claim(200, town, plaza) && !beat.claim(200, town, plaza)
+                && beat.claim(200, town, nextPlaza) && beat.claim(200, nextTown, plaza)
+                && beat.claim(400, town, plaza), "At most one attempt per town/plaza/tick, even after host changes");
+        h.succeed();
+    }
+
     @GameTest(template = "fireworkstests.room13x6x11", batch = "sparTimeline", timeoutTicks = 300)
     public static void sparCommandSendsBothAndWaitsForArrival(GameTestHelper helper) {
         var level = helper.getLevel();
@@ -734,6 +778,9 @@ public final class SocialActivityTests {
         Resident second = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(11, 1, 4));
         first.getStatus().setMood(10);
         second.getStatus().setMood(10);
+        // Deterministic command bypasses the lottery, not the actual readiness checks.
+        first.getStatus().setAxis(PersonalityAxis.WARLIKE, 0);
+        second.getStatus().setAxis(PersonalityAxis.WARLIKE, 0);
         first.setOnGround(true);
         second.setOnGround(true);
         BlockPos floor = new BlockPos(6, 0, 4);

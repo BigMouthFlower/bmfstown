@@ -2,6 +2,10 @@ package com.bmf.bmfstown.entity.domain;
 
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.TraitType;
+import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+
+import java.util.List;
+import java.util.UUID;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
@@ -32,6 +36,62 @@ public final class TraitState {
     private TraitType trait;
     // 未识别不代表空槽。原样保留，既不派发效果，也不以新特性覆盖。
     private String unknownTraitId = "";
+
+    // 独立于既有主特性和 GATTACA 模仿的出生性情。总共至多两项。
+    private TraitType disposition;
+    private boolean comparative;
+    private boolean dispositionInitialized;
+    // 历史原值只作本地迁移凭据，不发给客户端，不参与重新选定特性。
+    private int[] retiredAxisOrigin;
+
+    private static final int MERCY_MAX = 24, CRUELTY_MIN = 76, ENVY_MIN = 81;
+    private static final int LIFE_DISPOSITION_PER_MILLE = 45, COMPARISON_PER_MILLE = 21;
+
+    public boolean hasTrait(TraitType type) {
+        if (type == null) return false;
+        if (type == TraitType.COMPARATIVE) return comparative || this.trait == type;
+        if (type == TraitType.CRUEL || type == TraitType.MERCIFUL) {
+            if (this.trait != null && this.trait.isDisposition() && this.trait != TraitType.COMPARATIVE) {
+                return this.trait == type;
+            }
+            return disposition == type;
+        }
+        return this.trait == type;
+    }
+
+    public List<String> dispositionIds() {
+        boolean merciful = hasTrait(TraitType.MERCIFUL);
+        boolean cruel = hasTrait(TraitType.CRUEL);
+        boolean compares = hasTrait(TraitType.COMPARATIVE);
+        if (merciful) return compares ? List.of("merciful", "comparative") : List.of("merciful");
+        if (cruel) return compares ? List.of("cruel", "comparative") : List.of("cruel");
+        return compares ? List.of("comparative") : List.of();
+    }
+
+    /** 读任一世代的实体 NBT 后运行；先保留旧人原主特性，再一次性迁移。 */
+    public void migrateDisposition(int[] axes) {
+        if (dispositionInitialized) return;
+        dispositionInitialized = true;
+        if (axes == null || axes.length < PersonalityAxis.ENVY.ordinal() + 1) return;
+        int oldViolence = axes[PersonalityAxis.CRUELTY.ordinal()];
+        int oldEnvy = axes[PersonalityAxis.ENVY.ordinal()];
+        retiredAxisOrigin = new int[]{oldViolence, oldEnvy};
+        if (oldViolence <= MERCY_MAX) disposition = TraitType.MERCIFUL;
+        else if (oldViolence >= CRUELTY_MIN) disposition = TraitType.CRUEL;
+        comparative = oldEnvy >= ENVY_MIN;
+    }
+
+    /** 从未读过历史 Domains 的新角色。另用独立种子，不消费主特性随机流。 */
+    public void initializeNewDisposition(UUID id) {
+        if (dispositionInitialized) return;
+        dispositionInitialized = true;
+        long a = id.getMostSignificantBits(), b = id.getLeastSignificantBits();
+        var random = RandomSource.create(Long.rotateLeft(a ^ 0x4C49464554524149L, 19) ^ b);
+        int roll = random.nextInt(1000);
+        if (roll < LIFE_DISPOSITION_PER_MILLE) disposition = TraitType.MERCIFUL;
+        else if (roll < LIFE_DISPOSITION_PER_MILLE * 2) disposition = TraitType.CRUEL;
+        comparative = random.nextInt(1000) < COMPARISON_PER_MILLE;
+    }
 
     /** 通用数据槽：每条特性自己的持久化键值（当前为空，留给后续特性）。 */
     private final CompoundTag data = new CompoundTag();
@@ -219,7 +279,7 @@ public final class TraitState {
         snap.put("Prefs", self.getPrefs().save());
         CompoundTag st = new CompoundTag();
         st.putInt("Hunger", self.getStatus().hunger());
-        st.putInt("Mood", self.getStatus().mood());
+        st.putInt("Mood", self.getStatus().baseMood());
         snap.put("StatusLite", st);
         snap.putString("Name", self.getName().getString());
         this.mimicSnapshot = snap;
@@ -229,7 +289,7 @@ public final class TraitState {
         self.getGrowth().copyFrom(target.getGrowth());
         self.getPrefs().copyFrom(target.getPrefs());
         self.getStatus().setHunger(target.getStatus().hunger());
-        self.getStatus().setMood(target.getStatus().mood());
+        self.getStatus().setMood(target.getStatus().baseMood());
         // 特性复制并生效
         this.mimicTraitId = target.getTraitState().trait() == null
                 ? "" : target.getTraitState().trait().id();
@@ -278,6 +338,10 @@ public final class TraitState {
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
         tag.putString("TraitId", this.trait == null ? this.unknownTraitId : this.trait.id());
+        if (dispositionInitialized) tag.putBoolean("LegacyDispositionMigrated", true);
+        if (disposition != null) tag.putString("LifeDisposition", disposition.id());
+        if (comparative) tag.putBoolean("Comparative", true);
+        if (retiredAxisOrigin != null) tag.putIntArray("RetiredAxisOrigin", retiredAxisOrigin.clone());
         tag.putString("MimicTarget", this.mimicTargetName);
         tag.putString("MimicTraitId", this.mimicTraitId);
         tag.putInt("MimicExpireDay", this.mimicExpireDay);
@@ -294,6 +358,10 @@ public final class TraitState {
     public void loadFrom(CompoundTag tag) {
         TraitState loaded = load(tag, false);
         this.trait = loaded.trait;
+        this.disposition = loaded.disposition;
+        this.comparative = loaded.comparative;
+        this.dispositionInitialized = loaded.dispositionInitialized;
+        this.retiredAxisOrigin = loaded.retiredAxisOrigin;
         this.unknownTraitId = loaded.unknownTraitId;
         this.mimicTargetName = loaded.mimicTargetName;
         this.mimicTraitId = loaded.mimicTraitId;
@@ -310,6 +378,12 @@ public final class TraitState {
         TraitState t = new TraitState();
         String traitId = tag.contains("TraitId") ? tag.getString("TraitId") : "";
         t.trait = traitId.isEmpty() ? null : TraitType.byId(traitId);
+        var life = TraitType.byId(tag.getString("LifeDisposition"));
+        t.disposition = life == TraitType.MERCIFUL || life == TraitType.CRUEL ? life : null;
+        t.comparative = tag.getBoolean("Comparative");
+        t.dispositionInitialized = tag.getBoolean("LegacyDispositionMigrated");
+        int[] archived = tag.getIntArray("RetiredAxisOrigin");
+        if (archived.length == 2) t.retiredAxisOrigin = archived.clone();
         if (t.trait == null) t.unknownTraitId = traitId;
         t.mimicTargetName = tag.contains("MimicTarget") ? tag.getString("MimicTarget") : "";
         t.mimicTraitId = tag.getString("MimicTraitId");

@@ -24,6 +24,7 @@ public final class SocialPreferences {
 
     private record Pole(PersonalityAxis axis, boolean high) {
         boolean matches(Resident other) {
+            if (!axis.isActive()) return false;
             int value = other.axisValue(axis);
             return high ? value > PersonalityAxis.NEUTRAL_MAX : value < PersonalityAxis.NEUTRAL_MIN;
         }
@@ -38,7 +39,8 @@ public final class SocialPreferences {
             poles.put(admire(axis, true), new Pole(axis, true));
         }
         POLES = Map.copyOf(poles);
-        APPRECIATIONS = poles.keySet().stream().sorted().toList();
+        APPRECIATIONS = POLES.entrySet().stream().filter(e -> e.getValue().axis().isActive())
+                .map(Map.Entry::getKey).sorted().toList();
     }
 
     public static String admire(PersonalityAxis axis, boolean high) {
@@ -49,15 +51,24 @@ public final class SocialPreferences {
     static void register(Map<String, Component> names) {
         names.put(SOLITUDE, Component.translatable("preference.bmfstown.social.solitude"));
         names.put(GROUP, Component.translatable("preference.bmfstown.social.group"));
-        POLES.forEach((id, pole) -> names.put(id, pole.axis() == PersonalityAxis.CHRONO
+        for (String id : APPRECIATIONS) {
+            var pole = POLES.get(id);
+            names.put(id, pole.axis() == PersonalityAxis.CHRONO
                 ? Component.translatable(pole.high() ? "preference.bmfstown.social.early_birds"
                         : "preference.bmfstown.social.night_owls")
                 : Component.translatable("preference.bmfstown.social.person",
-                        Component.translatable(pole.axis().poleKey(pole.high())))));
+                        Component.translatable(pole.axis().poleKey(pole.high()))));
+        }
     }
 
     public static boolean isAppreciation(String id) {
         return id != null && POLES.containsKey(id);
+    }
+
+    /** 历史 ID 保留原义于 NBT，但不再出现在客户端或参与新互动。 */
+    public static boolean isRetiredAppreciation(String id) {
+        var pole = id == null ? null : POLES.get(id);
+        return pole != null && !pole.axis().isActive();
     }
 
     /** 只用发言者的有效喜好；单向命中一次即止，不把未命中当作厌恶。 */

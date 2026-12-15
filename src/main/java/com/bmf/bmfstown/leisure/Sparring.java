@@ -10,6 +10,7 @@ import com.bmf.bmfstown.entity.profile.WeatherPref;
 import com.bmf.bmfstown.town.TownWandMode;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
@@ -17,6 +18,11 @@ import net.minecraft.world.phys.HitResult;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.function.ToIntFunction;
 import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
@@ -29,6 +35,66 @@ import java.util.UUID;
 
 /** 一场比武由发起者推进，被邀者保留自己的广场活动。 */
 final class Sparring {
+    private static final double NEUTRAL_WILLINGNESS = .75;
+    private static final WeakHashMap<ServerLevel, SceneBeat> SCENE_BEATS = new WeakHashMap<>();
+
+    record Pair<T>(T challenger, T opponent) {}
+    private record Scene(UUID town, UUID plaza) {}
+
+    /** Deduplicate even if the chosen plaza host changes during this tick. No durable or world-wide cooldown. */
+    static final class SceneBeat {
+        private long tick = Long.MIN_VALUE;
+        private final Set<Scene> attempted = new HashSet<>();
+
+        boolean claim(long now, UUID town, UUID plaza) {
+            if (now != tick) {
+                tick = now;
+                attempted.clear();
+            }
+            return attempted.add(new Scene(town, plaza));
+        }
+    }
+
+    static boolean claimScene(ServerLevel level, UUID town, UUID plaza) {
+        return SCENE_BEATS.computeIfAbsent(level, l -> new SceneBeat()).claim(level.getGameTime(), town, plaza);
+    }
+
+    private static int clampAxis(int axis) {
+        return Math.clamp(axis, 0, 100);
+    }
+
+    static double challengeWeight(int axis) {
+        return .50 + .01 * clampAxis(axis);
+    }
+
+    static double willingness(int axis) {
+        return .50 + .005 * clampAxis(axis);
+    }
+
+    static double opportunity(int challenger, int opponent, int oneIn) {
+        return Math.min(1, willingness(challenger) * willingness(opponent)
+                / (NEUTRAL_WILLINGNESS * NEUTRAL_WILLINGNESS * Math.max(1, oneIn)));
+    }
+
+    /** One ordered pair, one combined roll. A failed offer never retries with any other person. */
+    static <T> Pair<T> choosePair(List<T> candidates, ToIntFunction<T> axis, int oneIn, RandomSource random) {
+        int size = candidates.size();
+        if (size < 2) return null;
+        int[] values = new int[size];
+        double total = 0;
+        for (int i = 0; i < size; i++) {
+            values[i] = axis.applyAsInt(candidates.get(i));
+            total += challengeWeight(values[i]);
+        }
+        double pick = random.nextDouble() * total;
+        int first = 0;
+        while (first < size - 1 && (pick -= challengeWeight(values[first])) >= 0) first++;
+        int second = random.nextInt(size - 1);
+        if (second >= first) second++;
+        return random.nextDouble() < opportunity(values[first], values[second], oneIn)
+                ? new Pair<>(candidates.get(first), candidates.get(second)) : null;
+    }
+
     private final UUID initiator;
     private final UUID opponent;
     private enum Phase { GATHER, POSITION, PREPARE, EXCHANGE, RESULT, DONE }
@@ -149,10 +215,10 @@ final class Sparring {
             LeisureIcon.SPAR.signal(other);
         } else {
             // 双方完整走完准备和交手，先封口再结算；不以预告、举手或挥手作为成功依据。
-            settled = true;
             phase = Phase.RESULT;
             boolean firstWins = level.random.nextBoolean();
-            perform(resident, other, level, day, firstWins);
+            settled = perform(resident, other, level, day, firstWins);
+            if (!settled) return stop(resident, "结算条件已失效");
             if (audience != null) audience.finish(level, resident, other, firstWins ? resident : other);
             audience = null;
             traceTest(resident, "比武已结算");
@@ -164,7 +230,7 @@ final class Sparring {
         return BlockPos.containing(r.getX(), r.getY() + .125, r.getZ());
     }
 
-    private static boolean ready(ServerLevel level, TownZone zone, long day, Resident r) {
+    static boolean ready(ServerLevel level, TownZone zone, long day, Resident r) {
         var home = r.boundTown();
         var foot = feet(r);
         return eligible(r, day) && r.level() == level && !r.isRemoved() && !r.isSleeping() && !r.isPassenger()
@@ -256,8 +322,9 @@ final class Sparring {
     }
 
     @Occurrence(value = "leisure.spar", resumes = "leisure.spar.prepare", topic = "leisure.spar")
-    static void perform(Resident first, Resident second, ServerLevel level, long day, boolean firstWins) {
-        if (first == second || !eligible(first, day) || !eligible(second, day)) return;
+    static boolean perform(Resident first, Resident second, ServerLevel level, long day, boolean firstWins) {
+        if (first == second || first.level() != level || second.level() != level
+                || !eligible(first, day) || !eligible(second, day)) return false;
         Resident winner = firstWins ? first : second;
         Resident loser = firstWins ? second : first;
         winner.getStatus().markSpar(day);
@@ -272,6 +339,7 @@ final class Sparring {
         Events.happenWith(loser, level, EventType.SPAR_LOST, null,
                 new Events.Args(null, winner.getName().getString(), null, null, winner.getUUID().toString()).withPerson(winner.getUUID()));
         Friendships.get(level).jointActivity(level, first, second, day, Friendships.JointActivity.SPARRING);
+        return true;
     }
 
     void cancel() {

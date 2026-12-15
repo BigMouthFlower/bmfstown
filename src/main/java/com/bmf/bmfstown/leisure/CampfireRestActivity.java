@@ -11,6 +11,8 @@ import java.util.UUID;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.SeatEntity;
+import com.bmf.bmfstown.entity.StandingClaims;
+import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
 import com.bmf.bmfstown.town.Town;
@@ -20,6 +22,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.CampfireBlock;
 import net.minecraft.world.phys.AABB;
@@ -29,6 +32,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.DoubleSupplier;
 
 /** 找镇内点燃的营火，在可达的空位上坐一会儿。 */
 public final class CampfireRestActivity implements LeisureActivity {
@@ -36,6 +40,80 @@ public final class CampfireRestActivity implements LeisureActivity {
     private static final double SEAT_HEIGHT_TOLERANCE = 0.125D;
     private static final int SEAT_WALK_LIMIT = 300;
     private static final int TOTAL_WALK_LIMIT = 600;
+    private static final int JOIN_RADIUS = 10, JOIN_HEIGHT = 2, JOIN_MIN_REST = 300, JOIN_WALK_LIMIT = 160;
+    private static final int JOIN_PATH_BUDGET = 4;
+    private UUID companion;
+    private UUID companionSeat;
+    private long joinDay;
+
+    static double joinChance(int social) {
+        return .10 + .003 * Math.clamp(social, 0, 100);
+    }
+
+    /** One nearby opportunity from a genuinely occupied fire, never an invitation or an extra visit timer. */
+    static CampfireRestActivity joinNearby(Resident resident, ServerLevel level, DoubleSupplier roll) {
+        var town = resident.boundTown();
+        if (town == null || resident.isPublicWatchUnsafe() || RoadGreeting.occupied(resident)) return null;
+        long day = TownCalendar.absoluteDay(level);
+        var peers = level.getEntitiesOfClass(Resident.class, resident.getBoundingBox().inflate(JOIN_RADIUS, JOIN_HEIGHT, JOIN_RADIUS),
+                other -> Resident.isSameTown(resident, other) && !other.getIdentity().isForeignVisitor()
+                        && other.getLeisureGoal().currentVisit() instanceof CampfireRestActivity visit
+                        && visit.restTicks >= JOIN_MIN_REST && visit.stillSeated(other, level, visit.fire)
+                        && EncounterGeometry.within(resident, other, JOIN_RADIUS, JOIN_HEIGHT)
+                        && resident.blockPosition().distSqr(visit.fire) <= JOIN_RADIUS * JOIN_RADIUS
+                        && resident.hasLineOfSight(other) && !resident.getStatus().visitedCampfire(day, visit.fire));
+        var peer = peers.stream().min(Comparator.comparingDouble((Resident other) -> resident.distanceToSqr(other))
+                .thenComparing(Resident::getUUID)).orElse(null);
+        if (peer == null || roll.getAsDouble() >= joinChance(resident.axisValue(PersonalityAxis.SOCIAL))) return null;
+
+        var existing = (CampfireRestActivity) peer.getLeisureGoal().currentVisit();
+        var visit = new CampfireRestActivity();
+        visit.town = town;
+        visit.fire = existing.fire;
+        visit.companion = peer.getUUID();
+        visit.companionSeat = existing.seat.getUUID();
+        visit.joinDay = day;
+        visit.spot = visit.joinSpot(resident, level, peer);
+        return visit.spot == null ? null : visit;
+    }
+
+    private Resident joiningCompanion(Resident resident, ServerLevel level) {
+        if (joinDay != TownCalendar.absoluteDay(level) || town != resident.boundTown()
+                || resident.getStatus().visitedCampfire(joinDay, fire)
+                || !(level.getEntity(companion) instanceof Resident peer) || !Resident.isSameTown(resident, peer)
+                || !(peer.getLeisureGoal().currentVisit() instanceof CampfireRestActivity visit)
+                || !visit.stillSeated(peer, level, fire) || !companionSeat.equals(visit.seat.getUUID())) return null;
+        return peer;
+    }
+
+    private BlockPos joinSpot(Resident resident, ServerLevel level, Resident peer) {
+        var options = new ArrayList<BlockPos>();
+        for (var p : BlockPos.betweenClosed(fire.offset(-2, -1, -2), fire.offset(2, 1, 2))) {
+            if (p.getX() == fire.getX() && p.getZ() == fire.getZ() || p.distSqr(fire) > 9
+                    || triedSeats.contains(p) || seatObstacle(level, p, town) != null
+                    || !StandingClaims.available(level, resident, p)
+                    || !SeatEntity.mayFaceFromGround(resident, p, fire, peer,
+                            LeisureConversation.PARTNER_REACH, LeisureConversation.VERTICAL)) continue;
+            options.add(p.immutable());
+        }
+        options.sort(Comparator.comparingInt((BlockPos p) -> Math.abs(p.getY() - fire.getY()))
+                .thenComparingDouble(p -> resident.distanceToSqr(p.getBottomCenter())));
+        if (options.isEmpty()) return null;
+        var probe = new GroundPathNavigation(resident, level);
+        var live = resident.getNavigation().getNodeEvaluator();
+        probe.setCanOpenDoors(live.canOpenDoors());
+        probe.setCanPassDoors(live.canPassDoors());
+        probe.setCanFloat(live.canFloat());
+        probe.setCanWalkOverFences(live.canWalkOverFences());
+        int tried = 0;
+        for (BlockPos p : options) {
+            if (++tried > JOIN_PATH_BUDGET) break;
+            if (withinSeatReach(resident, p) && NavOps.canInteract(resident, p, 2)) return p;
+            var path = probe.createPath(p, 0);
+            if (path != null && path.canReach() && path.getEndNode() != null && p.equals(path.getEndNode().asBlockPos())) return p;
+        }
+        return null;
+    }
     private final boolean test;
     private final Set<BlockPos> triedSeats = new HashSet<>();
     private Town town;
@@ -47,8 +125,6 @@ public final class CampfireRestActivity implements LeisureActivity {
     private int travelAllowance;
     private int restTicks;
     private int seatedTicks;
-    private UUID listeningTo;
-    private long listenUntil;
     private final LeisureConversation conversation = new LeisureConversation(Friendships.Venue.CAMPFIRE);
     private UUID place;
 
@@ -90,6 +166,10 @@ public final class CampfireRestActivity implements LeisureActivity {
         if (resident.isPassenger()) {
             trace(resident, "正在骑乘");
             return false;
+        }
+        if (companion != null) {
+            return joiningCompanion(resident, level) != null && spot != null
+                    && seatObstacle(level, spot, town) == null && StandingClaims.available(level, resident, spot);
         }
         BlockPos origin = resident.blockPosition();
         this.town = resident.boundTown();
@@ -216,6 +296,7 @@ public final class CampfireRestActivity implements LeisureActivity {
             if (resident.getVehicle() != this.seat || !isLit(level) || NavOps.hazardousColumn(level, this.spot)
                     || --this.restTicks <= 0) {
                 trace(resident, this.restTicks <= 0 ? "坐满时长" : "座位已失效");
+                conversation.interrupt(this.restTicks <= 0 ? "VISIT_ENDED" : "SEAT_OR_FIRE");
                 abort(resident, level);
                 return false;
             }
@@ -223,20 +304,15 @@ public final class CampfireRestActivity implements LeisureActivity {
             if (++seatedTicks == 100 && stillSeated(resident, level, fire)) {
                 LifeStories.witnessed(level, resident, LifeStories.Kind.FIRE);
             }
-            if (listeningTo != null && level.getGameTime() < listenUntil
-                    && level.getEntity(listeningTo) instanceof Resident speaker
-                    && speaker.getLeisureGoal().currentVisit() instanceof CampfireRestActivity other
-                    && other.stillSeated(speaker, level, fire) && Resident.isSameTown(resident, speaker)
-                    && resident.distanceToSqr(speaker) <= 64 && resident.hasLineOfSight(speaker)) {
-                resident.getLookControl().setLookAt(speaker, 25F, 20F);
-            } else {
-                listeningTo = null;
-                resident.getLookControl().setLookAt(this.fire.getX() + .5, this.fire.getY() + .5, this.fire.getZ() + .5);
-            }
             this.seat.ping();
             SeatPresence.observe(resident, level, this, this.fire, this.seat);
-            if (conversation.due(level.getGameTime())) converse(resident, level);
+            conversation.maintainFocus(level.getGameTime());
+            if (conversation.due(level.getGameTime())) converse(resident, level, level.random::nextDouble, true);
             return true;
+        }
+        if (companion != null && (totalWalkTicks >= JOIN_WALK_LIMIT || joiningCompanion(resident, level) == null)) {
+            abort(resident, level);
+            return false;
         }
         if (++this.totalWalkTicks > TOTAL_WALK_LIMIT + this.travelAllowance) {
             trace(resident, "本次找座总时间用完");
@@ -247,6 +323,7 @@ public final class CampfireRestActivity implements LeisureActivity {
             return tryAnotherSeat(resident, level, "走向座位超时");
         }
         String obstacle = seatObstacle(level, this.spot, this.town);
+        if (companion != null && !StandingClaims.available(level, resident, this.spot)) obstacle = "落脚点被占";
         if (obstacle != null) {
             return tryAnotherSeat(resident, level, obstacle);
         }
@@ -276,9 +353,8 @@ public final class CampfireRestActivity implements LeisureActivity {
         return tryAnotherSeat(resident, level, "已到位但落座结算未通过");
     }
 
-    void listenTo(Resident speaker) {
-        listeningTo = speaker.getUUID();
-        listenUntil = speaker.level().getGameTime() + 32;
+    int knownConversationTicksLeft() {
+        return seat == null ? -1 : Math.max(0, restTicks);
     }
 
     boolean stillSeated(Resident r, ServerLevel level, BlockPos target) {
@@ -288,22 +364,28 @@ public final class CampfireRestActivity implements LeisureActivity {
                 && !NavOps.hazardousColumn(level, spot);
     }
 
-    /** 主持权属于同一堆火旁实际在座且 UUID 最小的镇民。每轮重新查座位，不沿用上轮名单。 */
-    boolean converse(Resident resident, ServerLevel level) {
+    /** 主持必须真实同火在座；仍有效的会话先完成，再按 UUID 选新主持。 */
+    boolean converse(Resident resident, ServerLevel level, java.util.function.DoubleSupplier roll) {
+        return converse(resident, level, roll, false);
+    }
+
+    private boolean converse(Resident resident, ServerLevel level, java.util.function.DoubleSupplier roll,
+                             boolean natural) {
         var group = level.getEntitiesOfClass(Resident.class, new AABB(fire).inflate(4),
                 other -> (other == resident || Resident.isSameTown(resident, other))
                         && other.getLeisureGoal().currentVisit() instanceof CampfireRestActivity visit
                         && visit.stillSeated(other, level, fire));
-        if (group.size() < 2 || !group.contains(resident)
-                || group.stream().anyMatch(other -> other.getUUID().compareTo(resident.getUUID()) < 0)) {
-            conversation.interrupt();
-            return false;
-        }
         if (place == null) {
             String key = "fire/" + level.dimension().location() + "/" + resident.getIdentity().townId() + "/" + fire.asLong();
             place = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
         }
-        return conversation.talkAt(level, group, place);
+        if (PlaceConversationHosts.choose(level, group, place,
+                other -> ((CampfireRestActivity) other.getLeisureGoal().currentVisit()).conversation) != resident) {
+            conversation.interrupt("HOST_OR_ROSTER");
+            return false;
+        }
+        if (natural && !PlaceConversationHosts.claim(level, place)) return false;
+        return conversation.talkAt(level, group, place, roll);
     }
 
     /** 同一次落座先结算围火；偏好有独立的每日额度，不随另一堆火重新发放。 */
@@ -318,7 +400,9 @@ public final class CampfireRestActivity implements LeisureActivity {
         trace(resident, reason + "，尝试换座");
         this.triedSeats.add(this.spot);
         resident.getNavigation().stop();
-        this.spot = chooseSeat(resident, level, this.fire);
+        var peer = companion == null ? null : joiningCompanion(resident, level);
+        this.spot = companion == null ? chooseSeat(resident, level, this.fire)
+                : peer == null ? null : joinSpot(resident, level, peer);
         this.walkTicks = 0;
         trace(resident, this.spot == null ? "找不到替代空位" : "已换座");
         return this.spot != null;
@@ -336,7 +420,7 @@ public final class CampfireRestActivity implements LeisureActivity {
             return false;
         }
         resident.getNavigation().stop();
-        this.seat = SeatEntity.sitOnGround(resident, this.spot);
+        this.seat = SeatEntity.sitOnGround(resident, this.spot, this.fire);
         if (this.seat == null) {
             trace(resident, "座位实体创建或骑乘失败");
             return false;
@@ -380,7 +464,6 @@ public final class CampfireRestActivity implements LeisureActivity {
     @Override
     public void abort(Resident resident, ServerLevel level) {
         seatedTicks = 0;
-        listeningTo = null;
         conversation.reset();
         if (this.seat != null) {
             this.seat.evict();

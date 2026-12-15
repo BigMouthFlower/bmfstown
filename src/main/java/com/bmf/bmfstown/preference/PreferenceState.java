@@ -95,6 +95,7 @@ public final class PreferenceState {
                 case REVERSE -> out.computeIfPresent(modifier.id(), (ignored, v) -> new Effective(!v.liked(), modifier.source()));
             }
         }
+        out.keySet().removeIf(SocialPreferences::isRetiredAppreciation);
         return Collections.unmodifiableMap(out);
     }
 

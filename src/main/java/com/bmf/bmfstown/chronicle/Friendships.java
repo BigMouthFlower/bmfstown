@@ -26,13 +26,13 @@ import java.util.UUID;
  * 同镇与具名来访者朋友账本：只记真正发生过的一对一回应，按排序后的 UUID 对稀疏存放。
  *
  * <p>一次交流必须由发起者成功发言、且被选中的伙伴在后续轮次也真实成功发言才入账。
- * 同一对每天只计一个交往日，真实共同爱好或活动可另加半点；跨多日、双向主动且有明确的投缘依据才转为朋友。
+ * 同一对每天只计一个交往日，真实共同爱好或活动可另加半点；结友看有效日、友情进度和投缘证据，不要求轮流发起。
  * 关系不随时间衰减，也不限制朋友人数。
  */
 public final class Friendships extends SavedData {
     private static final String NAME = "bmfstown_friendships";
 
-    /** 至少跨过这么多个不同日子，且双方都主动发起过，才结友。 */
+    /** 结友所需的最少有效交谈日，不能用共同活动日代替。 */
     public static final int FRIEND_DAYS = 3;
 
     private final NavigableMap<Pair, Bond> bonds = new TreeMap<>();
@@ -78,7 +78,7 @@ public final class Friendships extends SavedData {
     private static final int RECENT_WINDOW = 7;
     private static final int HISTORY_MASK = (1 << 15) - 1; // 当日及此前十四天
     private static final int DAILY_CAP = 3;
-    // 证据属于这对人，不由当前画像或相遇次数倒推。两位分别主动且被回应时才可能留下双向欣赏。
+    // 证据属于这对人，不由当前画像或相遇次数倒推。实际交谈完成后，各自独立验证对对方的欣赏。
     private static final int COMMON_INTEREST = 1, LOW_ADMIRES = 2, HIGH_ADMIRES = 4, SHARED_HISTORY = 8;
     private static final int MUTUAL = LOW_ADMIRES | HIGH_ADMIRES;
 
@@ -110,6 +110,7 @@ public final class Friendships extends SavedData {
     public record Snapshot(int days, long firstDay, long lastDay,
                            boolean lowInitiated, boolean highInitiated, boolean friends,
                            double depth, Stage stage, int jointDays, long lastEncounter, int recentMask) {
+        /** 只描述过去的发起方向，不是结友条件。 */
         public boolean bothInitiated() { return lowInitiated && highInitiated; }
 
         public int recentDays(long day) {
@@ -154,7 +155,7 @@ public final class Friendships extends SavedData {
 
         boolean compatibleEvidence() {
             int admiration = evidence & MUTUAL;
-            // 普通切磋、教学不是重大人生事件。必须还确有一方主动欣赏，才补足另一向。
+            // 普通切磋、教学不是重大人生事件。必须还确有一方欣赏另一方。
             return (evidence & COMMON_INTEREST) != 0 || admiration == MUTUAL
                     || admiration != 0 && (evidence & SHARED_HISTORY) != 0;
         }
@@ -171,6 +172,10 @@ public final class Friendships extends SavedData {
                 new java.util.EnumMap<>(JointActivity.class);
 
         final Map<ConversationKey, ActivitySummary> conversations = new LinkedHashMap<>();
+
+        boolean canBecomeFriends() {
+            return !friends && days >= FRIEND_DAYS && units >= FRIEND_UNITS && compatibleEvidence();
+        }
 
         boolean meetsCloseActivityGate() {
             return jointDays >= JOINT_DAYS_TO_CLOSE || days >= LONG_COMPANIONSHIP_DAYS;
@@ -217,7 +222,7 @@ public final class Friendships extends SavedData {
                 new SavedData.Factory<>(Friendships::new, Friendships::load), NAME);
     }
 
-    /** 已完成一次普通对答。共同兴趣必须由验证过双方所聊内容的入口明确传入。 */
+    /** 已完成一次日常对答。共同兴趣必须由验证过双方所聊内容的入口明确传入。 */
     public boolean record(ServerLevel level, Resident initiator, Resident responder, long day) {
         return record(level, initiator, responder, day, false);
     }
@@ -242,12 +247,22 @@ public final class Friendships extends SavedData {
         boolean initiatedLow = socialId(initiator).equals(pair.low());
         boolean newDirection = initiatedLow ? !bond.lowInitiated : !bond.highInitiated;
         boolean bonus = sharedInterest && (nextDay || !bond.sharedToday);
-        int admiration = initiatedLow ? LOW_ADMIRES : HIGH_ADMIRES;
-        boolean express = (bond.evidence & admiration) == 0
-                && SocialPreferences.admiresForSelection(initiator.effectivePreferenceViews(), responder);
-        if (!nextDay && !newDirection && !bonus && !express) return false;
+        // 发起方向只记历史。两人都已经发言，分别核实各自的欣赏，不能由一边推断另一边。
+        int initiatorBit = initiatedLow ? LOW_ADMIRES : HIGH_ADMIRES;
+        int responderBit = initiatedLow ? HIGH_ADMIRES : LOW_ADMIRES;
+        int admiration = 0;
+        if ((bond.evidence & initiatorBit) == 0
+                && SocialPreferences.admiresForSelection(initiator.effectivePreferenceViews(), responder)) {
+            admiration |= initiatorBit;
+        }
+        if ((bond.evidence & responderBit) == 0
+                && SocialPreferences.admiresForSelection(responder.effectivePreferenceViews(), initiator)) {
+            admiration |= responderBit;
+        }
+        // 旧档可能仅因一直由一人开场而卡在门槛上。不在加载时发奖，下次真实对答即使同日也复核。
+        if (!nextDay && !newDirection && !bonus && admiration == 0 && !bond.canBecomeFriends()) return false;
         if (sharedInterest) bond.evidence |= COMMON_INTEREST;
-        if (express) bond.evidence |= admiration;
+        bond.evidence |= admiration;
 
         if (nextDay) {
             bond.days++;
@@ -259,7 +274,7 @@ public final class Friendships extends SavedData {
         bond.sharedToday |= sharedInterest;
         setDirty();
         checkFriendship(level, bond, initiator, responder);
-        if (express) LifeEmote.ADMIRE.show(initiator);
+        if ((admiration & initiatorBit) != 0) LifeEmote.ADMIRE.show(initiator);
         feedback(level, initiator, responder, before, bond.stage(), first, reunion,
                 credited && firstEncounterToday);
         return credited || before != bond.stage();
@@ -451,8 +466,7 @@ public final class Friendships extends SavedData {
                 break;
             }
         }
-        if (bond.days >= FRIEND_DAYS && bond.units >= FRIEND_UNITS
-                && bond.lowInitiated && bond.highInitiated && bond.compatibleEvidence()) {
+        if (bond.canBecomeFriends()) {
             becomeFriends(level, bond, initiator, responder);
         }
     }
@@ -477,7 +491,7 @@ public final class Friendships extends SavedData {
                 bond.units / 2.0, bond.stage(), bond.jointDays, bond.lastEncounter, bond.recentMask);
     }
 
-    /** 读出本对已经发生的同好、两个方向的主动欣赏和长期共同活动，非好感分。 */
+    /** 读出本对已经发生的同好、两个方向的实际欣赏和长期共同活动，非好感分。 */
     public int evidence(UUID first, UUID second) {
         if (first == null || second == null || first.equals(second)) return 0;
         Bond bond = bonds.get(Pair.of(first, second));

@@ -224,22 +224,16 @@ public final class Config {
 
     // ---- v0.8 性格标签 ----
 
-    /** 性格轴类事件的基础数值（心态乘区之前的基准，统一 ±3）。 */
+    /** 性格与特性类事件的基础数值（心态乘区之前的基准，统一 ±3）。 */
     public static final ModConfigSpec.IntValue MOOD_TRAIT_VALUE = BUILDER
-            .comment("性格轴类事件的基础心情数值（统一 ±3；心态乘区在其后应用，可越过此值）",
-                    "Base mood value for personality-axis events (unified ±3; the HOPE multiplier applies after and may exceed it)")
+            .comment("性格与特性类事件的基础心情数值（统一 ±3；心态乘区在其后应用，可越过此值）",
+                    "Base mood value for personality and trait events (unified ±3; the HOPE multiplier applies after and may exceed it)")
             .defineInRange("mood.traitValue", 3, 0, 100);
 
-    /** 好战轴：连续多少天没击杀就出负面想法。 */
-    public static final ModConfigSpec.IntValue MOOD_TRAIT_WARLIKE_NO_KILL_DAYS = BUILDER
-            .comment("好战轴连续多少天没击杀生物会心情下降（仅轴值>50 生效）",
-                    "Days without a kill before the warlike axis starts losing mood (only when axis value > 50)")
-            .defineInRange("mood.traitWarlikeNoKillDays", 5, 1, 100);
-
-    /** 好战轴：击杀带来的正面想法每天最多几次。 */
+    /** 残暴特性：实际近战击杀带来的正面想法每天最多几次。 */
     public static final ModConfigSpec.IntValue MOOD_TRAIT_KILL_DAILY_LIMIT = BUILDER
-            .comment("好战轴的击杀正面想法每天最多几次",
-                    "Daily cap on kill-related positive thoughts for the warlike axis")
+            .comment("残暴特性的近战击杀正面想法每天最多几次",
+                    "Daily cap on confirmed melee kill thoughts for the cruel trait")
             .defineInRange("mood.traitKillDailyLimit", 2, 1, 100);
 
     /** 勇气轴：敌对生物在附近的负面想法触发间隔（dayTime）。 */
@@ -250,22 +244,22 @@ public final class Config {
 
     // ---- v0.14 性格轴（决策 #44）----
 
-    /** 暴力轴：附近生物死亡事件的每天上限。 */
+    /** 残暴与仁慈特性：附近生物死亡事件的每天上限。 */
     public static final ModConfigSpec.IntValue AXIS_DEATH_DAILY_LIMIT = BUILDER
-            .comment("暴力轴：附近有生物死亡事件的每天上限",
-                    "Daily cap on nearby-death events for the cruelty axis")
+            .comment("残暴与仁慈特性：附近有生物死亡事件的每天上限",
+                    "Daily cap on nearby-death events for the cruel and merciful traits")
             .defineInRange("personality.deathDailyLimit", 5, 1, 100);
 
-    /** 暴力轴：附近爆炸事件的每天上限（烟花不算爆炸源）。 */
+    /** 残暴与仁慈特性：附近爆炸事件的每天上限（烟花不算爆炸源）。 */
     public static final ModConfigSpec.IntValue AXIS_EXPLOSION_DAILY_LIMIT = BUILDER
-            .comment("暴力轴：附近爆炸事件的每天上限（烟花爆炸不算）",
-                    "Daily cap on nearby-explosion events for the cruelty axis (fireworks excluded)")
+            .comment("残暴与仁慈特性：附近爆炸事件的每天上限（烟花爆炸不算）",
+                    "Daily cap on nearby-explosion events for the cruel and merciful traits (fireworks excluded)")
             .defineInRange("personality.explosionDailyLimit", 1, 1, 100);
 
-    /** 暴力轴：附近生物繁殖事件的每天上限。 */
+    /** 残暴与仁慈特性：附近生物繁殖事件的每天上限。 */
     public static final ModConfigSpec.IntValue AXIS_BIRTH_DAILY_LIMIT = BUILDER
-            .comment("暴力轴：附近有生物繁殖事件的每天上限",
-                    "Daily cap on nearby-birth events for the cruelty axis")
+            .comment("残暴与仁慈特性：附近有生物繁殖事件的每天上限",
+                    "Daily cap on nearby-birth events for the cruel and merciful traits")
             .defineInRange("personality.birthDailyLimit", 2, 1, 100);
 
     /** 勇气轴：好战端战士锁敌半径的正向修正上限（格）。 */
@@ -328,33 +322,33 @@ public final class Config {
                     "Focus axis: maximum goof-off window in ticks")
             .defineInRange("personality.goofSessionMax", 800, 100, 24000);
 
-    /** 嫉妒轴：评判玩家装备的扫描距离（格）。 */
+    /** 评判玩家装备的扫描距离（格）。 */
     public static final ModConfigSpec.DoubleValue AXIS_GEAR_RANGE = BUILDER
-            .comment("嫉妒轴：评判玩家随身装备的扫描距离（格，需视线可达）",
-                    "Envy axis: scan range in blocks for judging player equipment (line of sight required)")
+            .comment("评判玩家随身装备的扫描距离（格，需视线可达）",
+                    "scan range in blocks for judging player equipment (line of sight required)")
             .defineInRange("personality.gearJudgeRange", 5.0D, 1.0D, 32.0D);
 
-    /** 嫉妒轴：装备评判台词的全镇级冷却（dayTime）。 */
+    /** 装备评判台词的全镇级冷却（dayTime）。 */
     public static final ModConfigSpec.IntValue AXIS_GEAR_TOWN_COOLDOWN = BUILDER
-            .comment("嫉妒轴：装备评判台词的全镇级冷却（dayTime，6000 = 5 分钟）",
-                    "Envy axis: town-wide cooldown for gear-judgement dialogue (dayTime ticks; 6000 = 5 min)")
+            .comment("装备评判台词的全镇级冷却（dayTime，6000 = 5 分钟）",
+                    "town-wide cooldown for gear-judgement dialogue (dayTime ticks; 6000 = 5 min)")
             .defineInRange("personality.gearTownCooldown", 6000, 200, 24000);
 
     /**
-     * 嫉妒轴：装备评判的每人每日上限（0 = 不限）。
+     * 装备评判的每人每日上限（0 = 不限）。
      *
      * <p>与 {@link #AXIS_GEAR_TOWN_COOLDOWN} 是两把不同的闸门：这个是"每个人每天几次"，
      * 那个是"整个镇多久才能再发生一次"。
      */
     public static final ModConfigSpec.IntValue AXIS_GEAR_PERSONAL_DAILY = BUILDER
-            .comment("嫉妒轴：每个居民每天最多评价玩家几次（0 = 不限）",
-                    "Envy axis: max gear-judgement events per resident per day (0 = unlimited)")
+            .comment("每个居民每天最多评价玩家几次（0 = 不限）",
+                    "max gear-judgement events per resident per day (0 = unlimited)")
             .defineInRange("personality.gearPersonalDaily", 1, 0, 100);
 
-    /** 嫉妒轴：装备评判的心情惩罚每天最多几次。 */
+    /** 装备评判的心情惩罚每天最多几次。 */
     public static final ModConfigSpec.IntValue AXIS_GEAR_MOOD_DAILY_LIMIT = BUILDER
-            .comment("嫉妒轴：看到玩家好装备的心情惩罚每天最多几次（仅轴值>80 生效）",
-                    "Daily cap on gear-envy mood penalties (only when axis value > 80)")
+            .comment("看到玩家好装备的心情惩罚每天最多几次（仅攀比特性）",
+                    "Daily cap on gear-envy mood penalties (comparative trait only)")
             .defineInRange("personality.gearMoodDailyLimit", 1, 1, 100);
 
     /** 昨晚没睡的每日心情减量；连续没睡逐夜叠加、不封顶；0 = 关闭（v0.8.1）。 */
@@ -776,6 +770,11 @@ public final class Config {
 
     // ---- 台词（v0.9.1 表达层）----
 
+    public static final ModConfigSpec.IntValue TOWN_SPEECH_LIMIT = BUILDER
+            .comment("各城镇保留的最近发言条数；调低会淘汰较早记录，不影响现场听取范围",
+                    "Recent lines retained per town; lowering this removes older entries, not live speech")
+            .defineInRange("dialog.townHistoryLimit", 300, 30, 1000);
+
     public static final ModConfigSpec.IntValue DIALOG_EAT_COOLDOWN = BUILDER
             .comment("吃到爱吃的台词的冷却（秒）；一顿饭只说一次", "Cooldown of the 'tasty food' line (seconds)")
             .defineInRange("dialog.eatCooldownSeconds", 90, 5, 3600);
@@ -928,8 +927,8 @@ public final class Config {
             .defineInRange("plaza.weight", 25, 0, 100);
     public static final ModConfigSpec.IntValue PLAZA_TALK_INTERVAL = BUILDER.defineInRange("plaza.talkInterval", 200, 40, 1200);
     public static final ModConfigSpec.IntValue PLAZA_SPAR_ONE_IN = BUILDER
-            .comment("每个广场对话节拍尝试一次比武的概率分母（1 = 必定尝试）",
-                    "One-in-N chance to try starting a bout on a plaza conversation beat")
+            .comment("广场切磋的基础概率分母（双方攻击性为50时，实际尝试概率为1/N）",
+                    "Base bout probability denominator at aggression 50 for both residents; actual chance is adjusted by both")
             .defineInRange("plaza.sparOneIn", 8, 1, 100);
     public static final ModConfigSpec.IntValue TEACH_XP_GIVE = BUILDER.defineInRange("skill.teachXpGive", 3, 0, 100);
     public static final ModConfigSpec.IntValue TEACH_XP_LEARN = BUILDER.defineInRange("skill.teachXpLearn", 10, 0, 100);

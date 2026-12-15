@@ -351,7 +351,7 @@ public class Resident extends PathfinderMob {
     private final TraitState traitState = new TraitState();
     private final JobState jobState = new JobState();
     /** 记忆仓（第七域，v0.9.1 表达层）：印象池+铭记（P1 仅印象池生效）。 */
-    private final com.bmf.bmfstown.entity.domain.MemoryState memoryState = new com.bmf.bmfstown.entity.domain.MemoryState();
+    private final com.bmf.bmfstown.entity.domain.MemoryState memoryState = new com.bmf.bmfstown.entity.domain.MemoryState(this::getPersistentData);
     /** 称号（第九域，v0.16 数据结构先行）：已获得+佩戴，显示接线后补。 */
     private final com.bmf.bmfstown.entity.domain.TitleState titleState = new com.bmf.bmfstown.entity.domain.TitleState();
 
@@ -852,7 +852,7 @@ public class Resident extends PathfinderMob {
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
-                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), preferences.views()));
+                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), preferences.views(), this.traitState.dispositionIds()));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -1764,7 +1764,7 @@ public class Resident extends PathfinderMob {
         int[] axes = p.axes();
         if (axes != null) {
             for (com.bmf.bmfstown.entity.profile.PersonalityAxis axis
-                    : com.bmf.bmfstown.entity.profile.PersonalityAxis.values()) {
+                    : com.bmf.bmfstown.entity.profile.PersonalityAxis.activeAxes()) {
                 if (axisSummary.length() > 0) {
                     axisSummary.append('/');
                 }
@@ -1824,6 +1824,7 @@ public class Resident extends PathfinderMob {
         }
 
         // 生成一份全新的镇民数据：饥饿满、心情初值、偏好懒生成（首 tick 补抽）、无专长
+        this.traitState.initializeNewDisposition(this.getUUID());
         this.status.setHunger(Status.MAX_HUNGER);
         this.status.setMood(com.bmf.bmfstown.config.Config.INITIAL_MOOD.get());
         // 皮肤首指派（目录为空则保持空串，首 tick 还会再试）
@@ -1842,6 +1843,7 @@ public class Resident extends PathfinderMob {
     @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
+        if (!this.level().isClientSide()) this.traitState.initializeNewDisposition(this.getUUID());
         // 边界情况：恰好存档时正在吃那一口。
         //
         // 此时主手和背包第 eatingSlot 格处于"对调"状态：
@@ -1960,6 +1962,12 @@ public class Resident extends PathfinderMob {
                 legacyJob.putUUID("FollowPlayer", tag.getUUID("FollowPlayer"));
             }
             this.jobState.loadFrom(legacyJob, moodTag, true);
+        }
+
+        // A placement/spawn has no resident save domains; a genuine legacy save does.
+        if (tag.contains("Domains", Tag.TAG_COMPOUND) || tag.contains("ResidentProfile", Tag.TAG_COMPOUND)) {
+            this.traitState.migrateDisposition(this.status.axesView());
+            this.status.clearRetiredAxes();
         }
 
         if (tag.contains("ResidentInventory", Tag.TAG_COMPOUND)) {
@@ -2088,6 +2096,7 @@ public class Resident extends PathfinderMob {
         // ---- 0. 工人状态打包同步（面板状态行用；set 同值不发包） ----
         this.refreshWorkerStatus();
         // ---- 0.4 特性逐 tick 行为（轻浮漂浮等；内部含 null 补抽，老档兼容） ----
+        this.traitState.initializeNewDisposition(this.getUUID());
         this.traitState.ensureTrait(this.getRandom());
         this.traitState.tickTraits(this);
         if (this.level() instanceof ServerLevel preferenceLevel

@@ -3,6 +3,8 @@ package com.bmf.bmfstown.town;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.chronicle.Chronicle;
+import com.bmf.bmfstown.chronicle.Friendships;
+import com.bmf.bmfstown.leisure.FamiliarFaces;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.domain.EventType;
@@ -283,23 +285,40 @@ public final class ForeignVisitsTests {
         var route = new ForeignVisitsData.Route(source.id(), host.id());
         var towns = TownSaveData.get(level);
         towns.add(host);
-        long start = level.getServer().overworld().getDayTime();
+        var overworld = level.getServer().overworld();
+        long originalWorldTime = overworld.getDayTime();
+        long originalLevelTime = level.getDayTime();
+        var faces = FamiliarFaces.get(level);
+        long day = Math.max(originalLevelTime / 24000L,
+                faces.save(new CompoundTag(), level.registryAccess()).getLong("Day"));
+        // 其他夹具可能推进共享水位。先钉住合格的日期再开启访问，否则会把访客立即移出有效窗口。
+        long start = day * 24000L + 6000;
         try {
+            overworld.setDayTime(start);
+            if (level != overworld) level.setDayTime(start);
             var visit = start(helper, data, host, route, start);
             var guest = namedGuest(level, visit);
             Resident companion = (Resident) level.getEntity(visit.remaining().keySet().stream()
                     .filter(id -> !id.equals(guest.getUUID())).findFirst().orElseThrow());
             var local = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(0, 1, 0));
             local.getIdentity().setTownId(host.id());
-            var bonds = com.bmf.bmfstown.chronicle.Friendships.get(level);
-            helper.assertTrue(!bonds.record(level, local, companion, 100, true), "随员不得升格");
+            var bonds = Friendships.get(level);
+            helper.assertTrue(Friendships.compatible(local, guest), "访问仍有效且具名访客可实际交谈");
+            bonds.recordReply(level, guest, local, day, null, null, null);
+            bonds.recordReply(level, local, companion, day, null, null, null);
+            helper.assertTrue(faces.recentDays(Friendships.Pair.of(local.getUUID(), source.personId()), host.id(), day) == 1,
+                    "真实对答以接待镇及具名访客长期身份记熟悉日");
+            helper.assertTrue(faces.recentDays(Friendships.Pair.of(local.getUUID(), guest.getUUID()), host.id(), day) == 0
+                    && faces.recentDays(Friendships.Pair.of(local.getUUID(), companion.getUUID()), host.id(), day) == 0,
+                    "不按临时实体编号记熟悉日，随员也不入账");
+            helper.assertTrue(!bonds.record(level, local, companion, day, true), "随员不得升格");
             helper.assertTrue(!ForeignVisits.canSettle(guest) && !ForeignVisits.canSettle(companion),
                     "普通访客和随员均不可招募");
-            bonds.record(level, local, guest, 100, true);
-            bonds.record(level, guest, local, 101, true);
-            bonds.record(level, local, guest, 102, true);
+            bonds.record(level, local, guest, day, true);
+            bonds.record(level, guest, local, day + 1, true);
+            bonds.record(level, local, guest, day + 2, true);
             helper.assertTrue(!ForeignVisits.friends(guest, local), "跨镇交往也不能提前结友");
-            bonds.record(level, guest, local, 103, true);
+            bonds.record(level, guest, local, day + 3, true);
             helper.assertTrue(ForeignVisits.friends(guest, local)
                     && !bonds.areFriends(guest.getUUID(), local.getUUID()), "跨镇关系按长期人物身份且不改变镇籍");
             for (UUID id : Set.copyOf(visit.remaining().keySet())) {
@@ -316,6 +335,8 @@ public final class ForeignVisitsTests {
             helper.assertTrue(data.factions.get(source.id()).deceased() && !data.personIsAway(source.id()),
                     "在访死亡只结束一次");
         } finally {
+            overworld.setDayTime(originalWorldTime);
+            if (level != overworld) level.setDayTime(originalLevelTime);
             for (var visit : List.copyOf(data.visits.values())) if (visit.route().equals(route)) {
                 discard(level, visit);
                 data.visits.remove(visit.id());

@@ -603,11 +603,12 @@ public final class ResidentCommands {
             com.bmf.bmfstown.entity.profile.TraitType trait = "random".equalsIgnoreCase(traitArg)
                     ? com.bmf.bmfstown.entity.profile.TraitType.weightedRandom(resident.getRandom())
                     : com.bmf.bmfstown.entity.profile.TraitType.byId(traitArg.toLowerCase());
-            if (trait == null) {
+            if (trait == null || trait.isDisposition()) {
                 ctx.getSource().sendFailure(Component.literal(
-                        "未知特性: " + traitArg + "（可用: random 或 "
+                        "未知或非主特性: " + traitArg + "（可用: random 或 "
                                 + String.join("/",
                                 java.util.Arrays.stream(com.bmf.bmfstown.entity.profile.TraitType.values())
+                                        .filter(type -> !type.isDisposition())
                                         .map(com.bmf.bmfstown.entity.profile.TraitType::id)
                                         .toArray(String[]::new)) + "）"));
                 return 0;

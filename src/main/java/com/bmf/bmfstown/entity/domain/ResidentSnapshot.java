@@ -35,7 +35,7 @@ import java.util.UUID;
  * 所以服务端每次变更后 {@code Resident.syncClient()} 构建一份<b>值拷贝</b>推进去；
  * 客户端从 entityData 读到的就是这份只读快照。
  *
- * <p>TraitState/JobState 不在快照里——它们走 MoodSyncPayload 扩展字段与
+ * <p>主特性及伪装仍走 MoodSyncPayload；性情特性使用快照附带项。JobState 不在快照里，使用
  * DATA_WORKER_STATUS 位打包两条已验证通道。
  *
  * <p>本类只存数据；等级/称号/心情档等派生值由字段现算。
@@ -58,6 +58,7 @@ public final class ResidentSnapshot {
                 && Objects.equals(skills, other.skills)
                 && Objects.equals(perks, other.perks)
                 && Objects.equals(preferenceViews, other.preferenceViews)
+                && dispositionIds.equals(other.dispositionIds)
                 && Objects.equals(hobbyFood, other.hobbyFood)
                 && likedProfession == other.likedProfession
                 && Objects.equals(likedBlocks, other.likedBlocks)
@@ -82,7 +83,7 @@ public final class ResidentSnapshot {
     @Override
     public int hashCode() {
         return Objects.hash(hunger, mood, profession, townId, foreignOrigin, homePos, housingZoneId, housingAssignedAt,
-                skills, perks, preferenceViews, hobbyFood, likedProfession, likedBlocks,
+                skills, perks, preferenceViews, dispositionIds, hobbyFood, likedProfession, likedBlocks,
                 likedAnimal, likedColor, likesMusic, dislikedWeather, dislikedMob,
                 Arrays.hashCode(axes), equippedBookId, learnedBooks, learnProgress,
                 writingPercent, copyingPercent, literacy, totalBooksRead, ageYears,
@@ -106,6 +107,7 @@ public final class ResidentSnapshot {
     private final Map<ProfessionType, List<String>> perks;
 
     private final List<PreferenceView> preferenceViews;
+    private final List<String> dispositionIds;
 
     // ---- Prefs ----
     private final Hobbies.Food hobbyFood;
@@ -117,7 +119,7 @@ public final class ResidentSnapshot {
     private final WeatherPref dislikedWeather;
     private final MobPref dislikedMob;
     /**
-     * 性格轴值（v0.14）：10 条轴各 0~100；null = 尚未生成（客户端显示"平稳"）。
+     * 性格轴值（v0.14）：每条轴 0~100；null = 尚未生成（客户端显示"平稳"）。
      * 快照预留 32 槽位（决策 #44），首批用 {@link com.bmf.bmfstown.entity.profile.PersonalityAxis#COUNT}。
      */
     private final int[] axes;
@@ -168,8 +170,11 @@ public final class ResidentSnapshot {
             String equippedBookId, List<String> learnedBooks, Map<String, Long> learnProgress,
             int writingPercent, int copyingPercent,
             int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin,
-            boolean takesTownOrders, List<PreferenceView> preferenceViews) {
-        this.preferenceViews = preferenceViews == null ? null : List.copyOf(preferenceViews);
+            boolean takesTownOrders, List<PreferenceView> preferenceViews, List<String> dispositionIds) {
+        this.preferenceViews = preferenceViews == null ? null : preferenceViews.stream()
+                .filter(view -> !com.bmf.bmfstown.preference.SocialPreferences.isRetiredAppreciation(view.id()))
+                .toList();
+        this.dispositionIds = List.copyOf(dispositionIds);
         this.hunger = hunger;
         this.mood = mood;
         this.profession = profession;
@@ -189,6 +194,10 @@ public final class ResidentSnapshot {
         this.dislikedWeather = dislikedWeather;
         this.dislikedMob = dislikedMob;
         this.axes = axes == null ? null : axes.clone();
+        if (this.axes != null) {
+            this.axes[com.bmf.bmfstown.entity.profile.PersonalityAxis.CRUELTY.ordinal()] = 50;
+            this.axes[com.bmf.bmfstown.entity.profile.PersonalityAxis.ENVY.ordinal()] = 50;
+        }
         this.equippedBookId = equippedBookId;
         this.learnedBooks = List.copyOf(learnedBooks);
         this.learnProgress = Map.copyOf(learnProgress);
@@ -248,6 +257,14 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood, List<PreferenceView> preferenceViews) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears,
+                daysInTown, foreignOrigin, takesTownOrders, effectiveMood, preferenceViews, List.of());
+    }
+
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
+            int effectiveMood, List<PreferenceView> preferenceViews, List<String> dispositionIds) {
         return new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -260,7 +277,7 @@ public final class ResidentSnapshot {
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
-                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews);
+                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews, dispositionIds);
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -271,7 +288,7 @@ public final class ResidentSnapshot {
                 Hobbies.Food.SWEET, ProfessionType.NONE,
                 List.of(), null, null, false, null, null,
                 neutralAxes(),
-                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null);
+                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null, List.of());
     }
 
     /** 全中性轴数组（兜底展示用）。 */
@@ -284,6 +301,8 @@ public final class ResidentSnapshot {
     // ==========================================================
     //  读接口（与旧 ResidentProfile 同名，调用点平移成本低）
     // ==========================================================
+
+    public List<String> dispositionIds() { return dispositionIds; }
 
     public boolean hasPreferenceViews() { return preferenceViews != null; }
 
@@ -508,6 +527,11 @@ public final class ResidentSnapshot {
         }
 
         PreferenceView.write(tag, preferenceViews);
+        if (!dispositionIds.isEmpty()) {
+            ListTag traits = new ListTag();
+            for (String id : dispositionIds) traits.add(net.minecraft.nbt.StringTag.valueOf(id));
+            tag.put("Dispositions", traits);
+        }
         tag.putString("HobbyFood", this.hobbyFood.getSerializedName());
         tag.putString("LikedProfession", this.likedProfession.getSerializedName());
         if (!this.likedBlocks.isEmpty()) {
@@ -673,7 +697,7 @@ public final class ResidentSnapshot {
                 tag.getBoolean("LikesMusic"),
                 getEnum(tag, "DislikedWeather", WeatherPref.class),
                 getEnum(tag, "DislikedMob", MobPref.class),
-                normalizeAxes(tag.contains("Axes") ? tag.getIntArray("Axes") : null),
+                com.bmf.bmfstown.entity.profile.PersonalityAxis.fromStored(tag.getIntArray("Axes")),
                 equippedBook, learnedBooks, learnProgress,
                 tag.contains("WritingPercent") ? tag.getInt("WritingPercent") : -1,
                 tag.contains("CopyingPercent") ? tag.getInt("CopyingPercent") : -1,
@@ -681,24 +705,29 @@ public final class ResidentSnapshot {
                 tag.contains("AgeYears") ? tag.getInt("AgeYears") : -1,
                 tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1,
                 tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null,
-                tag.getBoolean("TownOrders"), PreferenceView.read(tag));
+                tag.getBoolean("TownOrders"), PreferenceView.read(tag), readDispositions(tag));
+    }
+
+    private static List<String> readDispositions(CompoundTag tag) {
+        var ids = tag.getList("Dispositions", Tag.TAG_STRING);
+        if (ids.isEmpty()) return List.of();
+        var out = new java.util.LinkedHashSet<String>(2);
+        boolean hasLife = false;
+        for (int i = 0; i < ids.size(); i++) {
+            var trait = com.bmf.bmfstown.entity.profile.TraitType.byId(ids.getString(i));
+            if (trait == null || !trait.isDisposition()) continue;
+            if (trait != com.bmf.bmfstown.entity.profile.TraitType.COMPARATIVE) {
+                if (hasLife) continue;
+                hasLife = true;
+            }
+            out.add(trait.id());
+        }
+        return List.copyOf(out);
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,
             Class<E> type) {
         return getEnum(tag, key, type, null);
-    }
-
-    /** 轴数组校验：长度不符按未生成（null）处理。 */
-    private static int[] normalizeAxes(int[] raw) {
-        if (raw == null || raw.length != com.bmf.bmfstown.entity.profile.PersonalityAxis.COUNT) {
-            return null;
-        }
-        int[] out = new int[raw.length];
-        for (int i = 0; i < raw.length; i++) {
-            out[i] = com.bmf.bmfstown.entity.profile.PersonalityAxis.clampAxis(raw[i]);
-        }
-        return out;
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

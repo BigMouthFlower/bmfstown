@@ -4,6 +4,8 @@ import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.WorkMode;
+import com.bmf.bmfstown.entity.profile.EverydayTemperament;
+import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.Util;
@@ -20,7 +22,7 @@ import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 /**
- * 休闲决策器：空闲的镇民从能启动的活动中等概率挑一件事做。
+ * 休闲决策器：空闲的镇民依社交倾向从能启动的活动中挑一件事做。
  * 一段结束后随机停歇，再做决定。作息每 tick 复查。
  *
  * <p><b>窗口口径（全部 dayTime 世界时间）</b>：
@@ -42,6 +44,23 @@ public class LeisureGoal extends Goal {
     private LeisureActivity current;
     private TavernSong tavernChorus;
     private FriendOuting queuedOuting;
+    private EmpathyVisit queuedCompany;
+    private long companyRetry;
+
+    /** Called once, after a new negative emote really became visible. No per-tick mood search. */
+    public void noticeDistress(ServerLevel level) {
+        EmpathyVisit.notice(resident, level);
+    }
+
+    boolean freeForCompany(ServerLevel level) {
+        return level.getGameTime() >= companyRetry && current == null
+                && !hasQueuedLeisure() && watchSafe(level) && !RoadGreeting.occupied(resident);
+    }
+
+    void requestCompany(EmpathyVisit visit, long retryAt) {
+        queuedCompany = visit;
+        companyRetry = retryAt;
+    }
     private SparringAudience.Watch queuedWatch;
     private long watchExpires;
     private FriendOuting sharedVisit;
@@ -50,7 +69,7 @@ public class LeisureGoal extends Goal {
     private PlazaGatherActivity requestedSparPlaza;
     private long testRequestExpires;
     private int breakCooldown;
-    private long nextPlazaOpportunity;
+    private long nextPublicOpportunity;
     private long wanderObservationUntil = Long.MIN_VALUE;
     private long wanderSegmentStarted = Long.MIN_VALUE;
     private long observedStroll = Long.MIN_VALUE;
@@ -203,6 +222,12 @@ public class LeisureGoal extends Goal {
             if (current == null && level.getGameTime() <= watchExpires && tryStart(watch, level)) return true;
             // An unstarted spectator does not own navigation. Never stop an unrelated goal here.
             watch.withdraw(this.resident, level);
+        }
+        if (queuedCompany != null) {
+            var visit = queuedCompany;
+            queuedCompany = null;
+            if (current == null && visit.awaiting(level) && tryStart(visit, level)) return true;
+            visit.cancel();
         }
         if (this.breakCooldown > 0) {
             this.breakCooldown--;
@@ -369,6 +394,7 @@ public class LeisureGoal extends Goal {
     public boolean hasQueuedLeisure() {
         long now = resident.level().getGameTime();
         return hasQueuedSpar() || hasQueuedOuting()
+                || queuedCompany != null && resident.level() instanceof ServerLevel l && queuedCompany.awaiting(l)
                 || queuedWatch != null && now <= watchExpires && queuedWatch.pending(now);
     }
 
@@ -416,7 +442,7 @@ public class LeisureGoal extends Goal {
     }
 
     boolean availableForOuting(ServerLevel level) {
-        return current == null && !hasQueuedOuting() && level.getGameTime() >= nextOuting
+        return current == null && !hasQueuedLeisure() && level.getGameTime() >= nextOuting
                 && !hasPendingSocialTest(level.getGameTime()) && availableDuringOuting(level);
     }
 
@@ -586,29 +612,57 @@ public class LeisureGoal extends Goal {
     //  决策：动态活动池随机
     // ------------------------------------------------------------
 
-    private static final List<BiPredicate<LeisureGoal, ServerLevel>> CHOICES = List.of(
-            (goal, level) -> Config.LEISURE_LIBRARY_CHANCE.get() > 0 && goal.tryStartLibrary(level),
-            (goal, level) -> Config.TAVERN_VISIT_CHANCE.get() > 0 && goal.tryStart(new TavernVisitActivity(), level),
-            (goal, level) -> Config.PLAZA_WEIGHT.get() > 0 && goal.tryStart(new PlazaGatherActivity(), level),
-            (goal, level) -> Config.LEISURE_CAMPFIRE_ENABLED.get() && goal.tryStart(new CampfireRestActivity(), level),
-            (goal, level) -> goal.tryStart(new com.bmf.bmfstown.pet.PetActivity(), level),
-            (goal, level) -> Config.LEISURE_WANDER_CHANCE.get() > 0 && goal.wanderOff(level));
+    enum Setting { QUIET, MIXED, PUBLIC }
+    record Choice(Setting setting, BiPredicate<LeisureGoal, ServerLevel> start) {}
+    private static final List<Choice> CHOICES = List.of(
+            new Choice(Setting.MIXED, (goal, level) -> Config.LEISURE_LIBRARY_CHANCE.get() > 0
+                    && goal.tryStartLibrary(level)),
+            new Choice(Setting.PUBLIC, (goal, level) -> Config.TAVERN_VISIT_CHANCE.get() > 0
+                    && goal.tryStart(new TavernVisitActivity(), level)),
+            new Choice(Setting.PUBLIC, (goal, level) -> Config.PLAZA_WEIGHT.get() > 0
+                    && goal.tryStart(new PlazaGatherActivity(), level)),
+            new Choice(Setting.PUBLIC, (goal, level) -> Config.LEISURE_CAMPFIRE_ENABLED.get()
+                    && goal.tryStart(new CampfireRestActivity(), level)),
+            new Choice(Setting.MIXED, (goal, level) -> goal.tryStart(new com.bmf.bmfstown.pet.PetActivity(), level)),
+            new Choice(Setting.QUIET, (goal, level) -> Config.LEISURE_WANDER_CHANCE.get() > 0
+                    && goal.wanderOff(level)),
+            new Choice(Setting.QUIET, (goal, level) -> Config.LEISURE_WANDER_CHANCE.get() > 0
+                    && goal.tryStart(new QuietObservation(), level)));
 
     private boolean pick(ServerLevel level) {
         if (level.getGameTime() >= nextOuting) {
             if (FriendOuting.seek(resident, level)) return true;
             nextOuting = level.getGameTime() + FriendOuting.SEARCH_INTERVAL;
         }
-        if (Config.PLAZA_WEIGHT.get() > 0 && level.getGameTime() >= this.nextPlazaOpportunity) {
-            this.nextPlazaOpportunity = level.getGameTime() + 200;
-            var nearby = PlazaGatherActivity.joinNearby(this.resident, level, TownCalendar.absoluteDay(level));
-            if (nearby != null && tryStart(nearby, level)) return true;
+        if (level.getGameTime() >= this.nextPublicOpportunity) {
+            this.nextPublicOpportunity = level.getGameTime() + 200;
+            if (Config.PLAZA_WEIGHT.get() > 0) {
+                var nearby = PlazaGatherActivity.joinNearby(this.resident, level, TownCalendar.absoluteDay(level));
+                if (nearby != null && tryStart(nearby, level)) return true;
+            }
+            if (Config.LEISURE_CAMPFIRE_ENABLED.get() && current == null && availableDuringOuting(level)) {
+                var occupied = CampfireRestActivity.joinNearby(resident, level, random::nextDouble);
+                if (occupied != null && tryStart(occupied, level)) return true;
+            }
         }
-        if (!tryInRandomOrder(CHOICES, this.random, choice -> choice.test(this, level))) {
+        if (!choose(resident.axisValue(PersonalityAxis.SOCIAL), random, c -> c.start().test(this, level))) {
             this.breakCooldown = this.randomBreak();
         }
         // 闲逛已经选定，但不占用 LeisureGoal，让普通游走 Goal 接管。
         return this.current != null;
+    }
+
+    /** Bias only the order. Every available choice remains reachable; no activity starts twice. */
+    static boolean choose(int social, RandomSource random, Predicate<Choice> start) {
+        double bias = EverydayTemperament.tendency(social);
+        if (bias == 0 || random.nextDouble() >= .55 * Math.abs(bias))
+            return tryInRandomOrder(CHOICES, random, start);
+        Setting preferred = bias > 0 ? Setting.PUBLIC : Setting.QUIET;
+        var order = new ArrayList<>(CHOICES);
+        Util.shuffle(order, random);
+        for (var c : order) if (c.setting() == preferred && start.test(c)) return true;
+        for (var c : order) if (c.setting() != preferred && start.test(c)) return true;
+        return false;
     }
 
     /** 等概率取可启动项中排在最前的一项，选定后就不再探测其他活动。 */

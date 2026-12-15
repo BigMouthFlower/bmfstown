@@ -8,6 +8,7 @@ import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.PersonalityFormulas;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillTiers;
+import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.entity.profile.WeatherPref;
 import com.bmf.bmfstown.town.TownZone;
 
@@ -56,7 +57,7 @@ import java.util.UUID;
  *
  * <h2>限流语义</h2>
  * <ul>
- *   <li>按天计数：吃喜（2 次）、动物/音乐（1 次）、好战击杀（上限可配）——每日结算清零；</li>
+ *   <li>按天计数：吃喜（2 次）、动物/音乐（1 次）、残暴特性的实际近战击杀（上限可配）——每日结算清零；</li>
  *   <li>按 dayTime 间隔：挨饿（半天）、天气（半天且天气变了才触发）、
  *       生物厌恶（5 分钟，无日上限）、勇气遇敌（半天）；</li>
  *   <li>每日结算链：职业喜欢、好战无杀、勇气平安、社交扎堆/独处、
@@ -192,9 +193,13 @@ public final class Status {
 
     private int hunger = MAX_HUNGER;
     private int mood = Config.INITIAL_MOOD.get();
+    // A temporary overlay, never added to or subtracted from the underlying mood balance.
+    private long comfortUntil;
+    private boolean comfortActive;
+    private static final int COMFORT_TICKS = 1200, COMFORT_BONUS = 1;
 
     /**
-     * 性格轴值（v0.14 多轴改版）：10 条轴各一个 0~100 的值，null = 尚未抽取
+     * 性格轴值（v0.14 多轴改版）：每条轴一个 0~100 的值，null = 尚未抽取
      * （出生懒生成 / 旧档迁移按用户拍板随机重抽）。持久化在 "Axes" int 数组。
      */
     private int[] axes = null;
@@ -241,9 +246,6 @@ public final class Status {
 
     // ---- 性格附加状态 ----
 
-    /** 好战：上次击杀是第几天。 */
-    private int lastKillDay = -1;
-
     /** 胆小：上次被怪物吓到是第几天。 */
     private int lastTimidScareDay = -1;
 
@@ -270,8 +272,21 @@ public final class Status {
         return this.hunger;
     }
 
-    public int mood() {
+    int baseMood() {
         return this.mood;
+    }
+
+    public int mood() {
+        return comfortActive ? Math.min(MAX_MOOD, this.mood + COMFORT_BONUS) : this.mood;
+    }
+
+    /** Only the successful COMFORTED reaction grants relief. No refresh or stacking. */
+    public boolean beginComfort(Resident resident, ServerLevel level) {
+        if (resident.getStatus() != this || resident.level() != level || comfortUntil > level.getGameTime()) return false;
+        comfortUntil = level.getGameTime() + COMFORT_TICKS;
+        comfortActive = true;
+        resident.syncClient();
+        return true;
     }
 
     /** 想法日志快照（旧的在前，新的在后）。客户端面板用。 */
@@ -291,7 +306,7 @@ public final class Status {
 
     /** 心情分档。 */
     public MoodTier moodTier() {
-        return moodTierOf(this.mood);
+        return moodTierOf(mood());
     }
 
     // ==========================================================
@@ -303,11 +318,18 @@ public final class Status {
      * 调用方必须传服务端 level；事件入口都满足。
      */
     public int axis(Resident resident, ServerLevel level, PersonalityAxis axis) {
+        if (!axis.isActive()) return PersonalityAxis.NEUTRAL;
         ensureAxes(resident);
         return this.axes[axis.ordinal()];
     }
 
     /** 全轴快照（ResidentSnapshot 打包用；未生成返回 null）。 */
+    public void clearRetiredAxes() {
+        if (this.axes == null) return;
+        this.axes[PersonalityAxis.CRUELTY.ordinal()] = PersonalityAxis.NEUTRAL;
+        this.axes[PersonalityAxis.ENVY.ordinal()] = PersonalityAxis.NEUTRAL;
+    }
+
     public int[] axesView() {
         return this.axes == null ? null : this.axes.clone();
     }
@@ -428,31 +450,21 @@ public final class Status {
         Events.happen(resident, level, EventType.STARVING, (double) (-delta), key, null);
     }
 
-    /**
-     * 好战轴：击杀生物。基准 = base·(v−50)/50（仅 v>50 生效），HOPE 乘区与
-     * 每日上限走声明表；配额用完也刷新 lastKillDay（防连杀意外续上无杀计时）。
-     */
-    public void noteKill(Resident resident, ServerLevel level) {
-        noteKill(resident, level, null);
-    }
-
+    /** 仅已确认的实际近战死亡（含斩杀）才接到这里。战绩本身由死亡入口独立记账。 */
     @Occurrence(value="combat.kill", topic="combat.kills", resumes="life.death.accepted")
     public void noteKill(Resident resident, ServerLevel level, net.minecraft.world.entity.Entity subject) {
-        this.lastKillDay = currentDay(level);
-        double base = PersonalityFormulas.killBase(
-                this.axis(resident, level, PersonalityAxis.WARLIKE), Config.MOOD_TRAIT_VALUE.get());
-        if (!moodMatters(resident, level, base)) {
-            return; // 中性区及以下杀怪无感（事件不成立，但上面的计时已刷新）
+        if (!resident.getTraitState().hasTrait(TraitType.CRUEL)) return;
+        double base = Config.MOOD_TRAIT_VALUE.get();
+        if (moodMatters(resident, level, base)) {
+            Events.happenWith(resident, level, EventType.KILL, base, ThoughtText.entity(subject));
         }
-        Events.happenWith(resident, level, EventType.KILL, base, ThoughtText.entity(subject));
     }
 
     /**
      * 对冲型事件的"值得发生"判定（用户 2026-11-24 定）：<b>心情实得为 0 就整条事件不发生</b>。
      *
-     * <p>只判 {@code base == 0} 不够：中性死区边缘（如暴力 61）算出来的基准是 0.075，
-     * 四舍五入后实得 0，却仍会记一条"附近有生物倒下了"的空想法——正是用户抱怨的
-     * "太频繁"。所以这里按<b>含心态乘区的最终整数</b>判定，与 {@link Events} 同一算式。
+     * <p>只判 {@code base == 0} 不够：例如勇气临界值附近的幅度经四舍五入仍是 0，
+     * 不应写成空想法。这里按<b>含心态乘区的最终整数</b>判定，与 {@link Events} 同一算式。
      */
     private boolean moodMatters(Resident resident, ServerLevel level, double base) {
         if (base == 0) {
@@ -464,71 +476,49 @@ public final class Status {
         return PersonalityFormulas.resolve(hope, base) != 0;
     }
 
-    /**
-     * 暴力轴：附近有生物死亡。中性死区（40–60）内无感、事件不发生；
-     * 死区外线性升到 ±base（仁慈难受、嗜血亢奋）。
-     * 任何死亡都算（自己杀的也算），死者本人除外。
-     */
-    public void noteDeathNearby(Resident resident, ServerLevel level) {
-        noteDeathNearby(resident, level, null);
+    /** 特性沿用旧两个端点的幅度；没有对应特性的镇民保持原中性基线。 */
+    private static int lifeDispositionBase(Resident resident) {
+        var traits = resident.getTraitState();
+        if (traits.hasTrait(TraitType.CRUEL)) return Config.MOOD_TRAIT_VALUE.get();
+        if (traits.hasTrait(TraitType.MERCIFUL)) return -Config.MOOD_TRAIT_VALUE.get();
+        return 0;
     }
 
+    /** 已确认死亡；自己造成的死亡也可感知，死者本人除外。 */
     @Occurrence(value="perception.death", topic="life.death")
     public void noteDeathNearby(Resident resident, ServerLevel level, net.minecraft.world.entity.Entity subject) {
-        double base = PersonalityFormulas.violenceBase(
-                this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
-        if (!moodMatters(resident, level, base)) {
-            return; // 中性区镇民对生死无感（事件不成立）
+        double base = lifeDispositionBase(resident);
+        if (moodMatters(resident, level, base)) {
+            Events.happenWith(resident, level, EventType.DEATH_NEARBY, base, ThoughtText.entity(subject));
         }
-        Events.happenWith(resident, level, EventType.DEATH_NEARBY, base, ThoughtText.entity(subject));
     }
 
-    /**
-     * 暴力轴：附近发生爆炸（烟花不算爆炸源）。与死亡同一条死区曲线。
-     */
+    /** 实际爆炸（烟花伤害不走爆炸结算回调）。 */
     @Occurrence("perception.explosion")
     public void noteExplosionNearby(Resident resident, ServerLevel level) {
-        double base = PersonalityFormulas.violenceBase(
-                this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
-        if (!moodMatters(resident, level, base)) {
-            return;
+        double base = lifeDispositionBase(resident);
+        if (moodMatters(resident, level, base)) {
+            Events.happen(resident, level, EventType.EXPLOSION_NEARBY, base);
         }
-        Events.happen(resident, level, EventType.EXPLOSION_NEARBY, base);
     }
 
-    /**
-     * 暴力轴：附近有生物繁殖（新生命诞生）。与死亡镜像：仁慈欣喜、嗜血嫌吵。
-     */
-    public void noteBirthNearby(Resident resident, ServerLevel level) {
-        noteBirthNearby(resident, level, null);
-    }
-
+    /** 新生成的幼体；繁殖与死亡的特性反应相反。 */
     @Occurrence("perception.birth")
     public void noteBirthNearby(Resident resident, ServerLevel level, net.minecraft.world.entity.Entity subject) {
-        double base = PersonalityFormulas.birthBase(
-                this.axis(resident, level, PersonalityAxis.CRUELTY), Config.MOOD_TRAIT_VALUE.get());
-        if (!moodMatters(resident, level, base)) {
-            return;
+        double base = -lifeDispositionBase(resident);
+        if (moodMatters(resident, level, base)) {
+            Events.happenWith(resident, level, EventType.BIRTH_NEARBY, base, ThoughtText.entity(subject));
         }
-        Events.happenWith(resident, level, EventType.BIRTH_NEARBY, base, ThoughtText.entity(subject));
     }
 
-    /**
-     * 嫉妒轴：看到玩家的好装备（由 {@link #senseGear} 调用）。
-     * 心情惩罚仅 v>80 生效（v=80→0，v=100→满扣 −base），每天上限见配置。
-     */
-    public void notePlayerGear(Resident resident, ServerLevel level) {
-        notePlayerGear(resident, level, null);
-    }
-
+    /** 攀比的心情反应与所有镇民的装备评判发言分别结算。 */
     @Occurrence(value="perception.envy", topic="perception.gear")
     public void notePlayerGear(Resident resident, ServerLevel level, ItemStack subject) {
-        double base = PersonalityFormulas.gearMoodBase(
-                this.axis(resident, level, PersonalityAxis.ENVY), Config.MOOD_TRAIT_VALUE.get());
-        if (!moodMatters(resident, level, base)) {
-            return; // 81 的 −0.15 舍成 0：不值得记一条"盯着装备不是滋味"
+        if (!resident.getTraitState().hasTrait(TraitType.COMPARATIVE)) return;
+        double base = -Config.MOOD_TRAIT_VALUE.get();
+        if (moodMatters(resident, level, base)) {
+            Events.happen(resident, level, EventType.GEAR_ENVY, base, ThoughtText.item(subject));
         }
-        Events.happen(resident, level, EventType.GEAR_ENVY, base, ThoughtText.item(subject));
     }
 
     // ==========================================================
@@ -587,7 +577,6 @@ public final class Status {
         ensureGenerated(resident, level);
 
         settleProfession(resident, level);
-        settleWarlike(resident, level);
         settleCourageSafe(resident, level);
         settleSocial(resident, level);
         settleHomeMaterials(resident, level);
@@ -596,6 +585,7 @@ public final class Status {
         }
         settleMemory(resident, level);
         resident.getMemoryState().dailyDecay(); // 印象每日衰减：归零即遗忘（v0.9.2 接上钩子）
+        resident.getMemoryState().expireStoryTopics(com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level), level.getGameTime());
         settleOldAge(resident, level);          // 寿终：放在最后，别打断上面任何结算
     }
 
@@ -630,7 +620,7 @@ public final class Status {
         resident.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
     }
 
-    /** 结算 1：当前职业符合有效偏好时入账。 */
+    /** 当前职业符合有效偏好时入账。 */
     private void settleProfession(Resident resident, ServerLevel level) {
         ProfessionType current = resident.getIdentity().profession();
         if (current == null || current == ProfessionType.NONE) {
@@ -639,30 +629,7 @@ public final class Status {
         resident.notePreference(com.bmf.bmfstown.preference.PreferenceContent.professionMatch(current));
     }
 
-    /** 结算 2：好战轴——连续 N 天没击杀生物 → 负面（仅轴值>60 生效）。天数口径用绝对天。 */
-    @Occurrence(value="combat.noKills", topic="combat.kills")
-    private void settleWarlike(Resident resident, ServerLevel level) {
-        double base = PersonalityFormulas.noKillBase(
-                this.axis(resident, level, PersonalityAxis.WARLIKE), Config.MOOD_TRAIT_VALUE.get());
-        if (!moodMatters(resident, level, base)) {
-            return; // 死区及以下：不憋也不记想法
-        }
-        int need = Config.MOOD_TRAIT_WARLIKE_NO_KILL_DAYS.get();
-        int since = this.lastKillDay < 0 ? Integer.MAX_VALUE : currentDay(level) - this.lastKillDay;
-        // 回拨保护（2026-11-28，坑97）：时间往回拨后 `currentDay - lastKillDay`
-        // 变成负数 ⇒ 好战的人"很久没杀东西"这段憋闷**先被静默**，
-        // 要等世界时间重新走到原来的日期才恢复。不是永久卡死，但确实丢了几天情绪。
-        // 判据同 {@link #elapsed}：差值小于 0 只可能是时间被拨过，视为"重置"放行。
-        // 代价是回拨那一刻可能误报一次"很久没杀"，比整段沉默轻。
-        if (since < 0) {
-            since = Integer.MAX_VALUE;
-        }
-        if (since >= need) {
-            Events.happen(resident, level, EventType.KILL_NONE, base);
-        }
-    }
-
-    /** 结算 3：勇气轴——一整天没被怪物吓过 → 正面（仅轴值<35 生效：能被吓到的人，悬着的心才会放下）。 */
+    /** 勇气轴——一整天没被怪物吓过 → 正面（仅轴值<35 生效：能被吓到的人，悬着的心才会放下）。 */
     @Occurrence(value="perception.safeDay", topic="perception.danger")
     private void settleCourageSafe(Resident resident, ServerLevel level) {
         double base = PersonalityFormulas.safeBase(
@@ -678,7 +645,7 @@ public final class Status {
     }
 
     /**
-     * 结算 4：社交轴——<b>按性格分派事件</b>（用户 2026-11-24 拍板）。
+     * 社交轴——<b>按性格分派事件</b>（用户 2026-11-24 拍板）。
      *
      * <p>不是"同一个场景两极对冲"，而是各人只遇到自己在意的那种场景：
      * 爱扎堆的人（v&gt;60）在人多时才知道高兴；爱清静的人（v&lt;40）在独处时才知道自在。
@@ -835,6 +802,15 @@ public final class Status {
     }
 
     public void tickSenses(Resident resident, ServerLevel level) {
+        if (comfortUntil != 0) {
+            long left = comfortUntil - level.getGameTime();
+            boolean active = left > 0 && left <= COMFORT_TICKS;
+            if (!active) comfortUntil = 0;
+            if (active != comfortActive) {
+                comfortActive = active;
+                resident.syncClient();
+            }
+        }
         if (++this.senseTimer < SENSE_INTERVAL) {
             return;
         }
@@ -844,7 +820,7 @@ public final class Status {
         com.bmf.bmfstown.preference.PreferenceSenses.nearby(resident, level);
         senseHostiles(resident, level);
         senseWeather(resident, level);
-        // 嫉妒轴（v0.14）：评判视野内玩家的随身装备 → 心情/台词（两条声明）
+        // 装备评价：有视线才感知，心情与台词分开结算。
         senseGear(resident, level);
         // 老滚 5 彩蛋：战士看见玩家 → "我以前也是个冒险家"
         senseKneeArrow(resident, level);
@@ -915,11 +891,11 @@ public final class Status {
     }
 
     /**
-     * 嫉妒轴·感知：视野内玩家身上的好装备（钻石/下界合金材质或任一附魔）。
+     * 感知：视野内玩家身上的好装备（钻石/下界合金材质或任一附魔）。
      *
      * <p>和其它 senseXxx 一样，本类只做"什么时候触发"的判断与输入采集；
      * 触发之后改什么，全看声明表（{@code EventSpecs}）——心情走
-     * {@code GEAR_ENVY}（仅 v&gt;80），台词走 {@code GEAR_SEEN}
+     * {@code GEAR_ENVY}（仅有攀比特性），台词走 {@code GEAR_SEEN}
      * （{@code .bubble} + {@code .daily} + {@code .townCooldown}）。
      */
     @Occurrence(value="perception.gear", topic="perception.gear")
@@ -940,7 +916,7 @@ public final class Status {
         if (hit.isEmpty()) {
             return;
         }
-        // 心情：阈值（>80）在 notePlayerGear 里判，不合适就提前 return，不烧心情配额
+        // 心情：所属特性在 notePlayerGear 里判，不合适就提前 return，不烧心情配额
         notePlayerGear(resident, level, hit);
         // 台词：走声明表，过闸后才轮到 DialogRegistry 选句、RULES 查投递策略
         Events.happenWith(resident, level, EventType.GEAR_SEEN, null,
@@ -1026,7 +1002,6 @@ public final class Status {
         resident.getPrefs().markUnifiedGenerated();
         // 性格事件游标以"偏好生成那天"为初始值
         int today = currentDay(level);
-        this.lastKillDay = today;
         this.lastTimidScareDay = today;
     }
 
@@ -1053,7 +1028,7 @@ public final class Status {
 
     /**
      * 重摇偏好与性格轴（调试命令 /bmfstown reroll 用）。
-     * lastKillDay/lastTimidScareDay 重置到今天，语义是"今天刚出生"。
+     * lastTimidScareDay 重置到今天，语义是"今天刚出生"。
      */
     public void reroll(Resident resident, ServerLevel level) {
         this.axes = null;
@@ -1063,7 +1038,6 @@ public final class Status {
         resident.refreshPreferences(level);
         // 游标重置到今天，语义是"今天刚出生"
         int today = currentDay(level);
-        this.lastKillDay = today;
         this.lastTimidScareDay = today;
     }
 
@@ -1226,6 +1200,7 @@ public final class Status {
         CompoundTag tag = new CompoundTag();
         tag.putInt("Hunger", this.hunger);
         tag.putInt("Mood", this.mood);
+        if (comfortUntil != 0) tag.putLong("ComfortUntil", comfortUntil);
         tag.putInt("LastSettledDay", this.lastSettledDay);
         tag.putInt("SettleOffset", this.settleOffset);
         tag.putInt("LastFedDay", this.lastFedDay);
@@ -1267,7 +1242,6 @@ public final class Status {
             }
             tag.put("Thoughts", list);
         }
-        tag.putInt("LastKillDay", this.lastKillDay);
         tag.putLong("LastTavernDay", this.lastTavernDay);
         tag.putLong("LastPlazaDay", this.lastPlazaDay);
         tag.putLong("LastTeachDay", this.lastTeachDay);
@@ -1284,7 +1258,7 @@ public final class Status {
         tag.putInt("SleepChargedNightK", this.lastChargedNightK);
         // 性格轴（v0.14）：不落档的话读档即重抽，"存读档洗性格"就成立了
         if (this.axes != null) {
-            tag.putIntArray("Axes", this.axes);
+            tag.putIntArray("Axes", this.axes.clone());
         }
         return tag;
     }
@@ -1297,6 +1271,7 @@ public final class Status {
      */
     public static Status load(CompoundTag tag, CompoundTag legacyProfileTag, boolean legacy) {
         Status s = new Status();
+        s.comfortUntil = tag.getLong("ComfortUntil"); // First server tick validates the saved expiry.
         // Hunger/Mood：先读新格式键（六域 v0.9 起写入），读不到再回退 v0.8 老标签，
         // 最后兜底默认——⚠ v0.9.3 修复：此前只读 legacy 标签，新格式档永远
         // 读不到，导致每次重进世界饥饿回满/心情回初始（实测踩坑）
@@ -1374,7 +1349,6 @@ public final class Status {
                 s.thoughts.pollFirst();
             }
         }
-        s.lastKillDay = tag.contains("LastKillDay") ? tag.getInt("LastKillDay") : -1;
         s.lastTimidScareDay = tag.contains("LastTimidScareDay") ? tag.getInt("LastTimidScareDay") : -1;
         s.lastWeatherAt = tag.contains("LastWeatherAt") ? tag.getLong("LastWeatherAt") : Long.MIN_VALUE;
         s.lastWeather = getEnum(tag, "LastWeather", WeatherPref.class, null);
@@ -1382,20 +1356,8 @@ public final class Status {
         s.lastChargedNightK = tag.contains("SleepChargedNightK") ? tag.getInt("SleepChargedNightK") : Integer.MIN_VALUE;
         // 性格轴（v0.14）：新档读回；旧档无此键 → 保持 null，首个事件入口懒生成
         // 时随机重抽（用户拍板：迁移不做语义映射，随机重抽）
-        s.axes = tag.contains("Axes") ? normalizeAxes(tag.getIntArray("Axes")) : null;
+        s.axes = tag.contains("Axes") ? PersonalityAxis.fromStored(tag.getIntArray("Axes")) : null;
         return s;
-    }
-
-    /** 校验轴数组长度与取值范围（长度不符 = 当 null 处理走重抽）。 */
-    private static int[] normalizeAxes(int[] raw) {
-        if (raw == null || raw.length != PersonalityAxis.COUNT) {
-            return null;
-        }
-        int[] out = new int[raw.length];
-        for (int i = 0; i < raw.length; i++) {
-            out[i] = PersonalityAxis.clampAxis(raw[i]);
-        }
-        return out;
     }
 
     /** 实例级读回（六域常规读档 / GATTACA 快照复原用）。 */
@@ -1407,7 +1369,8 @@ public final class Status {
     public void loadFrom(Status other) {
         this.hunger = other.hunger;
         this.mood = other.mood;
-        this.mood = other.mood;
+        this.comfortUntil = other.comfortUntil;
+        this.comfortActive = other.comfortActive;
         this.lastSettledDay = other.lastSettledDay;
         this.settleOffset = other.settleOffset;
         this.lastFedDay = other.lastFedDay;
@@ -1429,7 +1392,6 @@ public final class Status {
         this.lastIntervalAt.putAll(other.lastIntervalAt);
         this.thoughts.clear();
         this.thoughts.addAll(other.thoughts);
-        this.lastKillDay = other.lastKillDay;
         this.lastTimidScareDay = other.lastTimidScareDay;
         this.lastWeatherAt = other.lastWeatherAt;
         this.lastWeather = other.lastWeather;

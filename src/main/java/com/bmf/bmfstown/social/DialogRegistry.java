@@ -3,9 +3,8 @@ package com.bmf.bmfstown.social;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.SpeakTrigger;
-import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.entity.profile.WeatherPref;
-import net.minecraft.server.level.ServerLevel;
 
 import java.util.List;
 import java.util.function.Predicate;
@@ -44,19 +43,9 @@ public final class DialogRegistry {
         }
     }
 
-    /**
-     * 装备评判的台词分池阈值：台词用 60，心情惩罚另用 80（决策 #44 既有口径，别合并）。
-     */
-    private static final int GEAR_MOCK_AXIS = 60;
-
-    private static final Predicate<Resident> GEAR_MOCK = r -> envyAxis(r) >= GEAR_MOCK_AXIS;
-    private static final Predicate<Resident> GEAR_PRAISE = r -> envyAxis(r) < GEAR_MOCK_AXIS;
-
-    /** 读嫉妒轴；拿不到服务端 level 时按 0 处理（谓词只服务服务端说话路径）。 */
-    private static int envyAxis(Resident r) {
-        return r.level() instanceof ServerLevel level
-                ? r.getStatus().axis(r, level, PersonalityAxis.ENVY) : 0;
-    }
+    private static final Predicate<Resident> GEAR_MOCK =
+            r -> r.getTraitState().hasTrait(TraitType.COMPARATIVE);
+    private static final Predicate<Resident> GEAR_PRAISE = GEAR_MOCK.negate();
 
     private static final List<DialogLine> LINES = List.of(
             // 吃到爱吃的：平淡口吻，带物品名
@@ -98,7 +87,7 @@ public final class DialogRegistry {
             // 职业引导线（可重复，不解锁）：看见红石块/矿 → "这东西能加工哦"
             new DialogLine(TownEventType.REDSTONE_AMBIENT, null, "jobhint_ambient",
                     "dialog.bmfstown.jobhint.redstone_ambient", true, null, 1),
-            // 装备评判（2026-11-22 从 GearJudgeHandler 私有池搬回）：嗤/夸按嫉妒轴分池，
+            // 装备评判（2026-11-22 从 GearJudgeHandler 私有池搬回）：按攀比特性在嘲讽/称赞池间选择，
             // 频次与选句策略见 DialogEngine.RULES（全镇共享 + 每人每日）
             new DialogLine(EventType.GEAR_SEEN, null, "gear",
                     "dialog.bmfstown.gear_mock.1", true, GEAR_MOCK, 1),

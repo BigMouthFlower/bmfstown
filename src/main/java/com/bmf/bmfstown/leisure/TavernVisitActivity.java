@@ -19,11 +19,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -32,8 +34,10 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.DoubleSupplier;
 
 /**
  * 酒馆消费·营业版（#67 顾客体验重做：顾客是主动的）：
@@ -179,6 +183,8 @@ public class TavernVisitActivity implements LeisureActivity {
     private boolean finishSongAttempt(Resident resident, ServerLevel level) {
         this.songAttempted = true;
         try {
+            if (requestedTestSong) return com.bmf.bmfstown.social.DialogEngine.diagnostic(
+                    () -> Events.happen(resident, level, EventType.TAVERN_SONG));
             return Events.happen(resident, level, EventType.TAVERN_SONG);
         } finally {
             this.requestedTestSong = false;
@@ -321,28 +327,84 @@ public class TavernVisitActivity implements LeisureActivity {
     //  座位
     // ------------------------------------------------------------
 
-    /** 区内挑一个空座位（楼梯/下半砖；已被别的座位实体占用的跳过）。随机取。 */
-    private static BlockPos pickSeat(ServerLevel level, TownZone zone, Resident resident) {
+    private static final double FACEABLE_SEAT_PREFERENCE = .70;
+    private static final int SEAT_PATH_BUDGET = 4, SEAT_GEOMETRY_BUDGET = 24;
+    private static final int SEATED_COMPANION_BUDGET = 8;
+
+    /** 仅开访次时选优。没有合适的同馆已坐顾客时沿用原随机空座。 */
+    static BlockPos pickSeat(ServerLevel level, TownZone zone, Resident resident, BlockPos center, RandomSource random) {
         List<BlockPos> seats = new ArrayList<>();
         for (BlockPos pos : TownZone.iterate(zone)) {
-            if (!SeatEntity.usableFurniture(resident, pos)) {
-                continue;
-            }
-            if (!level.getEntitiesOfClass(SeatEntity.class, new AABB(pos)).isEmpty()) {
-                continue; // 已被别的客人坐了
-            }
+            if (!SeatEntity.usableFurniture(resident, pos)) continue;
+            if (!level.getEntitiesOfClass(SeatEntity.class, new AABB(pos)).isEmpty()) continue;
             seats.add(pos.immutable());
         }
-        return seats.isEmpty() ? null
-                : seats.get(resident.getRandom().nextInt(seats.size()));
+        if (seats.isEmpty()) return null;
+        BlockPos fallback = seats.get(random.nextInt(seats.size()));
+        if (seats.size() == 1) return fallback;
+        var bounds = AABB.encapsulatingFullBlocks(zone.min(), zone.max()).inflate(0, 1, 0);
+        List<Resident> settled = level.getEntitiesOfClass(Resident.class, bounds,
+                other -> Resident.isSameTown(resident, other) && other.isAlive() && !other.isSleeping()
+                        && !other.isUnderThreat() && other.getLeisureGoal().currentVisit() instanceof TavernVisitActivity visit
+                        && visit.seat != null && other.getVehicle() == visit.seat
+                        && !other.getLeisureGoal().isPerformingTavernSong()
+                        && zone.equals(conversationZone(level, other)));
+        if (settled.isEmpty() || random.nextDouble() >= FACEABLE_SEAT_PREFERENCE) return fallback;
+        settled.sort(Comparator.comparingDouble((Resident other) -> resident.distanceToSqr(other)).thenComparing(Resident::getUUID));
+        List<Resident> companions = settled.subList(0, Math.min(SEATED_COMPANION_BUDGET, settled.size()));
+        seats.sort(Comparator.comparingDouble(pos -> resident.distanceToSqr(pos.getBottomCenter())));
+        int seen = 0, tried = 0;
+        GroundPathNavigation probe = null;
+        for (BlockPos seat : seats) {
+            if (++seen > SEAT_GEOMETRY_BUDGET) break;
+            boolean facing = companions.stream().anyMatch(other -> SeatEntity.mayFaceFromFurniture(
+                    resident, seat, center, other, LeisureConversation.PARTNER_REACH, LeisureConversation.VERTICAL));
+            if (!facing) continue;
+            if (++tried > SEAT_PATH_BUDGET) break;
+            if (probe == null) {
+                // createPath also updates targetPos/reachRange/stuck timeout on its receiver.
+                // Probe on a separate navigator; never perturb the live path/door state.
+                probe = new GroundPathNavigation(resident, level);
+                var live = resident.getNavigation().getNodeEvaluator();
+                probe.setCanOpenDoors(live.canOpenDoors());
+                probe.setCanPassDoors(live.canPassDoors());
+                probe.setCanFloat(live.canFloat());
+                probe.setCanWalkOverFences(live.canWalkOverFences());
+            }
+            if (routeCanReachChair(level, zone, resident, seat, probe)) return seat;
+        }
+        return fallback;
+    }
+
+    private static boolean routeCanReachChair(ServerLevel level, TownZone zone, Resident resident,
+                                              BlockPos seat, GroundPathNavigation probe) {
+        if (closeEnough(resident, seat) && com.bmf.bmfstown.entity.NavOps.canInteract(resident, seat, 2)) return true;
+        // Same radius as the existing moveTo(x,y,z,speed). Do not start or reserve that path here.
+        var path = probe.createPath(seat, 1);
+        if (path == null || !path.canReach() || path.getEndNode() == null) return false;
+        BlockPos end = path.getEndNode().asBlockPos();
+        if (!level.hasChunkAt(end) || !zoneContainsXZ(zone, end)
+                || com.bmf.bmfstown.entity.NavOps.hazardousColumn(level, end)
+                || !closeEnough(end.getBottomCenter(), seat)) return false;
+        Vec3 eye = end.getBottomCenter().add(0, resident.getEyeHeight(), 0);
+        var target = seat.getCenter();
+        if (!level.hasChunksAt(end, seat)) return false;
+        var hit = level.clip(new net.minecraft.world.level.ClipContext(eye, target,
+                net.minecraft.world.level.ClipContext.Block.COLLIDER,
+                net.minecraft.world.level.ClipContext.Fluid.NONE, resident));
+        return hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS || seat.equals(hit.getBlockPos());
     }
 
     /** 离座位方块足够近（水平 1.3 格内、高度差 1.5 内）就能坐。 */
     private static boolean closeEnough(Resident resident, BlockPos pos) {
-        double dx = resident.getX() - (pos.getX() + 0.5D);
-        double dz = resident.getZ() - (pos.getZ() + 0.5D);
+        return closeEnough(resident.position(), pos);
+    }
+
+    private static boolean closeEnough(Vec3 feet, BlockPos pos) {
+        double dx = feet.x - (pos.getX() + 0.5D);
+        double dz = feet.z - (pos.getZ() + 0.5D);
         return dx * dx + dz * dz <= 1.69D
-                && Math.abs(resident.getY() - pos.getY()) <= 1.5D;
+                && Math.abs(feet.y - pos.getY()) <= 1.5D;
     }
 
     /** 真坐：生成座位实体并骑上去（失败返回 false → 站着点单兜底）。 */
@@ -350,7 +412,7 @@ public class TavernVisitActivity implements LeisureActivity {
         if (resident.isPassenger()) {
             return resident.getVehicle() instanceof SeatEntity;
         }
-        this.seat = SeatEntity.seat(resident, this.seatTarget);
+        this.seat = SeatEntity.seat(resident, this.seatTarget, this.zoneCenter);
         return this.seat != null;
     }
 
@@ -429,7 +491,7 @@ public class TavernVisitActivity implements LeisureActivity {
                 nearest.min().getY(),
                 (nearest.min().getZ() + nearest.max().getZ()) / 2);
         enjoyedAt = null;
-        this.seatTarget = pickSeat(level, nearest, resident);
+        this.seatTarget = pickSeat(level, nearest, resident, this.zoneCenter, resident.getRandom());
         this.seat = null;
         this.goSeatTicks = 0;
         // 进馆预算：此刻还没起算（要等真正踏进区内，见 tickGoSeat）
@@ -470,6 +532,7 @@ public class TavernVisitActivity implements LeisureActivity {
         if (expired && !holdingSong) {
             // 预算到点：整段收尾。还杯/结账全走 abort 的既有路径
             // （"点了就喝完"+"绝不揣着杯走"），这里只是提前触发它。
+            conversation.interrupt("VISIT_ENDED");
             this.abort(resident, level);
             return false;
         }
@@ -477,7 +540,7 @@ public class TavernVisitActivity implements LeisureActivity {
             this.song = null;
         }
         if (holdingSong) {
-            this.conversation.interrupt();
+            this.conversation.interrupt("SINGING");
             resident.getNavigation().stop();
             return true;
         }
@@ -865,6 +928,7 @@ public class TavernVisitActivity implements LeisureActivity {
             resident.getNavigation().stop();
             return true;
         }
+        conversation.maintainFocus(level.getGameTime());
         if (conversation.due(level.getGameTime())) converse(resident, level);
         if (this.seat != null) {
             // 坐着逗留：还杯途中离座了就走回去再骑上
@@ -904,6 +968,11 @@ public class TavernVisitActivity implements LeisureActivity {
         return true;
     }
 
+    int knownConversationTicksLeft() {
+        if (phase != Phase.LINGER) return -1;
+        return visitStarted ? Math.max(0, visitTicksLeft) : legacyLingerLeft;
+    }
+
     /** 进馆、点单、饮用、还杯、回座、唱歌期间不聊天；不为说话延长预算或改变寻路。 */
     private boolean available(Resident resident) {
         return this.phase == Phase.LINGER && this.songAttempted && this.song == null
@@ -915,25 +984,34 @@ public class TavernVisitActivity implements LeisureActivity {
                 && (this.seat != null ? resident.getVehicle() == this.seat : resident.getNavigation().isDone());
     }
 
-    /** 仅在闲聊轮次扫描身边的实际同店顾客，按 UUID 选主持人；两次发言各自重新检查。 */
+    /** 同店真正闲坐的顾客主持；原会话仍有效时不因新客到来换主持。 */
     private void converse(Resident resident, ServerLevel level) {
+        converse(resident, level, level.random::nextDouble, true);
+    }
+
+    void converse(Resident resident, ServerLevel level, DoubleSupplier roll) {
+        converse(resident, level, roll, false);
+    }
+
+    private void converse(Resident resident, ServerLevel level, DoubleSupplier roll, boolean natural) {
         TownZone zone = available(resident) ? conversationZone(level, resident) : null;
         if (zone == null) {
-            conversation.interrupt();
+            conversation.interrupt("HOST_UNAVAILABLE");
             return;
         }
-        var gathering = level.getEntitiesOfClass(Resident.class, resident.getBoundingBox().inflate(5.0, 1.25, 5.0),
+        // 每店一个主持人。若各人各扫六格，狭长酒馆的两端会分别抽取整场开场概率。
+        var bounds = net.minecraft.world.phys.AABB.encapsulatingFullBlocks(zone.min(), zone.max()).inflate(0, 1, 0);
+        var gathering = level.getEntitiesOfClass(Resident.class, bounds,
                 other -> (other == resident || Resident.isSameTown(resident, other))
                         && other.getLeisureGoal().currentVisit() instanceof TavernVisitActivity visit
-                        && visit.available(other) && zone.equals(conversationZone(level, other))
-                        && resident.distanceToSqr(other) <= 25.0
-                        && (other == resident || resident.hasLineOfSight(other)));
-        gathering.sort(java.util.Comparator.comparing(Resident::getUUID));
-        if (gathering.size() < 2 || gathering.getFirst() != resident) {
-            conversation.interrupt();
+                        && visit.available(other) && zone.equals(conversationZone(level, other)));
+        if (PlaceConversationHosts.choose(level, gathering, zone.id(),
+                other -> ((TavernVisitActivity) other.getLeisureGoal().currentVisit()).conversation) != resident) {
+            conversation.interrupt("HOST_OR_ROSTER");
             return;
         }
-        conversation.talk(level, gathering, zone);
+        if (!natural || PlaceConversationHosts.claim(level, zone.id()))
+            conversation.talkAt(level, gathering, zone.id(), roll);
     }
 
     /** 进门、找座、等单、取酒和还杯都还不是共同消遣。 */

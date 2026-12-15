@@ -1,7 +1,6 @@
 package com.bmf.bmfstown.entity.domain;
 
 import com.bmf.bmfstown.config.Config;
-import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 
 /** 生理、周围环境和性格触发的个人反应。Status 负责感知、跨日结算与动态参数。 */
 public final class StatusReactions {
@@ -41,9 +40,8 @@ public final class StatusReactions {
                 .thought("kill").positive()
                 .daily(Config.MOOD_TRAIT_KILL_DAILY_LIMIT::get));
 
-        registry.register(new EventSpec(EventType.KILL_NONE)
-                .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("kill_none").negative());
+        // 旧日限记录保留同一 ID；不存在产生新反应的路径。
+        registry.register(new EventSpec(EventType.KILL_NONE).behavior((resident, level) -> false));
 
         registry.register(new EventSpec(EventType.TIMID_SCARED)
                 .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
@@ -74,17 +72,17 @@ public final class StatusReactions {
 
         registry.register(new EventSpec(EventType.DEATH_NEARBY)
                 .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("death_nearby").swing(PersonalityAxis.CRUELTY)
+                .thought("death_nearby").swing()
                 .daily(Config.AXIS_DEATH_DAILY_LIMIT::get));
 
         registry.register(new EventSpec(EventType.EXPLOSION_NEARBY)
                 .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("explosion_nearby").swing(PersonalityAxis.CRUELTY)
+                .thought("explosion_nearby").swing()
                 .daily(Config.AXIS_EXPLOSION_DAILY_LIMIT::get));
 
         registry.register(new EventSpec(EventType.BIRTH_NEARBY)
                 .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("birth_nearby").swing(PersonalityAxis.CRUELTY)
+                .thought("birth_nearby").swing()
                 .daily(Config.AXIS_BIRTH_DAILY_LIMIT::get));
 
         registry.register(new EventSpec(EventType.GEAR_ENVY)

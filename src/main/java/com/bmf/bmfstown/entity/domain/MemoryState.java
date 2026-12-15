@@ -12,9 +12,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
- * 记忆仓（第七域，v0.9.1 表达层）：镇民的个人记忆，只来自亲历。
+ * 记忆仓：个人印象、永久铭记与档案，以及独立的有限亲历谈资和直接听闻回执。
  *
  * <p>两层结构（v0.9.3 定稿）：
  * <ul>
@@ -157,7 +158,27 @@ public class MemoryState {
     private final List<Experience> experiences = new ArrayList<>();
     private final Map<String, Integer> experienceIndex = new HashMap<>();
 
+    /** 个人近期谈资沿用旧实体附加 NBT；不混入长期档案或印象池序列化。 */
+    private final RecentStoryMemory recentStories;
+
     public MemoryState() {
+        this(new CompoundTag());
+    }
+
+    private MemoryState(CompoundTag detached) {
+        this(() -> detached);
+    }
+
+    public MemoryState(Supplier<CompoundTag> persistent) {
+        this.recentStories = new RecentStoryMemory(persistent);
+    }
+
+    public RecentStoryMemory recentStories() {
+        return recentStories;
+    }
+
+    void expireStoryTopics(long day, long tick) {
+        recentStories.prune(day, tick);
     }
 
     // ------------------------------------------------------------

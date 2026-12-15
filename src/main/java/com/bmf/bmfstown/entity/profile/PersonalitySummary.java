@@ -1,6 +1,5 @@
 package com.bmf.bmfstown.entity.profile;
 
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -11,7 +10,7 @@ public final class PersonalitySummary {
 
     public static List<String> keys(int[] axes) {
         if (axes == null || axes.length != PersonalityAxis.COUNT) return List.of();
-        return Arrays.stream(PersonalityAxis.values())
+        return PersonalityAxis.activeAxes().stream()
                 .filter(axis -> Math.abs(axes[axis.ordinal()] - PersonalityAxis.NEUTRAL) >= 26)
                 .sorted(Comparator.<PersonalityAxis>comparingInt(
                         axis -> Math.abs(axes[axis.ordinal()] - PersonalityAxis.NEUTRAL))

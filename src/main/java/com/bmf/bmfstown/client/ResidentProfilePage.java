@@ -32,6 +32,8 @@ final class ResidentProfilePage extends ResidentPage {
     };
 
     private int profileNameWidth;
+    private Component dispositionTooltip;
+    private int dispositionEnd;
     private static final int IDENTITY_Y = ResidentMenu.STATS_Y - 2;
 
     private int[] profileAction(GuiGraphics g, String label, int right, int y, int mx, int my) {
@@ -182,16 +184,28 @@ final class ResidentProfilePage extends ResidentPage {
         boolean mimicking = !mimic.isEmpty();
         if (mimicking) {
             String[] parts = mimic.split("\\|", 2);
-            traitValue = I18n.get("trait.bmfstown." + parts[1]) + "（GATTACA）";
+            traitValue = parts.length > 1 && !parts[1].isEmpty() ? I18n.get("trait.bmfstown." + parts[1]) + "（GATTACA）" : "GATTACA";
         } else {
             traitValue = trait.isEmpty() ? I18n.get("gui.bmfstown.resident.stat.value_none")
                     : I18n.get("trait.bmfstown." + trait);
+        }
+        var additions = p.dispositionIds().stream()
+                .filter(id -> !id.equals(trait))
+                .map(id -> I18n.get("trait.bmfstown." + id)).toList();
+        if (!additions.isEmpty()) {
+            String supplements = String.join(I18n.get("gui.bmfstown.resident.trait_separator"), additions);
+            traitValue = !mimicking && trait.isEmpty() ? supplements
+                    : traitValue + I18n.get("gui.bmfstown.resident.trait_separator") + supplements;
+            dispositionTooltip = Component.literal(traitValue);
+        } else {
+            dispositionTooltip = null;
         }
         String traitLabel = I18n.get("gui.bmfstown.resident.stat.trait");
         int traitEnd = imageWidth - 8;
         if (trait.equals("gattaca") && host.picker() == null) {
             traitEnd -= mimicking ? 71 : font.width(I18n.get("gui.bmfstown.resident.gattaca_btn")) + 10;
         }
+        this.dispositionEnd = traitEnd;
         drawStat(gfx, ResidentMenu.INFO_TRAIT_Y, traitLabel, traitValue, CHARCOAL.memory(), traitEnd);
 
         // 6. 年龄 + 在镇（2026-11-28 用户："年龄什么的要啥啥没有"）。
@@ -333,6 +347,15 @@ final class ResidentProfilePage extends ResidentPage {
         if (menu.getResident() != null && (overMainName || overPortraitName)) {
             gfx.renderTooltip(font, font.split(menu.getResident().getName(), Math.min(220, host.width - 40)),
                     mouseX, mouseY);
+            return;
+        }
+
+        double panelY = host.panelY(mouseY) - host.topPos();
+        double panelX = host.panelX(mouseX) - host.leftPos();
+        if (dispositionTooltip != null && panelY >= ResidentMenu.INFO_TRAIT_Y - 2
+                && panelY <= ResidentMenu.INFO_TRAIT_Y + 9
+                && panelX >= TEXT_PAD && panelX < dispositionEnd) {
+            gfx.renderTooltip(font, font.split(dispositionTooltip, Math.min(220, host.width - 40)), mouseX, mouseY);
             return;
         }
 

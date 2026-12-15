@@ -7,6 +7,7 @@ import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.entity.profile.WeatherPref;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
@@ -30,6 +31,7 @@ import java.util.Set;
 final class PlazaGatherActivity implements LeisureActivity {
     private static final int VISIT_TICKS = 1800;
     private static final double MEETING_REACH = 1.5;
+    private static final double STAND_DRIFT = 1.35;
     private static final double PARTNER_REACH = 8.0;
     private static final int NEARBY_PLAZA_REACH = 16;
     private static final int OPEN_GATHERING_LIMIT = 6;
@@ -281,11 +283,12 @@ final class PlazaGatherActivity implements LeisureActivity {
             this.sparring = null;
         }
         if (level.getGameTime() >= this.leaveAt) {
+            conversation.interrupt("VISIT_ENDED");
             abort(resident, level);
             return false;
         }
-        if (this.sparring == null && resident.distanceToSqr(this.spot.getBottomCenter()) > 1.35 * 1.35) {
-            this.conversation.interrupt();
+        if (this.sparring == null && !atSpeakingSpot(resident)) {
+            this.conversation.interrupt("MOVING");
             if (NavOps.approachWithRange(resident, this.spot, Speeds.normal(),
                     LeisurePositions.arrived(resident, this.spot), 0) == NavOps.Nav.STUCK) {
                 abort(resident, level);
@@ -294,6 +297,7 @@ final class PlazaGatherActivity implements LeisureActivity {
             return true;
         }
         if (containsResident(zone, resident)) LeisureIcon.PLAZA.signal(resident);
+        conversation.maintainFocus(level.getGameTime());
         if (conversation.due(level.getGameTime())) {
             converse(resident, level);
         }
@@ -314,25 +318,46 @@ final class PlazaGatherActivity implements LeisureActivity {
         resident.getNavigation().stop();
     }
 
+    int knownConversationTicksLeft(long now) {
+        return !gathered || leaveAt <= 0 ? -1 : (int) Math.clamp(leaveAt - now, 0L, Integer.MAX_VALUE);
+    }
+
     boolean watching(SparringAudience.Watch watch, long now) {
         return spectator == watch && gathered && leaveAt > now;
     }
 
     private void converse(Resident resident, ServerLevel level) {
-        List<Resident> gathering = participants(resident, level);
-        // 访客可接话或主动交谈，主持和比武仍由本镇实际参加广场活动的人承担。
-        gathering.sort(Comparator.comparing((Resident r) -> r.getIdentity().isForeignVisitor())
-                .thenComparing(Resident::getUUID));
-        if (!gathering.contains(resident) || !maySpeak(gathering.size()) || gathering.getFirst() != resident) {
-            this.conversation.interrupt();
+        List<Resident> gathering = conversationParticipants(resident, level);
+        if (PlaceConversationHosts.choose(level, gathering, zone.id(), other -> chatVisit(other, level.getGameTime())) != resident) {
+            this.conversation.interrupt("HOST_OR_ROSTER");
             return;
         }
-        if (!conversation.awaitingReply() && level.random.nextInt(Config.PLAZA_SPAR_ONE_IN.get()) == 0
+        if (!PlaceConversationHosts.claim(level, zone.id())) return;
+        if (!conversation.awaitingReply() && level.getGameTime() % Config.PLAZA_TALK_INTERVAL.get() == 0
+                && Sparring.claimScene(level, resident.getIdentity().townId(), zone.id())
                 && trySpar(level, gathering)) {
             this.conversation.interrupt();
             return;
         }
-        talk(level, gathering);
+        talk(level, gathering, level.random::nextDouble);
+    }
+
+    List<Resident> conversationParticipants(Resident resident, ServerLevel level) {
+        List<Resident> gathering = participants(resident, level);
+        // 赶回本人站位的人不是这一拍的参与者（也不会进入 converse 自己主持）。
+        gathering.removeIf(other -> !other.getIdentity().isForeignVisitor() && chatVisit(other, level.getGameTime()) == null);
+        return gathering;
+    }
+
+    private boolean atSpeakingSpot(Resident resident) {
+        return spot != null && resident.distanceToSqr(spot.getBottomCenter()) <= STAND_DRIFT * STAND_DRIFT;
+    }
+
+    private static LeisureConversation chatVisit(Resident resident, long tick) {
+        if (resident.getIdentity().isForeignVisitor()
+                || !(resident.getLeisureGoal().currentVisit() instanceof PlazaGatherActivity visit)
+                || !visit.gatheringIn(visit.zone, tick) || visit.isSparring() || !visit.atSpeakingSpot(resident)) return null;
+        return visit.conversation;
     }
 
     private List<Resident> participants(Resident resident, ServerLevel level) {
@@ -351,7 +376,8 @@ final class PlazaGatherActivity implements LeisureActivity {
             return false;
         }
         List<Resident> gathering = participants(resident, level);
-        return maySpeak(gathering.size()) && talk(level, gathering);
+        return maySpeak(gathering.size()) && com.bmf.bmfstown.social.DialogEngine.diagnostic(
+                () -> talk(level, gathering, () -> 0));
     }
 
     boolean canReserveSpar(Resident resident, ServerLevel level, TownZone zone) {
@@ -369,8 +395,8 @@ final class PlazaGatherActivity implements LeisureActivity {
                 && TownCalendar.absoluteDay(level) == this.visitDay;
     }
 
-    boolean talk(ServerLevel level, List<Resident> gathering) {
-        return this.conversation.talk(level, gathering, this.zone);
+    boolean talk(ServerLevel level, List<Resident> gathering, java.util.function.DoubleSupplier roll) {
+        return this.conversation.talkAt(level, gathering, zone == null ? null : zone.id(), roll);
     }
 
     static boolean maySpeak(int residents) {
@@ -378,19 +404,13 @@ final class PlazaGatherActivity implements LeisureActivity {
     }
 
     private boolean trySpar(ServerLevel level, List<Resident> gathering) {
-        var eligible = gathering.stream().filter(this::canSpar).toList();
-        if (eligible.size() < 2) {
-            return false;
-        }
-        Resident first = eligible.get(level.random.nextInt(eligible.size()));
-        var others = eligible.stream().filter(r -> r != first).toList();
-        Resident second = others.get(level.random.nextInt(others.size()));
-        startSpar(first, second);
+        var eligible = gathering.stream().filter(r -> !r.getLeisureGoal().isSparring()
+                && Sparring.ready(level, zone, visitDay, r)).toList();
+        var pair = Sparring.choosePair(eligible, r -> r.axisValue(PersonalityAxis.WARLIKE),
+                Config.PLAZA_SPAR_ONE_IN.get(), level.random);
+        if (pair == null) return false;
+        startSpar(pair.challenger(), pair.opponent());
         return true;
-    }
-
-    private boolean canSpar(Resident resident) {
-        return !resident.getIdentity().isForeignVisitor() && Sparring.eligible(resident, this.visitDay) && !resident.getLeisureGoal().isSparring();
     }
 
     private static void startSpar(Resident first, Resident second) {

@@ -3,12 +3,13 @@ package com.bmf.bmfstown.leisure;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.domain.RecentStoryMemory;
 import net.minecraft.core.registries.BuiltInRegistries;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.event.Occurrence;
+import com.bmf.bmfstown.preference.PreferenceContent;
+import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -23,10 +24,6 @@ import java.util.UUID;
  */
 public final class LifeStories {
     private LifeStories() {}
-
-    private static final String KEY = "bmfstown:life_topics_v1";
-    private static final String HEARD = "HeardFrom";
-    private static final int DAYS = 5;
 
     // 服务端短时选题限流，按世界、城镇隔离，不当作镇民知情或记忆；重开世界清空。
     private static final java.util.Map<ServerLevel, java.util.LinkedHashMap<UUID, Meals>> MEALS =
@@ -63,10 +60,10 @@ public final class LifeStories {
     @Occurrence(value = "life.work", topic = "life.experience")
     static void worked(ServerLevel level, Resident resident) {
         ProfessionType job = resident.getIdentity().profession();
-        if (!job.isReal()) return;
-        var last = state(resident).getCompound(Kind.WORK.name());
-        if (valid(level, resident, last, Kind.WORK) && last.getLong("Day") == TownCalendar.absoluteDay(level)
-                && job.getSerializedName().equals(last.getString("Detail"))) return;
+        if (!job.isReal() || !local(level, resident)) return;
+        var at = context(level, resident);
+        var last = memory(resident).latest(at, Kind.WORK.name());
+        if (last != null && last.day() == at.day() && job.getSerializedName().equals(last.detail())) return;
         witnessed(level, resident, Kind.WORK, job.getSerializedName());
     }
 
@@ -82,27 +79,16 @@ public final class LifeStories {
 
     private static void witnessed(ServerLevel level, Resident owner, Kind kind, String detail) {
         if (!local(level, owner)) return;
-        CompoundTag data = state(owner);
-        CompoundTag fact = stamp(level, owner, kind, UUID.randomUUID(), detail);
-        data.put(kind.name(), fact);
-        owner.getPersistentData().put(KEY, data);
+        memory(owner).remember(context(level, owner), kind.name(), detail);
     }
 
-    private static CompoundTag stamp(ServerLevel level, Resident owner, Kind kind, UUID token, String detail) {
-        CompoundTag row = new CompoundTag();
-        row.putUUID("Owner", owner.getUUID());
-        row.putUUID("Town", owner.getIdentity().townId());
-        row.putString("Dimension", level.dimension().location().toString());
-        row.putUUID("Id", token);
-        row.putLong("Day", TownCalendar.absoluteDay(level));
-        row.putLong("Tick", level.getGameTime());
-        row.putString("Subject", kind.name());
-        row.putString("Detail", detail);
-        return row;
+    private static RecentStoryMemory memory(Resident resident) {
+        return resident.getMemoryState().recentStories();
     }
 
-    private static CompoundTag state(Resident resident) {
-        return resident.getPersistentData().getCompound(KEY);
+    private static RecentStoryMemory.Context context(ServerLevel level, Resident resident) {
+        return new RecentStoryMemory.Context(resident.getUUID(), resident.getIdentity().townId(),
+                level.dimension().location().toString(), TownCalendar.absoluteDay(level), level.getGameTime());
     }
 
     private static boolean local(ServerLevel level, Resident r) {
@@ -110,25 +96,13 @@ public final class LifeStories {
                 && !r.getIdentity().isForeignVisitor() && r.getIdentity().townId() != null;
     }
 
-    private static boolean valid(ServerLevel level, Resident r, CompoundTag row, Kind kind) {
-        if (!local(level, r) || !row.hasUUID("Id") || !row.hasUUID("Owner") || !row.hasUUID("Town")
-                || !row.getUUID("Owner").equals(r.getUUID())
-                || !row.getUUID("Town").equals(r.getIdentity().townId())
-                || !level.dimension().location().toString().equals(row.getString("Dimension"))
-                || !row.contains("Day", Tag.TAG_LONG) || !row.contains("Tick", Tag.TAG_LONG)
-                || !row.contains("Detail", Tag.TAG_STRING) || !kind.name().equals(row.getString("Subject"))) return false;
-        long now = level.getGameTime(), day = TownCalendar.absoluteDay(level);
-        return row.getLong("Day") <= day && row.getLong("Day") > day - DAYS
-                && row.getLong("Tick") <= now && row.getLong("Tick") > now - 24000L * DAYS;
-    }
-
     static boolean ready(ServerLevel level, Resident speaker, Resident listener) {
         return local(level, speaker) && local(level, listener) && Friendships.compatible(speaker, listener)
                 && free(speaker) && free(listener) && EncounterGeometry.mutualSight(speaker, listener);
     }
 
-    private static boolean free(Resident r) {
-        return !r.isSleeping() && !r.isUsingItem() && !r.isUnderThreat() && !r.isOnFire()
+    static boolean free(Resident r) {
+        return r.getTarget() == null && !r.isSleeping() && !r.isUsingItem() && !r.isUnderThreat() && !r.isOnFire()
                 && r.hurtTime == 0 && !r.getLeisureGoal().isSparring() && !r.isForaging();
     }
 
@@ -144,59 +118,146 @@ public final class LifeStories {
     static Exchange choose(ServerLevel level, Resident speaker, Resident listener, Friendships.Venue venue,
                            Kind justTold) {
         if (!ready(level, speaker, listener)) return null;
-        var data = state(speaker);
-        long day = TownCalendar.absoluteDay(level);
-        if (data.contains("Spoke", Tag.TAG_LONG) && data.getLong("Spoke") >= day) return null;
-        CompoundTag heard = data.getCompound(HEARD);
-        if (heard.hasUUID("Source") && listener.getUUID().equals(heard.getUUID("Source"))
-                && day > heard.getLong("Day")) {
+        var at = context(level, speaker);
+        var topics = memory(speaker);
+        var heard = topics.heard(at);
+        if (heard != null && listener.getUUID().equals(heard.source()) && at.day() > heard.day()) {
             for (Kind kind : Kind.values()) {
-                if (!valid(level, speaker, heard, kind)) continue;
-                var question = from(heard, speaker, listener, kind, true);
-                if (question.proven(level, speaker, listener)) return question;
+                if (!kind.name().equals(heard.subject())) continue;
+                var question = from(heard.id(), heard.detail(), speaker, listener, kind, true);
+                if (question != null && question.proven(level, speaker, listener)) return question;
             }
         }
 
-        var last = state(listener).getCompound(HEARD);
-        if (last.contains("Day", Tag.TAG_LONG) && last.getLong("Day") >= day) return null;
         Exchange latest = null;
         long best = Long.MIN_VALUE;
         // 优先有辨识度的经历；日常吃饭、反复进酒馆不凭最新时间长期独占。
-        String previous = data.getString("LastSubject");
+        String previous = topics.lastSubject();
         for (Kind kind : Kind.values()) {
             if (kind == justTold) continue;
             if (kind == Kind.FIRE && venue == Friendships.Venue.CAMPFIRE) continue;
-            var fact = data.getCompound(kind.name());
-            if (!valid(level, speaker, fact, kind) || fact.getBoolean("Told")) continue;
-            if (kind == Kind.MEAL && !mealAvailable(level, speaker.getIdentity().townId(), fact.getString("Detail"))) continue;
+            var fact = topics.latest(at, kind.name());
+            if (fact == null || fact.told()) continue;
+            if (kind == Kind.MEAL && !mealAvailable(level, at.town(), fact.detail())) continue;
             long priority = switch (kind) {
                 case BUILD, STUDY, WATCH, SPAR -> 2L;
                 case BOOK, WORK, FIRE -> 1L;
                 case DRINK, MEAL -> 0L;
             };
             if (kind.name().equals(previous)) priority -= 4;
-            long score = priority * 24000L + (fact.getLong("Tick") - level.getGameTime());
+            long score = priority * 24000L + (fact.tick() - at.tick());
             if (score <= best) continue;
-            var exchange = from(fact, speaker, listener, kind, false);
-            if (exchange.line(false) == null) continue;
+            var exchange = from(fact.id(), fact.detail(), speaker, listener, kind, false);
+            if (exchange == null) continue;
             latest = exchange;
             best = score;
         }
         return latest;
     }
 
-    private static Exchange from(CompoundTag row, Resident speaker, Resident listener, Kind kind, boolean revisit) {
-        return new Exchange(kind, row.getUUID("Id"), row.getString("Detail"), revisit,
-                speaker.getUUID(), listener.getUUID(), seat(speaker), seat(listener));
+    private static Exchange from(UUID token, String detail, Resident speaker, Resident listener, Kind kind, boolean revisit) {
+        var topic = new Topic(kind, detail, (token.hashCode() & 1) != 0);
+        if (topic.text("share", false) == null) return null;
+        var response = topic.response(listener, speaker.getUUID(), revisit);
+        return response == null ? null : new Exchange(kind, token, topic.detail(), revisit, speaker.getUUID(),
+                listener.getUUID(), seat(speaker), seat(listener), response);
     }
 
-    record Exchange(Kind kind, UUID token, String detail, boolean revisit,
-                    UUID speakerId, UUID listenerId, UUID speakerSeat, UUID listenerSeat) {
-        Component line(boolean reply) {
-            String mode = revisit ? (reply ? "answer" : "return") : (reply ? "ask" : "share");
+    /** 只描述台词。不能拿回答中的语气、物品名或职业名反推同好或亲历。 */
+    private record Response(Component second, Component third) {
+        static Response statement(Component line) { return new Response(line, null); }
+    }
+
+    private record Topic(Kind kind, String detail, boolean alt) {
+        // 对可当场确认的三个主题，保留另一组问答用于隔日回访。
+        boolean laterVariant() {
+            return switch (kind) {
+                case STUDY, BUILD, SPAR -> true;
+                case WATCH -> false;
+                default -> alt;
+            };
+        }
+
+        Response response(Resident listener, UUID source, boolean revisit) {
+            if (revisit) return Response.statement(text("answer", laterVariant()));
+            if (kind == Kind.BOOK) return new Response(text("ask", alt), alt ? null : text("answer", false));
+            if (!(listener.level() instanceof ServerLevel level)) return null;
+            var at = context(level, listener);
+            var topics = memory(listener);
+            var own = topics.latest(at, kind.name());
+            if (own != null && detail.equals(own.detail())) {
+                // 本人也做过这类事，不推断在同一场次、同一本书或同一处建筑。
+                switch (kind) {
+                    case WORK, MEAL, STUDY, FIRE, WATCH, SPAR, DRINK -> {
+                        return Response.statement(text("answer", true));
+                    }
+                    default -> { }
+                }
+            }
+
+            ProfessionType job = listener.getIdentity().profession();
+            if (kind == Kind.WORK && job.isReal() && job.getSerializedName().equals(detail)) {
+                return Response.statement(Component.translatable("dialog.bmfstown.plaza.job",
+                        Component.translatable(job.displayName())));
+            }
+            if (kind == Kind.STUDY && job == ProfessionType.SCHOLAR && !listener.getKnowledge().learnedSorted().isEmpty()) {
+                return Response.statement(text("answer", true));
+            }
+            if (kind == Kind.BUILD && job == ProfessionType.STONEMASON) {
+                // 只用材料常识；不声称自己见过喷泉、别人去过下界或听说过试炼密室。
+                switch (detail) {
+                    case "minecraft:andesite", "minecraft:granite", "minecraft:deepslate", "minecraft:blackstone" -> {
+                        return Response.statement(Component.translatable("dialog.bmfstown.mason.material_discovery."
+                                + detail.substring("minecraft:".length())));
+                    }
+                    default -> { }
+                }
+            }
+
+            var ids = matchingPreferences(level);
+            if (!ids.isEmpty()) {
+                for (var view : listener.effectivePreferenceViews()) {
+                    if (ids.contains(view.id())) return Response.statement(Component.translatable(view.liked()
+                            ? "dialog.bmfstown.plaza.like" : "dialog.bmfstown.plaza.differ", view.name()));
+                }
+            }
+
+            // 旧回执只支持“你上次提到”，不支持“我也做过”。仅限同一人、同一类及相同细节。
+            var receipt = topics.heard(at);
+            if ((kind == Kind.WORK || kind == Kind.MEAL) && receipt != null && kind.name().equals(receipt.subject())
+                    && source.equals(receipt.source()) && receipt.day() < at.day() && detail.equals(receipt.detail())) {
+                return new Response(text("return", true), text("answer", true));
+            }
+
+            // 逐组核对中英文的问答含义。没有口味或亲历，不能替听者许诺尝过、想吃或顶饿。
+            return switch (kind) {
+                case FIRE, WORK -> new Response(text("ask", false), text("answer", false));
+                case WATCH -> new Response(text("ask", false), text("answer", true));
+                case STUDY, BUILD, SPAR -> new Response(text("return", false), text("answer", false));
+                case DRINK -> new Response(text("ask", alt), text("answer", alt));
+                case MEAL -> null;
+                default -> throw new IllegalStateException("Unexpected topic: " + kind);
+            };
+        }
+
+        private java.util.Set<String> matchingPreferences(ServerLevel level) {
+            return switch (kind) {
+                case WORK -> java.util.Set.of(PreferenceContent.professionMatch(ProfessionType.byName(detail)));
+                case STUDY -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.READING));
+                case DRINK -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.DRINKING));
+                case FIRE -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.CAMPFIRE));
+                case WATCH, SPAR -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.SPARRING));
+                case BUILD -> PreferenceContent.blockMatches(level,
+                        BuiltInRegistries.BLOCK.get(ResourceLocation.parse(detail)).defaultBlockState());
+                case MEAL -> FoodPreferenceIndex.get(level).match(
+                        BuiltInRegistries.ITEM.get(ResourceLocation.parse(detail)).getDefaultInstance());
+                default -> java.util.Set.of();
+            };
+        }
+
+        Component text(String mode, boolean variant) {
             String key = "dialog.bmfstown.life." + kind.name().toLowerCase(Locale.ROOT) + "." + mode;
-            // 同一段问答共用一个变体；不借台词推断性格、评价、行为结果。
-            if ((token.hashCode() & 1) != 0) key += ".alt";
+            if (variant) key += ".alt";
             if (kind == Kind.WORK) {
                 ProfessionType job = ProfessionType.byName(detail);
                 return job.isReal() && job.getSerializedName().equals(detail)
@@ -213,60 +274,58 @@ public final class LifeStories {
             if (id == null || !BuiltInRegistries.BLOCK.containsKey(id)) return null;
             return Component.translatable(key, BuiltInRegistries.BLOCK.get(id).getName());
         }
+    }
 
-        private boolean matches(ServerLevel level, Resident owner, CompoundTag row) {
-            return valid(level, owner, row, kind) && token.equals(row.getUUID("Id"))
-                    && row.getString("Detail").equals(detail);
+    record Exchange(Kind kind, UUID token, String detail, boolean revisit,
+                    UUID speakerId, UUID listenerId, UUID speakerSeat, UUID listenerSeat, Response response) {
+        Component closingLine() { return response.third(); }
+
+        Component reply(Resident listener) {
+            if (!listenerId.equals(listener.getUUID())) return null;
+            // 选题时已保留两句或三句所需的时间；接话前重新核对资格，不改换台词或轮次。
+            return response.equals(topic().response(listener, speakerId, revisit)) ? response.second() : null;
+        }
+
+        private Topic topic() { return new Topic(kind, detail, (token.hashCode() & 1) != 0); }
+
+        Component line(boolean reply) {
+            if (reply) return response.second();
+            var topic = topic();
+            return revisit ? topic.text("return", topic.laterVariant()) : topic.text("share", topic.alt());
         }
 
         private boolean proven(ServerLevel level, Resident speaker, Resident listener) {
             Resident original = revisit ? listener : speaker;
-            var fact = state(original).getCompound(kind.name());
-            if (!matches(level, original, fact) || !fact.getBoolean("Told")
-                    || !fact.hasUUID("To") || !fact.getUUID("To").equals(revisit ? speakerId : listenerId)) return false;
-            if (!revisit) return true;
-            var heard = state(speaker).getCompound(HEARD);
-            return fact.getBoolean("Asked") && !fact.getBoolean("Replied") && matches(level, speaker, heard) && heard.hasUUID("Source") && listenerId.equals(heard.getUUID("Source"))
-                    && heard.getLong("Day") < TownCalendar.absoluteDay(level);
+            var fact = memory(original).latest(context(level, original), kind.name());
+            if (fact == null || !token.equals(fact.id()) || !detail.equals(fact.detail()) || !fact.told()
+                    || !(revisit ? speakerId : listenerId).equals(fact.listener())) return false;
+            if (!revisit) return !fact.heard();
+            var at = context(level, speaker);
+            var heard = memory(speaker).heard(at);
+            return fact.heard() && !fact.followedUp() && heard != null && token.equals(heard.id())
+                    && kind.name().equals(heard.subject()) && detail.equals(heard.detail())
+                    && listenerId.equals(heard.source()) && heard.day() < at.day();
         }
 
         /** 只在第一句确实发出后扣除这一讲述机会。即使无人回答也不能反复开头。 */
         void opened(ServerLevel level, Resident speaker) {
-            var data = state(speaker);
-            data.putLong("Spoke", TownCalendar.absoluteDay(level));
-            if (!revisit) {
-                var fact = data.getCompound(kind.name());
-                if (kind == Kind.MEAL) markMeal(level, speaker.getIdentity().townId(), detail);
-                data.putString("LastSubject", kind.name());
-                fact.putBoolean("Told", true);
-                fact.putUUID("To", listenerId);
-            }
+            if (!revisit && memory(speaker).markTold(context(level, speaker), kind.name(), token, listenerId)
+                    && kind == Kind.MEAL) markMeal(level, speaker.getIdentity().townId(), detail);
         }
 
         boolean stillValid(ServerLevel level, Resident speaker, Resident listener) {
-            var last = state(listener).getCompound(HEARD);
-            if (!revisit && last.contains("Day", Tag.TAG_LONG) && last.getLong("Day") >= TownCalendar.absoluteDay(level)) return false;
             return speakerId.equals(speaker.getUUID()) && listenerId.equals(listener.getUUID())
                     && Objects.equals(speakerSeat, seat(speaker)) && Objects.equals(listenerSeat, seat(listener))
-                    && ready(level, speaker, listener) && proven(level, speaker, listener)
-                    && !state(revisit ? listener : speaker).getCompound(kind.name()).getBoolean(revisit ? "Replied" : "Asked");
+                    && ready(level, speaker, listener) && proven(level, speaker, listener);
         }
 
-        /** 仅第二句真正发出后调用。原经历不会因听说、追问和再遇而续期。 */
+        /** 仅最后一句真正发出后调用。原经历不会因听说、追问和再遇而续期。 */
         boolean answered(ServerLevel level, Resident speaker, Resident listener) {
             if (!stillValid(level, speaker, listener)) return false;
-            if (revisit) {
-                state(listener).getCompound(kind.name()).putBoolean("Replied", true);
-                state(speaker).remove(HEARD);
-            } else {
-                state(speaker).getCompound(kind.name()).putBoolean("Asked", true);
-                var receipt = stamp(level, listener, kind, token, detail);
-                receipt.putUUID("Source", speakerId);
-                var data = state(listener);
-                data.put(HEARD, receipt);
-                listener.getPersistentData().put(KEY, data);
-            }
-            return true;
+            var at = context(level, speaker);
+            var other = context(level, listener);
+            return revisit ? memory(speaker).finishFollowup(at, kind.name(), token, other, memory(listener))
+                    : memory(speaker).recordHearing(at, kind.name(), token, other, memory(listener));
         }
     }
 }

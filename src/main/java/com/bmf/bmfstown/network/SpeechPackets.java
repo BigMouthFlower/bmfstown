@@ -2,6 +2,7 @@ package com.bmf.bmfstown.network;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.social.TownSpeechHistory;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentSerialization;
@@ -15,7 +16,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.UUID;
 
-/** 瞬时单向发言：无历史请求、无回执、无客户端偏好反传，也不依赖实体追踪。 */
+/** 现场发言与按需历史分属两个通道。现场收听不依赖实体追踪或客户端偏好。 */
 public final class SpeechPackets {
     private SpeechPackets() {}
 
@@ -46,12 +47,24 @@ public final class SpeechPackets {
     }
 
     public static void register(PayloadRegistrar registrar) {
+        TownSpeechPackets.register(registrar);
         registrar.optional().playToClient(Line.TYPE, Line.STREAM_CODEC, (packet, context) ->
                 context.enqueueWork(() -> com.bmf.bmfstown.client.speech.ClientSpeech.receive(packet)));
     }
 
     /** 发言已由 DialogEngine 判定成功。每次只遍历此维度玩家，不查视线、朝向、城镇或显示模式。 */
     public static void deliver(ServerLevel level, Resident speaker, Component text, long conversationId) {
+        var name = speaker.getName().copy();
+        TownSpeechHistory.record(level, speaker, name, text, conversationId);
+        broadcast(level, speaker, name, text, conversationId);
+    }
+
+    /** 管理员指定的测试台词保留原现场投递，不写入正式历史。 */
+    public static void deliverTest(ServerLevel level, Resident speaker, Component text, long conversationId) {
+        broadcast(level, speaker, speaker.getName().copy(), text, conversationId);
+    }
+
+    private static void broadcast(ServerLevel level, Resident speaker, Component name, Component text, long conversationId) {
         Line line = null;
         for (var player : level.players()) {
             if (player.level() != level || player.distanceToSqr(speaker) > RADIUS * RADIUS) continue;
@@ -59,7 +72,7 @@ public final class SpeechPackets {
             if (connection == null || !connection.getConnection().isConnected()
                     || !NetworkRegistry.hasChannel(connection, Line.TYPE.id())) continue;
             if (line == null) {
-                line = new Line(speaker.getUUID(), speaker.getId(), speaker.getName().copy(), text.copy(),
+                line = new Line(speaker.getUUID(), speaker.getId(), name, text.copy(),
                         level.getGameTime(), level.getDayTime(), conversationId, conversationId > 0);
             }
             PacketDistributor.sendToPlayer(player, line);

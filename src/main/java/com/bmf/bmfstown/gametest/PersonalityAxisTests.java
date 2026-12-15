@@ -33,7 +33,7 @@ import java.util.List;
 
 /**
  * 性格轴系统 GameTest（v0.14 多轴改版，决策 #44）：
- * 纯公式（心态乘区四例验算 / 线性过零 / 阈值 80 / 行为旋钮极值）、
+ * 纯公式（心态乘区 / 勇气阈值 / 行为旋钮极值）、
  * 轴抽取与 NBT 往返、心情事件方向（服务端真实事件入口）、
  * 勇气 Goal 规则（还手/逃跑 50 分一刀切）、怪物仇恨注入、晨夜窗口偏移、效率段。
  */
@@ -101,9 +101,75 @@ public class PersonalityAxisTests {
     // ==========================================================
 
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    public static void expressionMigrationPreservesTenAxes(GameTestHelper helper) {
+        Checks c = new Checks();
+        var original = List.of("HOPE", "WARLIKE", "GRIT", "COURAGE", "CRUELTY",
+                "ENVY", "SOCIAL", "FOCUS", "CURIOUS", "CHRONO");
+        for (int i = 0; i < original.size(); i++) {
+            c.eq(original.get(i), PersonalityAxis.values()[i].name(), "原轴顺序 " + i);
+        }
+        c.eq(10, PersonalityAxis.EXPRESSION.ordinal(), "表达欲必须追加");
+        int[] ten = {99, 92, 8, 1, 23, 97, 18, 46, 84, 0};
+        CompoundTag old = new CompoundTag();
+        old.putIntArray("Axes", ten.clone());
+        Status migrated = Status.load(old, null, false);
+        int[] axes = migrated.axesView();
+        helper.assertTrue(axes != null && axes.length == PersonalityAxis.COUNT, "十轴不应回到未生成");
+        for (int i = 0; i < ten.length; i++) c.eq(ten[i], axes[i], "不重抽、不二次耦合 " + i);
+        c.isTrue(java.util.Arrays.equals(axes, Status.load(old.copy(), null, false).axesView()),
+                "重复加载同一份旧档补值稳定");
+        var wire = ResidentSnapshot.defaults().save();
+        wire.putIntArray("Axes", ten.clone());
+        axes[PersonalityAxis.CRUELTY.ordinal()] = 50;
+        axes[PersonalityAxis.ENVY.ordinal()] = 50;
+        migrated.clearRetiredAxes();
+        c.isTrue(java.util.Arrays.equals(axes, ResidentSnapshot.load(wire).axes()), "快照兼容且不暴露历史槽");
+        migrated.setAxis(PersonalityAxis.EXPRESSION, 100);
+        int[] fixed = migrated.axesView();
+        CompoundTag saved = migrated.save();
+        c.isTrue(java.util.Arrays.equals(fixed, Status.load(saved, null, false).axesView()),
+                "持久化后不得重新抽取表达欲");
+        wire.putIntArray("Axes", fixed.clone());
+        c.isTrue(java.util.Arrays.equals(fixed, ResidentSnapshot.load(ResidentSnapshot.load(wire).save()).axes()),
+                "服务端与面板往返一致");
+        c.isTrue(PersonalityAxis.fromStored(new int[9]) == null
+                && PersonalityAxis.fromStored(null) == null, "损坏或缺失不能视为旧十轴");
+        c.eq(TraitType.EMPATHY, TraitType.byId("empathy"), "同理心使用独立特性 ID");
+        c.throwIfAny(helper, "expressionMigration");
+    }
+
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    public static void expressionCurveIsIndependentOfSociability(GameTestHelper helper) {
+        Checks c = new Checks();
+        double[] replies = {.15, .30, .50, .70, .85};
+        for (int i = 0; i < replies.length; i++) {
+            c.eq(replies[i], PersonalityFormulas.replyChance(i * 25), 1e-9, "接话锚点 " + i);
+        }
+        for (int i = 1; i <= 100; i++) {
+            double step = PersonalityFormulas.replyChance(i) - PersonalityFormulas.replyChance(i - 1);
+            c.isTrue(step > 0 && step < .009, "接话连续递增 " + i);
+        }
+        c.eq(.65, PersonalityFormulas.speakingWeight(0), 1e-9, "寡言");
+        c.eq(1., PersonalityFormulas.speakingWeight(50), 1e-9, "中性");
+        c.eq(1.35, PersonalityFormulas.speakingWeight(100), 1e-9, "健谈");
+        var rnd = RandomSource.create(12151943L);
+        boolean[] combinations = new boolean[4];
+        for (int i = 0; i < 512; i++) {
+            var axes = PersonalityAxis.rollAll(rnd);
+            int social = axes[PersonalityAxis.SOCIAL.ordinal()];
+            int expression = axes[PersonalityAxis.EXPRESSION.ordinal()];
+            if (Math.abs(social - 50) > 10 && Math.abs(expression - 50) > 10) {
+                combinations[(social > 50 ? 2 : 0) + (expression > 50 ? 1 : 0)] = true;
+            }
+        }
+        for (boolean found : combinations) c.isTrue(found, "应能生成四种社交和表达欲组合");
+        c.throwIfAny(helper, "expressionCurve");
+    }
+
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void standoutAxesAreNotAdmirationOrBiography(GameTestHelper helper) {
         Checks c = new Checks();
-        int[] axes = {25, 75, 60, 40, 39, 61, 50, 50, 50, 50};
+        int[] axes = {25, 75, 60, 40, 39, 61, 50, 50, 50, 50, 50};
         c.isTrue(PersonalitySummary.keys(axes).isEmpty(), "中间值不编写侧写");
         axes[PersonalityAxis.CHRONO.ordinal()] = 24;
         axes[PersonalityAxis.SOCIAL.ordinal()] = 76;
@@ -182,7 +248,7 @@ public class PersonalityAxisTests {
         Resident other = spawnResident(helper, new BlockPos(2, 1, 5));
         r.getTraitState().setTraitForCommand(TraitType.GATTACA);
         other.getTraitState().setTraitForCommand(TraitType.REGULAR);
-        for (var axis : PersonalityAxis.values()) r.getStatus().setAxis(axis, axis.ordinal() * 9);
+        for (var axis : PersonalityAxis.activeAxes()) r.getStatus().setAxis(axis, axis.ordinal() * 9);
         int[] before = r.getStatus().axesView();
         r.getTraitState().startMimic(r, other, 10);
         CompoundTag saved = new CompoundTag();
@@ -224,47 +290,11 @@ public class PersonalityAxisTests {
     }
 
     // ==========================================================
-    //  二、纯公式：好战/暴力基准（线性过零 + 单向门）
+    //  二、纯公式：勇气与社交
     // ==========================================================
 
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
-    public static void formulaWarlikeViolenceBases(GameTestHelper helper) {
-        Checks c = new Checks();
-        // 暴力轴：中性死区 40–60（用户 2026-11-24 拍板），区外线性到 ±base
-        c.eq(3.0, PersonalityFormulas.violenceBase(100, 3), 1e-9, "嗜血满格死亡 +3");
-        c.eq(-3.0, PersonalityFormulas.violenceBase(0, 3), 1e-9, "仁慈满格死亡 −3");
-        c.eq(0.0, PersonalityFormulas.violenceBase(50, 3), 1e-9, "中位死亡无感");
-        c.eq(0.0, PersonalityFormulas.violenceBase(60, 3), 1e-9, "死区上界 60 无感");
-        c.eq(0.0, PersonalityFormulas.violenceBase(40, 3), 1e-9, "死区下界 40 无感");
-        c.eq(3.0 * 20 / 40, PersonalityFormulas.violenceBase(80, 3), 1e-9, "80 = 3×20/40");
-        c.eq(-3.0 * 20 / 40, PersonalityFormulas.violenceBase(20, 3), 1e-9, "20 = −3×20/40");
-        c.eq(3.0 * 1 / 40, PersonalityFormulas.violenceBase(61, 3), 1e-9, "61 刚出死区微量");
-        c.eq(-3.0 * 1 / 40, PersonalityFormulas.violenceBase(39, 3), 1e-9, "39 刚出死区微量");
-        // 繁殖镜像
-        c.eq(-3.0, PersonalityFormulas.birthBase(100, 3), 1e-9, "嗜血嫌吵 −3");
-        c.eq(3.0, PersonalityFormulas.birthBase(0, 3), 1e-9, "仁慈欣喜 +3");
-        c.eq(0.0, PersonalityFormulas.birthBase(50, 3), 1e-9, "中位繁殖无感");
-        c.eq(0.0, PersonalityFormulas.birthBase(55, 3), 1e-9, "死区内繁殖无感");
-        // 好战·击杀：仅 v>60 生效（死区外单向门）
-        c.eq(3.0, PersonalityFormulas.killBase(100, 3), 1e-9, "好战满格击杀 +3");
-        c.eq(3.0 * 20 / 40, PersonalityFormulas.killBase(80, 3), 1e-9, "好战 80 = 3×20/40");
-        c.eq(0.0, PersonalityFormulas.killBase(60, 3), 1e-9, "好战死区上界 60 无感");
-        c.eq(0.0, PersonalityFormulas.killBase(50, 3), 1e-9, "好战中位无感");
-        c.eq(0.0, PersonalityFormulas.killBase(0, 3), 1e-9, "温和者击杀无感（不扣分）");
-        // 好战·久无击杀：镜像
-        c.eq(-3.0, PersonalityFormulas.noKillBase(100, 3), 1e-9, "好战满格久无杀 −3");
-        c.eq(0.0, PersonalityFormulas.noKillBase(60, 3), 1e-9, "死区上界久无杀无感");
-        c.eq(0.0, PersonalityFormulas.noKillBase(50, 3), 1e-9, "中位久无杀无感");
-        c.eq(0.0, PersonalityFormulas.noKillBase(0, 3), 1e-9, "温和者久无杀无感");
-        c.throwIfAny(helper, "formulaWarlikeViolenceBases");
-    }
-
-    // ==========================================================
-    //  三、纯公式：勇气/社交/嫉妒基准
-    // ==========================================================
-
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
-    public static void formulaCourageSocialEnvyBases(GameTestHelper helper) {
+    public static void formulaCourageSocialBases(GameTestHelper helper) {
         Checks c = new Checks();
         // 勇气·遇敌：线性 −base·(1−v/100)
         // 遇敌（用户定稿）：仅胆小 <35 怕怪，v=0 封顶 −3，≥35 无感
@@ -290,12 +320,7 @@ public class PersonalityAxisTests {
         c.eq(3.0 * 20 / 40, PersonalityFormulas.lonelyJoyBase(20, 3), 1e-9, "社交 20 独处 +1.5");
         c.eq(0.0, PersonalityFormulas.lonelyJoyBase(40, 3), 1e-9, "中性区下界独处无感");
         c.eq(0.0, PersonalityFormulas.lonelyJoyBase(100, 3), 1e-9, "爱扎堆孤身<b>不扣</b>（不再对冲）");
-        // 嫉妒·装备心情惩罚：仅 v>80（2026-11-08 定稿阈值）
-        c.eq(-3.0, PersonalityFormulas.gearMoodBase(100, 3), 1e-9, "攀比满格 −3");
-        c.eq(-1.5, PersonalityFormulas.gearMoodBase(90, 3), 1e-9, "攀比 90 半额");
-        c.eq(0.0, PersonalityFormulas.gearMoodBase(80, 3), 1e-9, "v=80 恰好无感");
-        c.eq(0.0, PersonalityFormulas.gearMoodBase(79, 3), 1e-9, "v=79 无感");
-        c.throwIfAny(helper, "formulaCourageSocialEnvyBases");
+        c.throwIfAny(helper, "formulaCourageSocialBases");
     }
 
     // ==========================================================
@@ -386,31 +411,81 @@ public class PersonalityAxisTests {
         c.throwIfAny(helper, "axisRollClampAndTier");
     }
 
-    /** 轴间耦合（用户定稿 2026-11-08）：好战端（>50）的人勇气不低于分界线（不胆小）。 */
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
-    public static void axisRollCoupling(GameTestHelper helper) {
+    public static void activeAxesAllowCombativeCowards(GameTestHelper helper) {
         Checks c = new Checks();
+        c.eq(9, PersonalityAxis.activeAxes().size(), "九个有效性格轴");
         RandomSource rnd = RandomSource.create(77L);
-        int warlikeHigh = 0;
-        int floored = 0;
+        int combativeCowards = 0, gentleBrave = 0;
         for (int i = 0; i < 2000; i++) {
             int[] axes = PersonalityAxis.rollAll(rnd);
-            int warlike = axes[PersonalityAxis.WARLIKE.ordinal()];
+            int aggression = axes[PersonalityAxis.WARLIKE.ordinal()];
             int courage = axes[PersonalityAxis.COURAGE.ordinal()];
-            if (warlike > PersonalityAxis.NEUTRAL) {
-                warlikeHigh++;
-                if (courage < (int) PersonalityFormulas.COURAGE_SPLIT_LINE) {
-                    c.isTrue(false, "好战 " + warlike + " 却胆小 " + courage);
-                }
-                if (courage == (int) PersonalityFormulas.COURAGE_SPLIT_LINE
-                        && courage > 0) {
-                    floored++; // 有被抬线痕迹说明耦合真的在工作
-                }
-            }
+            if (aggression > 60 && courage < 35) combativeCowards++;
+            if (aggression < 40 && courage > 60) gentleBrave++;
+            c.isTrue(axes[PersonalityAxis.CRUELTY.ordinal()] == 50
+                    && axes[PersonalityAxis.ENVY.ordinal()] == 50, "新生不抽历史槽");
         }
-        c.isTrue(warlikeHigh > 300, "好战样本过少: " + warlikeHigh);
-        c.isTrue(floored > 0, "2000 抽无一例勇气被抬线，耦合疑似未生效");
-        c.throwIfAny(helper, "axisRollCoupling");
+        c.isTrue(combativeCowards > 0 && gentleBrave > 0, "勇气与攻击性独立");
+        c.throwIfAny(helper, "activeAxesAllowCombativeCowards");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void retiredAxesMigrateThroughResidentSave(GameTestHelper helper) {
+        Checks c = new Checks();
+        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
+        CompoundTag old = new CompoundTag();
+        r.addAdditionalSaveData(old);
+        CompoundTag domains = old.getCompound("Domains");
+        var state = domains.getCompound("Status");
+        var trait = domains.getCompound("Trait");
+        trait.remove("LegacyDispositionMigrated");
+        trait.remove("LifeDisposition");
+        trait.remove("Comparative");
+        trait.putString("TraitId", "empathy");
+        int[] ten = {98, 88, 77, 22, 24, 81, 12, 46, 84, 1};
+        state.putIntArray("Axes", ten.clone());
+        r.readAdditionalSaveData(old.copy());
+        var t = r.getTraitState();
+        c.isTrue(t.hasTrait(TraitType.EMPATHY) && t.hasTrait(TraitType.MERCIFUL)
+                && t.hasTrait(TraitType.COMPARATIVE) && !t.hasTrait(TraitType.CRUEL), "旧主特性与两项补充共存");
+        var axes = r.getStatus().axesView();
+        for (var axis : PersonalityAxis.activeAxes()) {
+            if (axis != PersonalityAxis.EXPRESSION) c.eq(ten[axis.ordinal()], axes[axis.ordinal()], axis.name());
+        }
+        c.eq(50, axes[4], "历史暴力槽迁移后清空");
+        c.eq(50, axes[5], "历史嫉妒槽迁移后清空");
+        c.eq(List.of("merciful", "comparative"), ResidentSnapshot.load(r.getArchive().save()).dispositionIds(),
+                "实体加载到面板快照往返");
+        r.readAdditionalSaveData(old.copy());
+        c.isTrue(java.util.Arrays.equals(axes, r.getStatus().axesView()), "未保存时重载也稳定");
+        CompoundTag persisted = new CompoundTag();
+        r.addAdditionalSaveData(persisted);
+        var persistedDomains = persisted.getCompound("Domains");
+        c.isTrue(java.util.Arrays.equals(new int[]{24, 81},
+                persistedDomains.getCompound("Trait").getIntArray("RetiredAxisOrigin")),
+                "不活动的旧数值只作为迁移证据保存");
+        var changed = axes.clone();
+        changed[4] = 100;
+        changed[5] = 0;
+        changed[10] = 89;
+        persistedDomains.getCompound("Status").putIntArray("Axes", changed);
+        r.readAdditionalSaveData(persisted.copy());
+        c.isTrue(t.hasTrait(TraitType.MERCIFUL) && !t.hasTrait(TraitType.CRUEL)
+                && t.hasTrait(TraitType.COMPARATIVE), "正常加载不得重用被改动的历史槽");
+        c.eq(89, r.getStatus().axesView()[10], "十一轴中间版已有表达欲绝不补抽");
+        for (var entry : List.of(new int[]{24, 80, -1}, new int[]{25, 81, 0}, new int[]{50, 80, 0},
+                new int[]{75, 81, 0}, new int[]{76, 80, 1})) {
+            var boundary = new TraitState();
+            var raw = ten.clone();
+            raw[4] = entry[0];
+            raw[5] = entry[1];
+            boundary.migrateDisposition(raw);
+            c.eq(entry[2] == -1, boundary.hasTrait(TraitType.MERCIFUL), "仁慈阈值");
+            c.eq(entry[2] == 1, boundary.hasTrait(TraitType.CRUEL), "残暴阈值");
+            c.eq(entry[1] > 80, boundary.hasTrait(TraitType.COMPARATIVE), "攀比阈值");
+        }
+        c.throwIfAny(helper, "retiredAxesMigrateThroughResidentSave");
     }
 
     /** 喜好职业过滤（用户定稿）：胆小（<35）抽不到战士；非胆小可以抽到。 */
@@ -535,15 +610,16 @@ public class PersonalityAxisTests {
         int[] axes = new int[PersonalityAxis.COUNT];
         java.util.Arrays.fill(axes, 50);
         axes[PersonalityAxis.HOPE.ordinal()] = 100;   // tier 6
-        axes[PersonalityAxis.CRUELTY.ordinal()] = 0;  // tier 0
+        axes[PersonalityAxis.COURAGE.ordinal()] = 0;  // tier 0
+        axes[PersonalityAxis.CRUELTY.ordinal()] = 100; // 退役极端也不显示
         axes[PersonalityAxis.ENVY.ordinal()] = 60;    // 中性上界，不显示
         List<String> tags = PersonalityFormulas.visibleTags(k -> k, axes);
         c.eq(2, tags.size(), "非中性轴恰好 2 条标签");
         if (tags.size() == 2) {
             c.isTrue(tags.get(0).contains("personality.bmfstown.axis.tag.6.hope"),
                     "心态极档 key: " + tags.get(0));
-            c.isTrue(tags.get(1).contains("personality.bmfstown.axis.tag.0.cruelty"),
-                    "暴力极档 key: " + tags.get(1));
+            c.isTrue(tags.get(1).contains("personality.bmfstown.axis.tag.0.courage"),
+                    "勇气极档 key: " + tags.get(1));
         }
         c.throwIfAny(helper, "axisVisibleTags");
     }
@@ -620,60 +696,79 @@ public class PersonalityAxisTests {
     // ==========================================================
 
     @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
-    public static void axisMoodEventsDirection(GameTestHelper helper) {
-        Checks c = new Checks();
-        ServerLevel level = helper.getLevel();
-        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
-        Status s = r.getStatus();
-        s.setAxis(PersonalityAxis.HOPE, 50); // 心态中位：去掉乘区干扰，基准即实得
-        int m0 = s.mood();
+    public static void dispositionReactionsFollowWorldEvents(GameTestHelper h) {
+        var level = h.getLevel();
+        Resident kind = spawnResident(h, new BlockPos(2, 1, 2));
+        Resident cruel = spawnResident(h, new BlockPos(4, 1, 2));
+        Resident neutral = spawnResident(h, new BlockPos(6, 1, 2));
+        for (Resident r : List.of(kind, cruel, neutral)) {
+            r.setNoAi(true);
+            r.getStatus().setAxis(PersonalityAxis.HOPE, 50);
+            r.getStatus().setMood(50);
+            var traits = new CompoundTag();
+            traits.putBoolean("LegacyDispositionMigrated", true);
+            r.getTraitState().loadFrom(traits);
+        }
+        kind.getTraitState().setTraitForCommand(TraitType.MERCIFUL);
+        cruel.getTraitState().setTraitForCommand(TraitType.CRUEL);
+        neutral.getStatus().setAxis(PersonalityAxis.CRUELTY, 100); // 兼容槽不得再直接触发反应。
+        int base = Config.MOOD_TRAIT_VALUE.get();
+        var calf = EntityType.COW.create(level);
+        h.assertTrue(calf != null, "应生成新的幼体");
+        calf.setBaby(true);
+        var position = h.absolutePos(new BlockPos(4, 1, 4));
+        calf.moveTo(position.getX() + .5, position.getY(), position.getZ() + .5);
+        h.assertTrue(level.addFreshEntity(calf), "真实新幼体加入世界");
+        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 - base && neutral.getMood() == 50,
+                "新幼体：仁慈愉快、残暴不悦、普通居民无额外心理反应");
+        com.bmf.bmfstown.entity.PersonalityEventHandler.onEntityJoinLevel(
+                new net.neoforged.neoforge.event.entity.EntityJoinLevelEvent(calf, level, true));
+        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 - base,
+                "重载已有幼体不得像新生儿一样再触发");
+        level.explode(null, position.getX() + .5, position.getY(), position.getZ() + .5, .1F,
+                net.minecraft.world.level.Level.ExplosionInteraction.NONE);
+        h.assertTrue(kind.getMood() == 50 && cruel.getMood() == 50 && neutral.getMood() == 50,
+                "真实爆炸：仁慈与残暴反应相反，普通居民无额外心理反应");
+        calf.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
+        h.assertTrue(kind.getMood() == 50 - base && cruel.getMood() == 50 + base && neutral.getMood() == 50
+                        && neutral.getStatus().thoughts().isEmpty(),
+                "确认死亡：仍只有相应特性有反应，旧隐藏槽极值无效");
+        h.succeed();
+    }
 
-        // 暴力轴·中性死区（用户 2026-11-24）：40–60 的人被杀也毫无反应
-        s.setAxis(PersonalityAxis.CRUELTY, 100);
-        s.noteDeathNearby(r, level);
-        c.eq(m0 + 3, s.mood(), "嗜血见死亡 +3");
-        s.setAxis(PersonalityAxis.CRUELTY, 0);
-        s.noteDeathNearby(r, level);
-        c.eq(m0, s.mood(), "仁慈见死亡 −3（回到原位）");
-        s.setAxis(PersonalityAxis.CRUELTY, 50);
-        int thoughtsMid = s.thoughts().size();
-        s.noteDeathNearby(r, level);
-        c.eq(m0, s.mood(), "中位见死亡无感");
-        c.eq(thoughtsMid, s.thoughts().size(), "中位见死亡<b>不记想法</b>（事件不成立）");
-        s.setAxis(PersonalityAxis.CRUELTY, 60);
-        s.noteDeathNearby(r, level);
-        c.eq(thoughtsMid, s.thoughts().size(), "死区上界 60 也不记想法");
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void noNewKillDroughtThoughtButLegacyTextSurvives(GameTestHelper h) {
+        var level = h.getLevel();
+        Resident r = spawnResident(h, new BlockPos(2, 1, 2));
+        r.getTraitState().setTraitForCommand(TraitType.CRUEL);
+        r.getStatus().setAxis(PersonalityAxis.WARLIKE, 100);
+        var key = "mood.bmfstown.thought.kill_none";
+        var saved = r.getStatus().save();
+        saved.putInt("LastKillDay", -100);
+        var oldThought = new CompoundTag();
+        oldThought.putString("Key", key);
+        oldThought.putInt("Tone", Status.TONE_NEGATIVE);
+        var oldThoughts = new net.minecraft.nbt.ListTag();
+        oldThoughts.add(oldThought);
+        saved.put("Thoughts", oldThoughts);
+        r.getStatus().loadFrom(saved);
 
-        // 暴力轴·繁殖镜像
-        s.setAxis(PersonalityAxis.CRUELTY, 0);
-        s.noteBirthNearby(r, level);
-        c.eq(m0 + 3, s.mood(), "仁慈见繁殖 +3");
-        s.setAxis(PersonalityAxis.CRUELTY, 100);
-        s.noteBirthNearby(r, level);
-        c.eq(m0, s.mood(), "嗜血见繁殖 −3（回到原位）");
-
-        // 好战·击杀单向门：v≤50 杀怪无感
-        s.setAxis(PersonalityAxis.WARLIKE, 0);
-        s.noteKill(r, level);
-        c.eq(m0, s.mood(), "温和者击杀无感");
-        s.setAxis(PersonalityAxis.WARLIKE, 100);
-        s.noteKill(r, level);
-        c.eq(m0 + 3, s.mood(), "好战满格击杀 +3");
-
-        // 嫉妒·装备：仅 v>80 扣，且扣到 0（实得舍成 0）时不记想法
-        s.setAxis(PersonalityAxis.ENVY, 80);
-        int thoughtsBeforeGear = s.thoughts().size();
-        s.notePlayerGear(r, level);
-        c.eq(m0 + 3, s.mood(), "v=80 看装备无感");
-        c.eq(thoughtsBeforeGear, s.thoughts().size(), "v=80 看装备不记想法");
-        s.setAxis(PersonalityAxis.ENVY, 81);
-        s.notePlayerGear(r, level); // −0.15 → 舍成 0
-        c.eq(thoughtsBeforeGear, s.thoughts().size(), "v=81 扣到 0 也不记想法（坑56）");
-        s.setAxis(PersonalityAxis.ENVY, 100);
-        s.notePlayerGear(r, level);
-        c.eq(m0, s.mood(), "攀比满格看装备 −3（回到原位）");
-
-        c.throwIfAny(helper, "axisMoodEventsDirection");
+        long time = level.getDayTime();
+        try {
+            for (int day : new int[]{1, 7, 16}) {
+                level.setDayTime(time + day * 24000L);
+                r.getStatus().tickDaily(r, level);
+            }
+            h.assertTrue(r.getStatus().thoughts().stream().filter(t -> t.key().equals(key)
+                            && t.tone() == Status.TONE_NEGATIVE).count() == 1,
+                    "旧久不杀想法保留，残暴/好斗也不得再产生新的负面记录");
+            h.assertTrue(!r.getStatus().save().contains("LastKillDay")
+                    && r.getStatus().save().getCompound("EventCounters").getInt("KILL_NONE") == 0,
+                    "退役游标和旧事件均不再落账");
+        } finally {
+            level.setDayTime(time);
+        }
+        h.succeed();
     }
 
     // ==========================================================

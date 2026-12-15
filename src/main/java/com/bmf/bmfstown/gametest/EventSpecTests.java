@@ -14,6 +14,7 @@ import com.bmf.bmfstown.network.ModNetworking.MoodThought;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.TraitType;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.core.BlockPos;
@@ -141,6 +142,9 @@ public class EventSpecTests {
                 }
             }
         }
+        String legacyNoKillThought = Events.THOUGHT_KEY_PREFIX + "kill_none";
+        c.isTrue(zh != null && zh.has(legacyNoKillThought)
+                && en != null && en.has(legacyNoKillThought), "旧久无击杀想法仍可双语查阅");
         // 全量登记（第二批）：每个 EventType 成员都必须有声明，防漏接
         for (EventType type : EventSpecs.declaredTypes()) {
             EventSpec spec = EventSpecs.of(type);
@@ -357,27 +361,27 @@ public class EventSpecTests {
     // ==========================================================
 
     @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
-    public static void swingThoughtSplitByAxis(GameTestHelper helper) {
+    public static void swingThoughtSplitByTrait(GameTestHelper helper) {
         Checks c = new Checks();
         ServerLevel level = helper.getLevel();
 
-        // 嗜血（CRUELTY=80）：暴力基准为正 → 想法绿 + _pos 文案
+        // 残暴特性：真实反应基准为正 → 想法绿 + _pos 文案
         Resident cruel = spawnResident(helper, new BlockPos(2, 1, 2));
-        cruel.getStatus().setAxis(PersonalityAxis.CRUELTY, 80);
-        cruel.getStatus().noteDeathNearby(cruel, level);
+        cruel.getTraitState().setTraitForCommand(TraitType.CRUEL);
+        cruel.getStatus().noteDeathNearby(cruel, level, null);
         var pos = cruel.getStatus().thoughts().getLast();
         c.eq(Status.TONE_POSITIVE, pos.tone(), "嗜血者死亡想法=绿");
         c.eq("mood.bmfstown.thought.death_nearby_pos", pos.key(), "嗜血者用 _pos 文案");
 
-        // 仁慈（CRUELTY=20）：暴力基准为负 → 想法红 + _neg 文案
+        // 仁慈特性：真实反应基准为负 → 想法红 + _neg 文案
         Resident kind = spawnResident(helper, new BlockPos(6, 1, 2));
-        kind.getStatus().setAxis(PersonalityAxis.CRUELTY, 20);
-        kind.getStatus().noteDeathNearby(kind, level);
+        kind.getTraitState().setTraitForCommand(TraitType.MERCIFUL);
+        kind.getStatus().noteDeathNearby(kind, level, null);
         var neg = kind.getStatus().thoughts().getLast();
         c.eq(Status.TONE_NEGATIVE, neg.tone(), "仁慈者死亡想法=红");
         c.eq("mood.bmfstown.thought.death_nearby_neg", neg.key(), "仁慈者用 _neg 文案");
 
-        c.throwIfAny(helper, "swingThoughtSplitByAxis");
+        c.throwIfAny(helper, "swingThoughtSplitByTrait");
     }
 
     @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)

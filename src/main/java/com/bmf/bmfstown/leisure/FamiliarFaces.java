@@ -92,10 +92,12 @@ public final class FamiliarFaces extends SavedData {
 
     @Occurrence(value = "life.reply.shared_day", resumes = "social.conversation", topic = "life.familiar")
     public static void afterReply(ServerLevel level, Resident a, Resident b, long day) {
-        if (!Resident.isSameTown(a, b) || a.getUUID().equals(b.getUUID()) || !a.isAlive() || !b.isAlive()
-                || a.isRemoved() || b.isRemoved() || a.getIdentity().isForeignVisitor() || b.getIdentity().isForeignVisitor()
-                || a.level() != level || b.level() != level || day != TownCalendar.absoluteDay(level)) return;
-        get(level).remember(Pair.of(a.getUUID(), b.getUUID()), a.getIdentity().townId(), day);
+        if (a == null || b == null || !a.isAlive() || !b.isAlive() || a.isRemoved() || b.isRemoved()
+                || a.level() != level || b.level() != level || day != TownCalendar.absoluteDay(level)
+                || !Friendships.compatible(a, b)) return;
+        // 接待镇只作为相遇地点，具名访客与 rank 读取相同的长期人物身份；不授予镇籍或随员资格。
+        get(level).remember(Pair.of(Friendships.socialId(a), Friendships.socialId(b)),
+                Friendships.meetingTown(a), day);
     }
 
     boolean knowsSomeone(UUID id) {

@@ -26,6 +26,8 @@ public enum LifeEmote {
         if (previous != 0 && age >= 0 && age < ((previous & 255) == id ? COOLDOWN : 60)) return;
         // One transient synced value, no countdown packets; the stamp also enforces the cooldown.
         resident.setLifeEmote((now << 8) | id);
+        if (this == DISPLEASED && resident.getLeisureGoal() != null)
+            resident.getLeisureGoal().noticeDistress(level);
     }
 
     public static LifeEmote visible(long stamp, long now) {

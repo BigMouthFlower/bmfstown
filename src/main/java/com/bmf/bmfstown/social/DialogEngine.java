@@ -19,6 +19,9 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.LinkedHashMap;
+import com.bmf.bmfstown.entity.profile.PersonalityAxis;
+import com.bmf.bmfstown.entity.profile.PersonalityFormulas;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -81,7 +84,32 @@ public final class DialogEngine {
     }
 
     private static final ArrayDeque<ScheduledSay> SCHEDULED = new ArrayDeque<>();
-    private static long lastConversationId;
+    private static long lastConversationId = freshSession();
+    private static final int REPEAT_TICKS = 2400;
+    // 仅保留近两分钟实际说过的组件；不按服务器语言展平，同键不同参数仍可区分。
+    private static final Map<UUID, LinkedHashMap<Component, Long>> LINES = new HashMap<>();
+    private static final Map<UUID, Long> LAST_EXCHANGE = new HashMap<>();
+
+    private static boolean diagnostic;
+
+    public static boolean isDiagnostic() {
+        return diagnostic;
+    }
+
+    /** 仅服务端主线程同步调用。场景测试中的明确指定发言不进城镇历史。 */
+    public static boolean diagnostic(java.util.function.BooleanSupplier action) {
+        boolean saved = diagnostic;
+        diagnostic = true;
+        try {
+            return action.getAsBoolean();
+        } finally {
+            diagnostic = saved;
+        }
+    }
+
+    private static long freshSession() {
+        return UUID.randomUUID().getLeastSignificantBits() & 0x3fff_ffff_ffff_ffffL;
+    }
     /** 冷却记账：镇民 UUID → (冷却组 → 禁言到 gameTime)。 */
     private static final Map<UUID, Map<String, Long>> COOLDOWNS = new HashMap<>();
 
@@ -128,7 +156,10 @@ public final class DialogEngine {
 
     /** 命令原文；不按服务端语言展开可翻译的业务台词。 */
     public static void sayRaw(Resident resident, String text) {
-        if (text != null && !text.isEmpty()) sayRaw(resident, Component.literal(text));
+        if (resident.level() instanceof ServerLevel level && text != null && !text.isEmpty()
+                && resident.isAlive()) {
+            SpeechPackets.deliverTest(level, resident, Component.literal(text), 0);
+        }
     }
 
     /** 沿用原有强制发言语义：命令、读书和写作卡点由各自入口控制触发，不额外受嘴忙拦截。 */
@@ -152,6 +183,62 @@ public final class DialogEngine {
         if (!(resident.level() instanceof ServerLevel level) || text == null
                 || !cooldownOk(resident, GROUP_BUSY, level.getGameTime())) return false;
         return utter(level, resident, text, conversationId);
+    }
+
+    /** 真实成功的普通独白仅抽一次表达意愿；业务层不再为同一件事补抽。 */
+    public static boolean sayOrdinary(Resident resident, Component text) {
+        return resident.level() instanceof ServerLevel level && text != null && resident.isAlive()
+                && isMouthFree(resident, level.getGameTime()) && freshLine(resident, text)
+                && willing(resident, level) && utter(level, resident, text, 0);
+    }
+
+    private static boolean willing(Resident resident, ServerLevel level) {
+        double weight = PersonalityFormulas.speakingWeight(resident.axisValue(PersonalityAxis.EXPRESSION));
+        return level.random.nextDouble() < .70 * weight;
+    }
+
+    public static boolean freshLine(Resident resident, Component text) {
+        var recent = LINES.get(resident.getUUID());
+        if (recent == null || text == null) return true;
+        Long last = recent.get(text);
+        long now = resident.level().getGameTime();
+        return last == null || now < last || now - last >= REPEAT_TICKS;
+    }
+
+    /** 一次性收尾权只在同一段已发生的交谈里生效。重入、插话、过期均不再绕过嘴忙。 */
+    public static final class ClosingTurn {
+        private final long id;
+        private final Resident first;
+        private final Resident second;
+        private final Component line;
+        private final long deadline;
+        private boolean used;
+
+        private ClosingTurn(long id, Resident first, Resident second, Component line, long now) {
+            this.id = id;
+            this.first = first;
+            this.second = second;
+            this.line = line;
+            deadline = now + 80;
+        }
+
+        public boolean finish(Resident speaker, Resident listener, long conversation) {
+            if (used || conversation != id || first != speaker || second != listener
+                    || !(speaker.level() instanceof ServerLevel level) || listener.level() != level
+                    || !listener.isAlive() || level.getGameTime() > deadline
+                    || LAST_EXCHANGE.getOrDefault(speaker.getUUID(), 0L) != id
+                    || LAST_EXCHANGE.getOrDefault(listener.getUUID(), 0L) != id) return false;
+            used = true;
+            return utter(level, speaker, line, id);
+        }
+    }
+
+    public static ClosingTurn ask(Resident first, Resident second, long id, Component question, Component answer) {
+        if (first == second || id <= 0 || first.level() != second.level() || !first.isAlive()
+                || answer == null || answer.equals(Component.empty())
+                || LAST_EXCHANGE.getOrDefault(first.getUUID(), 0L) != id
+                || !sayDirect(second, question, id)) return null;
+        return new ClosingTurn(id, first, second, answer, first.level().getGameTime());
     }
 
     /**
@@ -197,6 +284,10 @@ public final class DialogEngine {
 
         Component[] clean = args == null ? new Component[0]
                 : Arrays.stream(args).filter(Objects::nonNull).toArray(Component[]::new);
+        boolean ordinary = trigger == EventType.ATE_FAVORED || trigger == EventType.STARVING
+                || trigger == EventType.NO_SLEEP || trigger == EventType.WEATHER_NEUTRAL;
+        // 职业提示按触发人、线索另有记账，不用普通独白的抽签吞掉已经获得的机会。
+        if (ordinary && (!freshLine(subject, render(line, clean)) || !willing(subject, level))) return;
         long cooldown = rule.cooldownTicks().getAsInt();
 
         // 4. 错峰：全城同时感知到的事情（天气）按个人相位延迟开口
@@ -206,7 +297,7 @@ public final class DialogEngine {
             SCHEDULED.add(new ScheduledSay(subject, level, line, clean, cooldown, now + delay));
             return;
         }
-        say(level, subject, line, clean);
+        if (!say(level, subject, line, clean)) return;
         if (cooldown > 0) {
             markCooldown(subject, line.group(), now, cooldown);
         }
@@ -244,12 +335,18 @@ public final class DialogEngine {
                 continue;
             }
             if (cooldownOk(resident, GROUP_BUSY, now) && cooldownOk(resident, say.line().group(), now)) {
-                say(level, resident, say.line(), say.args());
+                if (!freshLine(resident, render(say.line(), say.args()))
+                        || !say(level, resident, say.line(), say.args())) continue;
                 if (say.cooldownTicks() > 0) markCooldown(resident, say.line().group(), now, say.cooldownTicks());
             }
         }
         if (event.getServer().getTickCount() % 400 == 0) {
             long now = event.getServer().overworld().getGameTime();
+            LINES.values().removeIf(lines -> {
+                lines.values().removeIf(last -> now < last || now - last >= REPEAT_TICKS);
+                return lines.isEmpty();
+            });
+            LAST_EXCHANGE.keySet().retainAll(LINES.keySet());
             COOLDOWNS.values().removeIf(groups -> {
                 groups.values().removeIf(until -> until <= now);
                 return groups.isEmpty();
@@ -261,7 +358,9 @@ public final class DialogEngine {
     public static void onServerStopped(ServerStoppedEvent event) {
         SCHEDULED.clear();
         COOLDOWNS.clear();
-        lastConversationId = 0;
+        LINES.clear();
+        LAST_EXCHANGE.clear();
+        lastConversationId = freshSession();
     }
 
     @SubscribeEvent
@@ -273,17 +372,26 @@ public final class DialogEngine {
         }
     }
 
-    private static void say(ServerLevel level, Resident resident,
-                            DialogRegistry.DialogLine line, Component... args) {
-        Component text = line.withItem() && args.length > 0
+    private static Component render(DialogRegistry.DialogLine line, Component... args) {
+        return line.withItem() && args.length > 0
                 ? Component.translatable(line.key(), (Object[]) args) : Component.translatable(line.key());
-        utter(level, resident, text, 0);
+    }
+
+    private static boolean say(ServerLevel level, Resident resident, DialogRegistry.DialogLine line, Component... args) {
+        return utter(level, resident, render(line, args), 0);
     }
 
     private static boolean utter(ServerLevel level, Resident resident, Component text, long conversationId) {
         if (!resident.isAlive() || resident.level() != level || text.equals(Component.empty())) return false;
         markCooldown(resident, GROUP_BUSY, level.getGameTime(), BUSY_TICKS);
-        SpeechPackets.deliver(level, resident, text, conversationId);
+        var recent = LINES.computeIfAbsent(resident.getUUID(), ignored -> new LinkedHashMap<>());
+        recent.remove(text);
+        if (recent.size() >= 32) recent.pollFirstEntry();
+        recent.put(text.copy(), level.getGameTime());
+        if (conversationId > 0) LAST_EXCHANGE.put(resident.getUUID(), conversationId);
+        else LAST_EXCHANGE.remove(resident.getUUID());
+        if (diagnostic) SpeechPackets.deliverTest(level, resident, text, conversationId);
+        else SpeechPackets.deliver(level, resident, text, conversationId);
         return true;
     }
 

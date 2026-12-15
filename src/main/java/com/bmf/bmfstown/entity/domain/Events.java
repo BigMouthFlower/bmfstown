@@ -197,7 +197,13 @@ public final class Events {
         }
         spec.playPresentation(resident);
         if (spec.directBubbleKey() != null) {
-            DialogEngine.sayDirect(resident, Component.translatable(spec.directBubbleKey(), args.directArgs().toArray()));
+            Component line = Component.translatable(spec.directBubbleKey(), args.directArgs().toArray());
+            if (type == EventType.ANIMAL_INTERACTION) {
+                DialogEngine.sayOrdinary(resident, line);
+            } else {
+                // Teaching, sparring results and singing use their own successful performance rules.
+                DialogEngine.sayDirect(resident, line);
+            }
         }
         return true;
     }

@@ -81,14 +81,14 @@ final class ResidentPreferencesPage extends ResidentPage {
         }
         y += boxH + 4;
 
-        // ---- 2. 性格 10 轴坐标条 ----
+        // ---- 2. 性格轴坐标条 ----
         gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stat.personality"),
                 contentLeft, y, INVENTORY.title(), false);
         y += LINE;
         int[] axes = p.axes();
         PersonalityAxis hovered = null;
         int hoveredValue = 0;
-        for (PersonalityAxis axis : PersonalityAxis.values()) {
+        for (PersonalityAxis axis : PersonalityAxis.activeAxes()) {
             int hit = drawAxisRow(gfx, axis, axes, y, contentRight, mouseX, mouseY);
             if (hit >= 0) {
                 hovered = axis;
@@ -158,9 +158,9 @@ final class ResidentPreferencesPage extends ResidentPage {
         return imageWidth - (scrolling ? 12 : 5);
     }
 
-    /** 喜好页内容总高（px）：段落框 + 间隔 + "性格"标题行 + 10 条轴。 */
+    /** 喜好页内容总高（px）：段落框 + 间隔 + "性格"标题行 + 可见性格轴。 */
     private int hobbyContentHeight(int lines) {
-        return 2 + 8 + lines * LINE + 4 + LINE + PersonalityAxis.COUNT * AXIS_ROW_H + 2;
+        return 2 + 8 + lines * LINE + 4 + LINE + PersonalityAxis.activeAxes().size() * AXIS_ROW_H + 2;
     }
 
     private record HobbyLine(FormattedCharSequence text, int color) {}
@@ -217,7 +217,7 @@ final class ResidentPreferencesPage extends ResidentPage {
 
     @Override
     boolean scroll(double mouseX, double mouseY, double scrollY) {
-        // 喜好页整页滚（喜好段落 + 性格 10 轴）
+        // 喜好页整页滚（喜好段落 + 性格轴）
         Resident r = this.menu.getResident();
         int visible = hobbyListBottom() - hobbyListTop();
         int max = r == null ? 0

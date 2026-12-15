@@ -40,7 +40,7 @@ public final class EventArchitecture {
             PREFERENCE_LIKED PREFERENCE_DISLIKED BIOME_LIKED SKILL_TIER_UP SKILL_MAXED
             """.strip().split("\\s+"));
     static final Set<String> RETIRED = Set.of("JOB_LIKED", "BLOCK_LIKED", "COLOR_LIKED",
-            "ANIMAL_LIKED", "MUSIC_LIKED", "WEATHER_DISLIKED", "MOB_DISLIKED");
+            "ANIMAL_LIKED", "MUSIC_LIKED", "WEATHER_DISLIKED", "MOB_DISLIKED", "KILL_NONE");
     static final Set<String> PROTECTED = Set.of(
             "entity.domain.Events.happen", "entity.domain.Events.presentOpening",
             "entity.domain.Status.setMood", "entity.Resident.addSkillXp", "entity.domain.Growth.addSkillXp",
@@ -59,7 +59,9 @@ public final class EventArchitecture {
             "entity.domain.Status.applyEventMood", "entity.domain.Status.addThought",
             "entity.domain.Status.markEventTriggered", "social.DialogEngine.sayDirect",
             "social.DialogEngine.sayRaw", "social.DialogEngine.speak", "social.TownEventBus.register",
-            "network.SpeechPackets.deliver",
+            "network.SpeechPackets.deliver", "network.SpeechPackets.deliverTest",
+            "social.TownSpeechHistory.record", "social.DialogEngine.diagnostic",
+            "entity.domain.Status.beginComfort",
             "entity.SkillPromotion.afterExperience", "entity.domain.Events.happenWith",
             "entity.Resident.dropEverythingOnDeath", "material.MasonDecorationJobs.cancel",
             "town.ForeignVisitsData.returnMember", "town.ForeignVisitsData.checkpoint",

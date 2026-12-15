@@ -37,7 +37,20 @@ public enum TraitType {
     FOOL_SAGE("fool_sage", "大智若愚"),
     RAMBLER("rambler", "爱逛街"),
     REGULAR("regular", "认地方"),
-    STORY_LISTENER("story_listener", "爱听故事");
+    STORY_LISTENER("story_listener", "爱听故事"),
+    /** 沿用单特性权重池，默认权重 1；既有镇民不补发。 */
+    EMPATHY("empathy", "同理心"),
+    MERCIFUL("merciful", "仁慈"),
+    CRUEL("cruel", "残暴"),
+    COMPARATIVE("comparative", "攀比");
+
+    private static final TraitType[] PRIMARY = java.util.Arrays.stream(values())
+            .filter(type -> !type.isDisposition()).toArray(TraitType[]::new);
+
+    /** 三项性情特性单独迁移、抽取，不改变原主特性池权重。 */
+    public boolean isDisposition() {
+        return this == MERCIFUL || this == CRUEL || this == COMPARATIVE;
+    }
 
     private final String id;
     private final String displayName;
@@ -59,8 +72,7 @@ public enum TraitType {
 
     /** 等概率随机抽一个（配置未加载时的兜底）。 */
     public static TraitType random(RandomSource random) {
-        TraitType[] all = values();
-        return all[random.nextInt(all.length)];
+        return PRIMARY[random.nextInt(PRIMARY.length)];
     }
 
     /**
@@ -73,7 +85,7 @@ public enum TraitType {
      */
     public static TraitType weightedRandom(RandomSource random) {
         java.util.Map<String, Long> weights = new java.util.HashMap<>();
-        for (TraitType t : values()) {
+        for (TraitType t : PRIMARY) {
             weights.put(t.id, 1L);
         }
         boolean loaded = com.bmf.bmfstown.config.Config.SPEC.isLoaded();
@@ -95,14 +107,14 @@ public enum TraitType {
             }
         }
         int total = 0;
-        for (TraitType t : values()) {
+        for (TraitType t : PRIMARY) {
             total += weights.get(t.id);
         }
         if (total <= 0) {
             return random(random); // 全 0 兜底：等概率
         }
         int point = random.nextInt(total);
-        for (TraitType t : values()) {
+        for (TraitType t : PRIMARY) {
             point -= weights.get(t.id);
             if (point < 0) {
                 return t;
