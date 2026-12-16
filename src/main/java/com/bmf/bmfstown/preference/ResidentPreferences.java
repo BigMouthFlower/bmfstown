@@ -124,6 +124,7 @@ public final class ResidentPreferences {
 
     @Occurrence(value="preference.meal", topic="nutrition.meal")
     public void noteMeal(Resident resident, ServerLevel level, Set<String> ids, ItemStack eaten) {
+        if (eaten != null && !eaten.isEmpty()) PreferenceMasquerade.reveal(resident, level, ids);
         long day = today(level);
         if (!state.pendingFood(day)) return;
         // An already observed cross-domain definition cannot earn twice through a second channel.
@@ -164,8 +165,9 @@ public final class ResidentPreferences {
         if (id == null || category(id).equals("food") || SocialPreferences.CATEGORY.equals(category(id))) return;
         var hit = effective.get(id);
         long day = today(level);
-        if (hit == null || !state.pending(day, id)
-                || (hit.liked() && id.startsWith("bmfstown:animal/"))) return;
+        if (hit == null || (hit.liked() && id.startsWith("bmfstown:animal/"))) return;
+        PreferenceMasquerade.reveal(resident, level, Set.of(id));
+        if (!state.pending(day, id)) return;
         // Reserve before dispatch to keep event re-entry from awarding the same preference twice.
         state.mark(day, id);
         final EventType event = !hit.liked() ? EventType.PREFERENCE_DISLIKED

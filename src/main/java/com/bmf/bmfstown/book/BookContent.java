@@ -19,9 +19,7 @@ import java.util.UUID;
  * <ul>
  *   <li><b>townId</b>：诞生城镇（奖池退还需知——书稿销毁时归还该镇池子）；</li>
  *   <li><b>authors</b>：作者链（名字列表，用户定稿——谁写过往后串，
- *       死了也是作者，不搞"佚名"）。中途换人续写就往后追加；"第二作者"
- *       特性（ghostwriter，未实装）实装后在完成钩子里 append——
- *       列表结构天然预留；</li>
+ *       死了也是作者，不搞"佚名"）。中途换人续写和第二作者按 {@link BookCredits} 的身份去重；</li>
  *   <li><b>draft</b>：{@link BookDraft} 密封内容单——种类解耦的核心，
  *       实践计数器也在里面（跟着书走：换人/掉落/继承全自带）；</li>
  *   <li><b>progress / target</b>：写作进度按 <b>gameTime 在岗逐 tick 累计</b>
@@ -64,15 +62,9 @@ public record BookContent(UUID townId, List<String> authors, BookDraft draft,
                 this.progress, this.target, this.checkpointPassed, true);
     }
 
-    /** 换人续写：作者名往后串（用户定稿：死者也是作者，名字链永留）。 */
-    public BookContent withAdditionalAuthor(String author) {
-        if (this.authors.contains(author)) {
-            return this;
-        }
-        List<String> out = new ArrayList<>(this.authors);
-        out.add(author);
-        return new BookContent(this.townId, List.copyOf(out), this.draft,
-                this.progress, this.target, this.checkpointPassed, this.annotated);
+    BookContent withAuthors(List<String> names) {
+        if (authors.equals(names)) return this;
+        return new BookContent(townId, List.copyOf(names), draft, progress, target, checkpointPassed, annotated);
     }
 
     /** 实践计数 +1（书 NBT 自带计数器，被跟随的 NPC 每完成一次对应行为 +1）。 */

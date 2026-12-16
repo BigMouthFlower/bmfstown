@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
-    "bmfstown:bookkeeping_desk"
+    "bmfstown:bookkeeping_desk",
+    "bmfstown:tack_rack"
   ]
 }

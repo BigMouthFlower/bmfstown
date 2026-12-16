@@ -34,7 +34,7 @@ public enum EventType implements SpeakTrigger {
     WEATHER_NEUTRAL,
     /** 感知：讨厌的生物在附近出没（5 分钟 1 次，无日上限）。 */
     MOB_DISLIKED,
-    /** 残暴特性：确认实际近战击杀（每天上限见配置）。 */
+    /** 已退役的额外近战击杀心情，保留历史 ID。 */
     KILL,
     /** 已退役；保留旧存档与事件目录的稳定 ID。 */
     KILL_NONE,
@@ -46,13 +46,13 @@ public enum EventType implements SpeakTrigger {
     SOCIAL_CROWD,
     /** 社交：身边一个同伴都没有（对冲型，色调随轴值）。 */
     SOCIAL_LONELY,
-    /** 附近有生物死亡（残暴正面、仁慈负面）。 */
+    /** 附近有生物死亡（仅残暴正面，与爆炸共享日额）。 */
     DEATH_NEARBY,
-    /** 附近发生爆炸（烟花除外；残暴正面、仁慈负面）。 */
+    /** 附近发生爆炸（烟花除外，仅残暴正面，与死亡共享日额）。 */
     EXPLOSION_NEARBY,
-    /** 附近新生成幼体（残暴负面、仁慈正面）。 */
+    /** 附近新生成幼体（仅仁慈正面）。 */
     BIRTH_NEARBY,
-    /** 看到玩家的好装备（仅有攀比特性掉心情）。 */
+    /** 已退役的攀比装备心情，保留历史 ID。 */
     GEAR_ENVY,
     /** 没睡好：昨晚整夜没躺过床，每多一夜多扣一次。 */
     NO_SLEEP,
@@ -69,8 +69,8 @@ public enum EventType implements SpeakTrigger {
      * 评价玩家：看见玩家身上的好装备 → 说一句（攀比者嘲讽，其余人称赞）。
      *
      * <p>声明只含气泡 + 个人每日 1 次 + 城镇冷却，不产生心情/想法；
-     * 只有攀比特性才另走 {@link #GEAR_ENVY}（扣心情、记想法）。
-     * 选句在 {@code DialogRegistry}，两者是两条独立声明。
+     * 攀比与普通评价只区别台词；{@link #GEAR_ENVY} 仅作为历史冷槽。
+     * 选句在 {@code DialogRegistry}。
      */
     GEAR_SEEN,
 
@@ -118,7 +118,8 @@ public enum EventType implements SpeakTrigger {
     /** A resident asked the original speaker about a story on another day and got an answer. */
     LIFE_FOLLOW_UP,
     /** A witnessed negative reaction led to completed in-person company. */
-    COMFORTED;
+    COMFORTED,
+    DYLAR_RECOVERED;
 
 
     @Override

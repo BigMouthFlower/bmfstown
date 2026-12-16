@@ -549,7 +549,7 @@ public class ResidentMenu extends AbstractContainerMenu {
                         "msg.bmfstown.work.job_locked"), true);
                 return true;
             }
-            this.resident.getIdentity().setProfession(type);
+            this.resident.changeProfession(type);
             // 订单跟着职业走：换职业一律作废当前订单（键格式不同职业互不兼容，
             // 且残留订单会让新职业的解析端出错——2026-11-06 崩溃修复）
             this.resident.getJobState().setOrderItem("");

@@ -25,6 +25,10 @@ public final class Config {
 
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 
+    public static final ModConfigSpec.BooleanValue FOREIGN_ALLOWED_HOSTILE = BUILDER
+            .comment("允许敌对外镇派遣使者和来袭", "Allow hostile foreign envoys and raids")
+            .define("foreign.allowedHostile", true);
+
     // ==========================================================
     //  镇民基础属性
     // ==========================================================
@@ -230,10 +234,10 @@ public final class Config {
                     "Base mood value for personality and trait events (unified ±3; the HOPE multiplier applies after and may exceed it)")
             .defineInRange("mood.traitValue", 3, 0, 100);
 
-    /** 残暴特性：实际近战击杀带来的正面想法每天最多几次。 */
+    /** 旧版近战心情日额，保留配置文件兼容；已无近战专属心情事件。 */
     public static final ModConfigSpec.IntValue MOOD_TRAIT_KILL_DAILY_LIMIT = BUILDER
-            .comment("残暴特性的近战击杀正面想法每天最多几次",
-                    "Daily cap on confirmed melee kill thoughts for the cruel trait")
+            .comment("已退役，保留旧配置；残暴不再另计近战击杀心情",
+                    "Legacy and unused: melee kills no longer grant separate cruel-trait mood.")
             .defineInRange("mood.traitKillDailyLimit", 2, 1, 100);
 
     /** 勇气轴：敌对生物在附近的负面想法触发间隔（dayTime）。 */
@@ -244,22 +248,22 @@ public final class Config {
 
     // ---- v0.14 性格轴（决策 #44）----
 
-    /** 残暴与仁慈特性：附近生物死亡事件的每天上限。 */
+    /** 旧版独立死亡额度，仅保留配置文件兼容。 */
     public static final ModConfigSpec.IntValue AXIS_DEATH_DAILY_LIMIT = BUILDER
-            .comment("残暴与仁慈特性：附近有生物死亡事件的每天上限",
-                    "Daily cap on nearby-death events for the cruel and merciful traits")
+            .comment("已退役：残暴的附近死亡和爆炸反应共用每天两次额度",
+                    "Legacy and unused: cruelty shares two reactions daily across death and explosions.")
             .defineInRange("personality.deathDailyLimit", 5, 1, 100);
 
-    /** 残暴与仁慈特性：附近爆炸事件的每天上限（烟花不算爆炸源）。 */
+    /** 旧版独立爆炸额度，仅保留配置文件兼容。 */
     public static final ModConfigSpec.IntValue AXIS_EXPLOSION_DAILY_LIMIT = BUILDER
-            .comment("残暴与仁慈特性：附近爆炸事件的每天上限（烟花爆炸不算）",
-                    "Daily cap on nearby-explosion events for the cruel and merciful traits (fireworks excluded)")
+            .comment("已退役：残暴的附近死亡和爆炸反应共用每天两次额度（不含烟花）",
+                    "Legacy and unused: cruelty shares two reactions daily across death and explosions (fireworks excluded).")
             .defineInRange("personality.explosionDailyLimit", 1, 1, 100);
 
-    /** 残暴与仁慈特性：附近生物繁殖事件的每天上限。 */
+    /** 旧版出生额度，仅保留配置文件兼容。 */
     public static final ModConfigSpec.IntValue AXIS_BIRTH_DAILY_LIMIT = BUILDER
-            .comment("残暴与仁慈特性：附近有生物繁殖事件的每天上限",
-                    "Daily cap on nearby-birth events for the cruel and merciful traits")
+            .comment("已退役：只有仁慈的附近幼体出生反应生效，每天两次",
+                    "Legacy and unused: only mercy reacts to nearby births, twice daily.")
             .defineInRange("personality.birthDailyLimit", 2, 1, 100);
 
     /** 勇气轴：好战端战士锁敌半径的正向修正上限（格）。 */
@@ -345,10 +349,10 @@ public final class Config {
                     "max gear-judgement events per resident per day (0 = unlimited)")
             .defineInRange("personality.gearPersonalDaily", 1, 0, 100);
 
-    /** 装备评判的心情惩罚每天最多几次。 */
+    /** 旧版装备心情惩罚额度，仅保留配置文件兼容。 */
     public static final ModConfigSpec.IntValue AXIS_GEAR_MOOD_DAILY_LIMIT = BUILDER
-            .comment("看到玩家好装备的心情惩罚每天最多几次（仅攀比特性）",
-                    "Daily cap on gear-envy mood penalties (comparative trait only)")
+            .comment("已退役：攀比只影响装备评价台词，不再减少心情",
+                    "Legacy and unused: the comparative trait changes equipment dialogue, not mood.")
             .defineInRange("personality.gearMoodDailyLimit", 1, 1, 100);
 
     /** 昨晚没睡的每日心情减量；连续没睡逐夜叠加、不封顶；0 = 关闭（v0.8.1）。 */
@@ -901,6 +905,10 @@ public final class Config {
             .comment("闲暇邀约：发起时寻找朋友的范围（格），不改变面对面邀请及同行距离",
                     "Search radius in blocks for friend invitations; does not change face-to-face distance")
             .defineInRange("leisure.friendInviteRange", 24, 16, 32);
+
+    public static final ModConfigSpec.IntValue STABLE_HORSE_IRON = BUILDER
+            .comment("友好商队每匹马所需铁锭，实际送达马厩后扣除", "Iron ingots per horse, collected on delivery")
+            .defineInRange("stable.horseIron", 24, 1, 64);
 
     public static final ModConfigSpec.BooleanValue SPARRING_PREP_ENABLED = BUILDER
             .comment("广场切磋前预告；关闭仅跳过准备阶段，不停用切磋",

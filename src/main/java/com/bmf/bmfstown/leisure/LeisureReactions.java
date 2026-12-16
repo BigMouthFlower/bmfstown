@@ -22,8 +22,7 @@ public final class LeisureReactions {
 
     public static void declare(EventSpecs.Registry registry) {
         registry.register(new EventSpec(EventType.COMFORTED)
-                .daily(1).behavior((r, level) -> r.getStatus().beginComfort(r, level))
-                .thought("comforted").positive().clamp(ClampPolicy.NONE));
+                .mood(Config.MOOD_TRAIT_VALUE::get).thought("comforted").positive().clamp(ClampPolicy.NONE));
 
         registry.register(new EventSpec(EventType.LIFE_FOLLOW_UP)
                 .thought("life_follow_up").neutral().clamp(ClampPolicy.NONE));

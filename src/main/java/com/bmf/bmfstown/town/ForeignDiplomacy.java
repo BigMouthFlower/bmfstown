@@ -25,7 +25,7 @@ public final class ForeignDiplomacy {
 
     static List<Neighbor> neighbors(ForeignVisitsData data, Town host, boolean extended) {
         return data.world.places.values().stream()
-                .filter(p -> p.geo.visible(host, extended) && data.factions.containsKey(p.id))
+                .filter(p -> p.geo.visible(host, extended) && ForeignWorld.known(data, host, p.id) && data.factions.containsKey(p.id))
                 .map(p -> new Neighbor(p.id, data.factions.get(p.id).name(),
                         (int)Math.round(Math.sqrt(p.geo.distanceSquared(host)))))
                 .sorted(Comparator.comparingInt(Neighbor::blocks).thenComparing(Neighbor::id)).toList();
@@ -49,7 +49,7 @@ public final class ForeignDiplomacy {
 
     static Overview overview(ForeignVisitsData data, Town host, boolean extended, UUID id) {
         var p = data.world.places.get(id);
-        if (p == null || !data.factions.containsKey(id) || !p.geo.visible(host, extended)) {
+        if (p == null || !data.factions.containsKey(id) || !p.geo.visible(host, extended) || !ForeignWorld.known(data, host, id)) {
             return new Overview(Component.empty(), Component.empty());
         }
         int score = ForeignWorld.relation(data, host.id(), id);
@@ -66,7 +66,7 @@ public final class ForeignDiplomacy {
         ForeignWorld w = data.world;
         var p = w.places.get(id);
         var f = data.factions.get(id);
-        if (p == null || f == null || !p.geo.visible(host, extended)) return new Page(0, List.of());
+        if (p == null || f == null || !p.geo.visible(host, extended) || !ForeignWorld.known(data, host, id)) return new Page(0, List.of());
         HistoryNames names = HistoryNames.get(level);
         long epoch = TownCalendar.get(level).epochDay(level);
         List<Component> summary = new ArrayList<>();
@@ -92,16 +92,17 @@ public final class ForeignDiplomacy {
         summary.add(line("leader", leader, line("status." + state)));
         for (var person : w.residents(p.id)) {
             summary.add(line("resident", names.person(person.id, person.name),
-                    w.name(data, person.origin, "")));
+                    visibleParty(data, host, person.origin) ? w.name(data, person.origin, "") : line("unspecified")));
         }
         for (var e : w.relations.entrySet()) {
             var pair = e.getKey();
             UUID peer = pair.a().equals(id) ? pair.b() : pair.b().equals(id) ? pair.a() : null;
-            if (peer != null && data.factions.containsKey(peer)) {
+            if (peer != null && data.factions.containsKey(peer) && ForeignWorld.known(data, host, peer)) {
                 summary.add(line("ties", data.factions.get(peer).name(), e.getValue()));
             }
         }
-        var facts = w.history.forTown(id);
+        var facts = w.history.forTown(id).stream()
+                .filter(fact -> visibleParty(data, host, fact.from()) && visibleParty(data, host, fact.to())).toList();
         summary.add(line("history", facts.size()));
         // 日期单独一行；保持一则史实的两行在同一分片内。大量历史也只格式化本页。
         if ((summary.size() & 1) != 0) summary.add(summary.size() - 1, Component.empty());
@@ -121,6 +122,11 @@ public final class ForeignDiplomacy {
             out.add(line("event." + fact.kind(), a, b, actor, fact.value()));
         }
         return new Page(pages, List.copyOf(out));
+    }
+
+    private static boolean visibleParty(ForeignVisitsData data, Town host, UUID id) {
+        return id == null || id.equals(host.id())
+                || data.factions.containsKey(id) && ForeignWorld.known(data, host, id);
     }
 
     private static Component date(long epoch, long day) {

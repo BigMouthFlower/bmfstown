@@ -93,7 +93,19 @@ public final class TraitState {
         comparative = random.nextInt(1000) < COMPARISON_PER_MILLE;
     }
 
-    /** 通用数据槽：每条特性自己的持久化键值（当前为空，留给后续特性）。 */
+    private static final String EMPATHY_LAST_SUCCESS = "EmpathyLastSuccessDay";
+
+    public boolean mayComfort(long day) {
+        return hasTrait(TraitType.EMPATHY) && (!data.contains(EMPATHY_LAST_SUCCESS, net.minecraft.nbt.Tag.TAG_LONG)
+                || day > data.getLong(EMPATHY_LAST_SUCCESS));
+    }
+
+    /** 只有真正完成了三拍且正向事件接受后，才消耗帮助者本人本日额度。 */
+    public void noteComfortSuccess(long day) {
+        data.putLong(EMPATHY_LAST_SUCCESS, day);
+    }
+
+    /** 通用数据槽：每条特性自己的持久化键值。 */
     private final CompoundTag data = new CompoundTag();
 
     /** 轻浮：漂浮检定计时器（运行态，不落档）。 */
@@ -139,6 +151,11 @@ public final class TraitState {
         return !this.mimicTargetName.isEmpty();
     }
 
+    /** 卸载期间的限时特性不能被误当作永久持有。 */
+    public int mimicExpireDay() {
+        return this.mimicExpireDay;
+    }
+
     public String mimicTargetName() {
         return this.mimicTargetName;
     }
@@ -149,6 +166,41 @@ public final class TraitState {
     }
 
     // ---- 写 ----
+
+    private static TraitType replacementFor(TraitType retired, UUID identity) {
+        long seed = 0x54524149545F5632L ^ Long.rotateLeft(identity.getMostSignificantBits(), 29)
+                ^ identity.getLeastSignificantBits() ^ (0x9E3779B97F4A7C15L * retired.ordinal());
+        return TraitType.weightedRandom(RandomSource.create(seed));
+    }
+
+    /** 只迁移三个已退役的主特性，使用存档中的稳定身份，不扰动其他随机流。 */
+    public boolean migrateRetiredPrimary(UUID identity) {
+        if (trait == null || !trait.isRetiredPrimary()) return false;
+        var old = trait;
+        trait = replacementFor(old, identity);
+        if (old.id().equals(mimicTraitId)) mimicTraitId = trait.id();
+        return true;
+    }
+
+    /** 归档人物不实例化，也不取下一次访客实体 UUID。只碰实际命中的旧字段。 */
+    public static boolean migrateRetiredArchive(CompoundTag archive, UUID identity) {
+        if (archive.contains("Domains", net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+            return fixRetiredTag(archive.getCompound("Domains").getCompound("Trait"), identity);
+        }
+        return archive.contains("ResidentProfile", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                && fixRetiredTag(archive.getCompound("MoodState"), identity);
+    }
+
+    private static boolean fixRetiredTag(CompoundTag traits, UUID identity) {
+        var retired = TraitType.byId(traits.getString("TraitId"));
+        if (retired == null || !retired.isRetiredPrimary()) return false;
+        var replacement = replacementFor(retired, identity);
+        traits.putString("TraitId", replacement.id());
+        if (retired.id().equals(traits.getString("MimicTraitId"))) {
+            traits.putString("MimicTraitId", replacement.id());
+        }
+        return true;
+    }
 
     /** 调试命令直设特性（/bmfstown trait；置 null 再补抽等价于重抽）。 */
     public void setTraitForCommand(TraitType trait) {
@@ -301,6 +353,7 @@ public final class TraitState {
 
         this.mimicTargetName = targetName;
         this.mimicExpireDay = currentDay + 1;
+        com.bmf.bmfstown.book.SecondAuthors.observe(self);
         self.syncClient();
     }
 
@@ -328,6 +381,7 @@ public final class TraitState {
         this.mimicTraitId = "";
         this.mimicExpireDay = Integer.MIN_VALUE;
         this.mimicSnapshot = null;
+        com.bmf.bmfstown.book.SecondAuthors.observe(self);
         self.syncClient();
     }
 

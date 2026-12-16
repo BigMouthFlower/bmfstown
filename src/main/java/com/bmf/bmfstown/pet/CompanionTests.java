@@ -41,6 +41,8 @@ public final class CompanionTests {
         r.setNoAi(true);
         r.getIdentity().setTownId(UUID.randomUUID());
         r.getStatus().ensureGenerated(r, h.getLevel());
+        // 普通收养用例不让随机专属坐骑占用伴宠名额。
+        r.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.WALRUS);
         r.getStatus().setAxis(PersonalityAxis.HOPE, 94);
         r.getStatus().setAxis(PersonalityAxis.CRUELTY, 50);
         r.getStatus().setMood(50);

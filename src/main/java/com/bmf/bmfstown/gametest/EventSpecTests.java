@@ -373,13 +373,20 @@ public class EventSpecTests {
         c.eq(Status.TONE_POSITIVE, pos.tone(), "嗜血者死亡想法=绿");
         c.eq("mood.bmfstown.thought.death_nearby_pos", pos.key(), "嗜血者用 _pos 文案");
 
-        // 仁慈特性：真实反应基准为负 → 想法红 + _neg 文案
+        cruel.getStatus().noteExplosionNearby(cruel, level);
+        cruel.getStatus().noteDeathNearby(cruel, level, null);
+        c.eq(2, cruel.getStatus().thoughts().size(), "两种真实反应共享合计两条");
+        c.eq("mood.bmfstown.thought.explosion_nearby_pos", cruel.getStatus().thoughts().getLast().key(),
+                "共享限次不合并明确的两种文案");
         Resident kind = spawnResident(helper, new BlockPos(6, 1, 2));
         kind.getTraitState().setTraitForCommand(TraitType.MERCIFUL);
         kind.getStatus().noteDeathNearby(kind, level, null);
-        var neg = kind.getStatus().thoughts().getLast();
-        c.eq(Status.TONE_NEGATIVE, neg.tone(), "仁慈者死亡想法=红");
-        c.eq("mood.bmfstown.thought.death_nearby_neg", neg.key(), "仁慈者用 _neg 文案");
+        kind.getStatus().noteExplosionNearby(kind, level);
+        c.isTrue(kind.getStatus().thoughts().isEmpty(), "仁慈者死亡和爆炸皆无反应");
+        for (int i = 0; i < 3; i++) kind.getStatus().noteBirthNearby(kind, level, null);
+        c.eq(2, kind.getStatus().thoughts().size(), "仁慈幼体出生反馈上限两条");
+        c.eq("mood.bmfstown.thought.birth_nearby_pos", kind.getStatus().thoughts().getLast().key(),
+                "仁慈只有正面出生体会");
 
         c.throwIfAny(helper, "swingThoughtSplitByTrait");
     }

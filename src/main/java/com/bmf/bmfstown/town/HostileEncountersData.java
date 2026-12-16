@@ -1,0 +1,152 @@
+package com.bmf.bmfstown.town;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.saveddata.SavedData;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/** Durable tickets and live actor identities; absent actors are never reconstructed. */
+final class HostileEncountersData extends SavedData {
+    enum Phase { DEMAND, WARNING, BATTLE, WITHDRAW }
+    enum Role { ENVOY, LEADER, NATIVE, MERCENARY }
+
+    record Route(UUID town, UUID faction) {}
+    record Terms(int consecutive, long dueDay) {}
+    record Actor(Role role, BlockPos last) {}
+    static final class Ticket {
+        final UUID id;
+        final Route route;
+        final BlockPos rally;
+        final Map<String, Integer> goods = new LinkedHashMap<>();
+        final Map<UUID, Actor> actors = new LinkedHashMap<>();
+        Phase phase = Phase.DEMAND;
+        ForeignWorld.Expedition expedition;
+        long remaining;
+        long deadline = Long.MIN_VALUE; // absolute overworld dayTime for peaceful terms, never for battle
+        final java.util.Set<UUID> nearbyPlayers = new java.util.HashSet<>();
+        int initial;
+        int casualties;
+        boolean won;
+        final Map<UUID, Long> lastShown = new LinkedHashMap<>();
+        long lastWarningSample = -1; // Player reminders only; a reload already has its own arrival notice.
+        boolean checkingOut; // includes callbacks; never saved
+
+        Ticket(UUID id, UUID town, UUID faction, BlockPos rally) {
+            this.id = id;
+            this.route = new Route(town, faction);
+            this.rally = rally.immutable();
+        }
+    }
+
+    final Map<UUID, Ticket> tickets = new LinkedHashMap<>();
+    final Map<Route, Terms> terms = new LinkedHashMap<>();
+    final Map<UUID, Long> firstGameDay = new LinkedHashMap<>();
+
+    static HostileEncountersData get(ServerLevel level) {
+        return level.getServer().overworld().getDataStorage().computeIfAbsent(
+                new Factory<>(HostileEncountersData::new, HostileEncountersData::load), "bmfstown_hostile_encounters");
+    }
+
+    static HostileEncountersData load(CompoundTag root, HolderLookup.Provider registries) {
+        var data = new HostileEncountersData();
+        for (Tag item : root.getList("TownAge", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) item;
+            if (row.hasUUID("Town")) data.firstGameDay.put(row.getUUID("Town"), row.getLong("Day"));
+        }
+        for (Tag item : root.getList("Terms", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) item;
+            if (row.hasUUID("Town") && row.hasUUID("Faction")) data.terms.put(route(row),
+                    new Terms(Math.clamp(row.getInt("Payments"), 0, 4), row.getLong("Due")));
+        }
+        for (Tag item : root.getList("Tickets", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) item;
+            if (!row.hasUUID("Id") || !row.hasUUID("Town") || !row.hasUUID("Faction")) continue;
+            var ticket = new Ticket(row.getUUID("Id"), row.getUUID("Town"), row.getUUID("Faction"),
+                    BlockPos.of(row.getLong("Rally")));
+            try { ticket.phase = Phase.valueOf(row.getString("Phase")); }
+            catch (IllegalArgumentException invalid) { continue; }
+            ticket.remaining = Math.clamp(row.getLong("Remaining"), 0, 72_000);
+            if (row.contains("Deadline", Tag.TAG_LONG)) ticket.deadline = row.getLong("Deadline");
+            ticket.initial = Math.clamp(row.getInt("Initial"), 0, 16);
+            ticket.casualties = Math.clamp(row.getInt("Casualties"), 0, ticket.initial);
+            ticket.won = row.getBoolean("Won");
+            if (row.hasUUID("Expedition")) ticket.expedition = new ForeignWorld.Expedition(ticket.route.faction(),
+                    row.hasUUID("Person") ? row.getUUID("Person") : null, row.getUUID("Expedition"), null);
+            var goods = row.getCompound("Goods");
+            for (String key : goods.getAllKeys()) {
+                int count = goods.getInt(key);
+                if (count > 0 && count <= 512) ticket.goods.put(key, count);
+                if (ticket.goods.size() >= 8) break;
+            }
+            for (Tag child : row.getList("Actors", Tag.TAG_COMPOUND)) {
+                var actor = (CompoundTag) child;
+                if (!actor.hasUUID("Entity")) continue;
+                try { ticket.actors.put(actor.getUUID("Entity"),
+                        new Actor(Role.valueOf(actor.getString("Role")), BlockPos.of(actor.getLong("Last")))); }
+                catch (IllegalArgumentException invalid) { continue; }
+                if (ticket.actors.size() >= 16) break;
+            }
+            data.tickets.putIfAbsent(ticket.route.town(), ticket);
+        }
+        return data;
+    }
+
+    @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
+        var ages = new ListTag();
+        firstGameDay.forEach((town, day) -> {
+            var row = new CompoundTag();
+            row.putUUID("Town", town); row.putLong("Day", day); ages.add(row);
+        });
+        root.put("TownAge", ages);
+        var rates = new ListTag();
+        terms.forEach((route, rate) -> {
+            var row = saveRoute(route);
+            row.putInt("Payments", rate.consecutive()); row.putLong("Due", rate.dueDay()); rates.add(row);
+        });
+        root.put("Terms", rates);
+        var active = new ListTag();
+        tickets.values().forEach(ticket -> {
+            var row = saveRoute(ticket.route);
+            row.putUUID("Id", ticket.id); row.putLong("Rally", ticket.rally.asLong());
+            row.putString("Phase", ticket.phase.name()); row.putLong("Remaining", ticket.remaining);
+            if (ticket.deadline != Long.MIN_VALUE) row.putLong("Deadline", ticket.deadline);
+            row.putInt("Casualties", ticket.casualties);
+            row.putInt("Initial", ticket.initial); row.putBoolean("Won", ticket.won);
+            if (ticket.expedition != null) {
+                row.putUUID("Expedition", ticket.expedition.token());
+                if (ticket.expedition.person() != null) row.putUUID("Person", ticket.expedition.person());
+            }
+            var goods = new CompoundTag();
+            ticket.goods.forEach(goods::putInt);
+            row.put("Goods", goods);
+            var actors = new ListTag();
+            ticket.actors.forEach((entity, actor) -> {
+                var ar = new CompoundTag();
+                ar.putUUID("Entity", entity); ar.putString("Role", actor.role().name());
+                ar.putLong("Last", actor.last().asLong()); actors.add(ar);
+            });
+            row.put("Actors", actors);
+            active.add(row);
+        });
+        root.put("Tickets", active);
+        return root;
+    }
+
+    private static Route route(CompoundTag row) {
+        return new Route(row.getUUID("Town"), row.getUUID("Faction"));
+    }
+
+    private static CompoundTag saveRoute(Route route) {
+        var row = new CompoundTag();
+        row.putUUID("Town", route.town());
+        row.putUUID("Faction", route.faction());
+        return row;
+    }
+}

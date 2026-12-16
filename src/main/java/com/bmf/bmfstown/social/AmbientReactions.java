@@ -10,7 +10,7 @@ public final class AmbientReactions {
     private AmbientReactions() {}
 
     public static void declare(EventSpecs.Registry registry) {
-        // 装备赞叹是普通发言；攀比改用嘲讽，且独立走 GEAR_ENVY 心情/想法声明。
+        // 装备赞叹是普通发言；攀比改用嘲讽，评价本身不改变心情。
         registry.register(new EventSpec(EventType.GEAR_SEEN)
                 .bubble("gear")
                 .daily(Config.AXIS_GEAR_PERSONAL_DAILY::get)         // 每人每天 N 次（默认 1）

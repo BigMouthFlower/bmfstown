@@ -50,6 +50,7 @@ public final class SpeechTests {
         private final ServerPlayer player;
         private final EmbeddedChannel channel;
         private final List<Line> heard = new ArrayList<>();
+        private final List<com.bmf.bmfstown.network.ModNetworking.MoodSyncPayload> mood = new ArrayList<>();
 
         public Ear(ServerLevel level, Vec3 position) {
             this(level, position, true);
@@ -66,6 +67,9 @@ public final class SpeechTests {
                 @Override public void send(Packet<?> packet) {
                     if (packet instanceof ClientboundCustomPayloadPacket custom && custom.payload() instanceof Line line) {
                         heard.add(line);
+                    } else if (packet instanceof ClientboundCustomPayloadPacket custom
+                            && custom.payload() instanceof com.bmf.bmfstown.network.ModNetworking.MoodSyncPayload payload) {
+                        mood.add(payload);
                     }
                 }
             };
@@ -82,6 +86,13 @@ public final class SpeechTests {
             return List.copyOf(heard);
         }
 
+        String primaryTraitFromPanel(Resident resident) {
+            mood.clear();
+            com.bmf.bmfstown.network.ModNetworking.playMoodSync(player, resident);
+            return mood.stream().filter(p -> p.residentId().equals(resident.getStringUUID()))
+                    .map(com.bmf.bmfstown.network.ModNetworking.MoodSyncPayload::trait).findFirst().orElse(null);
+        }
+
         @Override public void close() {
             level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
             channel.finishAndReleaseAll();
@@ -89,7 +100,7 @@ public final class SpeechTests {
     }
 
     @GameTest(template = ROOM)
-    public static void equipmentAdmirationKeepsItsRealPerceptionAndComparativeMood(GameTestHelper h) {
+    public static void equipmentAdmirationKeepsItsRealPerceptionWithoutComparativePenalty(GameTestHelper h) {
         var level = h.getLevel();
         Resident ordinary = speaker(h, 2), comparator = speaker(h, 5);
         for (Resident r : List.of(ordinary, comparator)) {
@@ -120,13 +131,49 @@ public final class SpeechTests {
                 comparator.getStatus().tickSenses(comparator, level);
             }
             h.assertTrue(ear.linesFrom(ordinary).stream().filter(t -> t.contains("gear_praise")).count() == 1
-                            && ear.linesFrom(comparator).stream().filter(t -> t.contains("gear_mock")).count() == 1,
-                    "可见的钻石剑：普通者称赞，攀比者嘲讽；重复扫描仍受限流");
-            h.assertTrue(ordinary.getStatus().thoughts().stream().noneMatch(t -> t.key().endsWith("gear_envy"))
-                            && comparator.getStatus().thoughts().stream().filter(t -> t.key().endsWith("gear_envy")).count() == 1,
-                    "装备负面想法只给有攀比特性的人，保持独立的每日上限");
+                            && ear.linesFrom(comparator).stream().filter(t -> t.contains("gear_mock")).count() == 1
+                            && ear.linesFrom(ordinary).stream().noneMatch(t -> t.contains("gear_mock"))
+                            && ear.linesFrom(comparator).stream().noneMatch(t -> t.contains("gear_praise")),
+                    "可见钻石剑：普通称赞/攀比嘲讽互斥，重复扫描仍受限流");
+            h.assertTrue(ordinary.getMood() == 50 && comparator.getMood() == 50
+                            && ordinary.getStatus().thoughts().stream().noneMatch(t -> t.key().endsWith("gear_envy"))
+                            && comparator.getStatus().thoughts().stream().noneMatch(t -> t.key().endsWith("gear_envy")),
+                    "看见好装备只决定台词，不制造额外心情或想法");
         }
         h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void normalSpawnGetsPrimaryButEmptyOrUnknownOldFixturesDoNotInventPanelTraits(GameTestHelper h) {
+        var level = h.getLevel();
+        var newResident = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 3));
+        var empty = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 3));
+        var known = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(6, 1, 3));
+        var unknown = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(8, 1, 3));
+        var oldFixtures = java.util.Map.of(empty, "", known, "walrus", unknown, "future:unrecognized");
+        for (var entry : oldFixtures.entrySet()) {
+            var resident = entry.getKey();
+            var saved = resident.saveWithoutId(new net.minecraft.nbt.CompoundTag());
+            var old = saved.getCompound("Domains").getCompound("Trait");
+            old.putString("TraitId", entry.getValue());
+            saved.putBoolean("NoAI", true);
+            resident.load(saved);
+            h.assertTrue(resident.getTraitState().save().getString("TraitId").equals(entry.getValue()),
+                    "真正空、现行、未知的旧特性 ID 不由读取/迁移阶段补录");
+        }
+        h.runAfterDelay(6, () -> {
+            try (var ear = new Ear(level, newResident.position())) {
+                var active = newResident.getTraitState().trait();
+                h.assertTrue(active != null && active.isPrimary()
+                                && active.id().equals(ear.primaryTraitFromPanel(newResident)),
+                        "自然初始化按首个有效 AI 心跳抽到合法主特性，真实面板包发同一个 ID");
+                h.assertTrue("".equals(ear.primaryTraitFromPanel(empty)) && "".equals(ear.primaryTraitFromPanel(unknown))
+                                && "walrus".equals(ear.primaryTraitFromPanel(known))
+                                && unknown.getTraitState().save().getString("TraitId").equals("future:unrecognized"),
+                        "NoAI 旧夹具的明确空/未知仍是空载荷，但不掩盖已知特性，不覆盖原未知 ID");
+            }
+            h.succeed();
+        });
     }
 
     private static Resident speaker(GameTestHelper h, int x) {

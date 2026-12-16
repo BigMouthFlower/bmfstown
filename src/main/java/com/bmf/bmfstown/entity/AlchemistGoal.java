@@ -1642,8 +1642,7 @@ public class AlchemistGoal extends Goal {
     /** 掷本瓶纯度（基础值随段位 + 浮动，clamp ≤1，决策 #27）。 */
     private float rollPurity() {
         var skill = ProfessionType.ALCHEMIST.mainSkill();
-        int tier = com.bmf.bmfstown.entity.profile.SkillTiers.tierOf(
-                this.resident.getGrowth().skillXp(skill));
+        int tier = this.resident.getGrowth().skillTier(skill);
         double base = PurityRules.basePurity(tier,
                 com.bmf.bmfstown.entity.profile.SkillTiers.MAX_TIER);
         if (this.resident.hasPerk(Perks.NODE_AL_ADEPT, "quickfire")) {

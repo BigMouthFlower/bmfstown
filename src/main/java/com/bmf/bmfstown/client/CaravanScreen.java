@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiButton;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.client.ui.UiTheme;
@@ -29,6 +30,7 @@ public final class CaravanScreen extends Screen {
     private static final int ROW = 20;
     private Page page;
     private boolean waiting, rob, services;
+    private Component receipt;
     private int x, y, w, h, rows, split;
     private int firstOffer, firstPayment;
     // Selection is frozen during confirmation, so only the preview (not request indices) can be filtered.
@@ -68,6 +70,10 @@ public final class CaravanScreen extends Screen {
             screen.firstOffer = Math.clamp(screen.firstOffer,
                     response.offer() - screen.rows + 1, Math.max(0, response.offer()));
         }
+        // Use the just-confirmed batch, not a replacement selection in the refreshed manifest.
+        screen.receipt = response.message().equals("caravan.bmfstown.robbed") && screen.current() != null
+                ? t("rob_receipt", screen.product(screen.current()))
+                : response.message().isBlank() ? null : Component.translatable(response.message());
         screen.page = response;
         screen.waiting = false;
         screen.rob = false;
@@ -87,10 +93,10 @@ public final class CaravanScreen extends Screen {
         ModNetworking.sendToServer(new CaravanPackets.Request(page.ticket(), action.ordinal(), index, quantity));
     }
 
-    private void button(int left, int top, int size, Component caption, boolean enabled, Runnable action) {
+    private Button button(int left, int top, int size, Component caption, boolean enabled, Runnable action) {
         var button = Button.builder(caption, b -> action.run()).bounds(x + left, y + top, size, 18).build();
         button.active = enabled && (!waiting || caption.equals(t("leave")));
-        addRenderableWidget(button);
+        return addRenderableWidget(button);
     }
 
     private boolean has(int bit) {
@@ -103,6 +109,11 @@ public final class CaravanScreen extends Screen {
 
     private boolean available() {
         return has(CaravanTrade.SWAP) && current() != null && current().remaining() > 0;
+    }
+
+    private Component robberyIssue() {
+        if (!page.robberyDenied().isEmpty()) return Component.translatable(page.robberyDenied());
+        return available() ? null : t("gone");
     }
 
     private boolean barter() {
@@ -122,7 +133,7 @@ public final class CaravanScreen extends Screen {
         int half = (w - 4) / 2;
         if (rob) {
             button(0, h / 2 + 12, half, t("cancel"), true, this::onClose);
-            button(half + 4, h / 2 + 12, half, t("confirm"), available(), () -> send(Action.ROB));
+            button(half + 4, h / 2 + 12, half, t("confirm"), robberyIssue() == null, () -> send(Action.ROB));
             return;
         }
         if (page.stock() >= 0 && !page.confirming()) {
@@ -134,7 +145,8 @@ public final class CaravanScreen extends Screen {
             return;
         }
         if (page.stock() >= 0) serviceButtons();
-        button(0, h - 64, w, t("settle"), page.settle(), () -> send(Action.SETTLE));
+        button(0, h - 64, w, t("settle"), page.settle(), () -> send(Action.SETTLE))
+                .setTooltip(Tooltip.create(t(page.settle() ? "application" : "no_application")));
         button(0, h - 20, half, t("leave"), true, this::onClose);
         button(half + 4, h - 20, half, t("refresh"), true, () -> send(Action.REFRESH));
     }
@@ -142,12 +154,13 @@ public final class CaravanScreen extends Screen {
     private void tab(int left, int size, Component caption, boolean other) {
         var button = Button.builder(caption, b -> {
             services = other;
+            receipt = null; // A gift or purchase receipt does not describe the other tab's selection.
             rebuildWidgets();
         }).bounds(x + left, y + 16, size, 18).build(builder -> new Button(builder) {
             @Override protected void renderWidget(GuiGraphics g, int mx, int my, float partial) {
                 boolean selected = other == services;
                 THEME.tab(g, getX(), getY(), getWidth(), getHeight(), isHoveredOrFocused(), selected);
-                renderString(g, font, selected ? THEME.title() : THEME.muted());
+                UiButton.caption(g, font, this, selected ? THEME.title() : THEME.muted());
             }
         });
         button.active = other != services && !waiting;
@@ -190,9 +203,12 @@ public final class CaravanScreen extends Screen {
         int q = (w - 9) / 4;
         button(0, h - 20, q, t("leave"), true, this::onClose);
         button(q + 3, h - 20, q, t("refresh"), true, () -> send(Action.REFRESH));
-        button(2 * (q + 3), h - 20, q, t("rob"), available(), () -> { rob = true; rebuildWidgets(); });
-        button(3 * (q + 3), h - 20, w - 3 * (q + 3), t("swap_button"),
+        Component issue = robberyIssue();
+        var seize = button(2 * (q + 3), h - 20, q, t("rob"), issue == null, () -> { rob = true; rebuildWidgets(); });
+        seize.setTooltip(Tooltip.create(issue == null ? t("penalty") : issue.copy().append("\n").append(t("recheck"))));
+        var swap = button(3 * (q + 3), h - 20, w - 3 * (q + 3), t("swap_button"),
                 available() && page.readiness() == 100, () -> send(Action.EXCHANGE));
+        if (!swap.active) swap.setTooltip(Tooltip.create(t(!available() ? "gone" : "barter.hint")));
     }
 
     private void serviceButtons() {
@@ -329,17 +345,25 @@ public final class CaravanScreen extends Screen {
 
     private void drawPanel(GuiGraphics g, int mx, int my, float partial) {
         super.render(g, mx, my, partial);
-        label(g, t("title", page.visitor()), 2, w, THEME.title());
+        Component visitor = t("title", page.visitor());
+        Component hint = t("hint");
+        int hintWidth = Math.min(font.width(hint), w * 2 / 3);
+        int titleWidth = w - hintWidth - 8;
+        g.drawString(font, clipped(visitor, titleWidth), x, y + 2, THEME.title(), false);
+        g.drawString(font, clipped(hint, hintWidth), x + w - hintWidth, y + 2, THEME.muted(), false);
         THEME.rule(g, x, y + 13, w);
         if (rob) {
             if (current() != null) lines(g, t("warning", product(current())), h / 2 - 42, THEME.negative());
-            label(g, t("penalty"), h / 2 - 16, w, THEME.ink());
+            lines(g, t("penalty"), h / 2 - 16, THEME.ink());
+            if (waiting) label(g, t("wait"), h / 2 + 36, w, THEME.muted());
             return;
         }
         if (barter()) drawBarter(g, mx, my);
         else drawServices(g, mx, my);
-        if (my >= y && my < y + 14 && font.width(t("title", page.visitor())) > w)
-            g.renderTooltip(font, t("title", page.visitor()), mx, my);
+        if (my >= y && my < y + 14 && mx >= x && mx < x + w) {
+            if (mx < x + titleWidth && font.width(visitor) > titleWidth) g.renderTooltip(font, visitor, mx, my);
+            if (mx >= x + w - hintWidth && font.width(hint) > hintWidth) g.renderTooltip(font, hint, mx, my);
+        }
     }
 
     private Component product(OfferView offer) {
@@ -432,7 +456,7 @@ public final class CaravanScreen extends Screen {
                     page.overflow() ? THEME.negative() : THEME.positive());
             g.drawString(font, progress, x + length + 8, y + h - 64, THEME.ink(), false);
             boolean warn = page.overflow();
-            Component note = waiting ? t("wait") : !page.message().isBlank() ? Component.translatable(page.message()) :
+            Component note = waiting ? t("wait") : receipt != null ? receipt :
                     !available() ? t("gone") : warn ? t("barter.excess") : page.readiness() == 100 ? t("ready") : t("barter.hint");
             lines(g, note, h - 47, warn ? THEME.negative() : THEME.ink());
         }
@@ -471,8 +495,7 @@ public final class CaravanScreen extends Screen {
                 if (font.width(note) > w && my >= y + offset + 122 && my < y + offset + 136) tooltip = note;
             }
         }
-        Component note = waiting ? t("wait") : page.message().isBlank() ? t("hint")
-                : Component.translatable(page.message());
+        Component note = waiting ? t("wait") : receipt != null ? receipt : Component.empty();
         lines(g, note, h - 43, THEME.muted());
         if (tooltip != null) g.renderTooltip(font, tooltip, mx, my);
     }

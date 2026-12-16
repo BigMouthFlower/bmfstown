@@ -59,6 +59,15 @@ public final class EventSpec {
 
     /** 每日触发上限；IntSupplier 延迟读 Config，null = 不限。 */
     private IntSupplier dailyLimit = null;
+    private DailyBucket dailyBucket;
+
+    /** 同一预算可作用于多个不同事件；仍按各事件保留原有的存档计数键。 */
+    public record DailyBucket(int limit, java.util.Set<EventType> members) {
+        public DailyBucket {
+            members = java.util.Set.copyOf(members);
+            if (limit <= 0 || members.size() < 2) throw new IllegalArgumentException("invalid daily bucket");
+        }
+    }
     /** interval 节流（dayTime tick）；IntSupplier 延迟读 Config，null = 不限。 */
     private IntSupplier interval = null;
     private ClampPolicy clamp = ClampPolicy.DAILY;
@@ -174,8 +183,19 @@ public final class EventSpec {
     public EventSpec daily(IntSupplier limit) {
         mutable();
         this.dailyLimit = limit;
+        this.dailyBucket = null;
         return this;
     }
+
+    public EventSpec daily(DailyBucket bucket) {
+        mutable();
+        if (!bucket.members().contains(this.type)) throw new IllegalArgumentException("event missing from daily bucket");
+        this.dailyBucket = bucket;
+        this.dailyLimit = bucket::limit;
+        return this;
+    }
+
+    DailyBucket dailyBucket() { return this.dailyBucket; }
 
     /** dayTime 间隔限流（tick）；0 = 不限。IntSupplier 延迟读 Config 保持游戏内可调。 */
     public EventSpec interval(IntSupplier ticks) {

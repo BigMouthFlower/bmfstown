@@ -37,10 +37,10 @@ public final class PersonalityEventHandler {
     }
 
     /**
-     * 附近有生物死亡 → 仁慈镇民不悦，残暴镇民兴奋。
+     * 附近有生物死亡 → 残暴镇民兴奋。
      *
-     * <p><b>任何</b>死亡都算（用户定稿："自己杀人也是不行的，就看不了死人"）：
-     * 被怪杀、被玩家杀、战士击杀、甚至仁慈特性的镇民自己作为战士出手——
+     * <p>按已确认的实际死亡送达附近镇民：
+     * 被怪杀、被玩家杀、战士击杀或本人击杀均可感知——
      * 通知死亡点附近 16 格包围盒内的镇民；只有相应特性有反应，死者本人除外。
      */
     @Occurrence(value = "life.death.observation", topic = "life.death")
@@ -73,7 +73,7 @@ public final class PersonalityEventHandler {
     }
 
     /**
-     * 附近发生爆炸 → 残暴镇民兴奋，仁慈镇民不悦。
+     * 附近发生爆炸 → 残暴镇民兴奋，共享死亡感知额度。
      *
      * <p>用 {@code Detonate}（爆炸结算时）而不是 {@code Start}——
      * 每个 explosion 精确触发一次。苦力怕自爆、TNT、下界床爆炸统统算数。
@@ -96,7 +96,7 @@ public final class PersonalityEventHandler {
     }
 
     /**
-     * 附近出现新生成的幼体 → 仁慈欣喜/残暴不悦。
+     * 附近出现新生成的幼体 → 仁慈欣喜。
      * 繁殖产下的幼体走实体出生事件；{@code loadedFromDisk} 过滤掉区块加载回放的
      * 幼体（否则每次读图全镇都"看一遍"繁殖）。
      */

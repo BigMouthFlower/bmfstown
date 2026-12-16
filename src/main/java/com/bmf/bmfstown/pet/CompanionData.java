@@ -23,6 +23,23 @@ final class CompanionData extends SavedData {
     private final Map<UUID, UUID> owners = new HashMap<>();
     private final Map<UUID, Loss> unread = new LinkedHashMap<>();
 
+    // Only an accepted death may turn a reserved canine bond into a pending respawn.
+    record KnightDog(long due, CompoundTag appearance) {
+        boolean waiting() { return due >= 0; }
+        static KnightDog alive() { return new KnightDog(-1, new CompoundTag()); }
+    }
+    final Map<UUID, KnightDog> knightDogs = new HashMap<>();
+
+    void endKnight(UUID pet) {
+        KnightDog dog = knightDogs.remove(pet);
+        if (dog == null) return;
+        if (dog.waiting()) {
+            Bond old = pets.remove(pet);
+            if (old != null) owners.remove(old.owner(), pet);
+        }
+        setDirty();
+    }
+
     record Bond(UUID owner, UUID town, UUID house, UUID bereavement) {
         static Bond atHome(Resident owner, UUID death) {
             return new Bond(owner.getUUID(), owner.getIdentity().townId(),
@@ -91,6 +108,11 @@ final class CompanionData extends SavedData {
             if (bond.town() != null) t.putUUID("Town", bond.town());
             if (bond.house() != null) t.putUUID("House", bond.house());
             if (bond.bereavement() != null) t.putUUID("Bereavement", bond.bereavement());
+            KnightDog dog = knightDogs.get(id);
+            if (dog != null) {
+                t.putLong("DogReturn", dog.due());
+                if (dog.waiting()) t.put("DogAppearance", dog.appearance().copy());
+            }
             entries.add(t);
         });
         tag.put("Bonds", entries);
@@ -113,10 +135,14 @@ final class CompanionData extends SavedData {
         for (Tag element : tag.getList("Bonds", Tag.TAG_COMPOUND)) {
             var t = (CompoundTag) element;
             if (!t.hasUUID("Animal") || !t.hasUUID("Owner")) continue;
-            data.add(t.getUUID("Animal"), new Bond(t.getUUID("Owner"),
+            if (data.add(t.getUUID("Animal"), new Bond(t.getUUID("Owner"),
                     t.hasUUID("Town") ? t.getUUID("Town") : null,
                     t.hasUUID("House") ? t.getUUID("House") : null,
-                    t.hasUUID("Bereavement") ? t.getUUID("Bereavement") : null));
+                    t.hasUUID("Bereavement") ? t.getUUID("Bereavement") : null))
+                    && t.contains("DogReturn", Tag.TAG_LONG) && !t.hasUUID("Bereavement")) {
+                data.knightDogs.put(t.getUUID("Animal"),
+                        new KnightDog(t.getLong("DogReturn"), t.getCompound("DogAppearance").copy()));
+            }
         }
         for (Tag element : tag.getList("Unread", Tag.TAG_COMPOUND)) {
             var t = (CompoundTag) element;

@@ -434,6 +434,8 @@ public class FireworksTests {
         }
         chest.setChanged();
         Resident r = spawnFireworksman(s, helper, "fw|1|2,14,-,n", new BlockPos(5, 1, 5));
+        // 固定本测试的有效模具天赋，不把随机生成后恰逢失忆日的抑制误认作故障。
+        r.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.WALRUS);
         r.getGrowth().setPerkChoice(ProfessionType.FIREWORKSMAN, Perks.NODE_FW_LEGEND,
                 "mold_reuse");
         helper.succeedWhen(() -> {

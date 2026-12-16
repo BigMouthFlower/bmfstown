@@ -1,7 +1,9 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.entity.DylarMemory;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.SkillTiers;
@@ -96,8 +98,17 @@ final class ResidentPerks {
         return "gui.bmfstown.resident.perk.b";
     }
 
-    /** 与服务端使用同一权威门槛的快照。 */
-    private static final int[] PERK_NODE_TIERS = SkillTiers.perkUnlockTiers();
+    private boolean amnesia() {
+        Resident r = menu.getResident();
+        return r != null && TraitType.DYLAR.id().equals(ClientMoodState.traitOf(r.getUUID()))
+                && DylarMemory.isLossDay(r, r.level().getDayTime() / 24000L);
+    }
+
+    private int requiredTier(int node) {
+        Resident r = menu.getResident();
+        boolean sage = r != null && TraitType.FOOL_SAGE.id().equals(ClientMoodState.traitOf(r.getUUID()));
+        return Perks.requiredTier(sage ? TraitType.FOOL_SAGE : null, node);
+    }
 
     /** perk 区顶（GUI 相对）：效率行下方留 2px。 */
     private int perkAreaTop() {
@@ -113,7 +124,7 @@ final class ResidentPerks {
         java.util.List<PerkRow> rows = new java.util.ArrayList<>();
         for (int n = 0; n < perkNodeIds().length; n++) {
             rows.add(new PerkRow(n, -1));
-            if (n == this.perkExpandedNode && tier >= PERK_NODE_TIERS[n]) {
+            if (n == this.perkExpandedNode && tier >= requiredTier(n)) {
                 for (int b = 0; b < perkBranchIds()[n].length; b++) {
                     rows.add(new PerkRow(n, b));
                 }
@@ -158,7 +169,7 @@ final class ResidentPerks {
     private int mainSkillTier() {
         var current = currentProfession();
         var skill = current == null ? null : current.mainSkill();
-        if (skill == null || this.menu.getResident() == null) {
+        if (skill == null || this.menu.getResident() == null || amnesia()) {
             return -1;
         }
         return SkillTiers.tierOf(
@@ -202,7 +213,7 @@ final class ResidentPerks {
             int i = this.perkScroll + v;
             if (i >= perkRows.size()) break;
             PerkRow row = perkRows.get(i);
-            boolean unlocked = perkTier >= PERK_NODE_TIERS[row.node()];
+            boolean unlocked = perkTier >= requiredTier(row.node());
             int rowY = y + perkAreaTop() + v * ROW_H;
             boolean hovered = !page.modal() && mouseX >= x + 5 && mouseX < scrollbarX()
                     && mouseY >= rowY && mouseY < rowY + ROW_H;
@@ -234,7 +245,7 @@ final class ResidentPerks {
             }
             PerkRow row = rows.get(i);
             int n = row.node();
-            boolean unlocked = tier >= PERK_NODE_TIERS[n];
+            boolean unlocked = tier >= requiredTier(n);
             int textY = perkAreaTop() + v * ROW_H + 3;
             if (row.branch() < 0) {
                 drawPerkLine(gfx, perkNodeLabel(n, unlocked), textY, unlocked ? CHARCOAL.ink() : CHARCOAL.disabled());
@@ -258,8 +269,10 @@ final class ResidentPerks {
     private String perkNodeLabel(int n, boolean unlocked) {
         int selected = unlocked ? perkSelectedBranch(n) : -1;
         String status;
-        if (!unlocked) {
-            status = I18n.get("gui.bmfstown.resident.perk.locked", PERK_NODE_TIERS[n] + 1);
+        if (amnesia()) {
+            status = I18n.get("gui.bmfstown.resident.perk.amnesia");
+        } else if (!unlocked) {
+            status = I18n.get("gui.bmfstown.resident.perk.locked", requiredTier(n) + 1);
         } else if (selected >= 0) {
             status = I18n.get("gui.bmfstown.resident.perk.chosen",
                     I18n.get(branchKeyPrefix() + "name." + n + "." + selected));
@@ -354,7 +367,7 @@ final class ResidentPerks {
                 PerkRow row = rows.get(idx);
                 if (row.branch() < 0) {
                     // 节点行：已解锁的展开/收起；展开时滚到该节点置顶，分支直接可见
-                    if (perkTier >= PERK_NODE_TIERS[row.node()]) {
+                    if (perkTier >= requiredTier(row.node())) {
                         this.perkExpandedNode = this.perkExpandedNode == row.node() ? -1 : row.node();
                         clampPerkScroll();
                     }
@@ -394,7 +407,7 @@ final class ResidentPerks {
                 if (index < rows.size()) {
                     PerkRow row = rows.get(index);
                     int n = row.node();
-                    String text = row.branch() < 0 ? perkNodeLabel(n, mainSkillTier() >= PERK_NODE_TIERS[n])
+                    String text = row.branch() < 0 ? perkNodeLabel(n, mainSkillTier() >= requiredTier(n))
                             : perkBranchLabel(n, row.branch());
                     if (row.branch() >= 0 || font.width(text) > scrollbarX() - host.leftPos() - 10) {
                         gfx.renderTooltip(font, font.split(Component.literal(text), Math.min(220, host.width - 40)),

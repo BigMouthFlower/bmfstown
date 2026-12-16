@@ -1585,7 +1585,7 @@ public final class TownManager {
                     return;
                 }
             }
-            ok = data.remove(targetId.substring(2), null);
+            ok = town != null && TownMembership.disband(player.serverLevel(), town.id());
         } else if (targetId.startsWith("Z:")) {
             java.util.UUID zoneId = java.util.UUID.fromString(targetId.substring(2));
             Town host = null;

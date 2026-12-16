@@ -22,7 +22,9 @@ public enum TownWandMode {
     /** 酒馆（v0.15.1 起，决策 #63；#64 后=营业场所）：点单上酒/菜单排产/DJ 点歌的经营区；玩家自搭，无专属方块。 */
     TAVERN("酒馆"),
     PLAZA("广场"),
-    GRAVEYARD("墓地");
+    GRAVEYARD("墓地"),
+    SAFE_ZONE("安全区"),
+    STABLE("马厩");
 
     /** 中文名。写死在枚举里（界面提示用的都是字面中文，与项目其它 UI 一致）。 */
     public final String zhName;

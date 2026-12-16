@@ -35,7 +35,7 @@ import java.util.List;
 public final class BookLexicon {
 
     // 谓语词表：lang 键固定编号（中英双语都在 lang 文件里维护）。
-    // 动宾 / 主谓宾 / 闲书内容页三处共用这一个池子。
+    // 动宾 / 主谓宾两处共用这一个池子。
     private static final String[] VERB_KEYS = {
             "lexicon.bmfstown.verb.1", "lexicon.bmfstown.verb.2", "lexicon.bmfstown.verb.3",
             "lexicon.bmfstown.verb.4", "lexicon.bmfstown.verb.5", "lexicon.bmfstown.verb.6",
@@ -105,33 +105,18 @@ public final class BookLexicon {
         };
     }
 
-    /** 按种子生成书名（translatable 组合树，双语显示自动本地化）。 */
+    /** 标题、简介和读书话题共用六种句式的同一组词，简介不再独立抽取。 */
     public static MutableComponent title(long seed) {
-        BookWords words = deconstruct(seed);
-        return switch (words.template()) {
-            case 0 -> Component.translatable("book.bmfstown.title.a",
-                    words.word(0), words.word(1));                       // 修饰语之中心语
-            case 1 -> Component.translatable("book.bmfstown.title.b",
-                    words.word(0), words.word(1));                       // 修饰语的中心语
-            case 2 -> Component.translatable("book.bmfstown.title.c",
-                    words.word(0));                                      // 〜录
-            case 3 -> Component.translatable("book.bmfstown.title.d",
-                    words.word(0), words.word(1));                       // 论X与Y（并列）
-            case 4 -> Component.translatable("book.bmfstown.title.e",
-                    words.word(0), words.word(1));                       // 动宾
-            default -> Component.translatable("book.bmfstown.title.f",
-                    words.word(0), words.word(1), words.word(2));        // 主谓宾
-        };
+        return render("title", deconstruct(seed));
     }
 
-    /** 按种子生成一段"内容"（图一乐文本，同样确定性重放）。 */
-    public static List<Component> pages(long seed) {
-        RandomSource random = RandomSource.create(seed ^ 0x5DEECE66DL);
-        List<Component> pages = new ArrayList<>(2);
-        MutableComponent verb = Component.translatable(VERB_KEYS[random.nextInt(VERB_KEYS.length)]);
-        pages.add(Component.translatable("book.bmfstown.idle.page1", adjective(random), noun(random), verb));
-        pages.add(Component.translatable("book.bmfstown.idle.page2", noun(random), adjective(random)));
-        return pages;
+    public static MutableComponent synopsis(long seed) {
+        return render("synopsis", deconstruct(seed));
+    }
+
+    private static MutableComponent render(String section, BookWords words) {
+        char template = (char) ('a' + words.template());
+        return Component.translatable("book.bmfstown." + section + "." + template, words.words().toArray());
     }
 
     // ------------------------------------------------------------

@@ -71,7 +71,9 @@ public final class WorkerBubbleClient {
             case null -> null;
             case ADMIRE -> ADMIRE;
             case AGREE -> AGREE;
-            case PUZZLED -> PUZZLED;
+            case PUZZLED, AMNESIA -> PUZZLED;
+            case FLASH -> ATTENTION;
+            case CELEBRATE -> ADMIRE;
             case DISPLEASED -> DISPLEASED;
             case THINK -> THINK;
         };
@@ -79,16 +81,20 @@ public final class WorkerBubbleClient {
 
     @SubscribeEvent
     public static void render(RenderLivingEvent.Post<?, ?> event) {
-        if (!(event.getEntity() instanceof Resident resident) || !resident.isAlive()) return;
+        if (!(event.getEntity() instanceof Resident resident)) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.level != resident.level() || mc.player == null || mc.options.hideGui
-                || mc.screen != null || ResidentPortrait.rendering() || resident.isSleeping() || resident.isOnFire()
+                || mc.screen != null || ResidentPortrait.rendering()
                 || TownPhotoScreen.active() || resident.isInvisibleTo(mc.player)
                 || resident.distanceToSqr(mc.player) > 64.0D * 64.0D) return;
         long now = mc.level.getGameTime();
         float speechWidth = SpeechOverlay.overheadHalfWidth(resident);
-        ResourceLocation texture = ScholarBubbleClient.workIcon(resident);
-        if (texture == null) texture = workTexture(WorkIcon.fromId(resident.workIconId()));
+        LifeEmote emote = LifeEmote.visible(resident.lifeEmote(), now);
+        boolean outcome = emote != null && emote.outcomePriority();
+        if (!outcome && (!resident.isAlive() || resident.isSleeping() || resident.isOnFire())) return;
+        ResourceLocation texture = outcome ? (emote == LifeEmote.FLASH ? ATTENTION : ADMIRE)
+                : ScholarBubbleClient.workIcon(resident);
+        if (!outcome && texture == null) texture = workTexture(WorkIcon.fromId(resident.workIconId()));
         if (texture == null) {
             if (resident.hurtTime > 0 || resident.distanceToSqr(mc.player) > 24.0D * 24.0D) return;
             LeisureIcon action = LeisureIcon.visible(resident.leisureIcon(), now);
@@ -104,7 +110,8 @@ public final class WorkerBubbleClient {
                     texture = LEISURE[action.ordinal()];
                 }
             }
-        } else if (speechWidth > 0) return;
+        } else if ((!outcome && speechWidth > 0)
+                || (outcome && resident.distanceToSqr(mc.player) > 24.0D * 24.0D)) return;
         PoseStack pose = event.getPoseStack();
         pose.pushPose();
         // Above the vanilla name-tag baseline, under the separate speech slot when it is available.

@@ -221,7 +221,7 @@ public final class Perks {
             com.bmf.bmfstown.entity.domain.Growth growth, TraitType trait,
             String node, String branch) {
         ProfessionType profession = identity.profession();
-        if (profession == null || profession != ownerOf(node) || profession.mainSkill() == null) {
+        if (growth.abilitiesSuppressed() || profession == null || profession != ownerOf(node) || profession.mainSkill() == null) {
             return false;
         }
         String[] nodes = nodeIds(profession);
@@ -230,7 +230,7 @@ public final class Perks {
             if (!nodes[n].equals(node)) {
                 continue;
             }
-            int required = trait == TraitType.FOOL_SAGE ? SkillTiers.MAX_TIER : REQUIRED_TIERS[n];
+            int required = requiredTier(trait, n);
             if (SkillTiers.tierOf(growth.skillXp(profession.mainSkill())) < required) {
                 return false;
             }
@@ -242,6 +242,11 @@ public final class Perks {
             return false;
         }
         return false;
+    }
+
+    /** 玩家看到的等级门槛与服务端判定共用，段位下标从 0 开始。 */
+    public static int requiredTier(TraitType trait, int node) {
+        return trait == TraitType.FOOL_SAGE ? SkillTiers.MAX_TIER : REQUIRED_TIERS[node];
     }
 
     private Perks() {

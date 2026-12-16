@@ -37,7 +37,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.DoubleSupplier;
-import net.minecraft.network.chat.contents.TranslatableContents;
 
 /** 广场、酒馆与围火共用的一轮问答。场所负责到场和空闲判定；只有同一段活动里的实际接话才能结算。 */
 final class LeisureConversation {
@@ -175,22 +174,17 @@ final class LeisureConversation {
 
     private sealed interface Subject permits Topic, SharedFact, Story, Interest {}
 
-    /** 单向分享：听者并没有同一喜好，只能回应讲述，不作同好证明。 */
+    /** 单向分享从开场者的有效喜好来；即使之后听者也说喜欢，也不补造已核实的共同喜好话题。 */
     private record Interest(String id) implements Subject {
-        Component name(Resident speaker) {
+        PreferenceView preference(Resident speaker) {
             return speaker.effectivePreferenceViews().stream()
                     .filter(v -> v.liked() && !SocialPreferences.CATEGORY.equals(v.category()) && v.id().equals(id))
-                    .map(PreferenceView::name).findFirst().orElse(null);
+                    .findFirst().orElse(null);
         }
 
-        Component answer(Resident speaker, Resident listener) {
-            var subject = name(speaker);
-            if (subject == null) return null;
-            if (listener.dislikesPreference(id)) {
-                return Component.translatable("dialog.bmfstown.plaza.differ", subject);
-            }
-            // 只有喜好事实，没有“为何喜欢”的证据。保留旧问句资源，但不选悬空追问。
-            return acknowledgement(listener, id.hashCode());
+        Component answer(ServerLevel level, Resident speaker, Resident listener) {
+            var reply = PreferenceReplies.answer(level, listener, preference(speaker));
+            return reply == null ? null : reply.line();
         }
     }
 
@@ -264,31 +258,14 @@ final class LeisureConversation {
         }
     }
 
-    private static Component acknowledgement(Resident listener, int salt) {
-        boolean think = ((listener.getUUID().hashCode() ^ salt) & 1) != 0;
-        return Component.translatable("dialog.bmfstown.teach.learn." + (think ? 3 : 1));
-    }
-
-    private static boolean isBrief(Component text) {
-        return text != null && text.getContents() instanceof TranslatableContents translated
-                && (translated.getKey().equals("dialog.bmfstown.teach.learn.1")
-                    || translated.getKey().equals("dialog.bmfstown.teach.learn.3"));
-    }
-
-    /** 仅在另一句短应和也通过原句去重时替换；换同伴不豁免个人限制。 */
     private static Component readyReply(Resident listener, Component text) {
-        if (text == null) return null;
-        if (DialogEngine.freshLine(listener, text)) return text;
-        if (!isBrief(text)) return null;
-        var alternate = Component.translatable(text.equals(Component.translatable("dialog.bmfstown.teach.learn.1"))
-                ? "dialog.bmfstown.teach.learn.3" : "dialog.bmfstown.teach.learn.1");
-        return DialogEngine.freshLine(listener, alternate) ? alternate : null;
+        return text != null && DialogEngine.freshLine(listener, text) ? text : null;
     }
 
     private static Component truthfulReply(ServerLevel level, Resident speaker, Resident listener, Subject topic) {
         return switch (topic) {
             case Interest interest -> LifeStories.ready(level, speaker, listener)
-                    ? interest.answer(speaker, listener) : null;
+                    ? interest.answer(level, speaker, listener) : null;
             case Story story -> story.exchange().stillValid(level, speaker, listener)
                     ? story.exchange().reply(listener) : null;
             case Topic memory -> stillHas(speaker, memory) && memoryLine(speaker, level, memory) != null
@@ -391,6 +368,9 @@ final class LeisureConversation {
         Component reply = readyReply(listener, content);
         if (reply == null) {
             trace(question, "REPLY", "LINE_REPEAT");
+            if (question.topic() instanceof Interest) {
+                trace(question, "REPLY", acknowledgeSilently(initiator, listener, question.topic()) ? "GESTURE" : "LISTENED");
+            }
             return false;
         }
         boolean needsClosing = question.topic() instanceof Story s && s.exchange().closingLine() != null;
@@ -504,7 +484,6 @@ final class LeisureConversation {
             if (weather) rememberWeather(listener, turn.day());
             if (turn.topic() instanceof Interest oneWay) {
                 if (listener.dislikesPreference(oneWay.id())) LifeEmote.DISPLEASED.show(listener);
-                else LifeEmote.PUZZLED.show(listener);
             } else if (interest != null && (turn.conversationId() & 1) == 0) {
                 LifeEmote.AGREE.show(initiator);
             }
@@ -528,7 +507,7 @@ final class LeisureConversation {
     @Occurrence(value = "social.open", topic = "social.exchange")
     private boolean openTopic(ServerLevel level, List<Resident> gathering, long day, long tick,
                               UUID place, DoubleSupplier roll) {
-        Offer weather = null, interest = null, solo = null;
+        Offer weather = null, interest = null, solo = null, silentInterest = null;
         var openers = new ArrayList<>(gathering);
         java.util.Collections.rotate(openers, level.random.nextInt(openers.size()));
         // 保证轮换，但上一轮开口人如果是唯一有话者，不会白丢当前场合。
@@ -583,10 +562,11 @@ final class LeisureConversation {
                         var personal = personalInterest(level, speaker, partner, tick, place);
                         if (personal != null) {
                             viableFallback = true;
-                            // 单独分享兴趣可以加入这一对真正有得聊的题池；只有这个弱题时，
-                            // 仍优先检查其他同伴真正共享的话题，避免全场老在自我介绍。
-                            if (topics.isEmpty()) interest = personal;
-                            else topics.add(personal.candidate());
+                            // 仍优先真正有回应的话题；如果只剩单向分享，听者可只看着对方。
+                            if (!personal.oral()) {
+                                if (silentInterest == null) silentInterest = personal.offer();
+                            } else if (topics.isEmpty()) interest = personal.offer();
+                            else topics.add(personal.offer().candidate());
                         }
                     }
                 }
@@ -602,7 +582,8 @@ final class LeisureConversation {
         }
         if (weather != null) return attempt(level, place, weather, day, tick, roll);
         if (interest != null) return attempt(level, place, interest, day, tick, roll);
-        if (solo != null) return attempt(level, place, solo, day, tick, roll);
+        Offer fallback = solo != null ? solo : silentInterest;
+        if (fallback != null) return attempt(level, place, fallback, day, tick, roll);
         trace(level, place, "OPEN", "NO_VIABLE_OFFER", null, null, null);
         return false;
     }
@@ -661,7 +642,9 @@ final class LeisureConversation {
 
     private record Offer(Resident speaker, Resident partner, Candidate candidate) {}
 
-    private Offer personalInterest(ServerLevel level, Resident speaker, Resident partner, long now, UUID place) {
+    private record InterestOffer(Offer offer, boolean oral) {}
+
+    private InterestOffer personalInterest(ServerLevel level, Resident speaker, Resident partner, long now, UUID place) {
         var data = speaker.getPersistentData();
         var other = interests(partner.effectivePreferenceViews());
         var choices = speaker.effectivePreferenceViews().stream().filter(v -> v.liked()
@@ -673,12 +656,23 @@ final class LeisureConversation {
         int offset = level.random.nextInt(choices.size());
         String line = speaker.axisValue(PersonalityAxis.EXPRESSION) > PersonalityAxis.NEUTRAL_MAX
                 ? "dialog.bmfstown.plaza.fond" : "dialog.bmfstown.plaza.like";
+        InterestOffer fallback = null;
         for (int i = 0; i < choices.size(); i++) {
             var pick = choices.get((offset + i) % choices.size());
-            var candidate = new Candidate(new Interest(pick.id()), TopicFamily.INTEREST, Component.translatable(line, pick.name()));
-            if (consider(level, place, speaker, partner, candidate, now)) return new Offer(speaker, partner, candidate);
+            var subject = new Interest(pick.id());
+            var candidate = new Candidate(subject, TopicFamily.INTEREST, Component.translatable(line, pick.name()));
+            String blocked = unavailable(speaker, candidate, now);
+            if (blocked != null) {
+                trace(level, place, "CANDIDATE", blocked, speaker, partner, candidate.subject());
+                continue;
+            }
+            var reply = PreferenceReplies.answer(level, partner, pick);
+            if (reply == null) continue;
+            var offer = new Offer(speaker, partner, candidate);
+            if (readyReply(partner, reply.line()) != null) return new InterestOffer(offer, true);
+            if (fallback == null) fallback = new InterestOffer(offer, false);
         }
-        return null;
+        return fallback;
     }
 
     private static boolean weatherFree(Resident resident, long day) {
@@ -785,13 +779,9 @@ final class LeisureConversation {
         if (topic.type() == EventType.ATE_FAVORED && topic.item() != null) {
             ResourceLocation item = ResourceLocation.tryParse(topic.item());
             if (item != null && BuiltInRegistries.ITEM.containsKey(item)) {
-                // 喜欢原料不等于尝过这道菜。只说自己真正喜欢的对象，不走进食事件或奖励路径。
+                // 喜欢原料不等于尝过这道菜，只用自己的有效喜好回应。无证据不扩充旧回忆题池。
                 var hits = FoodPreferenceIndex.get(level).match(BuiltInRegistries.ITEM.get(item).getDefaultInstance());
-                for (var view : listener.effectivePreferenceViews()) {
-                    if (view.liked() && hits.contains(view.id())) {
-                        return Component.translatable("dialog.bmfstown.plaza.like", view.name());
-                    }
-                }
+                return PreferenceReplies.opinion(listener, hits, PreferenceReplies.exactFood(item));
             }
         }
         return null;

@@ -53,9 +53,10 @@ public final class WorkIconTests {
             r.setLifeEmote(0L);
             emote.show(r);
             long stamp = r.lifeEmote();
+            int window = emote == LifeEmote.AMNESIA ? 52 : 48;
             h.assertTrue(LifeEmote.visible(stamp, now - 1) == null
-                    && LifeEmote.visible(stamp, now) == emote && LifeEmote.visible(stamp, now + 47) == emote
-                    && LifeEmote.visible(stamp, now + 48) == null, "跨时钟、到期边界");
+                    && LifeEmote.visible(stamp, now) == emote && LifeEmote.visible(stamp, now + window - 1) == emote
+                    && LifeEmote.visible(stamp, now + window) == null, "跨时钟、到期边界");
             LifeEmote.DISPLEASED.show(r);
             h.assertTrue(r.lifeEmote() == stamp, "不同表态共用冷却");
         }

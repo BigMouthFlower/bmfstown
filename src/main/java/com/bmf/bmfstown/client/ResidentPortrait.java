@@ -4,6 +4,7 @@ import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 import com.bmf.bmfstown.entity.Resident;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.util.Mth;
@@ -15,6 +16,12 @@ final class ResidentPortrait {
     private static final int HEIGHT = 158;
 
     private ResidentPortrait() {}
+
+    /** Both list views use the catalog texture and its hat layer, never a live entity render. */
+    static void drawFace(GuiGraphics g, String skinId, int x, int y, int size) {
+        var texture = ClientSkinCatalog.locationOf(skinId);
+        PlayerFaceRenderer.draw(g, texture != null ? texture : ResidentRenderer.FALLBACK_TEXTURE, x, y, size);
+    }
 
     // InventoryScreen renders the live entity on the render thread. Guard this call only.
     private static int portraitDepth;

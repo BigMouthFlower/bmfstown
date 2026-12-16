@@ -6,6 +6,7 @@ import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.network.CaravanPackets;
 import com.bmf.bmfstown.network.CaravanPackets.Action;
 import com.bmf.bmfstown.network.CaravanPackets.Page;
+import com.bmf.bmfstown.network.CaravanPackets.Robbery;
 import com.bmf.bmfstown.pet.Companions;
 import com.bmf.bmfstown.town.ForeignVisits;
 import com.bmf.bmfstown.town.ForeignVisitsData;
@@ -205,7 +206,9 @@ public final class CaravanTrade {
                 new CaravanPackets.OfferView(new ItemStack(o.item, o.amount), o.remaining, o.category.ordinal())).toList();
         OPEN.put(player, new Session(ticket, guest.getUUID(), guest.getIdentity().foreignVisitId(), target, q.free,
                 level.getGameTime() + 1200, draft, inventory, offer == null ? 0 : offer.remaining));
-        return new Page(ticket, previous, guest.getName().getString(), lot == null ? -1 : lot.displayStock(),
+        int stock = lot == null ? -1 : planRobbery(player, host, lot, offer, new TradeInventory(player.getInventory()))
+                .withStock(lot.displayStock());
+        return new Page(ticket, previous, guest.getName().getString(), stock,
                 offer == null ? Component.empty() : offer.item.getDescription(),
                 q.animal == null ? Component.empty() : q.animal.getType().getDescription(),
                 q.recipient == null ? "" : q.recipient.getName().getString(), target != null, q.free, q.likes,
@@ -217,7 +220,9 @@ public final class CaravanTrade {
     public static void handle(ServerPlayer player, CaravanPackets.Request request) {
         if (!NetworkRegistry.hasChannel(player.connection, Page.TYPE.id())) return;
         Page answer = perform(player, request);
-        if (answer != null) player.connection.send(answer);
+        // A second open can supersede an earlier ticket. Never strand that screen in "waiting".
+        // The client ignores the close if it has already advanced to another ticket.
+        player.connection.send(answer != null ? answer : close(request.ticket(), "closed"));
     }
 
     static Page perform(ServerPlayer player, CaravanPackets.Request request) {
@@ -302,7 +307,11 @@ public final class CaravanTrade {
     }
 
     private static Page close(Session session, String msg) {
-        return new Page(session.ticket, session.ticket, "", -2, Component.empty(), Component.empty(), "",
+        return close(session.ticket, msg);
+    }
+
+    private static Page close(UUID ticket, String msg) {
+        return new Page(ticket, ticket, "", -2, Component.empty(), Component.empty(), "",
                 false, false, false, "", false, key(msg));
     }
 
@@ -357,15 +366,25 @@ public final class CaravanTrade {
         return key("done");
     }
 
+    /** Preview and settlement both stage a whole batch in a private inventory copy. Never consume payment. */
+    private static Robbery planRobbery(ServerPlayer player, Town host, Lot lot, Offer offer, TradeInventory inventory) {
+        var claim = new Claim(lot.visit, lot.merchant, player.getUUID(), true);
+        if (CaravanCargo.get(player.serverLevel()).claims.contains(claim)) return Robbery.REPEAT;
+        if (offer == null || offer.remaining <= 0) return Robbery.GONE;
+        if (!CaravanIncidents.registered(host, player)) return Robbery.MEMBER;
+        if (!CaravanIncidents.responsible(host, player)) return Robbery.OUTSIDE;
+        return inventory.receive(offer.item, offer.amount) ? Robbery.READY : Robbery.FULL;
+    }
+
     private static String exchange(ServerPlayer player, Resident guest, Town host, Lot lot, Draft draft, boolean robbery) {
         var data = CaravanCargo.get(player.serverLevel());
-        if (robbery && !CaravanIncidents.responsible(host, player)) return key("account");
-        if (robbery && data.claims.contains(new CaravanCargo.Claim(lot.visit, guest.getUUID(), player.getUUID(), true)))
-            return key("gone");
         Offer offer = offerAt(lot, draft.offer);
-        if (offer == null || offer.remaining <= 0) return key("gone");
         var inventory = new TradeInventory(player.getInventory());
-        if (!robbery) {
+        if (robbery) {
+            var status = planRobbery(player, host, lot, offer, inventory);
+            if (status != Robbery.READY) return status.message();
+        } else {
+            if (offer == null || offer.remaining <= 0) return key("gone");
             var lines = lines(offer, draft);
             var plan = BarterBalance.plan(offer.need, lines);
             if (plan.charged() < offer.need) return key("payment");
@@ -373,8 +392,8 @@ public final class CaravanTrade {
                 int count = plan.counts().get(i);
                 if (count > 0 && !inventory.pay(lines.get(i).item(), count)) return key("payment");
             }
+            if (!inventory.receive(offer.item, offer.amount)) return key("full");
         }
-        if (!inventory.receive(offer.item, offer.amount)) return key("full");
         data.consume(offer);
         inventory.apply();
         player.inventoryMenu.broadcastChanges();

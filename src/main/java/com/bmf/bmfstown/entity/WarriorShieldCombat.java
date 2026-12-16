@@ -268,7 +268,7 @@ final class WarriorShieldCombat {
     // ==========================================================
 
     static ShieldBook activeBook(Resident resident) {
-        if (resident.getIdentity().profession() != ProfessionType.WARRIOR) {
+        if (resident.getGrowth().abilitiesSuppressed() || resident.getIdentity().profession() != ProfessionType.WARRIOR) {
             return ShieldBook.NONE;
         }
         var knowledge = resident.getKnowledge();

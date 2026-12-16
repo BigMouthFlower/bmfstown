@@ -69,7 +69,9 @@ public final class AcceptedDeathTests {
     }
 
     private static int quota(Resident r) {
-        return r.getStatus().save().getCompound("EventCounters").getInt("KILL");
+        var counts = r.getStatus().save().getCompound("EventCounters");
+        if (counts.getInt("KILL") != 0) throw new IllegalStateException("撤销的额外击杀反应不能再写入");
+        return counts.getInt("DEATH_NEARBY");
     }
 
     public static void cancelOnly(LivingEntity victim, EventPriority priority, Runnable action) {
@@ -130,7 +132,7 @@ public final class AcceptedDeathTests {
         bonds.record(level, victim, friend, 102L, true);
         h.assertTrue(bonds.areFriends(victim.getUUID(), friend.getUUID()), "好友前置条件");
         Resident observer = resident(h, 6);
-        observer.getTraitState().setTraitForCommand(TraitType.MERCIFUL);
+        observer.getTraitState().setTraitForCommand(TraitType.CRUEL);
         observer.getStatus().setMood(50);
         var damage = level.damageSources().mobAttack(killer);
         int beforeXp = killer.getGrowth().skillXp(SkillType.COMBAT);
@@ -153,7 +155,7 @@ public final class AcceptedDeathTests {
         h.assertTrue(victim.getInventory().getItem(0).isEmpty() && dropped(victim) == 7
                 && GraveyardData.get(level).find(victim.getUUID()) != null && Chronicle.has(level, town, key)
                 && FriendLosses.testOnlyPendingCount(level, friend.getUUID()) == 1
-                && firstMood < 50 && observer.getMood() == firstMood
+                && firstMood > 50 && observer.getMood() == firstMood
                 && kills(killer) == 1 && practices(scholar) == 1
                 && firstXp > beforeXp && killer.getGrowth().skillXp(SkillType.COMBAT) == firstXp,
                 "确认后仅掉落、登记、排队、目击、增长、见习一次");
@@ -210,12 +212,12 @@ public final class AcceptedDeathTests {
                 && quota(killer) == 0, "死亡取消后只剩零血也不能记杀");
         var other = h.spawn(EntityType.COW, new BlockPos(4, 1, 3));
         other.hurt(level.damageSources().indirectMagic(target, killer), 1000F);
-        h.assertTrue(kills(killer) == 1 && quota(killer) == 0,
-                "非战士间接击杀有战绩，但不扩展近战心情");
+        h.assertTrue(kills(killer) == 1 && quota(killer) == 1,
+                "非战士间接击杀有战绩，也只产生一次附近目击");
         target.setHealth(0.1F);
         target.invulnerableTime = 0;
-        h.assertTrue(killer.doHurtTarget(target) && kills(killer) == 2 && quota(killer) == 1,
-                "下一次真实近战死亡应结算");
+        h.assertTrue(killer.doHurtTarget(target) && kills(killer) == 2 && quota(killer) == 2,
+                "下一次真实近战死亡照常计战绩和附近目击，不另加近战效果");
         h.succeed();
     }
 
@@ -248,13 +250,13 @@ public final class AcceptedDeathTests {
         outer.invulnerableTime = 0;
         killer.getRandom().setSeed(4096L);
         h.assertTrue(killer.doHurtTarget(outer) && !outer.isAlive() && kills(killer) == 2
-                && quota(killer) == Math.min(2, com.bmf.bmfstown.config.Config.MOOD_TRAIT_KILL_DAILY_LIMIT.get()),
+                && quota(killer) == 2,
                 "第二次独立击杀仍应正常入账");
         h.succeed();
     }
 
     @GameTest(template = ROOM)
-    public static void actualKillJoyBelongsToCrueltyNotAggression(GameTestHelper h) {
+    public static void nearbyDeathJoyDoesNotAddSeparateKillReward(GameTestHelper h) {
         Resident aggressive = resident(h, 2);
         Resident cruel = resident(h, 7);
         cruel.getTraitState().setTraitForCommand(TraitType.CRUEL);
@@ -265,10 +267,10 @@ public final class AcceptedDeathTests {
         second.setHealth(0.1F);
         h.assertTrue(aggressive.doHurtTarget(first) && kills(aggressive) == 1 && quota(aggressive) == 0,
                 "攻击性满格但没有残暴：实际击杀保留战绩，不给击杀反应");
-        h.assertTrue(cruel.doHurtTarget(second) && kills(cruel) == 1 && quota(cruel) == 1,
-                "温和但残暴：实际击杀应有一次击杀反应");
+        h.assertTrue(quota(cruel) == 1 && cruel.doHurtTarget(second) && kills(cruel) == 1 && quota(cruel) == 2,
+                "温和但残暴：目击别人和本人击杀各一次，只有附近死亡反应");
         second.die(h.getLevel().damageSources().mobAttack(cruel));
-        h.assertTrue(kills(cruel) == 1 && quota(cruel) == 1, "重复死亡调用不重复给战绩和心情");
+        h.assertTrue(kills(cruel) == 1 && quota(cruel) == 2, "重复死亡调用不重复给战绩和心情");
         h.succeed();
     }
 

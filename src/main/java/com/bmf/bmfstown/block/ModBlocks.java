@@ -61,6 +61,9 @@ public final class ModBlocks {
     public static final DeferredBlock<TavernMenuBookBlock> TAVERN_MENU_BOOK =
             BLOCKS.registerBlock("tavern_menu_book", TavernMenuBookBlock::new, menuProperties());
 
+    public static final DeferredBlock<TackRackBlock> TACK_RACK =
+            BLOCKS.registerBlock("tack_rack", TackRackBlock::new, menuProperties());
+
     private static BlockBehaviour.Properties menuProperties() {
         return BlockBehaviour.Properties.of().mapColor(MapColor.WOOD).strength(1.2F)
                 .sound(SoundType.WOOD).noOcclusion().pushReaction(PushReaction.DESTROY);

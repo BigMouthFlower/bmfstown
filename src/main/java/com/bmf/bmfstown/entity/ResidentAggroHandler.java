@@ -58,7 +58,8 @@ public final class ResidentAggroHandler {
             return;
         }
         net.minecraft.world.entity.Mob mob = (net.minecraft.world.entity.Mob) event.getEntity();
-        if (mob instanceof Creeper || mob instanceof EnderMan
+        if (com.bmf.bmfstown.town.HostileEncounters.managedActor(mob)
+                || mob instanceof Creeper || mob instanceof EnderMan
                 || mob instanceof ZombifiedPiglin) {
             return; // 苦力怕不炸镇民；中立生物不主动攻击 NPC
         }

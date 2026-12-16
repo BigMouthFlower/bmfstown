@@ -7,6 +7,8 @@
     "AbstractArrowMixin",
     "CampfireSessionMixin",
     "LivingDeathMixin",
+    "SelflessDamageMixin",
+    "LivingChargeAccessor",
     "ServerPlayerDeathMixin",
     "BrewingStandBlockEntityMixin",
     "BrewingStandBlockEntityAccessor",

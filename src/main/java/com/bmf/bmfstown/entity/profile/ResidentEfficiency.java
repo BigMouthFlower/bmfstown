@@ -36,7 +36,7 @@ public final class ResidentEfficiency {
         int grit = r.axisValue(PersonalityAxis.GRIT), focus = r.axisValue(PersonalityAxis.FOCUS);
         var location = Wanderlust.of(r);
         int mood = location.effectiveMood(r.getStatus().mood());
-        EfficiencyMath.applyBase(c, r.getGrowth().skillXp(skill), mood,
+        EfficiencyMath.applyBase(c, r.getGrowth().activeXp(skill), mood,
                 job == ProfessionType.WARRIOR && r.hasPerk(Perks.NODE_ADEPT, "strong"), grit, focus);
         switch (job) {
             case WARRIOR -> {
@@ -53,7 +53,7 @@ public final class ResidentEfficiency {
                     var discipline = ProfessionType.byName(p.professionId());
                     if (discipline.isReal() && discipline.mainSkill() != null) {
                         c.apply(MULTIPLY, K+"dialectics", explain ? "profession.bmfstown."+discipline.getSerializedName() : "",
-                                EfficiencyMath.total(r.getGrowth().skillXp(discipline.mainSkill()), mood, false, grit, focus));
+                                EfficiencyMath.total(r.getGrowth().activeXp(discipline.mainSkill()), mood, false, grit, focus));
                     }
                 }
                 if (r.hasPerk(Perks.NODE_S_ADEPT, "division"))

@@ -111,8 +111,12 @@ public final class PetActivity implements LeisureActivity {
             case OWN -> "pet_together";
             default -> "animal_interaction";
         };
-        Events.happenWith(r, level, EventType.ANIMAL_INTERACTION, kind == Interest.OWN_FAVORITE ? 3.0 : 2.0,
-                new Events.Args(thought, ThoughtText.label(label), null, null, null, null, List.of(label)));
+        if (Events.happenWith(r, level, EventType.ANIMAL_INTERACTION, kind == Interest.OWN_FAVORITE ? 3.0 : 2.0,
+                new Events.Args(thought, ThoughtText.label(label), null, null, null, null, List.of(label)))) {
+            var species = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(animal.getType());
+            com.bmf.bmfstown.preference.PreferenceMasquerade.reveal(r, level,
+                    java.util.Set.of(com.bmf.bmfstown.preference.PreferenceContent.id("animal", species)));
+        }
     }
 
     @Override

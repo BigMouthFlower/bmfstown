@@ -81,6 +81,17 @@ public final class SocialPreferences {
         return false;
     }
 
+    /** 只在真实完成的当面交谈后揭晓本人的欣赏。选同伴、看到面板都不是触发。 */
+    public static void revealAfterReply(net.minecraft.server.level.ServerLevel level, Resident self, Resident other) {
+        if (!PreferenceMasquerade.applies(self)) return;
+        var matching = new java.util.HashSet<String>();
+        for (var view : self.effectivePreferenceViews()) {
+            var pole = POLES.get(view.id());
+            if (view.liked() && pole != null && pole.matches(other)) matching.add(view.id());
+        }
+        PreferenceMasquerade.reveal(self, level, matching);
+    }
+
     /** 兼容已有调用；不再以人物 UUID 猜测未登记的欣赏。 */
     public static boolean admiresForSelection(UUID speaker, List<PreferenceView> views, Resident other) {
         return admiresForSelection(views, other);

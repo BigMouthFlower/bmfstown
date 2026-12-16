@@ -1979,7 +1979,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了：静默丢弃
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (resident.getIdentity().profession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
                     && (!(serverPlayer.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu)
                     || menu.getResident() != resident || !menu.stillValid(serverPlayer))) {
@@ -2022,7 +2023,8 @@ public final class ModNetworking {
                         payload.entityId());
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (!resident.isWarrior()) {
                 com.mojang.logging.LogUtils.getLogger().info(
                         "[BmfTown][工作] {} 请求跟随被拒：职业={}，不是战士",
@@ -2061,7 +2063,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了（走远/死亡）：静默丢弃
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (!resident.isWarrior()) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.work.need_warrior"), true);
@@ -2088,7 +2091,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了（走远/死亡）：静默丢弃
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (!resident.isWarrior()) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.work.need_warrior"), true);
@@ -2114,8 +2118,21 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            boolean fromHandbook = payload.reopenMode() != 0;
-            serverPlayer.openMenu(new com.bmf.bmfstown.menu.ResidentMenuProvider(resident, fromHandbook),
+            if (!resident.isAlive() || serverPlayer.isSpectator()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            int mode = payload.reopenMode();
+            if (mode != 0 && mode != 1 && mode != 2 && mode != 4) return;
+            boolean fromHandbook = mode != 0;
+            if (fromHandbook) {
+                var identity = resident.getIdentity();
+                var id = identity.isForeignVisitor() ? identity.foreignHostTownId() : identity.townId();
+                var town = id == null ? null : com.bmf.bmfstown.town.TownSaveData.get(serverPlayer.serverLevel()).findTown(id);
+                if (town == null || !town.dimension().equals(serverPlayer.serverLevel().dimension().location().toString())
+                        || !town.isMember(serverPlayer.getUUID()) && !serverPlayer.getUUID().equals(town.ownerId())) return;
+            } else if (!serverPlayer.isCloseEnough(resident, 8.0D)) {
+                return;
+            }
+            var opened = serverPlayer.openMenu(new com.bmf.bmfstown.menu.ResidentMenuProvider(resident, fromHandbook),
                     buf -> {
                         buf.writeVarInt(resident.getId());
                         buf.writeBoolean(fromHandbook); // 免距离关闭
@@ -2123,7 +2140,10 @@ public final class ModNetworking {
                             buf.writeVarInt(payload.reopenMode()); // 关闭回跳目标
                         }
                     });
-            com.bmf.bmfstown.menu.ResidentMenu.pushEfficiencyFor(serverPlayer, resident);
+            if (opened.isPresent()) {
+                com.bmf.bmfstown.menu.ResidentMenu.pushEfficiencyFor(serverPlayer, resident);
+                playMoodSync(serverPlayer, resident);
+            }
         });
     }
 
@@ -2211,7 +2231,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             String name = payload.name().trim();
             if (name.isEmpty() || name.length() > 32) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2413,7 +2434,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (serverPlayer.distanceToSqr(resident) > 64 || resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2439,8 +2461,7 @@ public final class ModNetworking {
             com.bmf.bmfstown.entity.Resident resident,
             com.bmf.bmfstown.town.Town town,
             com.bmf.bmfstown.town.TownCensusManager.Census census, int token, int handle) {
-        int bkTier = com.bmf.bmfstown.entity.profile.SkillTiers.tierOf(
-                resident.getGrowth().skillXp(com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING));
+        int bkTier = resident.getGrowth().skillTier(com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING);
         int precision = bkTier < 2 ? 0 : bkTier < 4 ? 1 : 2;
         java.util.List<CensusEntryPayload> entries = new java.util.ArrayList<>();
         for (var e : census.totals().entrySet()) {
@@ -2467,7 +2488,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (serverPlayer.distanceToSqr(resident) > 64 || resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2514,7 +2536,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             var prof = resident.getProfession();
             if (prof != com.bmf.bmfstown.entity.profile.ProfessionType.WORKER
                     && prof != com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST
@@ -2594,7 +2617,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2648,7 +2672,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2772,7 +2797,8 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()) return;
+            if (resident.getIdentity().isForeignVisitor()
+                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             if (resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.WORKER) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -3632,7 +3658,8 @@ public final class ModNetworking {
                 ? traitState.mimicTargetName() + "|" + traitState.mimicTraitId() : "";
         player.connection.send(new MoodSyncPayload(
                 resident.getStringUUID(), java.util.List.copyOf(list),
-                resident.getPrefs().prefsString(),
+                com.bmf.bmfstown.preference.PreferenceMasquerade.applies(resident)
+                        ? "" : resident.getPrefs().prefsString(),
                 resident.getJobState().orderItem(),
                 trait == null ? "" : trait.id(),
                 mimic));
@@ -3653,6 +3680,8 @@ public final class ModNetworking {
         DiplomacyPackets.register(registrar);
         CaravanPackets.register(registrar);
         SpeechPackets.register(registrar);
+        StablePackets.register(registrar);
+        TributePackets.register(registrar);
         SparringNotice.register(registrar);
         StoryPackets.register(registrar);
         BookshelfPreviewPackets.register(registrar);

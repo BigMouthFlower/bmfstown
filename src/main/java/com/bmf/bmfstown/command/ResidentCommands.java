@@ -603,17 +603,18 @@ public final class ResidentCommands {
             com.bmf.bmfstown.entity.profile.TraitType trait = "random".equalsIgnoreCase(traitArg)
                     ? com.bmf.bmfstown.entity.profile.TraitType.weightedRandom(resident.getRandom())
                     : com.bmf.bmfstown.entity.profile.TraitType.byId(traitArg.toLowerCase());
-            if (trait == null || trait.isDisposition()) {
+            if (trait == null || !trait.isPrimary()) {
                 ctx.getSource().sendFailure(Component.literal(
                         "未知或非主特性: " + traitArg + "（可用: random 或 "
                                 + String.join("/",
                                 java.util.Arrays.stream(com.bmf.bmfstown.entity.profile.TraitType.values())
-                                        .filter(type -> !type.isDisposition())
+                                        .filter(com.bmf.bmfstown.entity.profile.TraitType::isPrimary)
                                         .map(com.bmf.bmfstown.entity.profile.TraitType::id)
                                         .toArray(String[]::new)) + "）"));
                 return 0;
             }
             resident.getTraitState().setTraitForCommand(trait);
+            com.bmf.bmfstown.book.SecondAuthors.observe(resident);
             changed++;
             ctx.getSource().sendSuccess(() -> Component.literal(
                     resident.getName().getString() + " 的特性 → "
@@ -1006,8 +1007,7 @@ public final class ResidentCommands {
                     "msg.bmfstown.town.disband_denied", town.name()));
             return 0;
         }
-        boolean ok = com.bmf.bmfstown.town.TownSaveData.get(source.getLevel()).remove(
-                town.id().toString(), null);
+        boolean ok = com.bmf.bmfstown.town.TownMembership.disband(source.getLevel(), town.id());
         if (ok) {
             com.bmf.bmfstown.network.ModNetworking.sendHandbookSync(player, false);
             source.sendSuccess(() -> Component.translatable(

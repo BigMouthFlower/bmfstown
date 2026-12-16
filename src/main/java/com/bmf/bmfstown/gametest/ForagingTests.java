@@ -206,4 +206,26 @@ public final class ForagingTests {
             d.finish(r);
         });
     }
+
+    @GameTest(template = ROOM, timeoutTicks = 250)
+    public static void stationedWarriorResuppliesAndResumesPatrol(GameTestHelper h) {
+        var d = dining(h);
+        var r = d.serve(new BlockPos(2, 1, 5), 19, ItemStack.EMPTY);
+        r.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);
+        r.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.WALRUS);
+        r.setWorkMode(com.bmf.bmfstown.entity.WorkMode.GUARD_POST, null, h.absolutePos(new BlockPos(2,1,5)));
+        h.runAfterDelay(10, () -> h.assertTrue(r.isForaging() && !patrolRunning(r),
+                "真实取食途中，巡逻不得抢占同一个导航器"));
+        h.runAfterDelay(200, () -> {
+            boolean stock = d.restocked(r), forage = r.isForaging(), patrol = patrolRunning(r);
+            h.assertTrue(stock && !forage && patrol && r.getWorkMode() == com.bmf.bmfstown.entity.WorkMode.GUARD_POST,
+                    "真实补餐成功并恢复原岗: stock=" + stock + " forage=" + forage + " patrol=" + patrol);
+            d.finish(r);
+        });
+    }
+
+    private static boolean patrolRunning(Resident r) {
+        // 巡逻图标每 960 刻只短显，不能将任意一帧没有图标当作岗位未恢复。
+        return r.goalSelector.getAvailableGoals().stream().filter(g -> g.isRunning()).anyMatch(g -> g.getGoal().getClass().getSimpleName().equals("GuardPostGoal"));
+    }
 }

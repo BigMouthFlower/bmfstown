@@ -265,14 +265,29 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood, List<PreferenceView> preferenceViews, List<String> dispositionIds) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears, daysInTown,
+                foreignOrigin, takesTownOrders, effectiveMood, preferenceViews, dispositionIds, false);
+    }
+
+    /** 伪装已由服务端生成；同时堵住旧版摘要字段泄露未揭晓对象的旁路。 */
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
+            int effectiveMood, List<PreferenceView> preferenceViews, List<String> dispositionIds,
+            boolean hideLegacyPreferences) {
         return new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
                 identity.housingZoneId(), identity.housingAssignedAt(),
                 growth.skillsView(), growth.perksView(),
-                prefs.hobbyFood(), prefs.likedProfession(),
-                prefs.likedBlocks(), prefs.likedAnimal(), prefs.likedColor(),
-                prefs.likesMusic(), prefs.dislikedWeather(), prefs.dislikedMob(),
+                hideLegacyPreferences ? Hobbies.Food.SWEET : prefs.hobbyFood(),
+                hideLegacyPreferences ? ProfessionType.NONE : prefs.likedProfession(),
+                hideLegacyPreferences ? List.of() : prefs.likedBlocks(),
+                hideLegacyPreferences ? null : prefs.likedAnimal(),
+                hideLegacyPreferences ? null : prefs.likedColor(),
+                !hideLegacyPreferences && prefs.likesMusic(),
+                hideLegacyPreferences ? null : prefs.dislikedWeather(),
+                hideLegacyPreferences ? null : prefs.dislikedMob(),
                 status.axesView(),
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),

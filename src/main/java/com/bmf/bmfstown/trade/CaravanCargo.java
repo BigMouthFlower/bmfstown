@@ -44,6 +44,8 @@ final class CaravanCargo extends SavedData {
         final List<Offer> offers;
         final BlockPos plaza;
         UUID animal;
+        UUID horseOrder;
+        boolean horseSold;
         int stock;
 
         Lot(UUID visit, UUID merchant, UUID host, List<Offer> offers, BlockPos plaza) {
@@ -104,6 +106,8 @@ final class CaravanCargo extends SavedData {
             row.putLong("Plaza", lot.plaza.asLong());
             row.putInt("Stock", lot.stock);
             if (lot.animal != null) row.putUUID("Animal", lot.animal);
+            if (lot.horseOrder != null) row.putUUID("HorseOrder", lot.horseOrder);
+            if (lot.horseSold) row.putBoolean("HorseSold", true);
             cargo.add(row);
         }
         root.put("Lots", cargo);
@@ -132,6 +136,8 @@ final class CaravanCargo extends SavedData {
             lot.stock = row.getInt("Stock") & (HELP | PRESENT | ANIMAL);
             if (row.hasUUID("Animal")) lot.animal = row.getUUID("Animal");
             else lot.stock &= ~ANIMAL;
+            lot.horseSold = row.getBoolean("HorseSold");
+            if (!lot.horseSold && row.hasUUID("HorseOrder")) lot.horseOrder = row.getUUID("HorseOrder");
             data.lots.putIfAbsent(lot.visit, lot);
         }
         for (Tag entry : root.getList("Claims", Tag.TAG_COMPOUND)) {

@@ -6,6 +6,9 @@ import com.bmf.bmfstown.config.Config;
 public final class StatusReactions {
     private StatusReactions() {}
 
+    private static final EventSpec.DailyBucket CRUEL_WITNESS = new EventSpec.DailyBucket(2,
+            java.util.Set.of(EventType.DEATH_NEARBY, EventType.EXPLOSION_NEARBY));
+
     public static void declare(EventSpecs.Registry registry) {
         registry.register(new EventSpec(EventType.STARVING)
                 .mood(Config.MOOD_STARVING::get).moodOverride()
@@ -35,10 +38,8 @@ public final class StatusReactions {
 
         // ---- 轴事件（数值由调用方按轴公式算好，base 经 moodOverride 传入）----
 
-        registry.register(new EventSpec(EventType.KILL)
-                .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("kill").positive()
-                .daily(Config.MOOD_TRAIT_KILL_DAILY_LIMIT::get));
+        // 冷槽仅用于以前的存档及记录，不再发放额外击杀心情。
+        registry.register(new EventSpec(EventType.KILL).behavior((resident, level) -> false));
 
         // 旧日限记录保留同一 ID；不存在产生新反应的路径。
         registry.register(new EventSpec(EventType.KILL_NONE).behavior((resident, level) -> false));
@@ -71,23 +72,21 @@ public final class StatusReactions {
                 .thought("social_lonely").positive());
 
         registry.register(new EventSpec(EventType.DEATH_NEARBY)
-                .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("death_nearby").swing()
-                .daily(Config.AXIS_DEATH_DAILY_LIMIT::get));
+                .mood(Config.MOOD_TRAIT_VALUE::get)
+                .thought("death_nearby_pos").positive()
+                .daily(CRUEL_WITNESS));
 
         registry.register(new EventSpec(EventType.EXPLOSION_NEARBY)
-                .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("explosion_nearby").swing()
-                .daily(Config.AXIS_EXPLOSION_DAILY_LIMIT::get));
+                .mood(Config.MOOD_TRAIT_VALUE::get)
+                .thought("explosion_nearby_pos").positive()
+                .daily(CRUEL_WITNESS));
 
         registry.register(new EventSpec(EventType.BIRTH_NEARBY)
-                .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("birth_nearby").swing()
-                .daily(Config.AXIS_BIRTH_DAILY_LIMIT::get));
+                .mood(Config.MOOD_TRAIT_VALUE::get)
+                .thought("birth_nearby_pos").positive()
+                .daily(2));
 
-        registry.register(new EventSpec(EventType.GEAR_ENVY)
-                .mood(Config.MOOD_TRAIT_VALUE::get).moodOverride()
-                .thought("gear_envy").negative()
-                .daily(Config.AXIS_GEAR_MOOD_DAILY_LIMIT::get));
+        // 保留历史键，不再给装备评价写想法或心情。
+        registry.register(new EventSpec(EventType.GEAR_ENVY).behavior((resident, level) -> false));
     }
 }

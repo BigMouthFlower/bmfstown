@@ -1,6 +1,9 @@
 package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.calendar.TownCalendar;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.SkillTiers;
 import com.bmf.bmfstown.event.Occurrence;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -25,6 +28,14 @@ public final class ForeignWorld {
     private static final long DAY = 24_000;
     private static final int[] POP_MIN = {8, 20, 50}, POP_MAX = {19, 49, 100};
     private static final int[] KEY_MIN = {2, 4, 8}, KEY_MAX = {4, 8, 15};
+    /** Conservative, reversible first-pass rate; full integer and fractional rounds persist. */
+    static final double MONTHLY_R = 0.20;
+    private static final int ARCHIVE_PRACTICE_PER_MONTH = 1;
+    private static final ProfessionType[] BACKGROUND_PROFESSIONS = {ProfessionType.WARRIOR,
+            ProfessionType.WORKER, ProfessionType.BOOKKEEPER, ProfessionType.SCHOLAR,
+            ProfessionType.STONEMASON, ProfessionType.TAVERNKEEP, ProfessionType.ALCHEMIST,
+            ProfessionType.FIREWORKSMAN};
+    private static final int CATCH_UP = 48;
     private static final String ROOT = "World";
     private static final String[] FIRST = {"松", "白", "青", "晚", "秋", "云", "暮", "枫", "鸣", "碧", "赤", "江"};
     private static final String[] LAST = {"桥", "溪", "原", "泉", "岭", "渡", "谷", "林", "洲", "野", "川", "山"};
@@ -35,11 +46,21 @@ public final class ForeignWorld {
         final long founded;
         final int scale;
         int population;
+        double populationCarry;
         long month;
+        boolean hostile;
+        boolean seasonPending;
+        long leaderMonth = Long.MIN_VALUE;
+        long recruitmentMonth = Long.MIN_VALUE;
+        int archiveCursor;
+        UUID expeditionToken;
+        UUID expeditionPerson;
+        UUID expeditionEntity;
         boolean fallen;
         boolean exiled;
         long fallenDay = Long.MIN_VALUE;
         String leaderName = "";
+        UUID leaderOrigin;
         boolean settled;
         Place(UUID id, ForeignGeography geo, long founded, int scale, int population, long month) {
             this.id = id;
@@ -48,6 +69,7 @@ public final class ForeignWorld {
             this.scale = scale;
             this.population = population;
             this.month = month;
+            this.leaderOrigin = id;
         }
     }
 
@@ -58,6 +80,7 @@ public final class ForeignWorld {
         final String name;
         final CompoundTag archive;
         UUID home;
+        long lastMonth = Long.MIN_VALUE;
         Person(UUID id, UUID origin, String name, CompoundTag archive, UUID home) {
             this.id = id;
             this.origin = origin;
@@ -77,6 +100,11 @@ public final class ForeignWorld {
     final Map<UUID, Person> people = new LinkedHashMap<>();
     final Map<Pair, Integer> relations = new LinkedHashMap<>();
     final Map<UUID, String> localNames = new LinkedHashMap<>();
+    /** KnownDate is local to a pair, not a property of a global foreign place. */
+    final Map<ForeignVisitsData.Route, Long> discovered = new LinkedHashMap<>();
+    final Map<UUID, Long> hostFirstDay = new LinkedHashMap<>();
+    final Map<UUID, Long> hostRevealMonth = new LinkedHashMap<>();
+    final Set<UUID> nativeDeaths = new LinkedHashSet<>();
     final ForeignHistory history = new ForeignHistory();
     long anchor = Long.MIN_VALUE;
     int hostCursor;
@@ -84,7 +112,8 @@ public final class ForeignWorld {
     private boolean foundedThisPulse;
 
     void save(CompoundTag root) {
-        if (anchor != Long.MIN_VALUE || !places.isEmpty() || !relations.isEmpty()) {
+        if (anchor != Long.MIN_VALUE || !places.isEmpty() || !relations.isEmpty() || !discovered.isEmpty()
+                || !hostFirstDay.isEmpty() || !nativeDeaths.isEmpty()) {
             root.put(ROOT, ForeignWorldStorage.write(this));
         }
     }
@@ -108,6 +137,38 @@ public final class ForeignWorld {
         return f == null || f.deceased() || p != null && p.settled;
     }
 
+    public static boolean known(ServerLevel level, Town host, UUID id) {
+        return known(ForeignVisitsData.get(level), host, id);
+    }
+
+    static boolean known(ForeignVisitsData data, Town host, UUID id) {
+        return data.world.discovered.containsKey(new ForeignVisitsData.Route(id, host.id()));
+    }
+
+    static void markKnown(ForeignVisitsData data, UUID host, UUID id, long day) {
+        if (data.factions.containsKey(id) && host != null && !data.factions.containsKey(host)
+                && data.world.discovered.putIfAbsent(new ForeignVisitsData.Route(id, host), day) == null)
+            data.setDirty();
+    }
+
+    public static void markKnown(ServerLevel level, Town host, UUID id) {
+        markKnown(ForeignVisitsData.get(level), host.id(), id, TownCalendar.absoluteDay(level.getServer().overworld()));
+    }
+
+    public static boolean hostilityEnabled() { return Config.FOREIGN_ALLOWED_HOSTILE.get(); }
+
+    public static boolean raidEligible(ServerLevel level, Town host, UUID id) {
+        return raidEligible(ForeignVisitsData.get(level), host, id,
+                TownCalendar.absoluteDay(level.getServer().overworld()), hostilityEnabled());
+    }
+
+    static boolean raidEligible(ForeignVisitsData data, Town host, UUID id, long day, boolean enabled) {
+        if (!enabled || !nearby(data, host, id) || relation(data, id, host.id()) > -50) return false;
+        var seen = data.world.discovered.get(new ForeignVisitsData.Route(id, host.id()));
+        // Unknowns never issue demands; preserved real prior relationships need no new grace period.
+        return seen != null && (seen == Long.MIN_VALUE || day >= seen + MONTH);
+    }
+
     public static boolean nearby(ForeignVisitsData data, Town host, UUID id) {
         Place p = data.world.places.get(id);
         return p != null && !p.fallen && p.geo.visible(host, false);
@@ -115,15 +176,23 @@ public final class ForeignWorld {
 
     static boolean exileAvailable(ForeignVisitsData data, Town host, UUID id) {
         Place p = data.world.places.get(id);
-        return p != null && p.fallen && !absent(data, id) && !data.personIsAway(id) && p.geo.visible(host, false);
+        return p != null && p.fallen && (!p.hostile || known(data, host, id)) && !absent(data, id)
+                && !data.personIsAway(id) && p.geo.visible(host, false);
     }
 
     public static boolean eligible(ForeignVisitsData data, Town host, UUID id) {
-        return nearby(data, host, id) && relation(data, id, host.id()) > -50;
+        return known(data, host, id) && nearby(data, host, id) && relation(data, id, host.id()) > -50;
     }
 
     public static int relation(ForeignVisitsData data, UUID a, UUID b) {
-        return data.world.relations.getOrDefault(Pair.of(a, b), 0);
+        Integer saved = data.world.relations.get(Pair.of(a, b));
+        if (saved != null) return saved;
+        Place left = data.world.places.get(a), right = data.world.places.get(b);
+        // This default applies only to newly generated hostile factions facing a local town,
+        // never between simulated foreign towns or over a genuine prior saved relationship.
+        if (left != null && left.hostile && !data.factions.containsKey(b)
+                || right != null && right.hostile && !data.factions.containsKey(a)) return -60;
+        return 0;
     }
 
     /** 仅限有真实归属的双边关系。没有接待镇、本人或流浪者不参与。 */
@@ -135,6 +204,10 @@ public final class ForeignWorld {
         int current = relation(data, a, b);
         int updated = Math.clamp((long)current + delta, -100, 100);
         if (current == updated) return;
+        if (data.factions.containsKey(a) != data.factions.containsKey(b)) {
+            UUID source = data.factions.containsKey(a) ? a : b;
+            markKnown(data, source.equals(a) ? b : a, source, now / DAY);
+        }
         w.relations.put(Pair.of(a, b), updated);
         w.note(data, "relation", now / DAY, a, b, null, null, updated);
     }
@@ -183,6 +256,7 @@ public final class ForeignWorld {
     static void arrival(ForeignVisitsData data, UUID host, UUID faction, UUID visit, long now) {
         var f = data.factions.get(faction);
         if (f == null || !hasProfile(data, faction)) return;
+        markKnown(data, host, faction, now / DAY);
         data.world.note(data, "arrival", now / DAY, faction, host, absent(data, faction) ? null : f.personId(), visit, 0);
     }
 
@@ -192,7 +266,7 @@ public final class ForeignWorld {
         var f = data.factions.get(source);
         if (p == null || f == null || !f.personId().equals(person) || p.settled || f.deceased()) return;
         p.settled = true;
-        if (!p.fallen) p.population = Math.max(0, p.population - 1);
+        if (!p.fallen) p.population = Math.max(1, p.population - 1);
         data.world.note(data, "settled", now / DAY, source, host, person, null, 0);
     }
 
@@ -208,8 +282,9 @@ public final class ForeignWorld {
         }
         String kind = died ? "death" : p.fallen ? "exile" : "return";
         long day = (now == Long.MIN_VALUE ? visit.endsAt() : now) / DAY;
+        p.leaderMonth = Math.max(p.leaderMonth, monthOf(p, day));
         if (data.world.note(data, kind, day, id, visit.route().townId(), f.personId(), visit.id(), 0)
-                && died && !p.fallen) p.population = Math.max(0, p.population - 1);
+                && died && !p.fallen) decrement(p);
     }
 
     /** 由主世界来访排期的 40 刻脉冲驱动。无人在场或所有本镇已移除也继续推进。 */
@@ -226,11 +301,15 @@ public final class ForeignWorld {
             Town host = hosts.get(Math.floorMod(w.hostCursor++, hosts.size()));
             if (!host.name().equals(w.localNames.put(host.id(), host.name()))) data.setDirty();
             w.discover(data, level, hosts, host, day);
+            w.reveal(data, host, day, hostilityEnabled());
         }
         var available = new ArrayList<>(w.places.values());
         for (int i = 0; i < Math.min(available.size(), BUDGET); i++) {
             var place = available.get(Math.floorMod(w.townCursor++, available.size()));
-            if (!place.fallen) w.advance(data, level, place, day);
+            if (!place.fallen) {
+                w.advance(data, level, place, day);
+                w.advanceArchive(data, place, day);
+            }
         }
     }
 
@@ -260,19 +339,60 @@ public final class ForeignWorld {
         if (old == null) {
             if (data.factions.size() >= MAX_TOWNS) return;
             int count = 0;
+            boolean hasEnemy = false;
             for (Place p : places.values()) {
                 if (!p.geo.visible(host, false)) continue;
                 if (p.fallen) {
                     // 补入的是新建立的镇，而非一座假装早已有之的旧镇。
                     if (day < p.fallenDay + SEASON) return;
                     ancient = false;
-                } else if (++count >= target) return;
+                } else {
+                    count++;
+                    hasEnemy |= p.hostile || relation(data, p.id, host.id()) <= -50;
+                }
+            }
+            if (count >= target) {
+                // A full legacy region predates hostile factions. With explicit opt-in, add
+                // at most one newer candidate instead of quietly turning an old friend hostile.
+                if (hasEnemy || !hostilityEnabled()) return;
+                ancient = false;
             }
         }
         long seed = level.getSeed() ^ (long)x * 341873128712L ^ (long)z * 132897987541L ^ places.size();
         RandomSource r = RandomSource.create(seed);
         long founded = ancient ? Math.min(day, anchor - 1 - r.nextInt(TownCalendar.DAYS_PER_YEAR)) : day;
         found(data, actual, x, z, old, founded, day, r, ancient);
+    }
+
+    /** Friendly regional records remain discoverable on the normal pulse. Unknown enemy history stays backstage. */
+    void reveal(ForeignVisitsData data, Town host, long day, boolean enabled) {
+        Long first = hostFirstDay.get(host.id());
+        if (first == null) {
+            hostFirstDay.put(host.id(), day);
+            data.setDirty();
+            first = day;
+        }
+        for (Place p : places.values()) {
+            if (!p.hostile && !p.fallen && p.geo.visible(host, false))
+                markKnown(data, host.id(), p.id, day);
+        }
+        long elapsedMonth = Math.floorDiv(day - first, MONTH);
+        if (!enabled || elapsedMonth < 1 || elapsedMonth <= hostRevealMonth.getOrDefault(host.id(), 0L)) return;
+        var options = places.values().stream().filter(p -> p.hostile && !p.fallen && p.geo.visible(host, false)
+                && !known(data, host, p.id)).toList();
+        if (options.isEmpty()) return;
+        var r = RandomSource.create(host.id().getLeastSignificantBits() ^ (elapsedMonth * 0x9e3779b97f4a7c15L));
+        Place best = null;
+        double priority = Double.POSITIVE_INFINITY;
+        for (Place p : options) {
+            double draw = -Math.log(Math.max(Double.MIN_VALUE, r.nextDouble()))
+                    * Math.max(1d, Math.sqrt(p.geo.distanceSquared(host)));
+            if (draw < priority) { best = p; priority = draw; }
+        }
+        if (best != null) {
+            markKnown(data, host.id(), best.id, day);
+            hostRevealMonth.put(host.id(), elapsedMonth);
+        }
     }
 
     @Occurrence(value = "foreign.founding", topic = "foreign")
@@ -292,6 +412,7 @@ public final class ForeignWorld {
             if (f == null) {
                 var leader = ForeignVisits.newResident(level, BlockPos.ZERO, null);
                 if (leader == null) return false;
+                assignBackgroundProfession(leader, leader.getRandom());
                 f = new ForeignVisitsData.Faction(UUID.randomUUID(), freshName(data, r),
                         UUID.randomUUID(), ForeignVisits.archive(leader), false);
             }
@@ -299,6 +420,15 @@ public final class ForeignWorld {
             int pop = r.nextIntBetweenInclusive(POP_MIN[scale], POP_MAX[scale]);
             var p = new Place(f.id(), ForeignGeography.sample(level, x, z), founded,
                     scale, pop, Math.max(0, (day - founded) / MONTH));
+            // Ensure a region can discover an actual enemy once the switch is enabled, without
+            // touching previously created profiles. The initial friendly route remains available.
+            if (old == null) {
+                var nearby = places.values().stream().filter(q -> !q.fallen && q.geo.dimension().equals(dimension)
+                        && q.geo.distanceSquared(cx, cz) <= (long)ForeignGeography.NEAR * ForeignGeography.NEAR).toList();
+                p.hostile = nearby.size() >= 2 && nearby.stream().noneMatch(q -> q.hostile);
+            }
+            p.leaderMonth = p.month;
+            p.recruitmentMonth = p.month;
             data.factions.put(f.id(), f);
             places.put(p.id, p);
             String leaderName = data.archivedName(f.personId(), level.registryAccess());
@@ -307,9 +437,11 @@ public final class ForeignWorld {
             for (int i = f.deceased() ? 0 : 1; i < count; i++) {
                 var resident = ForeignVisits.newResident(level, BlockPos.ZERO, null);
                 if (resident == null) break;
+                assignBackgroundProfession(resident, resident.getRandom());
                 UUID id = UUID.randomUUID();
-                people.put(id, new Person(id, p.id, resident.getName().getString(),
-                        ForeignVisits.archive(resident), p.id));
+                var person = new Person(id, p.id, resident.getName().getString(), ForeignVisits.archive(resident), p.id);
+                person.lastMonth = p.month;
+                people.put(id, person);
             }
             foundedThisPulse = true;
             note(data, ancient ? "prehistory" : "founding", p.founded, p.id, null, null, null, p.population);
@@ -334,21 +466,243 @@ public final class ForeignWorld {
         return Integer.toString(data.factions.size() + 1);
     }
 
-    /** high-water mark：跳过多个月只进行本次变化和最多一次季节事件。 */
+    static long monthOf(Place p, long day) {
+        return Math.max(0, Math.floorDiv(day - p.founded, MONTH));
+    }
+
+    static int populationStep(Place p, long months) {
+        int before = p.population;
+        int k = POP_MAX[p.scale];
+        if (p.fallen || months <= 0) return 0;
+        // Limit the work per pulse; saturation is exact, including fractional mass.
+        for (long i = 0; i < Math.min(months, CATCH_UP) && p.population < k; i++) {
+            if (p.population <= 0) p.population = 1; // very old zero/non-extinct rows only
+            double change = MONTHLY_R * p.population * (1d - (double)p.population / k);
+            double total = p.populationCarry + change;
+            int count = (int)Math.floor(total);
+            p.population = Math.min(k, p.population + count);
+            p.populationCarry = p.population >= k ? 0d : total - count;
+        }
+        return p.population - before;
+    }
+
+    private static void decrement(Place p) {
+        if (p.population > 1) p.population--;
+    }
+
+    /** Existing seasonal conflict policy remains one monthly catch-up edge per pulse. */
     @Occurrence(value = "foreign.month", topic = "foreign")
     private void advance(ForeignVisitsData data, ServerLevel level, Place p, long day) {
-        long month = Math.floorDiv(day - p.founded, MONTH);
+        long month = monthOf(p, day);
         if (month <= p.month) return;
+        long months = Math.min(CATCH_UP, month - p.month);
+        long updated = p.month + months;
         boolean season = month / (SEASON / MONTH) > p.month / (SEASON / MONTH);
-        p.month = month;
+        p.month = updated;
+        if (season) p.seasonPending = true;
+        int change = populationStep(p, months);
         data.setDirty();
+        if (change != 0) note(data, "population", day, p.id, null, null, null, change);
         var r = RandomSource.create(level.getSeed() ^ p.id.getLeastSignificantBits() ^ (month * 0x9E3779B97F4A7C15L));
-        int population = Math.clamp(p.population + r.nextInt(3) - 1, POP_MIN[p.scale], POP_MAX[p.scale]);
-        if (population != p.population) {
-            note(data, "population", day, p.id, null, null, null, population - p.population);
-            p.population = population;
+        if (p.seasonPending && month == p.month) {
+            p.seasonPending = false;
+            season(data, level, p, day, r);
         }
-        if (season) season(data, level, p, day, r);
+        if (!p.fallen) replenish(data, level, p);
+    }
+
+    private void replenish(ForeignVisitsData data, ServerLevel level, Place p) {
+        if (p.recruitmentMonth >= p.month) return;
+        p.recruitmentMonth = p.month;
+        data.setDirty();
+        int living = residents(p.id).size() + (absent(data, p.id) ? 0 : 1);
+        if (living >= Math.min(KEY_MIN[p.scale], Math.max(1, p.population - 1))) return;
+        ServerLevel actual = dimension(level, p.geo.dimension());
+        if (actual == null) return;
+        // Real standard identity generation, transient only, never added to a level.
+        var resident = ForeignVisits.newResident(actual, BlockPos.ZERO, null);
+        if (resident == null) return;
+        assignBackgroundProfession(resident,
+                RandomSource.create(p.id.getLeastSignificantBits() ^ (p.month * 0x9e3779b97f4a7c15L)));
+        UUID id = UUID.randomUUID();
+        var person = new Person(id, p.id, resident.getName().getString(), ForeignVisits.archive(resident), p.id);
+        person.lastMonth = p.month;
+        people.put(id, person);
+        replaceLeader(data, p);
+    }
+
+    private static void assignBackgroundProfession(com.bmf.bmfstown.entity.Resident resident, RandomSource random) {
+        // A foreign occupation is not a novel unlock or quota for any local player settlement.
+        resident.getIdentity().setProfession(BACKGROUND_PROFESSIONS[random.nextInt(BACKGROUND_PROFESSIONS.length)]);
+    }
+
+    private void advanceArchive(ForeignVisitsData data, Place p, long day) {
+        // 旧档领队已故或迁居时，即使存量候选早已满，也要接替。不改变在途身份。
+        replaceLeader(data, p);
+        var locals = residents(p.id);
+        int cursor = Math.floorMod(p.archiveCursor++, 1 + locals.size());
+        if (cursor == 0) {
+            prepareLeader(data, p.id, day);
+            return;
+        }
+        Person person = locals.get(cursor - 1);
+        long end = Math.max(p.month, monthOf(p, day));
+        if (person.lastMonth != Long.MIN_VALUE && person.lastMonth >= end) return;
+        if (person.lastMonth != Long.MIN_VALUE) practice(person.archive, end - person.lastMonth, p.population < POP_MIN[p.scale]);
+        person.lastMonth = end;
+        data.setDirty();
+    }
+
+    /** Settle at home before a real departure; callers must not detach and reuse this tag. */
+    static void prepareLeader(ForeignVisitsData data, UUID id, long day) {
+        var p = data.world.places.get(id);
+        var f = data.factions.get(id);
+        if (p == null || f == null || p.fallen || absent(data, id) || data.personIsAway(id)) return;
+        long end = monthOf(p, day);
+        if (p.leaderMonth == Long.MIN_VALUE) {
+            p.leaderMonth = end;
+            data.setDirty();
+        } else if (end > p.leaderMonth) {
+            practice(f.person(), end - p.leaderMonth, p.population < POP_MIN[p.scale]);
+            p.leaderMonth = end;
+            data.setDirty();
+        }
+    }
+
+    /** Do not replay skill advancement events, grant perks, transform gear, or invent achievements. */
+    private static void practice(CompoundTag archive, long months, boolean recovering) {
+        var domains = archive.getCompound("Domains");
+        var job = ProfessionType.byName(domains.getCompound("Identity").getString("Profession"));
+        if (!job.isReal() || job.mainSkill() == null || !domains.contains("Growth")) return;
+        var growth = domains.getCompound("Growth");
+        var skills = growth.getCompound("Skills");
+        String key = job.mainSkill().getSerializedName();
+        int old = Math.max(0, skills.getInt(key));
+        int tier = SkillTiers.tierOf(old);
+        if (tier >= SkillTiers.MAX_TIER) return;
+        // Stop one XP short of the next live promotion; only live work may create promotion/milestones.
+        int max = SkillTiers.floorXp(tier + 1) - 1;
+        long xp = Math.min(1200, months) * ARCHIVE_PRACTICE_PER_MONTH;
+        if (recovering) xp = (xp + 1) / 2;
+        int updated = (int)Math.min(max, old + xp);
+        if (updated <= old) return;
+        skills.putInt(key, updated);
+        growth.put("Skills", skills);
+    }
+
+    void replaceLeader(ForeignVisitsData data, Place p) {
+        var current = data.factions.get(p.id);
+        if (current == null || p.fallen || !absent(data, p.id) || data.personIsAway(p.id)) return;
+        var options = residents(p.id);
+        if (options.isEmpty()) return;
+        // Stable slot rotation for deterministic save/reload. An old person remains in archival access.
+        Person next = options.get(Math.floorMod(p.archiveCursor, options.size()));
+        if (!people.containsKey(current.personId())) {
+            people.put(current.personId(), new Person(current.personId(), p.leaderOrigin, p.leaderName,
+                    current.person(), null));
+        }
+        people.remove(next.id);
+        data.factions.put(p.id, new ForeignVisitsData.Faction(p.id, current.name(), next.id, next.archive, false));
+        p.leaderMonth = next.lastMonth == Long.MIN_VALUE ? p.month : next.lastMonth;
+        p.leaderName = next.name;
+        p.leaderOrigin = next.origin;
+        p.settled = false;
+        data.invalidatePersonIndex();
+        data.setDirty();
+    }
+
+    public record Expedition(UUID faction, UUID person, UUID token, CompoundTag archive) {}
+
+    public static int availableNativePopulation(ServerLevel level, UUID faction) {
+        var data = ForeignVisitsData.get(level);
+        return availableNativePopulation(data, faction);
+    }
+
+    static int availableNativePopulation(ForeignVisitsData data, UUID faction) {
+        var p = data.world.places.get(faction);
+        if (p == null || p.fallen) return 0;
+        return Math.max(0, p.population - Math.max(1, data.world.residents(faction).size() + (absent(data, faction) ? 0 : 1)));
+    }
+
+    public static Expedition startExpedition(ServerLevel level, UUID faction, boolean sendsImportant) {
+        return startExpedition(ForeignVisitsData.get(level), faction,
+                TownCalendar.absoluteDay(level.getServer().overworld()), sendsImportant);
+    }
+
+    static Expedition startExpedition(ForeignVisitsData data, UUID faction, long day, boolean sendsImportant) {
+        var p = data.world.places.get(faction);
+        if (p == null || p.fallen || p.expeditionToken != null || data.personIsAway(faction)) return null;
+        data.world.replaceLeader(data, p);
+        var f = data.factions.get(faction);
+        if (f == null || sendsImportant && (absent(data, faction) || data.world.residents(faction).isEmpty()
+                || p.population <= 1)) return null; // last important person stays behind
+        if (sendsImportant) prepareLeader(data, faction, day);
+        p.expeditionToken = UUID.randomUUID();
+        p.expeditionPerson = sendsImportant ? f.personId() : null;
+        data.setDirty();
+        return new Expedition(faction, p.expeditionPerson, p.expeditionToken,
+                sendsImportant ? f.person().copy() : null);
+    }
+
+    public static boolean bindExpedition(ServerLevel level, Expedition expedition, UUID entity) {
+        var data = ForeignVisitsData.get(level);
+        var p = data.world.places.get(expedition.faction());
+        if (entity == null || !matches(p, expedition) || expedition.person() == null
+                || p.expeditionEntity != null && !p.expeditionEntity.equals(entity)) return false;
+        p.expeditionEntity = entity;
+        data.setDirty();
+        return true;
+    }
+
+    private static boolean matches(Place place, Expedition ticket) {
+        return place != null && ticket.token() != null && ticket.token().equals(place.expeditionToken)
+                && java.util.Objects.equals(ticket.person(), place.expeditionPerson);
+    }
+
+    public static boolean finishExpedition(ServerLevel level, Expedition expedition, CompoundTag archive, boolean died) {
+        return finishExpedition(ForeignVisitsData.get(level), expedition, archive, died,
+                TownCalendar.absoluteDay(level.getServer().overworld()));
+    }
+
+    static boolean finishExpedition(ForeignVisitsData data, Expedition expedition, CompoundTag archive, boolean died, long day) {
+        var p = data.world.places.get(expedition.faction());
+        if (!matches(p, expedition)) return false;
+        var f = data.factions.get(p.id);
+        if (expedition.person() != null && (f == null || !f.personId().equals(expedition.person()))) return false;
+        UUID entity = p.expeditionEntity;
+        p.expeditionToken = null;
+        p.expeditionPerson = null;
+        p.expeditionEntity = null;
+        if (expedition.person() != null) {
+            data.factions.put(f.id(), new ForeignVisitsData.Faction(f.id(), f.name(), f.personId(),
+                    archive != null ? archive.copy() : f.person(), f.deceased() || died));
+            p.leaderMonth = Math.max(p.leaderMonth, monthOf(p, day));
+            if (died && data.world.note(data, "death", day, p.id, null, f.personId(), expedition.token(), 0)
+                    && !p.fallen) {
+                // Expedition deaths use the lease for idempotency, plus actor UUID if available.
+                if (entity == null || data.world.nativeDeaths.add(entity)) decrement(p);
+            } else if (!died && p.fallen && !p.exiled && !f.deceased()) {
+                p.exiled = true;
+                data.world.note(data, "exile", day, p.id, null, f.personId(), expedition.token(), 0);
+            }
+            data.world.replaceLeader(data, p);
+        }
+        data.setDirty();
+        return true;
+    }
+
+    public static boolean nativeCasualty(ServerLevel level, UUID faction, UUID entity) {
+        return nativeCasualty(ForeignVisitsData.get(level), faction, entity);
+    }
+
+    static boolean nativeCasualty(ForeignVisitsData data, UUID faction, UUID entity) {
+        var p = data.world.places.get(faction);
+        // Callers prove a true death, accepted roster identity and native status.
+        if (p == null || p.fallen || entity == null || entity.equals(p.expeditionEntity)
+                || !data.world.nativeDeaths.add(entity)) return false;
+        decrement(p);
+        data.setDirty();
+        return true;
     }
 
     private List<Place> peers(Place p, long day) {
@@ -389,7 +743,11 @@ public final class ForeignWorld {
                 || to.fallen || from.fallen != exile || day < Math.max(from.founded, to.founded)
                 || residents(to.id).size() + (absent(data, to.id) ? 0 : 1) >= KEY_MAX[to.scale]
                 || to.population >= POP_MAX[to.scale] || !exile && from.population <= POP_MIN[from.scale]) return false;
+        if (!exile && person.lastMonth != Long.MIN_VALUE && monthOf(from, day) > person.lastMonth) {
+            practice(person.archive, monthOf(from, day) - person.lastMonth, from.population < POP_MIN[from.scale]);
+        }
         person.home = to.id;
+        person.lastMonth = monthOf(to, day);
         if (!exile) from.population--;
         to.population++;
         note(data, exile ? "refuge" : "migration", day, from.id, to.id, person.id, null, 0);

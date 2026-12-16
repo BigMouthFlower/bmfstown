@@ -8,6 +8,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 
+import java.util.UUID;
+
 /**
  * 正式镇籍变更。面板只解析选项；读档、实体入图和过客生成不是正式入镇。
  * 镇被删除或居民离开所属维度时，实体仍自行清理失效归属，不发玩家操作反馈。
@@ -28,12 +30,21 @@ public final class TownMembership {
         identity.setTownId(town.id());
         identity.setHousing(null, 0L);
         Wanderers.onAdopted(resident, level);
+        TownResidentDirectory.observe(resident);
         Milestones.joined(level, resident);
         // 入图时尚无镇籍者，等实际重入后才可领取本镇消息。跨镇积压由 claim 丢弃。
         FriendLosses.claim(level, resident);
+        com.bmf.bmfstown.book.SecondAuthors.observe(resident);
         resident.syncClient();
         player.displayClientMessage(Component.translatable(
                 "msg.bmfstown.resident.bound", resident.getName().getString(), town.name()), true);
+        return true;
+    }
+
+    /** 调用方已验证解散权限；连未加载居民的索引一起清除，不改实体或历史档案。 */
+    public static boolean disband(ServerLevel level, UUID town) {
+        if (!TownSaveData.get(level).remove(town.toString(), null)) return false;
+        TownResidentDirectory.get(level).forgetTown(town);
         return true;
     }
 
@@ -45,6 +56,8 @@ public final class TownMembership {
             return false;
         }
         identity.clearOwnership();
+        TownResidentDirectory.observe(resident);
+        com.bmf.bmfstown.book.SecondAuthors.observe(resident);
         resident.syncClient();
         player.displayClientMessage(Component.translatable(
                 "msg.bmfstown.resident.unbound", resident.getName().getString()), true);

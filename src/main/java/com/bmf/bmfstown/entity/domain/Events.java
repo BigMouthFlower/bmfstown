@@ -174,7 +174,12 @@ public final class Events {
                 : PersonalityFormulas.resolve(PersonalityAxis.NEUTRAL, base);
 
         // 6. clamp（单一路径：cap<=0 直加不记账，否则走每日配额）
+        int beforeMood = status.baseMood();
         status.applyEventMood(resident, intended, spec.clampCap());
+        if (status.baseMood() < beforeMood) {
+            status.noteMoodLoss(level.getGameTime());
+            resident.getLeisureGoal().noticeDistress(level);
+        }
 
         // 7. 色调：swing 型随意图方向摆动，其余用声明定性。
         int tone = spec.toneFor(base);

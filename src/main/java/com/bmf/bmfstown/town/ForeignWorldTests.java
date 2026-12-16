@@ -47,15 +47,18 @@ public final class ForeignWorldTests {
         var far = host(level, -5_000_000);
         var d = seed(level, first);
         var near = ForeignDiplomacy.neighbors(d, first, false);
-        h.assertTrue(near.size() >= 4 && near.size() <= 6, "首镇常规圈必须有 4–6 个邻居");
+        int total = d.world.places.size();
+        h.assertTrue(total >= 4 && total <= 6 && near.size() == total - 1,
+                "保持首镇常规圈总数，隐藏其中未发现的敌对镇");
+        ForeignWorld.tick(d, level, List.of(second), START);
         h.assertTrue(near.stream().allMatch(n -> n.blocks() >= 2000 && n.blocks() <= 6000), "初始距离越界");
         h.assertTrue(ForeignDiplomacy.neighbors(d, second, false).stream().map(ForeignDiplomacy.Neighbor::id)
                 .toList().containsAll(near.stream().map(ForeignDiplomacy.Neighbor::id).toList()), "邻镇没有共享身份");
         for (int i = 0; i < 12; i++) ForeignWorld.tick(d, level, List.of(host(level, 5_000_000)), START);
-        h.assertTrue(d.world.places.size() == near.size(), "同地反复建镇刷出额外外镇");
+        h.assertTrue(d.world.places.size() == total, "同地反复建镇刷出额外外镇");
         h.assertTrue(ForeignDiplomacy.neighbors(d, far, true).isEmpty(), "远镇收到越界邻居");
         for (int i = 0; i < 8; i++) ForeignWorld.tick(d, level, List.of(far), START);
-        h.assertTrue(ForeignDiplomacy.neighbors(d, far, false).size() >= 4, "远处新镇没有独立邻居");
+        h.assertTrue(ForeignDiplomacy.neighbors(d, far, false).size() >= 3, "远处新镇没有独立邻居");
         for (var p : d.world.places.values()) {
             h.assertTrue(!level.hasChunkAt(new BlockPos(p.geo.x(), 64, p.geo.z())), "采样加载了远处区块");
             h.assertTrue(p.founded >= 4 && p.founded < 100, "共同前史窗口错误");
@@ -121,7 +124,8 @@ public final class ForeignWorldTests {
         d.observeTime(deadline);
         d.returnMember(d.visits.get(visit), member, null, true);
         h.assertTrue(reload(d, level).world.history.forTown(host.id()).stream().filter(v -> v.kind().equals("death"))
-                .count() == 1 && d.factions.get(f.id()).deceased(), "原镇没有唯一的访客死亡事实");
+                .count() == 1 && !d.factions.get(f.id()).personId().equals(f.personId())
+                        && d.archivedName(f.personId(), level.registryAccess()) != null, "死亡唯一、由另一重要人物接替、旧名保存");
         h.succeed();
     }
 
@@ -256,6 +260,149 @@ public final class ForeignWorldTests {
         ForeignWorld.tick(restored, level, List.of(host), 125 * DAY);
         h.assertTrue(restored.world.places.size() == places.size() + 1
                 && restored.world.places.values().stream().anyMatch(place -> place.founded == 125), "补镇伪造前史");
+        h.succeed();
+    }
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void discoveryIsPairScopedAndHostilityHonorsGrace(GameTestHelper h) {
+        var level = h.getLevel();
+        var first = host(level, 5_010_000);
+        var second = host(level, 5_010_001);
+        var d = seed(level, first);
+        long firstDay = START / DAY;
+        var unknown = d.world.places.values().stream().filter(p -> p.hostile).findFirst().orElseThrow();
+        var familiar = d.world.places.values().stream().filter(p -> !p.hostile).findFirst().orElseThrow();
+        d.world.reveal(d, second, firstDay, false);
+        ForeignWorld.adjust(d, familiar.id, unknown.id, -20, START); // confidential foreign-to-foreign conflict
+        h.assertTrue(!ForeignWorld.known(d, first, unknown.id) && !ForeignWorld.known(d, second, unknown.id),
+                "生成和后台冲突不等于地方上得知外镇");
+        h.assertTrue(ForeignDiplomacy.detail(d, level, first, false, unknown.id, 0).lines().isEmpty()
+                && ForeignDiplomacy.neighbors(d, first, false).stream().noneMatch(n -> n.id().equals(unknown.id)),
+                "不应从详情、列表请求或间接外交史泄露未发现对象");
+        d.world.reveal(d, first, firstDay + 10 * ForeignWorld.MONTH, false);
+        h.assertTrue(!ForeignWorld.known(d, first, unknown.id), "显式关闭时不会被自然揭示");
+        long knownDay = firstDay + ForeignWorld.MONTH;
+        d.world.reveal(d, first, knownDay - 1, true);
+        h.assertTrue(!ForeignWorld.known(d, first, unknown.id), "保护期尚未结束");
+        d.world.reveal(d, first, knownDay, true);
+        d = reload(d, level);
+        h.assertTrue(ForeignWorld.known(d, first, unknown.id) && !ForeignWorld.known(d, second, unknown.id)
+                && !ForeignWorld.eligible(d, first, unknown.id), "已知状态只属这对城镇，不能当成可贸易");
+        h.assertTrue(!ForeignWorld.raidEligible(d, first, unknown.id, knownDay, true)
+                && !ForeignWorld.raidEligible(d, first, unknown.id, knownDay + ForeignWorld.MONTH, false)
+                && ForeignWorld.raidEligible(d, first, unknown.id, knownDay + ForeignWorld.MONTH, true)
+                && !ForeignWorld.raidEligible(d, second, unknown.id, knownDay + ForeignWorld.MONTH, true),
+                "使者只能在授权启用、真已知且保护期结束后出现");
+        var route = new ForeignVisitsData.Route(unknown.id, second.id());
+        d.nextVisit.put(route, START);
+        var oldRoutesOnly = reload(d, level).save(new CompoundTag(), level.registryAccess());
+        oldRoutesOnly.getCompound("World").remove("Discovered");
+        var restored = ForeignVisitsData.load(oldRoutesOnly, level.registryAccess());
+        h.assertTrue(!ForeignWorld.known(restored, second, unknown.id), "预排路引不是已见证来访");
+        d.visits.put(UUID.randomUUID(), new ForeignVisitsData.Visit(UUID.randomUUID(), route, START + DAY,
+                new LinkedHashMap<>(Map.of(UUID.randomUUID(), true))));
+        var older = d.save(new CompoundTag(), level.registryAccess());
+        older.getCompound("World").remove("Discovered");
+        restored = ForeignVisitsData.load(older, level.registryAccess());
+        h.assertTrue(ForeignWorld.known(restored, second, unknown.id), "兼容真实旧在途单的已知状态");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void warLossIsNotRefilledAndIsIdempotentAfterReload(GameTestHelper h) {
+        var level = h.getLevel();
+        var host = host(level, -5_010_000);
+        var data = seed(level, host);
+        UUID id = data.factions.keySet().iterator().next();
+        var place = data.world.places.get(id);
+        place.population = 3;
+        UUID nativeId = UUID.randomUUID();
+        h.assertTrue(ForeignWorld.nativeCasualty(data, id, nativeId)
+                && !ForeignWorld.nativeCasualty(data, id, nativeId) && place.population == 2,
+                "一个已确认在册的真实伤亡只扣一次；不补至规模下限");
+        var restored = reload(data, level);
+        var saved = restored.world.places.get(id);
+        h.assertTrue(!ForeignWorld.nativeCasualty(restored, id, nativeId) && saved.population == 2,
+                "读档后重复死亡回调不能再次扣");
+        int same = ForeignWorld.populationStep(saved, 0);
+        ForeignWorld.populationStep(saved, 1);
+        h.assertTrue(same == 0 && saved.population == 2 && saved.populationCarry > 0d,
+                "首月不足一人的零头累计，但不瞬间补人口");
+        var copy = reload(restored, level).world.places.get(id);
+        h.assertTrue(copy.populationCarry == saved.populationCarry && copy.population == saved.population,
+                "增长小数、损失与规模上限一起保存");
+        ForeignWorld.populationStep(copy, 36);
+        h.assertTrue(copy.population > 2 && copy.population <= 100 && !copy.fallen,
+                "健康月份恢复、正常来袭不覆灭");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void archivedLeaderDoesNotGrowWhileAwayAndIsNeverRespawnedAfterDeath(GameTestHelper h) {
+        var level = h.getLevel();
+        var host = host(level, 5_020_000);
+        var d = seed(level, host);
+        UUID id = d.factions.keySet().iterator().next();
+        var p = d.world.places.get(id);
+        var old = d.factions.get(id);
+        var domains = old.person().getCompound("Domains");
+        domains.getCompound("Identity").putString("Profession", "warrior");
+        var gear = old.person().getList("ArmorItems", Tag.TAG_COMPOUND).copy();
+        var axes = domains.getCompound("Status").copy();
+        long t = p.founded + (p.month + 2L) * ForeignWorld.MONTH;
+        var lease = ForeignWorld.startExpedition(d, id, t, true);
+        h.assertTrue(lease != null && lease.person().equals(old.personId()) && d.personIsAway(id)
+                && ForeignWorld.startExpedition(d, id, t, true) == null, "真实远行只取得一次授权");
+        var growth = old.person().getCompound("Domains").getCompound("Growth").getCompound("Skills");
+        int advanced = growth.getInt("combat");
+        h.assertTrue(advanced > 0, "前一段在家月份结算轻量真实量；没有额外装备或改写性格");
+        long arrival = t + 2L * ForeignWorld.MONTH;
+        var restored = reload(d, level);
+        var lastAway = restored.factions.get(id).person().copy();
+        ForeignWorld.prepareLeader(restored, id, arrival);
+        h.assertTrue(restored.factions.get(id).person().equals(lastAway), "跨月在外状态不后台涨经验");
+        h.assertTrue(ForeignWorld.finishExpedition(restored, lease, lastAway, false, arrival)
+                && !ForeignWorld.finishExpedition(restored, lease, lastAway, false, arrival), "返乡写回重入安全");
+        ForeignWorld.prepareLeader(restored, id, arrival);
+        h.assertTrue(restored.factions.get(id).person().equals(lastAway)
+                && lastAway.getList("ArmorItems", Tag.TAG_COMPOUND).equals(gear)
+                && lastAway.getCompound("Domains").getCompound("Status").equals(axes), "不补发在外期间、装备和性格保留");
+        var again = ForeignWorld.startExpedition(restored, id, arrival, true);
+        int before = ForeignWorld.tradePopulation(restored, id);
+        h.assertTrue(again != null && again.person().equals(old.personId())
+                && ForeignWorld.finishExpedition(restored, again, lastAway, true, arrival)
+                && !ForeignWorld.finishExpedition(restored, again, lastAway, true, arrival), "真实出访死亡一次结算");
+        h.assertTrue(ForeignWorld.tradePopulation(restored, id) == before - 1
+                && !restored.factions.get(id).personId().equals(old.personId())
+                && restored.world.people.get(old.personId()).home == null, "死者保留历史、不得回家成长或重生，领队有接替");
+        restored.world.residents(id).forEach(person -> person.home = null);
+        h.assertTrue(ForeignWorld.startExpedition(restored, id, arrival, true) == null,
+                "只剩最后一名重要人物要留守");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void legacyDeadLeaderIsReplacedBeforeRecruitmentIfRosterAlreadyFull(GameTestHelper h) {
+        var level = h.getLevel();
+        var host = host(level, 5_140_000);
+        var source = seed(level, host);
+        UUID id = source.factions.keySet().stream().filter(f -> !source.world.residents(f).isEmpty())
+                .findFirst().orElseThrow();
+        var old = source.factions.get(id);
+        var place = source.world.places.get(id);
+        int population = place.population;
+        var candidates = source.world.residents(id).stream().map(p -> p.id).toList();
+        source.factions.put(id, new ForeignVisitsData.Faction(id, old.name(), old.personId(), old.person(), true));
+        place.recruitmentMonth = place.month;
+        var restored = reload(source, level);
+        for (int i = 0; i < 8; i++) ForeignWorld.tick(restored, level, List.of(), START);
+        var successor = restored.factions.get(id);
+        h.assertTrue(candidates.contains(successor.personId()) && !successor.deceased()
+                        && restored.world.places.get(id).population == population
+                        && restored.world.people.get(old.personId()).home == null,
+                "既有候选接替、不补人口、不复活旧领队");
+        var again = reload(restored, level);
+        for (int i = 0; i < 8; i++) ForeignWorld.tick(again, level, List.of(), START);
+        h.assertTrue(again.factions.get(id).personId().equals(successor.personId()), "重启不会再换一次");
         h.succeed();
     }
 }

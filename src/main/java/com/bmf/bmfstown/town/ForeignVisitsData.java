@@ -47,7 +47,13 @@ public final class ForeignVisitsData extends SavedData {
     // 旧档离场者按已保存的长期编号查档。首次查询建立反向索引，其后不随历史行数扫描。
     private final Map<UUID, UUID> byPerson = new LinkedHashMap<>();
 
+    void invalidatePersonIndex() {
+        byPerson.clear();
+    }
+
     public String archivedName(UUID person, HolderLookup.Provider registries) {
+        var archived = world.people.get(person);
+        if (archived != null) return archived.name.isBlank() ? null : archived.name;
         if (byPerson.size() != factions.size()) {
             byPerson.clear();
             factions.values().forEach(f -> byPerson.put(f.personId(), f.id()));
@@ -95,7 +101,8 @@ public final class ForeignVisitsData extends SavedData {
     }
 
     boolean personIsAway(UUID factionId) {
-        return this.visits.values().stream().anyMatch(
+        var place = world.places.get(factionId);
+        return (place != null && place.expeditionPerson != null) || this.visits.values().stream().anyMatch(
                 visit -> visit.route().factionId().equals(factionId) && visit.remaining().containsValue(true));
     }
 
@@ -110,7 +117,12 @@ public final class ForeignVisitsData extends SavedData {
                 this.factions.put(faction.id(), new Faction(faction.id(), faction.name(), faction.personId(),
                         archive == null ? faction.person() : archive, died));
                 ForeignWorld.returned(this, visit, died, lastClock);
+                var place = world.places.get(faction.id());
+                if (place != null && (died || place.settled)) world.replaceLeader(this, place);
             }
+        }
+        if (!named && died && !ForeignVisits.WANDERER.equals(visit.route().factionId())) {
+            ForeignWorld.nativeCasualty(this, visit.route().factionId(), entityId);
         }
         if (visit.remaining().isEmpty()) {
             this.visits.remove(visit.id());
@@ -231,6 +243,31 @@ public final class ForeignVisitsData extends SavedData {
             if (entry.getBoolean("Library")) data.libraries.add(host);
         }
         data.world.load(root);
+        // Only actual visits and stored two-sided relations prove an old local town already met
+        // a faction. Routes include prospective appointments and must not reveal undiscovered places.
+        if (!root.getCompound("World").contains("Discovered")) {
+            for (var visit : data.visits.values())
+                ForeignWorld.markKnown(data, visit.route().townId(), visit.route().factionId(), Long.MIN_VALUE);
+            for (var pair : data.world.relations.keySet()) {
+                boolean a = data.factions.containsKey(pair.a()), b = data.factions.containsKey(pair.b());
+                if (a != b) ForeignWorld.markKnown(data, a ? pair.b() : pair.a(), a ? pair.a() : pair.b(), Long.MIN_VALUE);
+            }
+            for (UUID faction : data.factions.keySet()) {
+                for (var fact : data.world.history.forTown(faction)) {
+                    UUID peer = faction.equals(fact.from()) ? fact.to() : fact.from();
+                    if (peer != null && !data.factions.containsKey(peer)) {
+                        if (switch (fact.kind()) {
+                            case "arrival", "return", "death", "settled", "relation", "exile" -> true;
+                            default -> false;
+                        }) ForeignWorld.markKnown(data, peer, faction, Long.MIN_VALUE);
+                    }
+                }
+            }
+        }
+        for (var person : data.world.people.values())
+            if (com.bmf.bmfstown.entity.domain.TraitState.migrateRetiredArchive(person.archive, person.id)) data.setDirty();
+        for (var faction : data.factions.values())
+            if (com.bmf.bmfstown.entity.domain.TraitState.migrateRetiredArchive(faction.person(), faction.personId())) data.setDirty();
         return data;
     }
 }

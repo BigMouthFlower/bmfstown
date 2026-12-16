@@ -26,6 +26,7 @@ public final class EventSpecs {
     static {
         Registry registry = new Registry();
         StatusReactions.declare(registry);
+        com.bmf.bmfstown.entity.TraitReactions.declare(registry);
         PreferenceReactions.declare(registry);
         AmbientReactions.declare(registry);
         LeisureReactions.declare(registry);

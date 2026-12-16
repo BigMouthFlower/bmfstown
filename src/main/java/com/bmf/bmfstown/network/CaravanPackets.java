@@ -26,6 +26,21 @@ public final class CaravanPackets {
 
     public enum Action { BEFORE, NEXT, EXCHANGE, HELP, PRESENT, ANIMAL, ROB, SETTLE, REFRESH, CHOOSE, ADD, REMOVE, CONFIRM, CANCEL }
 
+    /** Display only: low four stock bits stay with the lot. No new field or action on the wire. */
+    public enum Robbery {
+        READY(0, ""), MEMBER(16, "rob_member"), OUTSIDE(32, "rob_outside"),
+        REPEAT(48, "rob_repeat"), FULL(64, "full"), GONE(80, "gone");
+
+        private final int flag;
+        private final String message;
+        Robbery(int flag, String reason) {
+            this.flag = flag;
+            message = reason.isEmpty() ? "" : "caravan.bmfstown." + reason;
+        }
+        public int withStock(int stock) { return stock | flag; }
+        public String message() { return message; }
+    }
+
     public record Request(UUID ticket, int action, int index, int quantity) implements CustomPacketPayload {
         public Request(UUID ticket, int action) { this(ticket, action, -1, 0); }
         public static final Type<Request> TYPE = new Type<>(
@@ -67,6 +82,15 @@ public final class CaravanPackets {
             this(ticket, replyTo, visitor, stock, goods, animal, target, local, friend, likes,
                     denied, settle, message, List.of(), -1, List.of(), 0, false, false);
         }
+        public String robberyDenied() {
+            if (stock >= 0) {
+                for (Robbery state : Robbery.values()) {
+                    if ((stock & 0x70) == state.flag) return state.message;
+                }
+            }
+            return Robbery.GONE.message();
+        }
+
         public static final Type<Page> TYPE = new Type<>(
                 ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "caravan_barter_page"));
         public static final StreamCodec<ByteBuf, Page> CODEC = StreamCodec.of(

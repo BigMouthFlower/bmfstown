@@ -169,8 +169,15 @@ public class MemoryState {
         this(() -> detached);
     }
 
+    private final java.util.function.BooleanSupplier suppressed;
+
     public MemoryState(Supplier<CompoundTag> persistent) {
+        this(persistent, () -> false);
+    }
+
+    public MemoryState(Supplier<CompoundTag> persistent, java.util.function.BooleanSupplier suppressed) {
         this.recentStories = new RecentStoryMemory(persistent);
+        this.suppressed = suppressed;
     }
 
     public RecentStoryMemory recentStories() {
@@ -267,7 +274,7 @@ public class MemoryState {
 
     /** 有没有该类型的永久记忆。 */
     public boolean hasFirmMemory(String type) {
-        return this.firm.containsKey(type);
+        return !suppressed.getAsBoolean() && this.firm.containsKey(type);
     }
 
     /** 该类型永久记忆固化的日期（世界绝对天数）；无则 -1。 */
@@ -277,7 +284,7 @@ public class MemoryState {
     }
 
     public List<Impression> impressions() {
-        return List.copyOf(this.impressions);
+        return List.copyOf(suppressed.getAsBoolean() ? List.of() : this.impressions);
     }
 
     // ------------------------------------------------------------

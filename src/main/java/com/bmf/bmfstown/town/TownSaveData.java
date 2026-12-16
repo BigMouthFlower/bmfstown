@@ -333,6 +333,8 @@ public class TownSaveData extends SavedData {
      */
     public String toBlob(net.minecraft.server.level.ServerLevel level, java.util.UUID viewer) {
         StringBuilder sb = new StringBuilder();
+        // Optional S|entityId|skinId prefix. Keep M rows unchanged: names may contain pipes.
+        StringBuilder faces = new StringBuilder();
         // 手册只发"你看得见"的城镇：受保护城镇只发给它的成员，
         // 未启用保护的老城镇（空成员表）对所有人可见（与 isMember 同口径）
         for (Town town : allTowns()) {
@@ -378,6 +380,10 @@ public class TownSaveData extends SavedData {
                         r -> town.id().equals(r.getIdentity().townId()))) {
                     if (!seenResidents.add(r.getId())) {
                         continue; // 区块重叠时同一个人可能被扫到两次
+                    }
+                    if (!r.getSkinId().isEmpty()) {
+                        faces.append("S|").append(r.getId()).append('|')
+                                .append(sanitizeBlobText(r.getSkinId())).append('\n');
                     }
                     sb.append("M|").append(town.id()).append('|').append(r.getId())
                             .append('|').append(r.getProfession().displayName().substring("profession.bmfstown.".length()))
@@ -437,6 +443,8 @@ public class TownSaveData extends SavedData {
                 sb.append('\n');
             }
         }
+        // Never let optional portraits break the STRING_UTF8 limit for an existing handbook.
+        if (faces.length() > 0 && sb.length() + faces.length() <= 32_767) return faces.append(sb).toString();
         return sb.toString();
     }
 

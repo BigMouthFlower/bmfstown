@@ -17,15 +17,20 @@ public final class DeathCompletion {
 
     @Occurrence(value = "life.death.accepted", topic = "life.death")
     public static void accepted(LivingEntity victim, DamageSource source) {
-        if (!(victim.level() instanceof ServerLevel) || victim.isRemoved()
+        if (!(victim.level() instanceof ServerLevel level) || victim.isRemoved()
                 || !((DeathReceipt) victim).bmfstown$claimDeath()) return;
 
-        if (victim instanceof Resident resident) resident.dropAfterDeath();
+        if (victim instanceof Resident resident) {
+            com.bmf.bmfstown.town.TownResidentDirectory.acceptedDeath(level, resident);
+            resident.dropAfterDeath();
+        }
         PersonalityEventHandler.onLivingDeath(victim, source);
         WarriorCombatHandler.onLivingDeath(victim, source);
         MasonDecorationJobs.onDeath(victim);
         ChronicleDeaths.onLivingDeath(victim);
         com.bmf.bmfstown.pet.Companions.onDeath(victim);
+        com.bmf.bmfstown.mount.StableHerd.onDeath(victim);
+        com.bmf.bmfstown.town.HostileEncounters.onDeathAccepted(victim, source);
         ForeignVisits.onGuestDeath(victim);
         // 近战日账在攻击返回后消费；来源为镇民的间接击杀仍按原口径只计战绩。
         if (source.getEntity() instanceof Resident killer) killer.confirmMeleeKill(victim, source);

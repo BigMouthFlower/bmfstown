@@ -15,6 +15,7 @@ import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.player.Player;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -65,8 +66,14 @@ import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
 
     /** 占位贴图：僵尸（皮肤目录查不到时的语义兜底——"这是没脸居民的临时样子"）。 */
-    private static final ResourceLocation FALLBACK_TEXTURE =
+    static final ResourceLocation FALLBACK_TEXTURE =
             ResourceLocation.withDefaultNamespace("textures/entity/zombie/zombie.png");
+
+    // 原版乘客位置扣掉 VEHICLE 锚点高度（镇民为 0，玩家为 0.6）。
+    // 以玩家骑马时的髋部为准：LivingEntityRenderer 上移 1.501，腿根 12px，
+    // PlayerRenderer 另缩放为 15/16；只补高度差，保持镇民本身和装备的大小。
+    private static final double HORSE_RIDER_Y =
+            -Player.DEFAULT_VEHICLE_ATTACHMENT.y - (1.501D - 12.0D / 16.0D) * (1.0D - 0.9375D);
 
     private final ResidentModel classicModel;
     private final ResidentModel slimModel;
@@ -139,7 +146,8 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
      * 坐标高约 0.7 格（HumanoidModel 腿根 12px），而座位实体必须放在
      * 座面下、保证物理/寻路不出格（负偏移会把实体压进地板方块，见
      * SeatEntity.yOffset 注释）——多出的那截在这里整体下移补掉。
-     * 只对坐我们的座位生效，坐船等其他载具不走这条补偿。
+     * 狗骑兵和马厩骑手也需要各自的背部高度补偿。三处均只调客户端模型；
+     * 碰撞、交手距离和骑手坐标保持原版。坐船等其他载具不走这条补偿。
      */
     @Override
     protected void setupRotations(Resident entity, PoseStack poseStack,
@@ -147,6 +155,10 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
         super.setupRotations(entity, poseStack, bob, yRot, partialTicks, scale);
         if (entity.getVehicle() instanceof com.bmf.bmfstown.entity.SeatEntity) {
             poseStack.translate(0.0D, -0.7D, 0.0D);
+        } else if (entity.getVehicle() instanceof net.minecraft.world.entity.animal.Wolf) {
+            poseStack.translate(0.0D, -0.60D, 0.0D);
+        } else if (entity.getVehicle() instanceof net.minecraft.world.entity.animal.horse.Horse) {
+            poseStack.translate(0.0D, HORSE_RIDER_Y, 0.0D);
         }
     }
 

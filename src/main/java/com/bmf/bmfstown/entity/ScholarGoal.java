@@ -4,6 +4,7 @@ import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
 
 import com.bmf.bmfstown.book.BookContent;
+import com.bmf.bmfstown.book.BookCredits;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.BookDrafting;
 import com.bmf.bmfstown.config.Config;
@@ -153,7 +154,8 @@ public class ScholarGoal extends Goal {
         for (int i = 0; i < bag.getContainerSize(); i++) {
             ItemStack stack = bag.getItem(i);
             if (stack.is(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get())
-                    && stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()) != null) {
+                    && stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()) != null
+                    && stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()).isFinished()) {
                 return stack;
             }
         }
@@ -335,6 +337,7 @@ public class ScholarGoal extends Goal {
             boolean annotated = this.resident.hasPerk(
                     com.bmf.bmfstown.entity.profile.Perks.NODE_S_MASTER, "annotation");
             BookContent content;
+            ItemStack stack = new ItemStack(com.bmf.bmfstown.ModItems.WRITING_BOOK.get());
             if (copying()) {
                 // ---- 抄书：以背包第一本成书为底本（不消费底本，不吃奖池，
                 //      不吃卡点——底本成书必然已解除，抄本直接带着通过标记） ----
@@ -354,11 +357,7 @@ public class ScholarGoal extends Goal {
                 boolean annotatedCopy = annotated || src.annotated();
                 long target = Math.max(200L, Math.round(
                         BookDrafting.copyTargetTicks() * (annotatedCopy ? 1.5D : 1.0D)));
-                // 抄本作者链：底本作者全保留 + 追加抄工（用户定稿：
-                // 抄本要能看出是抄的——作者链续写 + 抄本组件标记）
-                content = new BookContent(townId, src.authors(), src.draft(),
-                        0L, target, true, annotatedCopy)
-                        .withAdditionalAuthor(this.resident.getName().getString());
+                content = BookCredits.beginCopy(stack, source, this.resident, target, annotatedCopy);
             } else {
                 // ---- 写书：奖池/闲书抽奖（原有链路） ----
                 if (!consumeSupplies()) {
@@ -377,12 +376,9 @@ public class ScholarGoal extends Goal {
                 if (annotated) {
                     content = content.withAnnotated();
                 }
+                BookCredits.beginOriginal(stack, this.resident);
             }
-            ItemStack stack = new ItemStack(com.bmf.bmfstown.ModItems.WRITING_BOOK.get());
             stack.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
-            if (copying()) {
-                stack.set(com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get(), true);
-            }
             setActiveWip(stack);
         }
         this.phase = Phase.WRITE;
@@ -415,7 +411,8 @@ public class ScholarGoal extends Goal {
         long amount = (long) this.fraction;
         if (amount > 0) {
             this.fraction -= amount;
-            content = content.withProgressAdded(amount);
+            BookCredits.contributed(stack, this.resident);
+            content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()).withProgressAdded(amount);
             stack.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
             this.resident.syncClient(); // 进度推快照（equals 去重，同值无流量）
         }
@@ -548,8 +545,9 @@ public class ScholarGoal extends Goal {
         if (content == null || !content.isFinished()) {
             return;
         }
-        ItemStack finished = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
-        finished.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
+        ItemStack finished = BookCredits.finish(wip, level, this.resident);
+        if (finished.isEmpty()) return;
+        content = finished.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         if (shelf == null || !insertShelf(level, shelf, finished)) {
             JobKit.stowOrDrop(this.resident, finished);
         }

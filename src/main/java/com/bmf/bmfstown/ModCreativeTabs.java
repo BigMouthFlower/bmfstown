@@ -31,6 +31,7 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.TOWN_HANDBOOK.get());
                         output.accept(ModItems.WALL_CALENDAR.get());
                         output.accept(ModItems.BULLETIN_BOARD.get());
+                        output.accept(ModItems.TACK_RACK.get());
                         output.accept(ModItems.BOOKKEEPING_DESK.get());
                         output.accept(ModItems.TAVERN_MENU_BOARD.get());
                         output.accept(ModItems.TAVERN_MENU_BOOK.get());

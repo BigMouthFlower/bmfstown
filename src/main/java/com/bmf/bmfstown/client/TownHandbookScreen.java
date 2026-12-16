@@ -32,6 +32,7 @@ public class TownHandbookScreen extends Screen {
     private static final int SEPIA = 0xff744025;
     private static final int LINE = 12;
     private static final int ROW = 14;
+    private static final int FACE = ROW - 2;
     private enum Chapter { TOWN, ADMIN, BLOCK, ZONES, BUILDINGS }
     private enum Prompt { NONE, RENAME, DELETE }
     private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER }
@@ -304,7 +305,7 @@ public class TownHandbookScreen extends Screen {
         if (members.isEmpty()) text(left + 3, first + 3, col - 4, tr("zones_empty"), FAINT);
         for (int v = 0; v < count && v + membersAt < members.size(); v++) {
             var member = members.get(v + membersAt);
-            row(left, first + v * ROW, member.name(), profession(member), split,
+            row(left, first + v * ROW, member.name(), profession(member), split, member.skinId(),
                     lastMember == member.entityId(), () -> TownHandbookClient.visitResident(
                             new ReadingPlace(currentId, sortColumn, sortDirection, membersAt, blocksAt,
                                     member.entityId()), member.entityId()));
@@ -712,10 +713,15 @@ public class TownHandbookScreen extends Screen {
     }
 
     private void row(int x, int y, String a, String b, int split, boolean selected, Runnable action) {
+        row(x, y, a, b, split, null, selected, action);
+    }
+
+    private void row(int x, int y, String a, String b, int split, String skinId, boolean selected, Runnable action) {
         var control = button(x, y, col - 5, ROW, a, selected ? Mark.SELECTED : Mark.ENTRY, action);
         control.split = split;
         control.suffix = b;
-        if (font.width(a) > split - 5 || font.width(b) > col - 8 - split) {
+        control.skinId = skinId;
+        if (font.width(a) > control.labelWidth() || font.width(b) > col - 8 - split) {
             control.setTooltip(Tooltip.create(Component.literal(a + (b.isEmpty() ? "" : " · " + b))));
         }
     }
@@ -729,6 +735,11 @@ public class TownHandbookScreen extends Screen {
         final Mark mark;
         int split;
         String suffix;
+        String skinId;
+
+        int labelInset() { return skinId == null ? 3 : FACE + 4; }
+        int labelWidth() { return split - labelInset() - 2; }
+
         InkButton(int x, int y, int w, int h, String label, Mark mark, Runnable action) {
             super(x, y, w, h, Component.literal(label), ignored -> action.run(), DEFAULT_NARRATION);
             this.mark = mark;
@@ -764,7 +775,8 @@ public class TownHandbookScreen extends Screen {
             };
             int baseline = y + (h - 8) / 2;
             if (suffix != null) {
-                g.drawString(font, fit(getMessage().getString(), split - 5), x + 3, baseline, color, false);
+                if (skinId != null) ResidentPortrait.drawFace(g, skinId, x + 2, y + (h - FACE) / 2, FACE);
+                g.drawString(font, fit(getMessage().getString(), labelWidth()), x + labelInset(), baseline, color, false);
                 g.drawString(font, fit(suffix, w - split - 2), x + split, baseline, FAINT, false);
             } else {
                 int inset = pin ? 11 : 0;

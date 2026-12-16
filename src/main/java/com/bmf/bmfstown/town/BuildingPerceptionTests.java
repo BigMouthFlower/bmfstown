@@ -214,8 +214,8 @@ public final class BuildingPerceptionTests {
         UUID id = UUID.randomUUID();
         var level = helper.getLevel();
         var here = helper.absolutePos(new BlockPos(5, 1, 1));
-        var curious = new Sightseeing(80, 50, null);
-        var settled = new Sightseeing(20, 50, null);
+        var curious = new Sightseeing(80, 50);
+        var settled = new Sightseeing(20, 50);
         var rng = RandomSource.create(41L);
         for (int i = 0; i < 64; i++) {
             helper.assertTrue(data.choose(level, town, here, id, null, rng, curious) == null,

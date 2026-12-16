@@ -29,11 +29,21 @@ final class ForeignWorldStorage {
             row.putLong("Founded", p.founded);
             row.putInt("Scale", p.scale);
             row.putInt("Population", p.population);
+            row.putDouble("PopulationFraction", p.populationCarry);
+            row.putBoolean("HostileOrigin", p.hostile);
+            row.putBoolean("SeasonPending", p.seasonPending);
+            row.putLong("LeaderMonth", p.leaderMonth);
+            row.putLong("RecruitmentMonth", p.recruitmentMonth);
+            row.putInt("ArchiveCursor", p.archiveCursor);
+            if (p.expeditionToken != null) row.putUUID("Expedition", p.expeditionToken);
+            if (p.expeditionPerson != null) row.putUUID("ExpeditionPerson", p.expeditionPerson);
+            if (p.expeditionEntity != null) row.putUUID("ExpeditionEntity", p.expeditionEntity);
             row.putLong("Month", p.month);
             row.putBoolean("Fallen", p.fallen);
             row.putBoolean("Exiled", p.exiled);
             row.putLong("FallenDay", p.fallenDay);
             row.putString("LeaderName", p.leaderName);
+            row.putUUID("LeaderOrigin", p.leaderOrigin);
             row.putBoolean("Settled", p.settled);
             places.add(row);
         }
@@ -46,6 +56,7 @@ final class ForeignWorldStorage {
             if (p.home != null) row.putUUID("Home", p.home);
             row.putString("Name", p.name);
             row.put("Archive", p.archive.copy());
+            row.putLong("LastMonth", p.lastMonth);
             people.add(row);
         }
         root.put("People", people);
@@ -66,6 +77,25 @@ final class ForeignWorldStorage {
             hosts.add(row);
         });
         root.put("Hosts", hosts);
+        ListTag seen = new ListTag();
+        world.discovered.forEach((pair, day) -> {
+            var row = new CompoundTag();
+            row.putUUID("Town", pair.townId());
+            row.putUUID("Faction", pair.factionId());
+            row.putLong("Day", day);
+            seen.add(row);
+        });
+        root.put("Discovered", seen);
+        ListTag discoveryClock = new ListTag();
+        world.hostFirstDay.forEach((id, day) -> {
+            var row = new CompoundTag();
+            row.putUUID("Host", id);
+            row.putLong("Day", day);
+            row.putLong("LastMonth", world.hostRevealMonth.getOrDefault(id, 0L));
+            discoveryClock.add(row);
+        });
+        root.put("DiscoveryClock", discoveryClock);
+        root.put("NativeDeaths", strings(world.nativeDeaths.stream().map(UUID::toString).toList()));
         world.history.save(root);
         return root;
     }
@@ -81,10 +111,23 @@ final class ForeignWorldStorage {
                     strings(row, "Biomes"), strings(row, "Products"));
             var p = new ForeignWorld.Place(row.getUUID("Id"), geo, row.getLong("Founded"),
                     Math.clamp(row.getInt("Scale"), 0, 2), row.getInt("Population"), row.getLong("Month"));
+            double carry = row.getDouble("PopulationFraction");
+            p.populationCarry = Double.isFinite(carry) ? Math.clamp(carry, 0d, Math.nextDown(1d)) : 0;
+            p.hostile = row.getBoolean("HostileOrigin");
+            p.seasonPending = row.getBoolean("SeasonPending");
+            p.leaderMonth = row.contains("LeaderMonth", Tag.TAG_LONG) ? row.getLong("LeaderMonth") : p.month;
+            p.recruitmentMonth = row.contains("RecruitmentMonth", Tag.TAG_LONG) ? row.getLong("RecruitmentMonth") : p.month;
+            p.archiveCursor = row.getInt("ArchiveCursor");
+            p.expeditionToken = ForeignHistory.uuid(row, "Expedition");
+            if (p.expeditionToken != null) {
+                p.expeditionPerson = ForeignHistory.uuid(row, "ExpeditionPerson");
+                p.expeditionEntity = ForeignHistory.uuid(row, "ExpeditionEntity");
+            }
             p.fallen = row.getBoolean("Fallen");
             p.exiled = row.getBoolean("Exiled");
             p.fallenDay = row.contains("FallenDay") ? row.getLong("FallenDay") : Long.MIN_VALUE;
             p.leaderName = row.getString("LeaderName");
+            if (row.hasUUID("LeaderOrigin")) p.leaderOrigin = row.getUUID("LeaderOrigin");
             p.settled = row.getBoolean("Settled");
             world.places.put(p.id, p);
         }
@@ -93,8 +136,12 @@ final class ForeignWorldStorage {
             if (!row.hasUUID("Id") || !row.hasUUID("Origin")) continue;
             UUID id = row.getUUID("Id");
             // 旧档的 Activity 只是随机产物；忽略它，原籍、现居地和完整人物档案照常恢复。
-            world.people.put(id, new ForeignWorld.Person(id, row.getUUID("Origin"), row.getString("Name"),
-                    row.getCompound("Archive").copy(), ForeignHistory.uuid(row, "Home")));
+            var p = new ForeignWorld.Person(id, row.getUUID("Origin"), row.getString("Name"),
+                    row.getCompound("Archive").copy(), ForeignHistory.uuid(row, "Home"));
+            var home = world.places.get(p.home);
+            p.lastMonth = row.contains("LastMonth", Tag.TAG_LONG) ? row.getLong("LastMonth")
+                    : home == null ? Long.MIN_VALUE : home.month;
+            world.people.put(id, p);
         }
         for (Tag raw : root.getList("Relations", Tag.TAG_COMPOUND)) {
             CompoundTag row = (CompoundTag) raw;
@@ -105,6 +152,22 @@ final class ForeignWorldStorage {
         for (Tag raw : root.getList("Hosts", Tag.TAG_COMPOUND)) {
             CompoundTag row = (CompoundTag) raw;
             if (row.hasUUID("Id")) world.localNames.put(row.getUUID("Id"), row.getString("Name"));
+        }
+        for (Tag raw : root.getList("Discovered", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) raw;
+            if (row.hasUUID("Town") && row.hasUUID("Faction"))
+                world.discovered.put(new ForeignVisitsData.Route(row.getUUID("Faction"), row.getUUID("Town")), row.getLong("Day"));
+        }
+        for (Tag raw : root.getList("DiscoveryClock", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) raw;
+            if (!row.hasUUID("Host")) continue;
+            var id = row.getUUID("Host");
+            world.hostFirstDay.put(id, row.getLong("Day"));
+            world.hostRevealMonth.put(id, row.getLong("LastMonth"));
+        }
+        for (String raw : strings(root, "NativeDeaths")) {
+            try { world.nativeDeaths.add(UUID.fromString(raw)); }
+            catch (IllegalArgumentException ignored) { /* invalid imported ID cannot represent a death */ }
         }
         world.history.load(root);
     }

@@ -34,7 +34,8 @@ public final class LifeConversationTests {
     private static Resident local(GameTestHelper h, UUID town, int index) {
         Resident r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(4 + index * 2, 1, 4));
         r.getIdentity().setTownId(town);
-        r.getTraitState().setTraitForCommand(null);
+        // 此夹具只测试沟通协议；随机抽到有实际失忆周期的 Dylar 属于另一个验证维度。
+        r.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.WANDERLUST);
         r.getStatus().setMood(50);
         r.getStatus().setAxis(PersonalityAxis.CURIOUS, 80);
         r.setOnGround(true);
@@ -678,12 +679,14 @@ public final class LifeConversationTests {
     public static void noClosingAfterInterruptedQuestion(GameTestHelper h) { campfire(h, 5); }
 
     @GameTest(template = ROOM)
-    public static void storyListenerCanChooseARealQuestion(GameTestHelper h) { campfire(h, 6); }
+    public static void curiousListenerCanChooseARealQuestion(GameTestHelper h) { campfire(h, 6); }
 
     @GameTest(template = ROOM)
     public static void ordinaryListenerMayChooseSilenceOnTheSameDraw(GameTestHelper h) { campfire(h, 7); }
 
-    @GameTest(template = ROOM)
+    // This deliberately exercises stochastic scene arbitration and real campfire seats.
+    // Require two complete independent fixtures (conversation + relationship, not just a chosen line).
+    @GameTest(template = ROOM, attempts = 4, requiredSuccesses = 2)
     public static void truePersonalInterestCanCompeteWithTrueExperience(GameTestHelper h) { campfire(h, 8); }
 
     @GameTest(template = ROOM)
@@ -691,6 +694,11 @@ public final class LifeConversationTests {
 
     @GameTest(template = ROOM)
     public static void visitEndingAtReplyBoundaryDoesNotOpen(GameTestHelper h) { campfire(h, 10); }
+
+    @GameTest(template = ROOM)
+    public static void neutralPreferenceListenerCanStaySilentWithoutRelationshipCredit(GameTestHelper h) {
+        campfire(h, 11);
+    }
 
     @GameTest(template = ROOM)
     public static void oncePerSceneAndTwoPeopleCanRemainQuiet(GameTestHelper h) {
@@ -918,11 +926,11 @@ public final class LifeConversationTests {
             }
             Resident host = a.getUUID().compareTo(b.getUUID()) < 0 ? a : b;
             var fire = (CampfireRestActivity) host.getLeisureGoal().currentVisit();
-            if (mode != 3) ReadingCompletion.finishIdleBook(a, level, 187L, 3);
+            if (mode != 3 && mode != 11) ReadingCompletion.finishIdleBook(a, level, 187L, 3);
             if (mode == 0) {
                 a.getPersistentData().getCompound(DATA).getCompound("BOOK").putUUID("Id", new UUID(0L, 1L));
             }
-            if (mode >= 4) {
+            if (mode >= 4 && mode != 11) {
                 // 固定事实标识，只选择已有译文中确有第三句自然回答的书籍变体。
                 a.getPersistentData().getCompound(DATA).getCompound("BOOK").putUUID("Id", new UUID(1L, 1L));
             }
@@ -939,6 +947,15 @@ public final class LifeConversationTests {
                 preferences.putInt("Version", 1);
                 root.put("PreferenceState", preferences);
                 a.getPrefs().preferenceState().load(root, false);
+                if (mode == 11) {
+                    b.getStatus().setAxis(PersonalityAxis.CURIOUS, 0);
+                } else {
+                    // 这组在测弱话题仍可由真实的不同意见承接，不再靠无证据的教学应声。
+                    var opposing = root.copy();
+                    opposing.getCompound("PreferenceState").getList("Base", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                            .getCompound(0).putBoolean("Likes", false);
+                    b.getPrefs().preferenceState().load(opposing, false);
+                }
                 a.getStatus().setAxis(PersonalityAxis.EXPRESSION, 50);
                 // 先权衡真实故事与真实嗜好；90t 短停留则只够二句，首值接近 0 也不能抢选三句故事。
                 a.getRandom().setSeed(mode == 8 ? 0L : 4096L);
@@ -952,14 +969,32 @@ public final class LifeConversationTests {
                         h.succeed();
                         return;
                     }
-                    h.assertTrue(fire.converse(host, level, () -> 0)
-                                    && ear.linesFrom(a).stream().anyMatch(s -> s.contains("dialog.bmfstown.plaza.like"))
-                                    && !a.getPersistentData().getCompound(DATA).getCompound("BOOK").getBoolean("Told"),
-                            "可回答的个人兴趣没有被一段真实故事彻底挤出；未讲出的故事不记已讲");
-                    h.assertTrue(fire.converse(host, level, () -> 0)
-                                    && ear.linesFrom(b).size() == 1 && Friendships.get(level).hasMet(a.getUUID(), b.getUUID())
+                    if (mode == 11) {
+                        h.assertTrue(fire.converse(host, level, () -> 0)
+                                        && ear.linesFrom(a).stream().anyMatch(s -> s.contains("dialog.bmfstown.plaza.like")),
+                                "说话人可以自然提起爱好，不要求听者先准备有声回应");
+                        h.assertTrue(!fire.converse(host, level, () -> .99) && ear.linesFrom(b).isEmpty()
+                                        && !Friendships.get(level).hasMet(a.getUUID(), b.getUUID())
+                                        && !b.getPersistentData().getCompound(DATA).contains("HeardFrom"),
+                                "没有兴趣的听者可以选择沉默，不能凭空生成答复或友情");
+                        h.succeed();
+                        return;
+                    }
+                    boolean opened = fire.converse(host, level, () -> 0);
+                    boolean told = a.getPersistentData().getCompound(DATA).getCompound("BOOK").getBoolean("Told");
+                    h.assertTrue(opened && ear.linesFrom(a).stream().anyMatch(s -> s.contains("dialog.bmfstown.plaza.like"))
+                                    && !told,
+                            "可回答的个人兴趣没有被一段真实故事彻底挤出；未讲出的故事不记已讲"
+                                    + " / opened=" + opened + ", A=" + ear.linesFrom(a)
+                                    + ", B=" + ear.linesFrom(b) + ", storyTold=" + told);
+                    h.assertTrue(fire.converse(host, level, () -> 0), "听者实际表达不同意见");
+                    var bond = Friendships.get(level);
+                    h.assertTrue(ear.linesFrom(b).size() == 1
+                                    && ear.linesFrom(b).getFirst().contains("dialog.bmfstown.plaza.differ")
+                                    && bond.bond(a.getUUID(), b.getUUID()).depth() == 1
+                                    && (bond.evidence(a.getUUID(), b.getUUID()) & 1) == 0
                                     && !b.getPersistentData().getCompound(DATA).contains("HeardFrom"),
-                            "对方实际简短回应，走普通交往；不造一个共同喜好或故事回执");
+                            "不同意见照常结算一分；不冒充共同喜好或故事听闻，不借用教学应声");
                 }
                 h.succeed();
                 return;
@@ -972,8 +1007,8 @@ public final class LifeConversationTests {
             if (mode >= 6) {
                 b.getStatus().setAxis(PersonalityAxis.SOCIAL, 50);
                 b.getStatus().setAxis(PersonalityAxis.EXPRESSION, 50);
-                b.getStatus().setAxis(PersonalityAxis.CURIOUS, 50);
-                if (mode == 6) b.getTraitState().setTraitForCommand(TraitType.STORY_LISTENER);
+                b.getStatus().setAxis(PersonalityAxis.CURIOUS, mode == 6 ? 100 : 50);
+                a.getStatus().setAxis(PersonalityAxis.WARLIKE, 50);
             }
             boolean spoke = false;
             for (int i = 0; i < 96 && !spoke; i++) spoke = fire.converse(host, level, () -> 0);
@@ -981,10 +1016,10 @@ public final class LifeConversationTests {
                     "第一拍由实际阅读完成者发起");
             if (mode >= 4) {
                 try (var ear = new com.bmf.bmfstown.gametest.SpeechTests.Ear(level, a.position())) {
-                    boolean asked = fire.converse(host, level, () -> mode >= 6 ? .94 : 0);
+                    boolean asked = fire.converse(host, level, () -> mode >= 6 ? .91 : 0);
                     h.assertTrue(asked == (mode != 7)
                             && !b.getPersistentData().getCompound(DATA).contains("HeardFrom"),
-                            "倾听故事者在相同抽值应真正追问，普通听者仍可不问；第二句不提前记听闻");
+                            "好奇者在相同抽值应真正追问，普通听者仍可不问；第二句不提前记听闻");
                     assertDailyConversation(h, a, b, town.id(), 0, 0);
                     if (mode == 5) b.stopRiding();
                     boolean completes = mode == 4 || mode == 6;

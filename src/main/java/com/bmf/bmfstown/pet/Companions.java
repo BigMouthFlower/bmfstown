@@ -62,7 +62,7 @@ public final class Companions {
         if (!animal.isAlive() || !animal.isAddedToLevel() || animal.isPassenger() || animal.isVehicle()
                 || animal.getLeashData() != null) return new Review(false, likes, "pet.bmfstown.busy");
         if (playerOwned(animal) || registered(animal)) return new Review(false, likes, "pet.bmfstown.owned");
-        if (hasPet(owner)) return new Review(false, likes, "pet.bmfstown.full");
+        if (hasPet(owner) || KnightDogs.knight(owner)) return new Review(false, likes, "pet.bmfstown.full");
         if (CompanionData.get(level).pending(owner.getUUID()) != null)
             return new Review(false, likes, "pet.bmfstown.unavailable");
         if (owner.dislikesPreference(id)) return new Review(false, false, "pet.bmfstown.disliked");
@@ -90,9 +90,12 @@ public final class Companions {
     public static void onDeath(LivingEntity victim) {
         if (!(victim.level() instanceof ServerLevel level)) return;
         if (victim instanceof Resident owner && hasPet(owner)) {
+            var ledger = CompanionData.get(level);
+            ledger.endKnight(ledger.petOf(owner.getUUID()));
             UUID grave = GraveyardData.get(level).latestDeath(owner.getUUID());
             CompanionData.get(level).updateHome(owner, grave == null ? owner.getUUID() : grave);
         } else if (victim instanceof Animal animal && registered(animal)) {
+            if (KnightDogs.fall(level, animal)) return;
             UUID id = CompanionData.get(level).lose(snapshot(animal, level));
             if (id == null) return;
             for (ServerLevel world : level.getServer().getAllLevels()) {

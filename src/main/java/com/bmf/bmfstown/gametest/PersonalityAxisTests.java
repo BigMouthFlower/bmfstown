@@ -205,20 +205,23 @@ public class PersonalityAxisTests {
         var curious = EverydayTemperament.sightseeing(r);
         c.isTrue(settled.acceptance(0, 0, false) > curious.acceptance(0, 0, false)
                 && settled.acceptance(1, 0, false) < curious.acceptance(1, 0, false), "新旧环境有取舍");
-        c.isTrue(new Sightseeing(50, 20, null).acceptance(.5, 2, false)
-                < new Sightseeing(50, 80, null).acceptance(.5, 2, false), "喜静者避开人群");
+        c.isTrue(new Sightseeing(50, 20).acceptance(.5, 2, false)
+                < new Sightseeing(50, 80).acceptance(.5, 2, false), "喜静者避开人群");
         c.eq(.73, EverydayTemperament.followUpChance(r, .55), 1e-8, "高好奇追问");
         r.getTraitState().setTraitForCommand(TraitType.STORY_LISTENER);
-        c.eq(.9325, EverydayTemperament.followUpChance(r, .55), 1e-8, "听故事与好奇叠加");
+        c.eq(.73, EverydayTemperament.followUpChance(r, .55), 1e-8, "退役爱听故事不修改好奇公式");
         c.eq(0., EverydayTemperament.followUpChance(r, 0.), 1e-8, "无话题不能凭空追问");
         c.eq(1., EverydayTemperament.followUpChance(r, 1.), 1e-8, "必定选用不变");
         r.getTraitState().setTraitForCommand(TraitType.RAMBLER);
-        c.isTrue(EverydayTemperament.sightseeing(r).weight(.5, 36, 0, false)
-                > curious.weight(.5, 36, 0, false), "爱逛街减弱距离影响");
+        c.eq(curious.weight(.5, 36, 0, false),
+                EverydayTemperament.sightseeing(r).weight(.5, 36, 0, false), 1e-8, "退役爱逛街不再放大范围");
         r.getTraitState().setTraitForCommand(TraitType.REGULAR);
         var regular = EverydayTemperament.sightseeing(r);
         c.eq(curious.acceptance(.5, 0, false), regular.acceptance(.5, 0, false), 1e-8, "未去过没有回访偏好");
-        c.isTrue(regular.acceptance(.5, 0, true) > curious.acceptance(.5, 0, true), "实际近期看过才放宽");
+        c.eq(regular.acceptance(.5, 0, true), curious.acceptance(.5, 0, true), 1e-8,
+                "退役认地方不再修正正常回访");
+        c.isTrue(regular.acceptance(.5, 0, true) > 0 && regular.acceptance(.5, 0, true) < regular.acceptance(.5, 0, false),
+                "正常回访保留，近期去过仍在基础方案中降权");
         c.throwIfAny(helper, "everydayChoice");
     }
 
@@ -241,13 +244,18 @@ public class PersonalityAxisTests {
             CompoundTag old = new CompoundTag();
             old.putString("TraitId", type.id());
             state.loadFrom(old);
-            state.ensureTrait(RandomSource.create(2L));
-            c.eq(type, state.trait(), "旧新 ID 均不重抽");
+            var person = new java.util.UUID(21L, 127L + type.ordinal());
+            c.eq(type.isRetiredPrimary(), state.migrateRetiredPrimary(person), "只重新选择三种被退役的主特性");
+            var result = state.trait();
+            if (type.isRetiredPrimary()) c.isTrue(result.isPrimary(), "迁回合法主特性");
+            else c.eq(type, result, "正常特性仍保留");
+            state.loadFrom(state.save());
+            c.isTrue(!state.migrateRetiredPrimary(person) && result == state.trait(), "再次读档不反复重抽");
         }
         Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
         Resident other = spawnResident(helper, new BlockPos(2, 1, 5));
         r.getTraitState().setTraitForCommand(TraitType.GATTACA);
-        other.getTraitState().setTraitForCommand(TraitType.REGULAR);
+        other.getTraitState().setTraitForCommand(TraitType.FLIGHTY);
         for (var axis : PersonalityAxis.activeAxes()) r.getStatus().setAxis(axis, axis.ordinal() * 9);
         int[] before = r.getStatus().axesView();
         r.getTraitState().startMimic(r, other, 10);
@@ -260,11 +268,49 @@ public class PersonalityAxisTests {
         r.readAdditionalSaveData(saved);
         c.isTrue(r.workIconId() == 0 && r.lifeEmote() == 0L && !r.isWorkerVisual() && !r.isScholarVisual(),
                 "重载不保留过期图标");
-        c.eq(TraitType.REGULAR, r.getTraitState().trait(), "重载中的模仿保留普通新特性");
+        c.eq(TraitType.FLIGHTY, r.getTraitState().trait(), "重载中的模仿保留普通现行特性");
         r.getTraitState().restoreMimic(r);
         c.eq(TraitType.GATTACA, r.getTraitState().trait(), "恢复原特性");
         c.isTrue(java.util.Arrays.equals(before, r.getStatus().axesView()), "旧十轴原值原序");
         c.throwIfAny(helper, "oldTraits");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void retiredTraitMigrationUsesStableArchiveAndLeavesOtherPayload(GameTestHelper h) {
+        var stableId = new java.util.UUID(2026, 1216);
+        var random = RandomSource.create(321L);
+        for (int n = 0; n < 1500; n++) {
+            h.assertTrue(TraitType.random(random).isPrimary() && TraitType.weightedRandom(random).isPrimary(),
+                    "等概率与权重抽取都不再抽中退役项");
+        }
+        var local = spawnResident(h, new BlockPos(2, 1, 2));
+        var original = local.saveWithoutId(new CompoundTag());
+        for (var retired : List.of(TraitType.RAMBLER, TraitType.REGULAR, TraitType.STORY_LISTENER)) {
+            var saved = original.copy();
+            var old = saved.getCompound("Domains").getCompound("Trait");
+            old.putString("TraitId", retired.id());
+            old.putString("LifeDisposition", "merciful");
+            old.putBoolean("Comparative", true);
+            old.putBoolean("LegacyDispositionMigrated", true);
+            var data = new CompoundTag();
+            data.putString("Sentinel", "keep");
+            old.put("Data", data);
+            var foreign = saved.copy();
+            foreign.remove("UUID");
+            var otherVisitSameOriginal = foreign.copy();
+            h.assertTrue(TraitState.migrateRetiredArchive(foreign, stableId)
+                    && TraitState.migrateRetiredArchive(otherVisitSameOriginal, stableId)
+                    && foreign.equals(otherVisitSameOriginal) && !TraitState.migrateRetiredArchive(foreign, stableId),
+                    "后台归档不用现场 UUID，原档重复导入稳定且迁一次");
+            local.load(saved);
+            var state = local.getTraitState();
+            var resolved = state.trait();
+            h.assertTrue(resolved.isPrimary() && state.hasTrait(TraitType.MERCIFUL) && state.hasTrait(TraitType.COMPARATIVE)
+                    && state.save().getCompound("Data").equals(data), "实体归档与额外性情及原数据独立");
+            local.load(local.saveWithoutId(new CompoundTag()));
+            h.assertTrue(local.getTraitState().trait() == resolved, "重载不重复抽主特性");
+        }
+        h.succeed();
     }
 
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
@@ -719,20 +765,23 @@ public class PersonalityAxisTests {
         var position = h.absolutePos(new BlockPos(4, 1, 4));
         calf.moveTo(position.getX() + .5, position.getY(), position.getZ() + .5);
         h.assertTrue(level.addFreshEntity(calf), "真实新幼体加入世界");
-        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 - base && neutral.getMood() == 50,
-                "新幼体：仁慈愉快、残暴不悦、普通居民无额外心理反应");
+        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 && neutral.getMood() == 50,
+                "新幼体只有仁慈愉快，残暴和普通居民无额外心理反应");
         com.bmf.bmfstown.entity.PersonalityEventHandler.onEntityJoinLevel(
                 new net.neoforged.neoforge.event.entity.EntityJoinLevelEvent(calf, level, true));
-        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 - base,
+        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50,
                 "重载已有幼体不得像新生儿一样再触发");
         level.explode(null, position.getX() + .5, position.getY(), position.getZ() + .5, .1F,
                 net.minecraft.world.level.Level.ExplosionInteraction.NONE);
-        h.assertTrue(kind.getMood() == 50 && cruel.getMood() == 50 && neutral.getMood() == 50,
-                "真实爆炸：仁慈与残暴反应相反，普通居民无额外心理反应");
+        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 + base && neutral.getMood() == 50,
+                "真实爆炸只给残暴正面反应");
         calf.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
-        h.assertTrue(kind.getMood() == 50 - base && cruel.getMood() == 50 + base && neutral.getMood() == 50
+        h.assertTrue(kind.getMood() == 50 + base && cruel.getMood() == 50 + 2 * base && neutral.getMood() == 50
                         && neutral.getStatus().thoughts().isEmpty(),
-                "确认死亡：仍只有相应特性有反应，旧隐藏槽极值无效");
+                "确认死亡只给残暴正面反应，旧隐藏槽极值无效");
+        level.explode(null, position.getX() + .5, position.getY(), position.getZ() + .5, .1F,
+                net.minecraft.world.level.Level.ExplosionInteraction.NONE);
+        h.assertTrue(cruel.getMood() == 50 + 2 * base, "先爆后死再次爆炸也不能超过同一日额");
         h.succeed();
     }
 

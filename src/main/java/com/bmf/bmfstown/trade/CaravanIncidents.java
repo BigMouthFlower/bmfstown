@@ -36,11 +36,14 @@ public final class CaravanIncidents {
         return null;
     }
 
+    static boolean registered(Town host, ServerPlayer player) {
+        return player.getUUID().equals(host.ownerId()) || host.members().containsKey(player.getUUID());
+    }
+
     static boolean responsible(Town host, ServerPlayer player) {
         return host != null && player != null && !player.isSpectator() && !player.hasDisconnected()
                 && player.level().dimension().location().toString().equals(host.dimension())
-                && host.containsEntity(player.blockPosition()) &&
-                (player.getUUID().equals(host.ownerId()) || host.members().containsKey(player.getUUID()));
+                && host.containsEntity(player.blockPosition()) && registered(host, player);
     }
 
     static boolean defense(LivingEntity victim, LivingEntity attacker) {

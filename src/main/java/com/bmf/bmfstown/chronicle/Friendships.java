@@ -294,6 +294,8 @@ public final class Friendships extends SavedData {
         }
         record(level, initiator, responder, day, interest != null);
         FamiliarFaces.afterReply(level, initiator, responder, day);
+        SocialPreferences.revealAfterReply(level, initiator, responder);
+        SocialPreferences.revealAfterReply(level, responder, initiator);
         if (zone == null || venue == null) return;
         Bond bond = bonds.get(Pair.of(socialId(initiator), socialId(responder)));
         if (bond == null || day < bond.lastEncounter || day < bond.lastJointDay) return;

@@ -139,7 +139,7 @@ public final class TownHandbookClient {
     }
 
     /** 一条居民展示数据（手册"居民列表"用）。 */
-    public record MemberView(int entityId, String name, String professionId) {
+    public record MemberView(int entityId, String name, String professionId, String skinId) {
     }
 
     private static volatile List<TownView> towns = List.of();
@@ -434,6 +434,7 @@ public final class TownHandbookClient {
     /** 解析服务端发来的文本行（格式见 TownSaveData.toBlob）。 */
     private static List<TownView> parseBlob(String blob) {
         Map<UUID, Builder> byId = new HashMap<>();
+        Map<Integer, String> faces = new HashMap<>();
         List<Builder> order = new ArrayList<>();
         for (String line : blob.split("\n")) {
             if (line.isEmpty()) {
@@ -444,7 +445,9 @@ public final class TownHandbookClient {
                 // 长度口径：7=老格式；>=9=带工坊登记表（9=容器/工作站，10=+酿造台，
                 // 11=+水源站）。**绝不能写死枚举**——2026-11-07 写死 7/9/10，服务端
                 // 加水源字段变 11 后整行被丢弃 = 手册无镇 + 魔杖不渲染（实锤）
-                if (f[0].equals("T") && (f.length == 7 || f.length >= 9)) {
+                if (f[0].equals("S") && f.length == 3) {
+                    faces.put(Integer.parseInt(f[1]), f[2]);
+                } else if (f[0].equals("T") && (f.length == 7 || f.length >= 9)) {
                     Builder b = new Builder(
                             UUID.fromString(f[1]), f[2], f[3], f[4],
                             parsePos(f[5]), parsePos(f[6]));
@@ -467,8 +470,8 @@ public final class TownHandbookClient {
                     if (b != null) {
                         // 名字在最后一段（玩家可重命名，可能带 |）
                         String[] limited = line.split("\\|", 5);
-                        b.members.add(new MemberView(Integer.parseInt(limited[2]),
-                                limited[4], limited[3]));
+                        int id = Integer.parseInt(limited[2]);
+                        b.members.add(new MemberView(id, limited[4], limited[3], faces.getOrDefault(id, "")));
                     }
                 } else if (f[0].equals("B") && f.length == 6) {
                     // 追加城镇区块（v0.9.1）：B|城镇ID|区块ID|名字|min|max

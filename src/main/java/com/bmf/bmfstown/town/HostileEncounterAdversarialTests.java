@@ -1,0 +1,362 @@
+package com.bmf.bmfstown.town;
+
+import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.ModEntities;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.profile.TraitType;
+import com.bmf.bmfstown.network.TributePackets;
+import com.mojang.authlib.GameProfile;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.DecoderException;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+import net.minecraft.world.Container;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.projectile.Arrow;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+import java.util.List;
+import java.util.UUID;
+
+@GameTestHolder(BmfTown.MOD_ID)
+@PrefixGameTestTemplate(false)
+public final class HostileEncounterAdversarialTests {
+    private static final String ROOM = "fireworkstests.room13x6x11";
+
+    private static Town town(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = new Town(UUID.randomUUID(), "Hostile QA", "GameTest", level.dimension().location().toString(),
+                h.absolutePos(new BlockPos(1, 0, 1)), h.absolutePos(new BlockPos(10, 5, 9)));
+        TownSaveData.get(level).add(town);
+        return town;
+    }
+
+    /** 夹具只准备起始状态与真实实体；付款、推进、打击全部经生产入口。 */
+    private static HostileEncountersData.Ticket state(ServerLevel level, Town town, Mob mob,
+                                                       HostileEncountersData.Role role) {
+        var ticket = new HostileEncountersData.Ticket(UUID.randomUUID(), town.id(), UUID.randomUUID(), mob.blockPosition());
+        ticket.remaining = 72_000L;
+        var pos = mob.blockPosition();
+        ticket.actors.put(mob.getUUID(), new HostileEncountersData.Actor(role, pos));
+        mob.getPersistentData().putUUID("BmfHostileTown", town.id());
+        mob.getPersistentData().putUUID("BmfHostileTicket", ticket.id);
+        HostileEncountersData.get(level).tickets.put(town.id(), ticket);
+        return ticket;
+    }
+
+    private static void cleanup(ServerLevel level, Town town, HostileEncountersData.Ticket ticket) {
+        var data = HostileEncountersData.get(level);
+        data.tickets.remove(town.id(), ticket);
+        data.terms.remove(ticket.route);
+        data.firstGameDay.remove(town.id());
+        data.setDirty();
+        TownSaveData.get(level).remove(town.id().toString(), null);
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void attackWarningCoversResidentsWhoNeverLeave(GameTestHelper h) {
+        for (long threshold : new long[] {48_000, 24_000, 1_200, 200}) {
+            h.assertTrue(HostileEncounters.crossedWarning(threshold + 15, threshold - 5), "crossed: " + threshold);
+            h.assertTrue(!HostileEncounters.crossedWarning(threshold, threshold - 20), "duplicate: " + threshold);
+        }
+        h.assertTrue(HostileEncounters.crossedWarning(49_000, 140), "sleep can skip thresholds");
+        h.assertTrue(!HostileEncounters.crossedWarning(210, 0) && !HostileEncounters.crossedWarning(-1, 140)
+                && !HostileEncounters.crossedWarning(120, 300), "no stale, reload or backwards reminder");
+        h.succeed();
+    }
+
+    private static final class FeedbackPlayer extends FakePlayer {
+        private String actionbarKey;
+
+        private FeedbackPlayer(ServerLevel level, String name) {
+            super(level, new GameProfile(UUID.randomUUID(), name));
+        }
+
+        @Override public void displayClientMessage(Component message, boolean overlay) {
+            if (overlay && message.getContents() instanceof TranslatableContents text) actionbarKey = text.getKey();
+        }
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void enabledByDefaultAndExplicitOptOutExplainsEnvoy(GameTestHelper h) {
+        h.assertTrue(Config.FOREIGN_ALLOWED_HOSTILE.getDefault(), "新配置应默认启用敌对外镇");
+        var level = h.getLevel();
+        var town = town(h);
+        var envoy = h.spawn(EntityType.ZOMBIE, new BlockPos(5, 1, 5));
+        envoy.setNoAi(true);
+        var ticket = state(level, town, envoy, HostileEncountersData.Role.ENVOY);
+        boolean enabled = Config.FOREIGN_ALLOWED_HOSTILE.get();
+        try {
+            var resident = new FeedbackPlayer(level, "envoy-member");
+            var outsider = new FeedbackPlayer(level, "envoy-guest");
+            for (var p : List.of(resident, outsider)) p.moveTo(h.absolutePos(new BlockPos(4, 1, 5)).getBottomCenter());
+            town.setOwnerId(resident.getUUID());
+            town.addMember(resident.getUUID(), resident.getName().getString());
+            Config.FOREIGN_ALLOWED_HOSTILE.set(false);
+            var click = new PlayerInteractEvent.EntityInteract(resident, InteractionHand.MAIN_HAND, envoy);
+            HostileEncounters.envoyInteraction(click);
+            h.assertTrue(click.isCanceled() && "gui.bmfstown.tribute.hostility_disabled".equals(resident.actionbarKey)
+                    && HostileEncounters.refuse(resident, ticket.id) == 1,
+                    "旧实例保持显式关闭，给合法成员准确原因，不允许直接拒绝");
+            Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+            var denied = new PlayerInteractEvent.EntityInteract(outsider, InteractionHand.MAIN_HAND, envoy);
+            HostileEncounters.envoyInteraction(denied);
+            h.assertTrue(denied.isCanceled() && "gui.bmfstown.tribute.invalid".equals(outsider.actionbarKey)
+                    && ticket.phase == HostileEncountersData.Phase.DEMAND
+                    && ticket.actors.containsKey(envoy.getUUID()),
+                    "启用后的权限提示和已存索求不变");
+        } finally {
+            Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+            cleanup(level, town, ticket);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void realPayConsumesMixedSupplyAndCannotReplayAcrossPlayers(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = town(h);
+        var envoy = h.spawn(EntityType.ZOMBIE, new BlockPos(5, 1, 5));
+        envoy.setNoAi(true);
+        var ticket = state(level, town, envoy, HostileEncountersData.Role.ENVOY);
+        ticket.goods.put(BuiltInRegistries.ITEM.getKey(Items.BREAD).toString(), 7);
+        ticket.goods.put(BuiltInRegistries.ITEM.getKey(Items.IRON_INGOT).toString(), 2);
+
+        var a = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "tribute-a"));
+        var b = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "tribute-b"));
+        var outsider = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "tribute-outsider"));
+        for (var p : List.of(a, b, outsider)) p.moveTo(h.absolutePos(new BlockPos(4, 1, 5)).getBottomCenter());
+        town.setOwnerId(a.getUUID());
+        town.addMember(a.getUUID(), a.getName().getString());
+        town.addMember(b.getUUID(), b.getName().getString());
+        a.getInventory().setItem(0, new ItemStack(Items.BREAD, 3));
+        b.getInventory().setItem(0, new ItemStack(Items.BREAD, 7));
+        b.getInventory().setItem(1, new ItemStack(Items.IRON_INGOT, 2));
+        var barrelAt = new BlockPos(7, 1, 6);
+        h.setBlock(barrelAt, Blocks.BARREL);
+        var loc = h.absolutePos(barrelAt);
+        town.workshop().containers.add(loc.asLong());
+        var box = (Container) level.getBlockEntity(loc);
+        box.setItem(0, new ItemStack(Items.BREAD, 4));
+        box.setItem(1, new ItemStack(Items.IRON_INGOT));
+        boolean enabled = Config.FOREIGN_ALLOWED_HOSTILE.get();
+        try {
+            Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+            h.assertTrue(HostileEncounters.pay(outsider, ticket.id) == 1, "未入镇的旁人不能提交索求票");
+            h.assertTrue(HostileEncounters.pay(a, ticket.id) == 3 && a.getInventory().getItem(0).getCount() == 3
+                    && box.getItem(0).getCount() == 4 && box.getItem(1).getCount() == 1
+                    && HostileEncountersData.get(level).tickets.get(town.id()) == ticket,
+                    "真实付款中最后一项不足，不能扣前一项或结单");
+            box.setItem(1, new ItemStack(Items.IRON_INGOT, 2));
+            h.assertTrue(HostileEncounters.pay(a, ticket.id) == 0 && a.getInventory().getItem(0).isEmpty()
+                    && box.getItem(0).isEmpty() && box.getItem(1).isEmpty(), "足额从背包和真实登记箱一次付齐");
+            h.assertTrue(HostileEncounters.pay(a, ticket.id) == 1 && HostileEncounters.pay(b, ticket.id) == 1
+                    && b.getInventory().getItem(0).getCount() == 7 && b.getInventory().getItem(1).getCount() == 2
+                    && HostileEncountersData.get(level).terms.get(ticket.route).consecutive() == 1
+                    && !HostileEncountersData.get(level).tickets.containsKey(town.id()),
+                    "同票重放包括另一个仍持有确认页的成员，不能多扣或多推进紧接倍率");
+        } finally {
+            Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+            cleanup(level, town, ticket);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void lastPlayerLeavingFreezesLoadedBattleAndBothRealDamageRoutes(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = town(h);
+        var attacker = h.spawn(EntityType.ZOMBIE, new BlockPos(5, 1, 5));
+        attacker.setNoAi(true);
+        var ward = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(6, 1, 5));
+        ward.setNoAi(true);
+        ward.getTraitState().setTraitForCommand(TraitType.DRUMMER);
+        ward.getIdentity().setTownId(town.id());
+        // 非入侵标记活体证明 GameTest 区仍在真实 tick，并非靠卸载解决。
+        var witness = h.spawn(EntityType.COW, new BlockPos(7, 1, 6));
+        witness.setNoAi(true);
+        int witnessBefore = witness.tickCount;
+        var within = h.absolutePos(new BlockPos(4, 1, 5)).getBottomCenter();
+        var outside = h.absolutePos(new BlockPos(12, 1, 5)).getBottomCenter();
+        var ticket = state(level, town, attacker, HostileEncountersData.Role.MERCENARY);
+        ticket.phase = HostileEncountersData.Phase.BATTLE;
+        ticket.remaining = 100;
+        ticket.initial = 1;
+        h.runAfterDelay(3, () -> {
+            boolean enabled = Config.FOREIGN_ALLOWED_HOSTILE.get();
+            var shot = new Arrow(EntityType.ARROW, level);
+            // As in SpeechTests.Ear: use the actual ServerLevel player list without invoking an unnegotiated login.
+            var cookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "RaidProbe"), false);
+            var player = new ServerPlayer(level.getServer(), level, cookie.gameProfile(), cookie.clientInformation());
+            var connection = new Connection(PacketFlow.SERVERBOUND);
+            var channel = new EmbeddedChannel(connection);
+            new ServerGamePacketListenerImpl(level.getServer(), connection, player, cookie) {
+                @Override public void send(Packet<?> packet) { /* no client is attached to this fixture */ }
+            };
+            try {
+                player.setPos(within);
+                level.addNewPlayer(player);
+                Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+                town.setOwnerId(player.getUUID());
+                var tick = new LevelTickEvent.Post(() -> true, level);
+                h.assertTrue(level.players().contains(player) && !player.isFakePlayer()
+                        && HostileEncounters.engaged(level, town, ticket), "world player must engage without a synthetic eligibility override");
+                HostileEncounters.tick(tick);
+                ward.hurt(level.damageSources().mobAttack(attacker), 2.0F);
+                h.assertTrue(ticket.remaining == 99 && ward.getHealth() < 20F && witness.tickCount > witnessBefore,
+                        "正控：真实玩家在镇，生产推进，怪实际可以伤害，独立活体已模拟");
+                shot.setOwner(attacker);
+                shot.moveTo(attacker.position());
+                h.assertTrue(level.addFreshEntity(shot), "正控：已在玩家离场前射出有效投射物");
+                h.assertTrue(shot.getPersistentData().hasUUID("BmfHostileTicket"), "生产 join 监听器保存射出来源");
+
+                player.setPos(outside);
+                var previous = ticket.remaining;
+                var health = ward.getHealth();
+                var absorption = ward.getAbsorptionAmount();
+                var roster = List.copyOf(ticket.actors.keySet());
+                HostileEncounters.tick(tick);
+                HostileEncounters.tick(tick);
+                ward.invulnerableTime = 0;
+                ward.hurt(level.damageSources().mobAttack(attacker), 3.0F);
+                ward.invulnerableTime = 0;
+                ward.hurt(level.damageSources().arrow(shot, attacker), 3.0F);
+                h.assertTrue(level.players().contains(player) && !town.containsEntity(player.blockPosition())
+                        && !HostileEncounters.engaged(level, town, ticket) && level.hasChunkAt(ticket.rally)
+                        && level.hasChunkAt(attacker.blockPosition()) && level.getEntity(attacker.getUUID()) == attacker,
+                        "末位玩家已出城，但战场实体在同一加载维度且仍存在");
+                h.assertTrue(ticket.remaining == previous && roster.equals(List.copyOf(ticket.actors.keySet()))
+                        && ward.getHealth() == health && ward.getAbsorptionAmount() == absorption,
+                        "无人，原部队不刷新不步进，已在场近战与此前射出的真实伤害都拒绝");
+
+                player.setPos(within);
+                HostileEncounters.tick(tick);
+                ward.invulnerableTime = 0;
+                ward.hurt(level.damageSources().arrow(shot, attacker), 3.0F);
+                h.assertTrue(ticket.remaining == previous - 1 && roster.equals(List.copyOf(ticket.actors.keySet()))
+                        && ward.getHealth() < health, "原玩家回场，旧部队继续且真正弹射伤害恢复");
+                h.succeed();
+            } finally {
+                Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+                shot.discard();
+                attacker.discard();
+                level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
+                channel.finishAndReleaseAll();
+                cleanup(level, town, ticket);
+            }
+        });
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void tributeWireCarriesActualQuoteAndNoClientControlledPrice(GameTestHelper h) {
+        var id = UUID.randomUUID();
+        var buffer = Unpooled.buffer();
+        try {
+            var source = new ItemStack(Items.BREAD, 4);
+            var page = new TributePackets.Page(id, List.of(new TributePackets.Line(source, 120, 18_000)), 61_002L);
+            source.setCount(1);
+            TributePackets.Page.CODEC.encode(buffer, page);
+            var decoded = TributePackets.Page.CODEC.decode(buffer);
+            h.assertTrue(decoded.ticket().equals(id) && decoded.remainingTicks() == 61_002L
+                    && decoded.lines().getFirst().needed() == 120 && decoded.lines().getFirst().held() == 18_000
+                    && decoded.lines().getFirst().type().is(Items.BREAD) && !buffer.isReadable(),
+                    "票号、显示剩余刻、真实物料及大于一组的数值完整过协议");
+            buffer.clear();
+            TributePackets.Action.CODEC.encode(buffer, new TributePackets.Action(id, true));
+            h.assertTrue(buffer.readableBytes() == 17 && TributePackets.Action.CODEC.decode(buffer).refuse()
+                    && !buffer.isReadable(), "客户端仅给票号及操作，不能提供价格、身份、槽位或数量");
+            buffer.clear();
+            buffer.writeLong(id.getMostSignificantBits()).writeLong(id.getLeastSignificantBits()).writeLong(1).writeByte(65);
+            boolean blocked = false;
+            try { TributePackets.Page.CODEC.decode(buffer); }
+            catch (DecoderException invalid) { blocked = true; }
+            h.assertTrue(blocked, "超限物品列表必须拒绝解码");
+        } finally {
+            buffer.release();
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "hostileCalendarQA")
+    public static void ultimatumRunsOnWorldCalendarWithoutStartingOfflineBattle(GameTestHelper h) {
+        var level = h.getLevel();
+        var world = level.getServer().overworld();
+        var town = town(h);
+        var marker = h.spawn(EntityType.ZOMBIE, new BlockPos(5, 1, 5));
+        marker.setNoAi(true);
+        var ticket = state(level, town, marker, HostileEncountersData.Role.ENVOY);
+        var data = HostileEncountersData.get(level);
+        long now = world.getDayTime();
+        ticket.deadline = now + 48_000L;
+        boolean enabled = Config.FOREIGN_ALLOWED_HOSTILE.get();
+        try {
+            var saved = data.save(new net.minecraft.nbt.CompoundTag(), level.registryAccess());
+            var restored = HostileEncountersData.load(saved, level.registryAccess()).tickets.get(town.id());
+            h.assertTrue(restored != null && restored.deadline == ticket.deadline
+                            && HostileEncounters.termsRemaining(level, restored) == 48_000L,
+                    "真实期限按游戏日历、重载不丢");
+            Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+            world.setDayTime(now + 72_000L);
+            HostileEncounters.tick(new LevelTickEvent.Post(() -> true, level));
+            h.assertTrue(ticket.phase == HostileEncountersData.Phase.WARNING
+                            && HostileEncounters.termsRemaining(level, ticket) == 48_000L
+                            && ticket.actors.isEmpty(), "离开时期限照走，超时后按准确时点留三天");
+            world.setDayTime(now + 130_000L);
+            HostileEncounters.tick(new LevelTickEvent.Post(() -> true, level));
+            h.assertTrue(ticket.phase == HostileEncountersData.Phase.WARNING && ticket.actors.isEmpty(),
+                    "警告已结束而无真玩家在场，即使区块在加载也不允许战斗");
+            h.succeed();
+        } finally {
+            world.setDayTime(now);
+            Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+            cleanup(level, town, ticket);
+        }
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void unobservedEnvoyCannotDieInLoadedArena(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = town(h);
+        var envoy = h.spawn(EntityType.ZOMBIE, new BlockPos(5, 1, 5));
+        envoy.setNoAi(true);
+        var attacker = h.spawn(EntityType.ZOMBIE, new BlockPos(8, 1, 7));
+        attacker.setNoAi(true);
+        var ticket = state(level, town, envoy, HostileEncountersData.Role.ENVOY);
+        boolean enabled = Config.FOREIGN_ALLOWED_HOSTILE.get();
+        try {
+            Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+            float before = envoy.getHealth();
+            h.assertTrue(level.hasChunkAt(envoy.blockPosition()) && town.containsEntity(envoy.blockPosition()),
+                    "无人条件独立于使者存在与真实区块加载");
+            boolean hit = envoy.hurt(level.damageSources().mobAttack(attacker), 6F);
+            h.assertTrue(!hit && envoy.getHealth() == before && ticket.actors.containsKey(envoy.getUUID()),
+                    "现场没有真实玩家时，第三方近战不得扣血、移除使者或假结算");
+            h.succeed();
+        } finally {
+            Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+            cleanup(level, town, ticket);
+        }
+    }
+}

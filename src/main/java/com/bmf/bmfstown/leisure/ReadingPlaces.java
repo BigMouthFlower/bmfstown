@@ -111,6 +111,7 @@ final class ReadingPlaces {
 
     /** 无先验全镇扫描。仅探测短索引内已加载的原架；不主动加载原架所在区块。 */
     static BlockPos priorShelf(Resident r, ServerLevel level, Source target, boolean forGesture) {
+        if (com.bmf.bmfstown.entity.DylarMemory.active(r)) return null;
         if (target == null) return null;
         var list = visits(r);
         if (list == null || list.isEmpty()) return null;

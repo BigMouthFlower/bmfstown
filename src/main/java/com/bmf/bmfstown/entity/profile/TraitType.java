@@ -12,7 +12,7 @@ import org.jetbrains.annotations.Nullable;
  *   <li>✅ 效果已实装（7）：轻浮（TraitState 漂浮检定）/ 鼓手主唱（Resident.hurt）/
  *       海象（ClientMoodState 语泡）/ 大智若愚（Perks.canChoose 门禁）/
  *       末影步（TraitState 路径瞬移）/ GATTACA（模仿四件套）/ 漫游癖（按所属城镇边界修正格斗倍率与有效心情；不自动出城）；</li>
- *   <li>日常选择：爱逛街、认地方、爱听故事，由 EverydayTemperament 调节合法机会。</li>
+ *   <li>爱逛街、认地方、爱听故事只保留旧档标识，不再抽取、指派或生效。</li>
  *   <li>⏳ 词条在抽取池、行为待实装：自毁倾向、
  *       Dylar实验对象、舍己为人、口是心非；</li>
  *   <li>⏸ 占位（依赖未建系统）（2）：狗骑兵（骑乘系统）、第二作者（神器/出版物，
@@ -45,7 +45,15 @@ public enum TraitType {
     COMPARATIVE("comparative", "攀比");
 
     private static final TraitType[] PRIMARY = java.util.Arrays.stream(values())
-            .filter(type -> !type.isDisposition()).toArray(TraitType[]::new);
+            .filter(TraitType::isPrimary).toArray(TraitType[]::new);
+
+    public boolean isRetiredPrimary() {
+        return this == RAMBLER || this == REGULAR || this == STORY_LISTENER;
+    }
+
+    public boolean isPrimary() {
+        return !isDisposition() && !isRetiredPrimary();
+    }
 
     /** 三项性情特性单独迁移、抽取，不改变原主特性池权重。 */
     public boolean isDisposition() {

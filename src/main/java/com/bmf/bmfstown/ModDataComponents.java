@@ -1,5 +1,6 @@
 package com.bmf.bmfstown;
 
+import com.bmf.bmfstown.book.BookCredits;
 import com.bmf.bmfstown.town.TownWandMode;
 import com.mojang.serialization.Codec;
 import net.minecraft.core.BlockPos;
@@ -75,7 +76,13 @@ public final class ModDataComponents {
                     .networkSynchronized(com.bmf.bmfstown.book.BookContent.STREAM_CODEC)
                     .build());
 
-    /** 抄本标记（v0.10.4）：抄书产物 → 悬浮显示"抄本 · 抄工：X"。 */
+    /** 新书稿与成书的署名身份和抄写者；旧书照旧只依赖 BOOK_CONTENT。 */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<BookCredits>> BOOK_CREDITS =
+            COMPONENTS.register("book_credits", () -> DataComponentType.<BookCredits>builder()
+                    .persistent(BookCredits.CODEC)
+                    .build());
+
+    /** 老抄本标记；新抄本在书稿和成书中均保留。 */
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<Boolean>> BOOK_COPIED =
             COMPONENTS.register("book_copied", () -> DataComponentType.<Boolean>builder()
                     .persistent(com.mojang.serialization.Codec.BOOL)

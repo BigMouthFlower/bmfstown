@@ -110,6 +110,21 @@ public final class LifeStories {
         return r.getVehicle() == null ? null : r.getVehicle().getUUID();
     }
 
+    /** 对话只查本人已有的近期证据。不把听闻、正在靠近设施或围观切磋当成参与。 */
+    static boolean hasFirsthandPreferenceExperience(ServerLevel level, Resident listener, String preferenceId) {
+        if (!local(level, listener) || com.bmf.bmfstown.entity.DylarMemory.active(listener)) return false;
+        var at = context(level, listener);
+        var topics = memory(listener);
+        for (Kind kind : Kind.values()) {
+            if (kind == Kind.WATCH) continue;
+            var own = topics.latest(at, kind.name());
+            if (own == null) continue;
+            Topic topic = new Topic(kind, own.detail(), false);
+            if (topic.text("share", false) != null && topic.matchingPreferences(level).contains(preferenceId)) return true;
+        }
+        return false;
+    }
+
     /** 一个普通开场只能说自己的事；回访只能对原讲述者说，不能再传给第三个人。 */
     static Exchange choose(ServerLevel level, Resident speaker, Resident listener, Friendships.Venue venue) {
         return choose(level, speaker, listener, venue, null);
@@ -117,7 +132,8 @@ public final class LifeStories {
 
     static Exchange choose(ServerLevel level, Resident speaker, Resident listener, Friendships.Venue venue,
                            Kind justTold) {
-        if (!ready(level, speaker, listener)) return null;
+        if (!ready(level, speaker, listener) || com.bmf.bmfstown.entity.DylarMemory.active(speaker)
+                || com.bmf.bmfstown.entity.DylarMemory.active(listener)) return null;
         var at = context(level, speaker);
         var topics = memory(speaker);
         var heard = topics.heard(at);
@@ -215,12 +231,9 @@ public final class LifeStories {
             }
 
             var ids = matchingPreferences(level);
-            if (!ids.isEmpty()) {
-                for (var view : listener.effectivePreferenceViews()) {
-                    if (ids.contains(view.id())) return Response.statement(Component.translatable(view.liked()
-                            ? "dialog.bmfstown.plaza.like" : "dialog.bmfstown.plaza.differ", view.name()));
-                }
-            }
+            String exact = kind == Kind.MEAL ? PreferenceReplies.exactFood(ResourceLocation.parse(detail)) : null;
+            Component opinion = PreferenceReplies.opinion(listener, ids, exact);
+            if (opinion != null) return Response.statement(opinion);
 
             // 旧回执只支持“你上次提到”，不支持“我也做过”。仅限同一人、同一类及相同细节。
             var receipt = topics.heard(at);
@@ -243,7 +256,7 @@ public final class LifeStories {
         private java.util.Set<String> matchingPreferences(ServerLevel level) {
             return switch (kind) {
                 case WORK -> java.util.Set.of(PreferenceContent.professionMatch(ProfessionType.byName(detail)));
-                case STUDY -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.READING));
+                case BOOK, STUDY -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.READING));
                 case DRINK -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.DRINKING));
                 case FIRE -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.CAMPFIRE));
                 case WATCH, SPAR -> java.util.Set.of(PreferenceContent.id("hobby", PreferenceActivities.SPARRING));
@@ -316,7 +329,8 @@ public final class LifeStories {
         boolean stillValid(ServerLevel level, Resident speaker, Resident listener) {
             return speakerId.equals(speaker.getUUID()) && listenerId.equals(listener.getUUID())
                     && Objects.equals(speakerSeat, seat(speaker)) && Objects.equals(listenerSeat, seat(listener))
-                    && ready(level, speaker, listener) && proven(level, speaker, listener);
+                    && ready(level, speaker, listener) && !com.bmf.bmfstown.entity.DylarMemory.active(speaker)
+                    && !com.bmf.bmfstown.entity.DylarMemory.active(listener) && proven(level, speaker, listener);
         }
 
         /** 仅最后一句真正发出后调用。原经历不会因听说、追问和再遇而续期。 */

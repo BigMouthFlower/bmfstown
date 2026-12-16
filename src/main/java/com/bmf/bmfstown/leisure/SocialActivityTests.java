@@ -523,7 +523,7 @@ public final class SocialActivityTests {
                                 || k.startsWith(TeachingLines.REPLY + ".")).allMatch(selected::contains),
                         locale + " 仍有未接入的教学变体");
                 if (locale.equals("zh_cn")) {
-                    h.assertTrue(List.of("切磋的时候，无论胜负，双方都能积累经验。", "有些本领可以从书中学到。",
+                    h.assertTrue(List.of("切磋双方无论胜负，都能积累经验。", "有些本领可以从书中学到。",
                             "即使换了职业，过去积累的格斗经验也会保留下来。").equals(selected.stream()
                             .filter(k -> k.startsWith(TeachingLines.OPENING + ".warrior."))
                             .sorted().map(k -> lang.get(k).getAsString()).toList()), "战士教学须逐句一致");

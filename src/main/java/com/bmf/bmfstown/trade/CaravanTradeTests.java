@@ -303,7 +303,7 @@ public final class CaravanTradeTests {
         try (var f = CaravanVisitTests.start(h)) {
             var a = player(f);
             lot(f, Items.OAK_LOG, 4, 8, 1);
-            h.assertTrue(send(a, open(f, a), Action.ROB).message().equals(CaravanTrade.key("account")),
+            h.assertTrue(send(a, open(f, a), Action.ROB).message().equals(CaravanTrade.key("rob_member")),
                     "旧镇开放读取不是外交授权");
             f.host().setOwnerId(a.getUUID());
             var reply = send(a, open(f, a), Action.ROB);
@@ -313,6 +313,91 @@ public final class CaravanTradeTests {
             send(a, open(f, a), Action.PRESENT);
             send(a, open(f, a), Action.PRESENT);
             h.assertTrue(a.getInventory().countItem(Items.FEATHER) == 2, "有限赠礼");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void robberyPreviewMatchesAuthorityAndSpace(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            var p = player(f);
+            var inv = p.getInventory();
+            lot(f, Items.OAK_LOG, 4, 8, 2);
+            var data = CaravanCargo.get(f.level());
+            var offer = data.lots.get(f.visit()).offers.getFirst();
+            var start = open(f, p);
+            var bytes = Unpooled.buffer();
+            try {
+                Page.CODEC.encode(bytes, start);
+                var view = Page.CODEC.decode(bytes);
+                h.assertTrue(view.robberyDenied().equals(CaravanTrade.key("rob_member"))
+                        && (view.stock() & CaravanTrade.SWAP) != 0 && (view.stock() & CaravanTrade.GIFT) != 0
+                        && bytes.readableBytes() == 0, "开放镇能交易，但抢夺须登记；不影响货单和赠礼位");
+            } finally { bytes.release(); }
+            f.host().addMember(p.getUUID(), "guest");
+            var ready = send(p, start, Action.REFRESH);
+            h.assertTrue(ready.robberyDenied().isEmpty(), "登记后刷新");
+            f.host().removeMember(p.getUUID());
+            h.assertTrue(send(p, ready, Action.ROB).message().equals(CaravanTrade.key("rob_member")),
+                    "确认时已撤权，不能凭旧预览成交");
+            f.host().setOwnerId(p.getUUID());
+            p.setPos(f.guest().position().add(4, 0, 0));
+            h.assertTrue(open(f, p).robberyDenied().equals(CaravanTrade.key("rob_outside")),
+                    "距访客四格但已出镇，单独说明镇界条件");
+            p.setPos(f.guest().position());
+            var outdated = open(f, p);
+            for (int j = 0; j < 36; j++) inv.setItem(j, new ItemStack(Items.DIRT, 64));
+            inv.setItem(0, new ItemStack(Items.OAK_LOG, 61));
+            var full = send(p, outdated, Action.ROB);
+            h.assertTrue(full.message().equals(CaravanTrade.key("selection_changed"))
+                    && full.robberyDenied().equals(CaravanTrade.key("full")), "背包变化要复核，预览容不下整批");
+            h.assertTrue(send(p, full, Action.ROB).message().equals(CaravanTrade.key("full"))
+                    && inv.countItem(Items.OAK_LOG) == 61 && offer.remaining == 2 && f.relation() == 0
+                    && data.claims.stream().noneMatch(c -> c.visit().equals(f.visit())), "部分可叠放不能拆批，拒绝无影响");
+            inv.setItem(0, new ItemStack(Items.OAK_LOG, 60));
+            var fits = open(f, p);
+            h.assertTrue(fits.robberyDenied().isEmpty() && inv.countItem(Items.OAK_LOG) == 60,
+                    "没有空格但可整批叠放，预览不入账");
+            var done = send(p, fits, Action.ROB);
+            h.assertTrue(done.message().equals(CaravanTrade.key("robbed"))
+                    && inv.countItem(Items.OAK_LOG) == 64 && offer.remaining == 1 && f.relation() == -30,
+                    "确认只得一批，恰好叠满，不扣支付物");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "barter")
+    public static void robberyRaceReplayAndReload(GameTestHelper h) {
+        try (var f = CaravanVisitTests.start(h)) {
+            var a = player(f);
+            var b = player(f);
+            f.host().addMember(a.getUUID(), "A");
+            f.host().addMember(b.getUUID(), "B");
+            lot(f, Items.OAK_LOG, 4, 8, 2);
+            var data = CaravanCargo.get(f.level());
+            var offer = data.lots.get(f.visit()).offers.getFirst();
+            a.getInventory().setItem(0, new ItemStack(Items.COPPER_INGOT, 6));
+            var aa = select(a, open(f, a), Items.COPPER_INGOT, Action.ADD, 0);
+            var bb = open(f, b);
+            var done = send(a, aa, Action.ROB);
+            h.assertTrue(done.robberyDenied().equals(CaravanTrade.key("rob_repeat"))
+                    && done.message().equals(CaravanTrade.key("robbed"))
+                    && a.getInventory().countItem(Items.COPPER_INGOT) == 6, "已选交付物不扣，告知本趟限次");
+            h.assertTrue(send(a, aa, Action.ROB) == null
+                    && send(a, done, Action.ROB).message().equals(CaravanTrade.key("rob_repeat"))
+                    && open(f, a).robberyDenied().equals(CaravanTrade.key("rob_repeat")), "重放、刷新、重新会面都不刷次数");
+            var updated = send(b, bb, Action.ROB);
+            h.assertTrue(updated.message().equals(CaravanTrade.key("selection_changed"))
+                    && updated.robberyDenied().isEmpty() && b.getInventory().countItem(Items.OAK_LOG) == 0
+                    && a.getInventory().countItem(Items.OAK_LOG) == 4 && offer.remaining == 1 && f.relation() == -30,
+                    "另一名成员的旧票不消费；不能因第一名玩家操作而锁住整镇");
+            h.assertTrue(send(b, updated, Action.ROB).message().equals(CaravanTrade.key("robbed"))
+                    && b.getInventory().countItem(Items.OAK_LOG) == 4 && f.relation() == -60, "独立确认最后一批");
+            var reg = f.level().registryAccess();
+            var restored = CaravanCargo.load(data.save(new CompoundTag(), reg), reg);
+            h.assertTrue(restored.claims.contains(new CaravanCargo.Claim(f.visit(), f.guest().getUUID(), a.getUUID(), true))
+                    && restored.claims.contains(new CaravanCargo.Claim(f.visit(), f.guest().getUUID(), b.getUUID(), true))
+                    && !restored.lots.get(f.visit()).available(CaravanCargo.EXCHANGE), "读档保留两笔归责和售罄状态");
         }
         h.succeed();
     }

@@ -44,19 +44,20 @@ public class FinishedBookItem extends Item {
             return InteractionResultHolder.pass(stack);
         }
         if (level.isClientSide) {
-            com.bmf.bmfstown.client.BookViewOpener.open(readPages(content));
+            com.bmf.bmfstown.client.BookViewOpener.open(readPages(stack));
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }
 
-    /** 书名（显示名与题名页同源；批注本由调用方按需加后缀）。 */
+    /** 书名与批注后缀始终相连，背包、预览和扉页同源。 */
     private static MutableComponent titleOf(BookContent content) {
-        return switch (content.draft()) {
+        MutableComponent title = switch (content.draft()) {
             // 特殊书名在登记表 lang：book.bmfstown.special.<id>.name
             case BookDraft.Perk p -> Component.translatable("book.bmfstown.special." + p.perkId() + ".name");
             case BookDraft.Unlock u -> unlockTitle(u.unlockId());
             case BookDraft.Idle i -> BookLexicon.title(i.seed());
         };
+        return content.annotated() ? title.append(Component.translatable("book.bmfstown.annotated_suffix")) : title;
     }
 
     // ==========================================================
@@ -115,25 +116,44 @@ public class FinishedBookItem extends Item {
         return Component.translatable("book.bmfstown.special." + unlockId + ".name");
     }
 
-    /**
-     * 翻开正文页：题名页（书名 + 作者链）+ 正文（闲书 = 词库两页、
-     * 特殊书 = 通读页）。全部 translatable 组件，显示时才取本地化文本。
-     */
-    public static List<Component> readPages(BookContent content) {
+    /** 书内和悬浮使用同一署名列表；抄写者不挤入原作者行。 */
+    private static List<Component> signatures(ItemStack stack, BookContent content) {
+        var byline = BookCredits.read(stack, content);
+        var names = byline.names();
+        List<Component> lines = new ArrayList<>(3);
+        if (!names.isEmpty()) {
+            lines.add(Component.translatable(names.size() == 1 ? "book.bmfstown.authors"
+                    : "book.bmfstown.first_author", names.getFirst()));
+            if (names.size() > 1) {
+                MutableComponent others = Component.literal(names.get(1));
+                for (int i = 2; i < names.size(); i++) {
+                    others.append(Component.translatable("book.bmfstown.author_separator")).append(names.get(i));
+                }
+                lines.add(Component.translatable("book.bmfstown.second_authors", others));
+            }
+        }
+        if (!byline.credits().scribe().isEmpty()) {
+            lines.add(Component.translatable("book.bmfstown.copied", byline.credits().scribe()));
+        }
+        return lines;
+    }
+
+    /** 每项为一个逻辑页；客户端按本地语言和实际字体宽度拆分长页。 */
+    public static List<Component> readPages(ItemStack stack) {
+        BookContent content = stack.get(ModDataComponents.BOOK_CONTENT.get());
+        if (content == null || !content.isFinished()) return List.of();
         List<Component> pages = new ArrayList<>();
-        MutableComponent titlePage = Component.empty()
-                .append("《").append(titleOf(content)).append("》")
-                .append("\n\n")
-                .append(Component.translatable("book.bmfstown.authors",
-                        String.join("、", content.authors())).withStyle(ChatFormatting.GRAY));
-        if (content.annotated()) {
-            titlePage.append("\n")
-                    .append(Component.translatable("book.bmfstown.annotated_suffix")
-                            .withStyle(ChatFormatting.DARK_GRAY));
+        MutableComponent titlePage = Component.empty().append("《").append(titleOf(content)).append("》");
+        if (content.draft() instanceof BookDraft.Idle idle) {
+            titlePage.append("\n\n").append(BookLexicon.synopsis(idle.seed()));
+        }
+        titlePage.append("\n");
+        for (Component signature : signatures(stack, content)) {
+            titlePage.append("\n").append(signature.copy().withStyle(ChatFormatting.DARK_GRAY));
         }
         pages.add(titlePage);
         switch (content.draft()) {
-            case BookDraft.Idle idle -> pages.addAll(BookLexicon.pages(idle.seed()));
+            case BookDraft.Idle idle -> { } // 简介已经位于扉页
             case BookDraft.Unlock unlock -> {
                 // 恐怖手记分卷：正文 = 该格叙事（lang 确定性重放）；其余 = 秘传配方页
                 if (isHorrorVolume(unlock.unlockId())) {
@@ -178,29 +198,17 @@ public class FinishedBookItem extends Item {
         if (content == null) {
             return super.getName(stack);
         }
-        MutableComponent name = titleOf(content);
-        // 批注 perk（v0.10.3）：书名后缀"——批注"（数据标记在 BOOK_CONTENT.Annotated）
-        if (content.annotated()) {
-            name = name.append(Component.translatable("book.bmfstown.annotated_suffix"));
-        }
-        return name;
+        return titleOf(content);
     }
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context,
                                 List<Component> tooltip, TooltipFlag flag) {
-        BookContent content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-        if (content != null && !content.authors().isEmpty()) {
-            tooltip.add(Component.translatable("book.bmfstown.authors",
-                    Component.literal(String.join("、", content.authors()))
-                            .withStyle(ChatFormatting.GRAY)).withStyle(ChatFormatting.DARK_GRAY));
-        }
-        // 抄本标记（v0.10.4）：抄工 = 作者链末位（抄书时追加在最后）
-        if (Boolean.TRUE.equals(stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get()))
-                && content != null && !content.authors().isEmpty()) {
-            tooltip.add(Component.translatable("book.bmfstown.copied",
-                    content.authors().get(content.authors().size() - 1))
-                    .withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
+        BookContent content = stack.get(ModDataComponents.BOOK_CONTENT.get());
+        if (content != null) {
+            for (Component signature : signatures(stack, content)) {
+                tooltip.add(signature.copy().withStyle(ChatFormatting.GRAY));
+            }
         }
         super.appendHoverText(stack, context, tooltip, flag);
     }

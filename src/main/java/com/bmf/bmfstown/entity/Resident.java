@@ -189,6 +189,7 @@ public class Resident extends PathfinderMob {
     LifeGestures.Lease lifeGesture;
     long lifeGestureSequence;
     private TownBoundedStrollGoal strollGoal;
+    private com.bmf.bmfstown.mount.MountGoal mountGoal;
 
     /**
      * 背包（27 格）。
@@ -291,7 +292,7 @@ public class Resident extends PathfinderMob {
      * 客户端实例的域对象是空壳——客户端一律读 {@link #getArchive()} 快照。
      */
     private final Identity identity = new Identity();
-    private final Growth growth = new Growth();
+    private final Growth growth = new Growth(() -> DylarMemory.active(this));
     private final Prefs prefs = new Prefs();
     private final com.bmf.bmfstown.preference.ResidentPreferences preferences =
             new com.bmf.bmfstown.preference.ResidentPreferences(this.prefs.preferenceState());
@@ -351,7 +352,7 @@ public class Resident extends PathfinderMob {
     private final TraitState traitState = new TraitState();
     private final JobState jobState = new JobState();
     /** 记忆仓（第七域，v0.9.1 表达层）：印象池+铭记（P1 仅印象池生效）。 */
-    private final com.bmf.bmfstown.entity.domain.MemoryState memoryState = new com.bmf.bmfstown.entity.domain.MemoryState(this::getPersistentData);
+    private final com.bmf.bmfstown.entity.domain.MemoryState memoryState = new com.bmf.bmfstown.entity.domain.MemoryState(this::getPersistentData, () -> DylarMemory.active(this));
     /** 称号（第九域，v0.16 数据结构先行）：已获得+佩戴，显示接线后补。 */
     private final com.bmf.bmfstown.entity.domain.TitleState titleState = new com.bmf.bmfstown.entity.domain.TitleState();
 
@@ -787,7 +788,11 @@ public class Resident extends PathfinderMob {
         // 铁门照旧进不去（村民同款）；栅栏门不管（村民也不管）。
         this.goalSelector.addGoal(2, new OpenDoorGoal(this, true));
         // 勇气轴逃跑（v0.14）：仅非战士且轴值<50；敌对生物逼近即逃，压过工作/漫步。
-        this.goalSelector.addGoal(2, new CourageGoals.CourageFleeGoal(this));
+        this.goalSelector.addGoal(1, new CourageGoals.CourageFleeGoal(this));
+        this.mountGoal = new com.bmf.bmfstown.mount.MountGoal(this);
+        this.goalSelector.addGoal(2, this.mountGoal);
+        this.shelterGoal = new ShelterGoal(this);
+        this.goalSelector.addGoal(2, this.shelterGoal);
         // 索敌：锚点半径内的敌对生物（跟随=玩家身边，站岗=岗哨周围，半径随勇气轴修正）。
         // 被打还手是所有镇民的保底本能（v0.14 起走 CourageGoals.RetaliateGoal：
         // 永不还手玩家；非战士需勇气轴值>50 才还手，否则逃）。
@@ -852,10 +857,23 @@ public class Resident extends PathfinderMob {
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
-                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), preferences.views(), this.traitState.dispositionIds()));
+                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), displayPreferences((ServerLevel) this.level()), this.traitState.dispositionIds(),
+                com.bmf.bmfstown.preference.PreferenceMasquerade.applies(this)));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
+    }
+
+    private List<com.bmf.bmfstown.entity.domain.PreferenceView> displayPreferences(ServerLevel level) {
+        return com.bmf.bmfstown.preference.PreferenceMasquerade.project(this, level, this.preferences.views());
+    }
+
+    private boolean dylarProjected;
+
+    void projectDylar(boolean active) {
+        if (active == dylarProjected) return;
+        dylarProjected = active;
+        syncClient();
     }
 
     public boolean isFreeStrolling() {
@@ -1017,6 +1035,7 @@ public class Resident extends PathfinderMob {
      * 学完才生效——极乐迪斯科"内化后才起效"口径）。
      */
     public int learnedEffectBonus(com.bmf.bmfstown.book.SpecialBookEffect.Type type) {
+        if (this.growth.abilitiesSuppressed()) return 0;
         String id = this.knowledge.equippedBookId();
         if (id.isEmpty() || !this.knowledge.isLearned(id)) {
             return 0;
@@ -1189,7 +1208,18 @@ public class Resident extends PathfinderMob {
     public void onAddedToLevel() {
         super.onAddedToLevel();
         this.checkFriendLossesOnJoin = this.level() instanceof ServerLevel;
+        // 在途旧档的实名访客使用长期人物编号；读取实体 NBT 时不访问服务端的出访单。
+        if (this.level() instanceof ServerLevel level && level.getServer().isSameThread()
+                && this.identity.isForeignVisitor() && this.traitState.trait() != null
+                && this.traitState.trait().isRetiredPrimary()) {
+            var personId = com.bmf.bmfstown.town.ForeignVisits.personId(this);
+            if (this.traitState.migrateRetiredPrimary(personId == null ? this.getUUID() : personId)) {
+                this.syncClient();
+            }
+        }
         com.bmf.bmfstown.chronicle.HistoryNames.observe(this);
+        com.bmf.bmfstown.book.SecondAuthors.observe(this);
+        com.bmf.bmfstown.town.TownResidentDirectory.observe(this);
     }
 
     @Override
@@ -1197,11 +1227,13 @@ public class Resident extends PathfinderMob {
         super.setCustomName(name);
         // 覆盖资料页、原版命名牌和其他合法改名；生成中和未入图的 NBT 临时副本不登记。
         com.bmf.bmfstown.chronicle.HistoryNames.observe(this);
+        com.bmf.bmfstown.book.SecondAuthors.observe(this);
     }
 
     @Override
     public void aiStep() {
         super.aiStep();
+        if (this.isPassenger() && this.mountGoal != null) this.mountGoal.tickMounted();
         if (this.lifeGesture != null && this.level() instanceof ServerLevel activeLevel) {
             LifeGestures.tick(this, activeLevel);
         }
@@ -1314,6 +1346,12 @@ public class Resident extends PathfinderMob {
         return this.getArchive().profession();
     }
 
+    /** 服务端接受正式改职后更新索引；岗位、专长同步和客户端反馈仍由调用端处理。 */
+    public void changeProfession(ProfessionType type) {
+        this.identity.setProfession(type);
+        com.bmf.bmfstown.town.TownResidentDirectory.observe(this);
+    }
+
     public int getLevel() {
         return this.getArchive().level();
     }
@@ -1413,6 +1451,7 @@ public class Resident extends PathfinderMob {
     @Nullable
     private WorkerGoal workerGoal;
     private HazardEscapeGoal hazardEscape;
+    private ShelterGoal shelterGoal;
     /** 烟火工匠 Goal 引用（v0.13；面板状态显示用）。 */
     @Nullable
     private FireworksmanGoal fireworksGoal;
@@ -1713,6 +1752,8 @@ public class Resident extends PathfinderMob {
      */
     @Override
     public InteractionResult mobInteract(Player player, InteractionHand hand) {
+        // 外镇战事角色不是可招募的无主镇民；使者的合法交互由领域事件接管。
+        if (com.bmf.bmfstown.town.HostileEncounters.managedActor(this)) return InteractionResult.PASS;
         // 副手不重复触发，避免一次右键开两次界面
         if (hand != InteractionHand.MAIN_HAND) {
             return InteractionResult.PASS;
@@ -1967,6 +2008,10 @@ public class Resident extends PathfinderMob {
         // A placement/spawn has no resident save domains; a genuine legacy save does.
         if (tag.contains("Domains", Tag.TAG_COMPOUND) || tag.contains("ResidentProfile", Tag.TAG_COMPOUND)) {
             this.traitState.migrateDisposition(this.status.axesView());
+            // 外镇档案由账本迁移；在途访客等真正入图后再按出访单区分实名成员和普通队员。
+            if (tag.hasUUID("UUID") && !this.identity.isForeignVisitor()) {
+                this.traitState.migrateRetiredPrimary(tag.getUUID("UUID"));
+            }
             this.status.clearRetiredAxes();
         }
 
@@ -2097,13 +2142,16 @@ public class Resident extends PathfinderMob {
         this.refreshWorkerStatus();
         // ---- 0.4 特性逐 tick 行为（轻浮漂浮等；内部含 null 补抽，老档兼容） ----
         this.traitState.initializeNewDisposition(this.getUUID());
+        boolean firstRoll = this.traitState.trait() == null;
         this.traitState.ensureTrait(this.getRandom());
+        if (firstRoll && this.traitState.trait() != null) com.bmf.bmfstown.book.SecondAuthors.observe(this);
         this.traitState.tickTraits(this);
+        if (this.level() instanceof ServerLevel traitLevel) DylarMemory.tick(traitLevel, this);
         if (this.level() instanceof ServerLevel preferenceLevel
                 && (!this.prefs.preferenceState().initialized()
                 || Math.floorMod(this.tickCount + getId(), 100) == 0)) {
             this.status.ensureGenerated(this, preferenceLevel);
-            if (!this.getArchive().preferenceViews().equals(this.preferences.views())) this.syncClient();
+            if (!this.getArchive().preferenceViews().equals(displayPreferences(preferenceLevel))) this.syncClient();
         }
         // ---- 0.5 簿记员在职成长（决策 #40：+1/5 秒提配置 bookkeeper.xpPerGain，数值不变） ----
         if (!this.identity.isForeignVisitor()
@@ -2168,6 +2216,7 @@ public class Resident extends PathfinderMob {
 
         // 这些移动逻辑不经 GoalSelector。脱险时不能让回城、觅食或回床覆盖逃离路线。
         boolean escaping = this.hazardEscape != null && this.hazardEscape.active();
+        boolean sheltering = this.shelterGoal != null && this.shelterGoal.restrictsRoutine();
 
         // ---- 3.6 楔死分级脱困（独立于城检节流：20t 轮询一次，内部自带
         //      100t 门槛+轻量两级——2026-11-19 实测反馈"兜底能用但太慢、
@@ -2184,7 +2233,7 @@ public class Resident extends PathfinderMob {
 
         // ---- 4. 城镇归属约束（跟随玩家时允许出领地，跳过） ----
         if (this.identity.isForeignVisitor() || this.getWorkMode() != WorkMode.FOLLOW) {
-            if (!escaping) this.tickTownConfinement();
+            if (!escaping && !sheltering) this.tickTownConfinement();
         }
 
         // ---- 5. 觅食（就餐区箱子补给；睡着/回家路上/跟随玩家时不觅食）----
@@ -2192,7 +2241,7 @@ public class Resident extends PathfinderMob {
         if (!this.identity.isForeignVisitor() && this.sleepState == SleepState.AWAKE
                 && this.getWorkMode() != WorkMode.FOLLOW && this.getBookkeeperFindTarget() == null
                 && !this.leisureGoal.isPerformingTavernSong()) {
-            if (!escaping) this.tickForaging();
+            if (!escaping && !sheltering) this.tickForaging();
         }
 
         // ---- 5.5 真·挨饿判定（v0.9.3，窗口式——用户定稿）----
@@ -2224,7 +2273,7 @@ public class Resident extends PathfinderMob {
         WorkMode sleepGate = this.getWorkMode();
         if (!this.identity.isForeignVisitor() && sleepGate != WorkMode.FOLLOW && sleepGate != WorkMode.GUARD_POST
                 && !this.leisureGoal.isPerformingTavernSong()) {
-            if (!escaping) this.tickSleep();
+            if (!escaping && (!sheltering || this.isSleeping())) this.tickSleep();
         }
     }
 
@@ -2280,6 +2329,8 @@ public class Resident extends PathfinderMob {
                     this.getName().getString(), townId);
             // 住宅区属于某个城镇，城镇没了住宅绑定也就失效了，一并清掉
             this.identity.clearOwnership();
+            com.bmf.bmfstown.town.TownResidentDirectory.observe(this);
+            com.bmf.bmfstown.book.SecondAuthors.observe(this);
             this.syncClient();
             return;
         }
@@ -3697,6 +3748,26 @@ public class Resident extends PathfinderMob {
     }
 
     /** 放弃本轮睡觉：回 AWAKE，等 SLEEP_RETRY_TICKS 后再试。 */
+    boolean isShelterHazardEscaping() {
+        return this.hazardEscape != null && this.hazardEscape.active();
+    }
+
+    boolean maySleepInShelter(TownZone refuge) {
+        if (!(this.level() instanceof ServerLevel level) || !this.isNightForMe(level)) return false;
+        var home = this.housingZone();
+        return home != null && home.inside(refuge.min(), refuge.max());
+    }
+
+    void beginShelterDuty(TownZone refuge) {
+        if (this.getVehicle() instanceof SeatEntity) this.stopRiding();
+        if (this.isSleeping() && this.getSleepingPos().stream().noneMatch(refuge::contains)) {
+            this.wakeFromBed(false);
+        } else if (!this.isSleeping() && this.sleepState != SleepState.AWAKE && !maySleepInShelter(refuge)) {
+            this.abortSleep();
+        }
+        this.cancelForaging();
+    }
+
     private void abortSleep() {
         this.sleepState = SleepState.AWAKE;
         this.targetBed = null;
@@ -3809,6 +3880,7 @@ public class Resident extends PathfinderMob {
             this.strollStartX = this.mob.getX();
             this.strollStartZ = this.mob.getZ();
             this.observedBuilding = false;
+            if (this.buildingTarget == null && this.mob instanceof Resident rider) rider.mountGoal.beginStroll();
             super.start();
         }
 
@@ -3817,6 +3889,7 @@ public class Resident extends PathfinderMob {
             this.strolling = false;
             this.releaseBuildingTarget();
             super.stop();
+            if (this.mob instanceof Resident rider) rider.mountGoal.endStroll();
         }
 
         private void releaseBuildingTarget() {
@@ -4563,6 +4636,12 @@ public class Resident extends PathfinderMob {
         return SoundEvents.VILLAGER_DEATH;
     }
 
+    /** 零副作用检查原版无敌刻的伤害门槛；取消、局部格挡、护甲仍由真实 hurt 决定。 */
+    boolean canBearSelflessHit(DamageSource source, float incoming) {
+        return this.invulnerableTime <= 10 || source.is(net.minecraft.tags.DamageTypeTags.BYPASSES_COOLDOWN)
+                || incoming > this.lastHurt;
+    }
+
     /** 仅当前 hurt 调用的完整格挡反馈；不写入或改变原版伤害结算。 */
     @Nullable
     private DamageContainer fullyBlockedFeedback;
@@ -4770,7 +4849,8 @@ public class Resident extends PathfinderMob {
         MeleeAttempt attempt = new MeleeAttempt(target, execution);
         activeMelee = attempt;
         try {
-            attempt.hit = execution == null ? super.doHurtTarget(target) : target.hurt(execution, 1000.0F);
+            attempt.hit = mountGoal.strike(target, () ->
+                    execution == null ? super.doHurtTarget(target) : target.hurt(execution, 1000.0F));
             return attempt;
         } finally {
             activeMelee = previous; // 反伤、第三方嵌套攻击或异常都不能污染下一击。
@@ -4837,8 +4917,7 @@ public class Resident extends PathfinderMob {
             LOGGER.info("[BmfTown][perk] ⚡{} 斩杀触发：目标 {} 血量 {}，击杀={}",
                     this.getName().getString(), target.getType().toShortString(),
                     String.format("%.1f", before), attack.killed);
-            if (attack.hit && this.level() instanceof ServerLevel killLevel) {
-                if (attack.killed) this.status.noteKill(this, killLevel, target);
+            if (attack.hit && this.level() instanceof ServerLevel) {
                 this.wearWeapon(weapon, living);
             }
             return attack.hit;
@@ -4869,9 +4948,6 @@ public class Resident extends PathfinderMob {
         try {
             MeleeAttempt attack = strike(target, null);
             boolean hit = attack.hit;
-            if (hit && attack.killed && this.level() instanceof ServerLevel killLevel) {
-                this.status.noteKill(this, killLevel, target);
-            }
             if (target instanceof net.minecraft.world.entity.LivingEntity living) {
                 // 观察期 INFO（runClient 的 log4j root=INFO，debug 不落盘看不见；
                 // 倍率观察期结束后随降噪批次一起收回 debug）

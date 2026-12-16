@@ -115,8 +115,8 @@ public final class CourageGoals {
 
         /** 本居民当前的逃跑触发距离；0 = 不逃（战士或轴值≥50）。 */
         private double fleeDist() {
-            if (this.resident.isWarrior()) {
-                return 0;
+            if (this.resident.isWarrior() || com.bmf.bmfstown.town.HostileEncounters.managedActor(this.resident)) {
+                return 0; // 敌方小队的走位/撤离由战事状态机管理，不把同队雇佣兵当作怪物逃离。
             }
             return PersonalityFormulas.fleeDistance(
                     this.resident.axisValue(PersonalityAxis.COURAGE));
@@ -213,6 +213,7 @@ public final class CourageGoals {
 
         @Override
         public boolean canUse() {
+            if (civilianSheltering()) return false;
             LivingEntity attacker = this.resident.currentAlarm();
             if (attacker == null || !attacker.isAlive()) {
                 return false;
@@ -231,7 +232,16 @@ public final class CourageGoals {
         @Override
         public boolean canContinueToUse() {
             LivingEntity target = this.mob.getTarget();
-            return target != null && target.isAlive();
+            return !civilianSheltering() && target != null && target.isAlive();
+        }
+
+        private boolean civilianSheltering() {
+            if (resident.isWarrior() || !(resident.level() instanceof net.minecraft.server.level.ServerLevel level)) {
+                return false;
+            }
+            var town = resident.boundTown();
+            return com.bmf.bmfstown.town.TownShelters.active(level, town)
+                    || com.bmf.bmfstown.town.HostileEncounters.inBattle(level, town);
         }
 
         @Override

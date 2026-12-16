@@ -35,8 +35,19 @@ public final class Growth {
 
     /** 每个职业树的选档只读视图（快照用）。 */
     public Map<ProfessionType, List<String>> perksView() {
-        return java.util.Collections.unmodifiableMap(this.perks);
+        return abilitiesSuppressed() ? Map.of() : java.util.Collections.unmodifiableMap(this.perks);
     }
+
+    private final java.util.function.BooleanSupplier suppressed;
+
+    public Growth() { this(() -> false); }
+
+    public Growth(java.util.function.BooleanSupplier suppressed) { this.suppressed = suppressed; }
+
+    /** 实际成长和持久化保留原值；只在能力计算端暂时屏蔽。 */
+    public boolean abilitiesSuppressed() { return suppressed.getAsBoolean(); }
+
+    public int activeXp(SkillType type) { return abilitiesSuppressed() ? 0 : skillXp(type); }
 
     // ---- 技能经验 ----
 
@@ -47,7 +58,7 @@ public final class Growth {
 
     /** 某个技能的当前段位（0 生疏 ~ 9 神话，见 SkillTiers）。 */
     public int skillTier(SkillType type) {
-        return SkillTiers.tierOf(this.skillXp(type));
+        return SkillTiers.tierOf(this.activeXp(type));
     }
 
     /** 只读视图（UI/快照用）。 */
@@ -74,13 +85,13 @@ public final class Growth {
 
     /** 某职业树的全部选档（只读；没选过返回空列表）。 */
     public List<String> perkList(ProfessionType profession) {
-        List<String> list = profession == null ? null : this.perks.get(profession);
+        List<String> list = profession == null || abilitiesSuppressed() ? null : this.perks.get(profession);
         return list == null ? List.of() : List.copyOf(list);
     }
 
     /** 某节点当前选中的分支 id；未选返回 null。 */
     public String perkChoice(ProfessionType profession, String node) {
-        List<String> list = profession == null ? null : this.perks.get(profession);
+        List<String> list = profession == null || abilitiesSuppressed() ? null : this.perks.get(profession);
         if (list == null) {
             return null;
         }

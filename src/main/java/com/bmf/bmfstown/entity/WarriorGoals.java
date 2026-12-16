@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.entity;
 
 import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.town.HostileEncounters;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.pathfinder.Path;
@@ -366,7 +367,8 @@ public final class WarriorGoals {
         @Override
         public boolean canUse() {
             // 罢工检查（v0.7）：见 FollowPlayerGoal.canUse 的注释
-            return !this.resident.onStrike()
+            // 自主觅食已持有进食路线：巡逻让行，吃完自动回到原岗；索敌/自卫不由本 Goal 决定。
+            return !this.resident.onStrike() && !this.resident.isForaging()
                     && this.resident.getWorkMode() == WorkMode.GUARD_POST
                     && this.resident.getGuardPost() != null;
         }
@@ -454,6 +456,7 @@ public final class WarriorGoals {
 
         /** 距下次扫描的 tick 数（canUse 每次调用递减，归零触发扫描）。 */
         private int scanCooldown;
+        private BlockPos raidAnchor;
 
         MonsterTargetGoal(Resident resident) {
             super(resident, false);
@@ -482,10 +485,12 @@ public final class WarriorGoals {
                 return false;
             }
             WorkMode mode = resident.getWorkMode();
-            if (mode == WorkMode.NONE) {
-                return false;
-            }
-            BlockPos post = anchor(resident);
+            var town = resident.boundTown();
+            boolean raidDefense = resident.isWarrior() && town != null
+                    && resident.level() instanceof ServerLevel level && HostileEncounters.inBattle(level, town);
+            boolean offDuty = mode == WorkMode.NONE;
+            if (offDuty && !raidDefense) return false;
+            BlockPos post = offDuty ? resident.blockPosition() : anchor(resident);
             if (post == null) {
                 return false; // 跟随玩家下线时会短暂出现，属正常
             }
@@ -500,8 +505,12 @@ public final class WarriorGoals {
             // 战士对史莱姆无仇恨）。Mob.class 收全部生物，再按 Enemy 筛敌对。
             // （苦力怕过滤见下方谓词。）
             for (Mob mob : this.mob.level().getEntitiesOfClass(Mob.class, box)) {
-                if (!(mob instanceof Enemy)) {
-                    continue; // 村民/动物等非敌对生物在这里筛掉
+                boolean raidActor = HostileEncounters.managedActor(mob);
+                if (raidActor) {
+                    // 避免把使者、已撤退/暂停者或邻镇的雇佣兵当成普通原版怪物。
+                    if (!raidDefense || !HostileEncounters.targetsTown(mob, town.id())) continue;
+                } else if (offDuty || !(mob instanceof Enemy)) {
+                    continue;
                 }
                 if (!mob.isAlive() || mob.isAlliedTo(this.mob)) {
                     continue;
@@ -525,6 +534,7 @@ public final class WarriorGoals {
                 }
                 return false;
             }
+            raidAnchor = offDuty ? post.immutable() : null;
             this.mob.setTarget(best);
             return true;
         }
@@ -549,12 +559,16 @@ public final class WarriorGoals {
                 return false;
             }
             WorkMode mode = resident.getWorkMode();
+            var town = resident.boundTown();
+            boolean raidTarget = HostileEncounters.managedActor(target);
+            if (raidTarget && (town == null || !HostileEncounters.targetsTown(target, town.id()))) return false;
+            BlockPos post;
             if (mode == WorkMode.NONE) {
-                LOGGER.debug("[BmfTown][索敌] {} 工作被取消，放弃目标 {}", name(),
-                        target.getType().toShortString());
-                return false;
+                if (!raidTarget || raidAnchor == null) return false;
+                post = raidAnchor;
+            } else {
+                post = anchor(resident);
             }
-            BlockPos post = anchor(resident);
             if (post == null) {
                 LOGGER.debug("[BmfTown][索敌] {} 锚点丢失（模式={}），放弃目标 {}",
                         name(), mode, target.getType().toShortString());
