@@ -39,7 +39,7 @@ import java.util.UUID;
  *   → 去雕纹书架 → 成书插入（复刻原版 updateState）/ 背包兜底
  * </pre>
  *
- * <p>认领的讲台/料箱记在 JobState（持久）；失效（方块没了/没料）自动重认领。
+ * <p>认领的讲台/料箱记在 JobState（持久）；失效（撤区/方块没了/没料）自动重认领。
  * 写作中被打断（面板/夜幕）：材料随身、WIP 书在工作者页格子——恢复后
  * 从断点继续，任何人接手也一样（进度全在书组件里）。
  */
@@ -253,7 +253,7 @@ public class ScholarGoal extends Goal {
 
     /** 开料箱（盖子动画）——工人同款。 */
     private void tickFetchOpen(ServerLevel level) {
-        if (!NavOps.canInteract(this.resident, this.inputPos, OPEN_RANGE)) {
+        if (!validInput(level) || !NavOps.canInteract(this.resident, this.inputPos, OPEN_RANGE)) {
             this.phase = Phase.GO_INPUT;
             return;
         }
@@ -271,7 +271,7 @@ public class ScholarGoal extends Goal {
 
     /** 取料：1 书 + 1 墨囊 **真进背包**（随身带去讲台）——工人同款语义。 */
     private void tickFetchTake(ServerLevel level) {
-        if (!NavOps.canInteract(this.resident, this.inputPos, OPEN_RANGE)) {
+        if (!validInput(level) || !NavOps.canInteract(this.resident, this.inputPos, OPEN_RANGE)) {
             this.resident.containerFx(level, this.inputPos, false);
             this.phase = Phase.GO_INPUT;
             return;
@@ -426,7 +426,7 @@ public class ScholarGoal extends Goal {
 
     /** 去书架：实时在图书馆区找有空槽的雕纹书架。 */
     private void tickStoreGo(ServerLevel level) {
-        if (this.shelfPos == null || !validShelf(level, this.shelfPos)) {
+        if (!inLibrary(level, this.shelfPos) || !validShelf(level, this.shelfPos)) {
             this.shelfPos = findShelfWithSpace(level);
             if (this.shelfPos == null) {
                 // 没有空书架：成书进背包，继续写下一本
@@ -454,7 +454,8 @@ public class ScholarGoal extends Goal {
 
     /** 插书（复刻原版 updateState）→ 回料箱写下一本。 */
     private void tickStorePut(ServerLevel level) {
-        if (this.shelfPos != null && !NavOps.canInteract(this.resident, this.shelfPos, OPEN_RANGE)) {
+        if (!inLibrary(level, this.shelfPos) || !validShelf(level, this.shelfPos)
+                || !NavOps.canInteract(this.resident, this.shelfPos, OPEN_RANGE)) {
             this.phase = Phase.STORE_GO;
             return;
         }
@@ -470,14 +471,25 @@ public class ScholarGoal extends Goal {
         return this.resident.getJobState();
     }
 
+    /** 功能区可随时调整；方块没拆不代表仍获准在此取料、写作或上架。 */
+    private boolean inLibrary(ServerLevel level, BlockPos pos) {
+        if (pos == null || !level.hasChunkAt(pos)) return false;
+        Town town = townOf(level);
+        if (town == null) return false;
+        for (TownZone zone : town.zones(TownWandMode.WORK)) {
+            if (zone.contains(pos)) return true;
+        }
+        return false;
+    }
+
     private boolean validInput(ServerLevel level) {
-        return this.inputPos != null && level.hasChunkAt(this.inputPos) && !NavOps.blocked(resident, this.inputPos)
+        return inLibrary(level, this.inputPos) && !NavOps.blocked(resident, this.inputPos)
                 && level.getBlockEntity(this.inputPos)
                 instanceof Container;
     }
 
     private boolean validLectern(ServerLevel level) {
-        return this.lecternPos != null && level.hasChunkAt(this.lecternPos)
+        return inLibrary(level, this.lecternPos)
                 && !NavOps.blocked(this.resident, this.lecternPos) && level.getBlockState(this.lecternPos).getBlock() == Blocks.LECTERN
                 && !StandingClaims.inUse(level, this.lecternPos, resident);
     }
@@ -534,7 +546,7 @@ public class ScholarGoal extends Goal {
             }
         }
         this.lecternPos = first;
-        if (first != null) jobState().putLibraryLectern(first);
+        jobState().putLibraryLectern(first);
         return first != null;
     }
 

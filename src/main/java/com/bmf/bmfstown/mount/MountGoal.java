@@ -116,7 +116,7 @@ public final class MountGoal extends Goal {
                 }
                 return;
             }
-            if (battle && chargeTarget == target) return;
+            if (battle && chargeTarget == target && owner.hasLineOfSight(target)) return;
         } else if (owner.getVehicle() instanceof Horse horse) {
             var bond = StableHerd.get(level).entry(horse);
             if (bond != null && owner.getUUID().equals(bond.rider()) && (!battle || !bond.validRider(owner)
@@ -243,8 +243,8 @@ public final class MountGoal extends Goal {
                 if (owner.distanceToSqr(horse) > 25) owner.getNavigation().stop();
                 if (owner.tickCount % 10 == 0) {
                     if (owner.distanceToSqr(horse) <= 25 && !NavOps.hazardousColumn(level, home))
-                        owner.getNavigation().moveTo(home.getX()+.5, home.getY(), home.getZ()+.5, Speeds.normal());
-                    horse.getNavigation().moveTo(home.getX()+.5, home.getY(), home.getZ()+.5, Speeds.normal());
+                        owner.getNavigation().moveTo(home.getX()+.5, home.getY(), home.getZ()+.5, 0, Speeds.normal());
+                    StableLeadGoal.guide(horse, owner, zone, home);
                 }
                 return;
             }

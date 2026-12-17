@@ -25,7 +25,7 @@ import java.util.UUID;
  */
 public final class JobState {
 
-    /** 工作模式（NONE/FOLLOW/GUARD_POST；将来 WORKER 等岗位扩展在这）。 */
+    /** 当前职业的工作模式；适用模式和持久化约束见 {@link WorkMode}。 */
     private WorkMode workMode = WorkMode.NONE;
 
     // ---- 战士岗位锚点（跟随目标/岗哨方块；NONE 时为空） ----

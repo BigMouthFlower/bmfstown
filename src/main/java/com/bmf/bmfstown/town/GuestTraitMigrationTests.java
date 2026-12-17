@@ -73,6 +73,44 @@ public final class GuestTraitMigrationTests {
         h.succeed();
     }
 
+    @GameTest(template = "smoketests.empty3x3x3")
+    public static void dylarScheduleSurvivesReissuedEntityId(GameTestHelper h) {
+        var level = h.getLevel();
+        var pos = h.absolutePos(new BlockPos(1, 1, 1));
+        long original = level.getDayTime();
+        var first = ForeignVisits.newResident(level, pos, null);
+        first.getTraitState().setTraitForCommand(TraitType.DYLAR);
+        first.getStatus().setMood(40);
+        try {
+            long today = Math.max(7, Math.floorDiv(original, 24000L) + 1);
+            long phase = Math.floorMod(first.getUUID().hashCode(), 7);
+            long loss = today + Math.floorMod(phase - today, 7);
+            level.setDayTime((loss - 1) * 24000L);
+            com.bmf.bmfstown.entity.DylarMemory.tick(level, first);
+            var archive = ForeignVisits.archive(first);
+            h.assertTrue(!archive.hasUUID("UUID"), "访客实体编号必须允许替换");
+            // 确定性反例：新实体按编号推导的失忆日恰比原来晚一天。
+            archive.putUUID("UUID", new UUID(0, (phase + 1) % 7));
+            level.setDayTime(loss * 24000L);
+            var second = ForeignVisits.newResident(level, pos, archive);
+            com.bmf.bmfstown.entity.DylarMemory.tick(level, second);
+            h.assertTrue(second.dylarActive() && second.getGrowth().abilitiesSuppressed(),
+                    "未历过首次失忆也应沿用初次出访排期，面板、服务器须一致");
+            var old = ForeignVisits.archive(second);
+            old.getCompound("NeoForgeData").remove("bmfstown:dylar_phase");
+            old.putUUID("UUID", new UUID(0, (phase + 1) % 7));
+            level.setDayTime((loss + 1) * 24000L);
+            var third = ForeignVisits.newResident(level, pos, old);
+            com.bmf.bmfstown.entity.DylarMemory.tick(level, third);
+            com.bmf.bmfstown.entity.DylarMemory.tick(level, third);
+            h.assertTrue(!third.dylarActive() && !third.getGrowth().abilitiesSuppressed()
+                    && third.getStatus().mood() == 50, "旧档按待恢复日还原，不能换号后连忘两天或重复领奖");
+        } finally {
+            level.setDayTime(original);
+        }
+        h.succeed();
+    }
+
     private static CompoundTag migrated(CompoundTag old, UUID id) {
         var copy = old.copy();
         if (!TraitState.migrateRetiredArchive(copy, id)) throw new AssertionError("旧档夹具未命中");

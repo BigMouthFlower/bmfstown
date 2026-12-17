@@ -30,6 +30,8 @@ final class HostileEncountersData extends SavedData {
         ForeignWorld.Expedition expedition;
         long remaining;
         long deadline = Long.MIN_VALUE; // absolute overworld dayTime for peaceful terms, never for battle
+        // 只用于暂停/恢复时各通知一次。重载由原版实体存档恢复真实计时，客户端重新追踪。
+        final java.util.Set<UUID> mutedRavagers = new java.util.HashSet<>();
         final java.util.Set<UUID> nearbyPlayers = new java.util.HashSet<>();
         int initial;
         int casualties;

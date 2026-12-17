@@ -210,7 +210,7 @@ public final class EventSpec {
         return this;
     }
 
-    // ---- 第一批暂不执行的扩展 ----
+    // ---- 台词意图、城镇级冷却与记忆 ----
 
     /**
      * 触发台词气泡，并绑定台词组 topic。

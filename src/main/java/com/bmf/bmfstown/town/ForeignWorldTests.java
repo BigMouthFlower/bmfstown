@@ -1,6 +1,9 @@
 package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.profile.SkillTiers;
+import com.bmf.bmfstown.entity.profile.SkillType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -403,6 +406,87 @@ public final class ForeignWorldTests {
         var again = reload(restored, level);
         for (int i = 0; i < 8; i++) ForeignWorld.tick(again, level, List.of(), START);
         h.assertTrue(again.factions.get(id).personId().equals(successor.personId()), "重启不会再换一次");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void homePracticeCrossesTierWithoutChoosingPerks(GameTestHelper h) {
+        var level = h.getLevel();
+        var d = seed(level, host(level, 5_160_000));
+        var place = d.world.places.values().iterator().next();
+        var old = d.factions.get(place.id);
+        var r = ForeignVisits.newResident(level, BlockPos.ZERO, old.person());
+        r.getIdentity().setProfession(ProfessionType.WARRIOR);
+        r.getGrowth().setSkillXp(SkillType.COMBAT, 490);
+        r.getGrowth().setSkillXp(SkillType.CRAFTING, 57);
+        r.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD,
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_HELMET));
+        var archive = ForeignVisits.archive(r);
+        d.factions.put(place.id, new ForeignVisitsData.Faction(place.id, old.name(), old.personId(), archive, false));
+        var expected = archive.copy();
+        expected.getCompound("Domains").getCompound("Growth").getCompound("Skills").putInt("combat", 500);
+        long at = place.founded + (place.month + 1) * ForeignWorld.MONTH;
+        ForeignWorld.prepareLeader(d, place.id, at);
+        var saved = reload(d, level);
+        ForeignWorld.prepareLeader(saved, place.id, at);
+        var lease = ForeignWorld.startExpedition(saved, place.id, at, true);
+        h.assertTrue(lease != null && lease.person().equals(old.personId()) && expected.equals(lease.archive()),
+                "490→500 后重载与出发不重复练习，其他存档字段不变");
+        var actor = ForeignVisits.newResident(level, BlockPos.ZERO, lease.archive());
+        var g = actor.getGrowth();
+        h.assertTrue(g.skillTier(SkillType.COMBAT) == 3 && SkillTiers.perksUnlocked(g.skillTier(SkillType.COMBAT)) == 1
+                && SkillTiers.efficiencyOf(g.activeXp(SkillType.COMBAT)) > SkillTiers.efficiencyOf(490)
+                && g.perksView().isEmpty() && g.skillXp(SkillType.CRAFTING) == 57
+                && actor.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD).is(net.minecraft.world.item.Items.IRON_HELMET),
+                "主技能实际晋级并开放节点，不代选，不改原装备及其他技能");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void recoveryPracticeRespectsLegacySplitBatchingAndCap(GameTestHelper h) {
+        var level = h.getLevel();
+        var d = seed(level, host(level, 5_180_000));
+        var p = d.world.places.values().iterator().next();
+        p.population = 2;
+        var domains = d.factions.get(p.id).person().getCompound("Domains");
+        domains.getCompound("Identity").putString("Profession", "stonemason");
+        var growth = domains.getCompound("Growth");
+        growth.remove("ProductionSkillsSplit");
+        var skills = new CompoundTag();
+        skills.putInt("crafting", 245);
+        growth.put("Skills", skills);
+        var batch = ForeignVisitsData.load(d.save(new CompoundTag(), level.registryAccess()).copy(), level.registryAccess());
+        long start = p.founded + p.month * ForeignWorld.MONTH;
+        ForeignWorld.prepareLeader(d, p.id, start + ForeignWorld.MONTH);
+        h.assertTrue(skills.getInt("masonry") == 250, "低人口月按原合成技能继承后练习 5 点，不能从 0 重算");
+        ForeignWorld.prepareLeader(d, p.id, start + 2 * ForeignWorld.MONTH);
+        ForeignWorld.prepareLeader(batch, p.id, start + 2 * ForeignWorld.MONTH);
+        h.assertTrue(skills.getInt("masonry") == 255 && skills.getInt("crafting") == 245
+                && batch.factions.get(p.id).person().equals(d.factions.get(p.id).person()), "跨月补算与逐月一致");
+        ForeignWorld.prepareLeader(d, p.id, start + 2000 * ForeignWorld.MONTH);
+        h.assertTrue(skills.getInt("masonry") == SkillTiers.floorXp(SkillTiers.MAX_TIER), "长期补算不漏级也不超出传奇门槛");
+        skills.putInt("masonry", 8000);
+        ForeignWorld.prepareLeader(d, p.id, start + 2001 * ForeignWorld.MONTH);
+        h.assertTrue(skills.getInt("masonry") == 8000, "已实得的超额经验不能扣回");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void anonymousPartyDoesNotLogStayHomeLeader(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = host(level, 5_200_000);
+        var d = seed(level, town);
+        var id = d.factions.keySet().iterator().next();
+        d.world.residents(id).forEach(person -> person.home = null);
+        var route = new ForeignVisitsData.Route(id, town.id());
+        var party = new ForeignVisitsData.Visit(UUID.randomUUID(), route, START + 3 * DAY,
+                new LinkedHashMap<>(Map.of(UUID.randomUUID(), false)));
+        d.visits.put(party.id(), party);
+        ForeignWorld.arrival(d, town.id(), id, party.id(), START);
+        var facts = reload(d, level).world.history.forTown(town.id());
+        h.assertTrue(!d.personIsAway(id) && facts.stream().anyMatch(f -> party.id().equals(f.visit())
+                        && f.kind().equals("arrival") && f.person() == null),
+                "商队到访照记，不能把留守领队记成到场人");
         h.succeed();
     }
 }

@@ -28,14 +28,22 @@ public final class StableBoundary {
         if (entry == null) return;
         herd.inside.remove(horse);
         var zone = entry.stable(level);
-        if (zone == null || !zone.contains(entry.home())) {
+        boolean missingHome = zone == null || !zone.contains(entry.home());
+        // A temporarily absent horse/rider (unloaded chunk, portal) is not proof of a lost assignment.
+        if (zone == null) {
+            var host = com.bmf.bmfstown.town.TownSaveData.get(level).findTown(entry.town());
+            if (host != null && !host.dimension().equals(level.dimension().location().toString())) return;
+        }
+        var assigned = entry.rider() == null ? null : level.getEntity(entry.rider());
+        if (missingHome || assigned instanceof Resident rider && !entry.validRider(rider)) {
             if (horse.getLeashHolder() instanceof Resident r && r.getUUID().equals(entry.rider()))
                 horse.dropLeash(true, false);
-            herd.mark(horse, false);
-            return;
+            if (assigned instanceof Resident r && r.getVehicle() == horse) r.stopRiding();
+            herd.retireAssignment(horse, entry, !missingHome && entry.out());
+            RETURN_GRACE.remove(horse);
+            if (missingHome) return;
+            entry = herd.entry(horse);
         }
-        if (horse.getLeashHolder() instanceof Resident holder && holder.getUUID().equals(entry.rider())
-                && !entry.validRider(holder)) horse.dropLeash(true, false);
         if (horse.isVehicle() || horse.isPassenger() || horse.getLeashData() != null) {
             RETURN_GRACE.remove(horse);
             return;

@@ -119,8 +119,9 @@ public final class ResidentSnapshot {
     private final WeatherPref dislikedWeather;
     private final MobPref dislikedMob;
     /**
-     * 性格轴值（v0.14）：每条轴 0~100；null = 尚未生成（客户端显示"平稳"）。
-     * 快照预留 32 槽位（决策 #44），首批用 {@link com.bmf.bmfstown.entity.profile.PersonalityAxis#COUNT}。
+     * 性格轴值为 0 至 100；无数据时客户端按中性值展示。
+     * 槽位保留历史序号，长度以实际数组为准；可见轴由 PersonalityAxis.activeAxes 决定，
+     * 历史暴力、嫉妒槽不作为玩家可见轴。
      */
     private final int[] axes;
 

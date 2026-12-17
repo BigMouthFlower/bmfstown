@@ -91,6 +91,50 @@ public final class AdvancedTraitsTests {
     }
 
     @GameTest(template = ROOM)
+    public static void selflessUsesExactDistanceAndSavedDeadline(GameTestHelper h) {
+        var town = town(h);
+        var level = h.getLevel();
+        try {
+            Resident target = spawn(h, 4, null, town.id());
+            Resident guard = spawn(h, 9, TraitType.SELFLESS, town.id());
+            var attacker = h.spawn(EntityType.ZOMBIE, new BlockPos(2, 1, 5));
+            attacker.setNoAi(true);
+            var hit = level.damageSources().mobAttack(attacker);
+            var origin = target.position();
+            guard.moveTo(origin.add(5, .25, 0));
+            target.hurt(hit, 4F);
+            h.assertTrue(target.getHealth() == 16F && guard.getHealth() == 20F,
+                    "水平五格但三维距离超过五格，不应代受");
+            guard.moveTo(origin.add(5, 0, 0));
+            target.invulnerableTime = 0;
+            target.hurt(hit, 4F);
+            String deadline = "bmfstown:selfless_ready_at";
+            long now = level.getGameTime();
+            h.assertTrue(target.getHealth() == 16F && guard.getHealth() == 18F
+                    && guard.getPersistentData().getLong(deadline) == now + 200,
+                    "五格整应代受半伤，成功才记满二百刻");
+            guard.load(guard.saveWithoutId(new CompoundTag()));
+            h.assertTrue(guard.getPersistentData().getLong(deadline) == now + 200,
+                    "承担者重载不可刷新或清空冷却");
+            // 只移动本人的绝对期限，不篡改全服游戏时钟。两次均清掉原版伤害无敌刻。
+            guard.getPersistentData().putLong(deadline, now + 1);
+            target.invulnerableTime = guard.invulnerableTime = 0;
+            target.hurt(hit, 4F);
+            h.assertTrue(target.getHealth() == 12F && guard.getHealth() == 18F,
+                    "期限前一刻必须由原目标承受");
+            guard.getPersistentData().putLong(deadline, now);
+            target.invulnerableTime = guard.invulnerableTime = 0;
+            target.hurt(hit, 4F);
+            h.assertTrue(target.getHealth() == 12F && guard.getHealth() == 16F
+                    && guard.getPersistentData().getLong(deadline) == now + 200,
+                    "到期当刻即可再次代受且按成功时刻重新计时");
+        } finally {
+            TownSaveData.get(level).remove(town.id().toString(), null);
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
     public static void nearestGuardianWhoseHurtWindowRejectsIsNotAvailable(GameTestHelper h) {
         var town = town(h);
         var level = h.getLevel();
@@ -306,6 +350,41 @@ public final class AdvancedTraitsTests {
         h.assertTrue(ResidentSnapshot.load(r.getArchive().save()).preferenceViews().stream()
                 .anyMatch(v -> v.id().equals(RED) && !PreferenceMasquerade.masked(v)),
                 "揭晓写入真实已序列化的客户端视图，重登保持");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void duplicityCannotLikeAndDislikeSameWeatherDecoy(GameTestHelper h) {
+        var r = spawn(h, 4, TraitType.DUPLICITY, null);
+        String clear = "bmfstown:weather/bmfstown/clear";
+        String thunder = "bmfstown:weather/bmfstown/thunder";
+        String snow = "bmfstown:weather/bmfstown/snow";
+        preferences(r, Map.of(RAIN, false, clear, true));
+        var masks = r.getPersistentData().getCompound("bmfstown:preference_masks_v1");
+        var slot = masks.getCompound(RAIN).getUUID("Slot");
+        for (String key : java.util.List.of(RAIN, clear)) masks.getCompound(key).putString("Decoy", thunder);
+        r.syncClient();
+        var display = r.getArchive().preferenceViews();
+        var weather = display.stream().filter(v -> "nature".equals(v.category())).toList();
+        h.assertTrue(weather.size() == 2 && weather.stream().allMatch(PreferenceMasquerade::masked)
+                && !weather.get(0).name().equals(weather.get(1).name())
+                && slot.equals(masks.getCompound(RAIN).getUUID("Slot"))
+                && r.dislikesPreference(RAIN) && r.likesPreferenceAny(java.util.Set.of(clear)),
+                "既要修正旧档喜欢和讨厌同一假天气，也不能重置行身份或真实喜恶");
+        r.load(r.saveWithoutId(new CompoundTag()));
+        r.syncClient();
+        h.assertTrue(display.equals(r.getArchive().preferenceViews()), "修正后重载不变");
+        r.notePreference(thunder);
+        h.assertTrue(display.equals(r.getArchive().preferenceViews()), "遇到假天气不揭晓");
+        r.notePreference(RAIN);
+        h.assertTrue(r.getArchive().preferenceViews().stream().filter(v -> !PreferenceMasquerade.masked(v))
+                .map(v -> v.id()).toList().equals(java.util.List.of(RAIN)), "下雨只揭晓雨天这一项");
+        var all = spawn(h, 6, TraitType.DUPLICITY, null);
+        preferences(all, Map.of(RAIN, false, clear, true, thunder, false, snow, true));
+        var hidden = all.getArchive().preferenceViews().stream().filter(v -> "nature".equals(v.category())).toList();
+        h.assertTrue(hidden.size() == 4 && hidden.stream().allMatch(v -> PreferenceMasquerade.masked(v)
+                && v.name().equals(net.minecraft.network.chat.Component.translatable(
+                "gui.bmfstown.resident.preference.masked_unavailable"))), "无可用同类假项时隐藏真实偏好");
         h.succeed();
     }
 

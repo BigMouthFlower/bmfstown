@@ -17,7 +17,7 @@ import java.util.Map;
  * <b>两个语义两个字段，绝不复用。</b>
  *
  * <h2>为什么 key 是 String 而不是 enum</h2>
- * 统计项会随职业越做越多（现在 9 种职业，以后还有渔/园/牧三条线），
+ * 统计项会随职业和可记录的行为增加，
  * 每加一项都改 enum 要动序列化。String key 让"报一个新统计"变成一行
  * {@code ledger.add("fish_caught", n)}，<b>这类改动服务端零改动</b>。
  * 代价是拼错 key 不会报错——用 {@link Keys} 常量收口，别裸写字符串。

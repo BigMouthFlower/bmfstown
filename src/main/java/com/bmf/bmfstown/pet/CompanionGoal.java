@@ -30,6 +30,7 @@ final class CompanionGoal extends Goal {
     private boolean sitting;
     private boolean resting;
     private boolean visiting;
+    private boolean saddleDog;
     private CompanionData.Bond bond;
     private BlockPos destination;
 
@@ -57,6 +58,7 @@ final class CompanionGoal extends Goal {
         nextDecision = now + 10 + pet.getRandom().nextInt(11);
         bond = CompanionData.get(level).lookup(pet.getUUID());
         if (bond == null) return false;
+        saddleDog = false;
         resting = false;
         visiting = false;
         destination = null;
@@ -90,7 +92,10 @@ final class CompanionGoal extends Goal {
         } else if (pet.getType() == EntityType.WOLF && level.getEntity(bond.owner()) instanceof Resident owner
                 && owner.isAlive() && !owner.isSleeping()) {
             double distance = pet.distanceToSqr(owner);
-            if (distance <= 25) return false;
+            // Ordinary companions keep their distance. A knight dog must actually reach
+            // the two-block boarding range before the owner's next spontaneous stroll.
+            saddleDog = KnightDogs.mount(owner) == pet;
+            if (distance <= (saddleDog ? 4 : 25)) return false;
             if (distance > 24 * 24 && relocate(level, pet, owner)) return false;
             if (distance > 32 * 32) return false;
             destination = owner.blockPosition();
@@ -165,7 +170,7 @@ final class CompanionGoal extends Goal {
         }
         if (!resting && !visiting && pet.getType() == EntityType.WOLF && bond.bereavement() == null
                 && level.getEntity(bond.owner()) instanceof Resident owner && owner.isAlive()
-                && !owner.isSleeping() && pet.distanceToSqr(owner) < 6.25) return false;
+                && !owner.isSleeping() && pet.distanceToSqr(owner) < (saddleDog ? 2.25 : 6.25)) return false;
         return resting || !pet.getNavigation().isDone();
     }
 
@@ -178,7 +183,8 @@ final class CompanionGoal extends Goal {
     public void stop() {
         if (sitting) sit(false);
         sitting = false;
-        pet.getNavigation().stop();
+        // Mounting can hand navigation to the rider before this old follow goal stops.
+        if (!pet.isVehicle()) pet.getNavigation().stop();
     }
 
     private void sit(boolean value) {

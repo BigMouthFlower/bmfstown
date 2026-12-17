@@ -28,6 +28,13 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.projectile.Arrow;
+import net.minecraft.world.entity.projectile.EvokerFangs;
+import net.minecraft.world.entity.projectile.ThrownPotion;
+import net.minecraft.world.entity.raid.Raider;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.core.component.DataComponents;
+import net.neoforged.neoforge.event.EventHooks;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -257,6 +264,25 @@ public final class HostileEncounterAdversarialTests {
                 ward.hurt(level.damageSources().arrow(shot, attacker), 3.0F);
                 h.assertTrue(ticket.remaining == previous - 1 && roster.equals(List.copyOf(ticket.actors.keySet()))
                         && ward.getHealth() < health, "原玩家回场，旧部队继续且真正弹射伤害恢复");
+
+                ticket.remaining = 1;
+                attacker.setTarget(ward);
+                HostileEncounters.tick(tick);
+                h.assertTrue(ticket.phase == HostileEncountersData.Phase.WITHDRAW && ticket.remaining == 400
+                        && !ticket.won && attacker.getTarget() == null && attacker.targetSelector.getAvailableGoals().isEmpty(),
+                        "倒计时到零转撤离，不虚构胜利且不再抢回攻击目标");
+                var data = HostileEncountersData.get(level);
+                var copy = HostileEncountersData.load(data.save(new net.minecraft.nbt.CompoundTag(), level.registryAccess()),
+                        level.registryAccess()).tickets.get(town.id());
+                h.assertTrue(copy.id.equals(ticket.id) && copy.phase == ticket.phase && copy.actors.equals(ticket.actors)
+                        && copy.remaining == 400 && !copy.won, "撤离重载保持票据、队伍与时限");
+                data.tickets.put(town.id(), copy);
+                copy.remaining = 1;
+                HostileEncounters.tick(tick);
+                var rest = data.terms.get(ticket.route);
+                HostileEncounters.tick(tick);
+                h.assertTrue(!data.tickets.containsKey(town.id()) && attacker.isRemoved() && rest != null
+                        && rest.equals(data.terms.get(ticket.route)) && rest.consecutive() == 0, "只收队休整一次");
                 h.succeed();
             } finally {
                 Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
@@ -297,6 +323,89 @@ public final class HostileEncounterAdversarialTests {
             buffer.release();
         }
         h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void mixedRaidMembersJoinFightAndCannotOutliveTheirTicket(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = town(h);
+        var marker = h.spawn(EntityType.ZOMBIE, new BlockPos(2, 1, 2));
+        marker.setNoAi(true);
+        var ticket = state(level, town, marker, HostileEncountersData.Role.NATIVE);
+        ticket.phase = HostileEncountersData.Phase.BATTLE;
+        ticket.initial = 6;
+        ticket.remaining = 12000;
+        var expected = List.of(EntityType.RAVAGER, EntityType.EVOKER, EntityType.WITCH,
+                EntityType.VINDICATOR, EntityType.PILLAGER);
+        var squad = new java.util.ArrayList<Raider>();
+        try {
+            for (int i = 0; i < expected.size(); i++) {
+                var loc = h.absolutePos(new BlockPos(3 + i % 3 * 3, 1, 4 + i / 3 * 3));
+                Raider mob = HostileEncounters.recruit(level, loc, 9, i + 4);
+                h.assertTrue(mob != null && mob.getType() == expected.get(i), "实际编组兵种错误 " + i);
+                squad.add(mob);
+                mob.getPersistentData().putUUID("BmfHostileTown", town.id());
+                mob.getPersistentData().putUUID("BmfHostileTicket", ticket.id);
+                ticket.actors.put(mob.getUUID(), new HostileEncountersData.Actor(HostileEncountersData.Role.MERCENARY, loc));
+                h.assertTrue(level.addFreshEntity(mob) && !mob.canJoinRaid()
+                        && mob.targetSelector.getAvailableGoals().isEmpty() && !EventHooks.canEntityGrief(level, mob),
+                        "混编成员不得转入村庄袭击、另行索敌或破坏地形 " + i);
+            }
+            var blocked = new BlockPos(8, 1, 2);
+            h.setBlock(blocked.east(), Blocks.STONE);
+            h.assertTrue(HostileEncounters.recruit(level, h.absolutePos(blocked), 9, 4).getType() == EntityType.PILLAGER,
+                    "窄小落点不得强塞劫掠兽");
+            var evoker = squad.get(1);
+            var summon = EntityType.VEX.create(level);
+            summon.setOwner(evoker);
+            summon.moveTo(evoker.position());
+            h.assertTrue(!level.addFreshEntity(summon), "禁止穿墙恼鬼游离于战局");
+            var fangs = new EvokerFangs(level, evoker.getX(), evoker.getY(), evoker.getZ(), 0, 0, evoker);
+            var potion = new ThrownPotion(level, squad.get(2));
+            potion.setItem(PotionContents.createItemStack(Items.SPLASH_POTION, Potions.POISON));
+            h.assertTrue(level.addFreshEntity(fangs) && level.addFreshEntity(potion)
+                    && potion.getItem().get(DataComponents.POTION_CONTENTS).is(Potions.HARMING)
+                    && fangs.getPersistentData().getUUID("BmfHostileTicket").equals(ticket.id)
+                    && potion.getPersistentData().getUUID("BmfHostileTicket").equals(ticket.id),
+                    "尖牙和药瓶必须跟随战局，不能留下离场后仍持续伤人的毒");
+            // 原版盾反后即使原近战目标消失也会倒计时并击飞。用恢复事件重放两个阶段。
+            var beast = (net.minecraft.world.entity.monster.Ravager) squad.getFirst();
+            var rejoin = new net.neoforged.neoforge.event.entity.EntityJoinLevelEvent(beast, level, true);
+            beast.handleEntityEvent((byte) 39);
+            HostileEncounters.projectileJoin(rejoin);
+            h.assertTrue(beast.getStunnedTick() == 40 && ticket.mutedRavagers.remove(beast.getUUID()),
+                    "战斗重载不消除眩晕，必须安排首次可推进时补发");
+            var pause = new net.neoforged.neoforge.event.tick.EntityTickEvent.Pre(beast);
+            HostileEncounters.actorTick(pause);
+            h.assertTrue(pause.isCanceled() && ticket.mutedRavagers.contains(beast.getUUID()) && beast.getStunnedTick() == 40, "暂停仅冻结倒计时，不消除眩晕");
+            ticket.phase = HostileEncountersData.Phase.WITHDRAW;
+            HostileEncounters.projectileJoin(rejoin);
+            h.assertTrue(beast.getStunnedTick() == 0, "撤离必须停掉未结束的眩晕，不能再续接吼击");
+            var saved = new net.minecraft.nbt.CompoundTag();
+            beast.addAdditionalSaveData(saved);
+            saved.putInt("RoarTick", 11);
+            beast.readAdditionalSaveData(saved);
+            h.assertTrue(beast.getRoarTick() == 11, "原版吼击待发的读档前置");
+            HostileEncounters.projectileJoin(rejoin);
+            h.assertTrue(beast.getRoarTick() == 0, "撤离重载不能保留原版吼击击飞");
+            var clock = new TributePackets.RavagerClock(beast.getId(), beast.getUUID(), 0, 11);
+            var bytes = Unpooled.buffer();
+            try {
+                TributePackets.RavagerClock.CODEC.encode(bytes, clock);
+                h.assertTrue(clock.equals(TributePackets.RavagerClock.CODEC.decode(bytes)), "追踪者计时同步");
+            } finally {
+                bytes.release();
+            }
+            for (var effect : List.of(fangs, potion)) {
+                HostileEncounters.actorTick(new net.neoforged.neoforge.event.tick.EntityTickEvent.Pre(effect));
+                h.assertTrue(effect.isRemoved(), "撤离时清理战局附属实体");
+            }
+            h.succeed();
+        } finally {
+            cleanup(level, town, ticket);
+            squad.forEach(Entity::discard);
+            marker.discard();
+        }
     }
 
     @GameTest(template = ROOM, batch = "hostileCalendarQA")

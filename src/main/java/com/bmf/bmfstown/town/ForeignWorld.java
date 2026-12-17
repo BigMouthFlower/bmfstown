@@ -30,7 +30,8 @@ public final class ForeignWorld {
     private static final int[] KEY_MIN = {2, 4, 8}, KEY_MAX = {4, 8, 15};
     /** Conservative, reversible first-pass rate; full integer and fractional rounds persist. */
     static final double MONTHLY_R = 0.20;
-    private static final int ARCHIVE_PRACTICE_PER_MONTH = 1;
+    // 首次晋级需在家练习 10 个月（80 个游戏日）；重创期减半，按整月结算不受分批影响。
+    static final int ARCHIVE_PRACTICE_PER_MONTH = 10;
     private static final ProfessionType[] BACKGROUND_PROFESSIONS = {ProfessionType.WARRIOR,
             ProfessionType.WORKER, ProfessionType.BOOKKEEPER, ProfessionType.SCHOLAR,
             ProfessionType.STONEMASON, ProfessionType.TAVERNKEEP, ProfessionType.ALCHEMIST,
@@ -255,9 +256,13 @@ public final class ForeignWorld {
     @Occurrence(value = "foreign.visit", topic = "foreign", resumes = "visit.arrival")
     static void arrival(ForeignVisitsData data, UUID host, UUID faction, UUID visit, long now) {
         var f = data.factions.get(faction);
-        if (f == null || !hasProfile(data, faction)) return;
+        var party = data.visits.get(visit);
+        if (f == null || !hasProfile(data, faction) || party == null
+                || !party.route().factionId().equals(faction) || !party.route().townId().equals(host)) return;
         markKnown(data, host, faction, now / DAY);
-        data.world.note(data, "arrival", now / DAY, faction, host, absent(data, faction) ? null : f.personId(), visit, 0);
+        // 最后一名重要人物留守时，只有普通队员抵达，不能把在家的领队写进来访史。
+        UUID leader = party.remaining().containsValue(true) && !absent(data, faction) ? f.personId() : null;
+        data.world.note(data, "arrival", now / DAY, faction, host, leader, visit, 0);
     }
 
     @Occurrence(value = "foreign.settlement", topic = "foreign", resumes = "visit.arrival")
@@ -578,14 +583,17 @@ public final class ForeignWorld {
         var skills = growth.getCompound("Skills");
         String key = job.mainSkill().getSerializedName();
         int old = Math.max(0, skills.getInt(key));
-        int tier = SkillTiers.tierOf(old);
-        if (tier >= SkillTiers.MAX_TIER) return;
-        // Stop one XP short of the next live promotion; only live work may create promotion/milestones.
-        int max = SkillTiers.floorXp(tier + 1) - 1;
-        long xp = Math.min(1200, months) * ARCHIVE_PRACTICE_PER_MONTH;
-        if (recovering) xp = (xp + 1) / 2;
-        int updated = (int)Math.min(max, old + xp);
-        if (updated <= old) return;
+        if (!growth.getBoolean("ProductionSkillsSplit")) {
+            // 旧外镇档案可能从未实体化过；复用现行拆分规则，避免练习从零开始被旧合成经验覆盖。
+            var migrated = new com.bmf.bmfstown.entity.domain.Growth();
+            migrated.loadFrom(growth, job);
+            old = migrated.skillXp(job.mainSkill());
+        }
+        // 等级和可选节点都由真实经验派生；不替玩家选分支、不派发本镇晋级事件。
+        int max = SkillTiers.floorXp(SkillTiers.MAX_TIER);
+        if (old >= max || months <= 0) return; // 已有超额经验不回退
+        int rate = recovering ? ARCHIVE_PRACTICE_PER_MONTH / 2 : ARCHIVE_PRACTICE_PER_MONTH;
+        int updated = (int)Math.min(max, old + Math.min(months, max) * rate);
         skills.putInt(key, updated);
         growth.put("Skills", skills);
     }

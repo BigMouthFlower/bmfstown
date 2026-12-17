@@ -186,6 +186,9 @@ public class Resident extends PathfinderMob {
     private static final EntityDataAccessor<Long> DATA_LEISURE_ICON =
             SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.LONG);
 
+    private static final EntityDataAccessor<Boolean> DATA_DYLAR_ACTIVE =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.BOOLEAN);
+
     LifeGestures.Lease lifeGesture;
     long lifeGestureSequence;
     private TownBoundedStrollGoal strollGoal;
@@ -824,6 +827,7 @@ public class Resident extends PathfinderMob {
         builder.define(DATA_WORK_ICON, 0);
         builder.define(DATA_LIFE_EMOTE, 0L);
         builder.define(DATA_LEISURE_ICON, 0L);
+        builder.define(DATA_DYLAR_ACTIVE, false);
     }
 
     /**
@@ -835,6 +839,7 @@ public class Resident extends PathfinderMob {
         if (this.level() != null && this.level().isClientSide()) {
             return;
         }
+        this.entityData.set(DATA_DYLAR_ACTIVE, DylarMemory.active(this));
         // Refresh cached authoritative preference views, not client-side guesses.
         if (this.level() instanceof ServerLevel sl && this.prefs.preferenceState().initialized()) {
             refreshPreferences(sl);
@@ -868,12 +873,13 @@ public class Resident extends PathfinderMob {
         return com.bmf.bmfstown.preference.PreferenceMasquerade.project(this, level, this.preferences.views());
     }
 
-    private boolean dylarProjected;
+    /** 失忆排期跟随人物而非临时实体编号，客户端只读服务端当前判定。 */
+    public boolean dylarActive() {
+        return this.entityData.get(DATA_DYLAR_ACTIVE);
+    }
 
     void projectDylar(boolean active) {
-        if (active == dylarProjected) return;
-        dylarProjected = active;
-        syncClient();
+        if (active != dylarActive()) syncClient();
     }
 
     public boolean isFreeStrolling() {
@@ -1216,6 +1222,9 @@ public class Resident extends PathfinderMob {
             if (this.traitState.migrateRetiredPrimary(personId == null ? this.getUUID() : personId)) {
                 this.syncClient();
             }
+        }
+        if (this.level() instanceof ServerLevel level && level.getServer().isSameThread()) {
+            projectDylar(DylarMemory.active(this));
         }
         com.bmf.bmfstown.chronicle.HistoryNames.observe(this);
         com.bmf.bmfstown.book.SecondAuthors.observe(this);
@@ -1590,11 +1599,9 @@ public class Resident extends PathfinderMob {
     }
 
     /**
-     * 死亡掉落（v0.10.2，用户定稿）：镇民死亡掉落身上**所有东西**——
-     * 27 格背包 + 6 个装备槽。掉落后原槽位清空，防复制。
-     *
-     * <p>预留：写作中的书（学者工作页格子）与知识页装备的书，
-     * 对应系统实装后在此接入——它们同样是"身上"的东西。
+     * 死亡结算掉落背包、已穿戴或手持的装备、学者正在写作和抄写的实物书，
+     * 并处理携带中的工作货物。已掉落的物品从原位置清除。
+     * 知识页装备的知识是记录，不在这里转换为实物书掉落。
      */
     @Occurrence(value = "life.death.inventory", topic = "life.death")
     void dropAfterDeath() {
@@ -1609,7 +1616,7 @@ public class Resident extends PathfinderMob {
         if (this.level() instanceof ServerLevel level) {
             releaseUnusedTownOrder(level);
         }
-        // 写作中的书（学者工作页格子）与知识装备——系统实装后自动纳入
+        // 学者的在写原稿和在抄稿件是两个独立物品槽。
         if (!this.writingBook.isEmpty()) {
             this.spawnAtLocation(this.writingBook);
             this.writingBook = ItemStack.EMPTY;
@@ -2617,11 +2624,18 @@ public class Resident extends PathfinderMob {
             return;
         }
         // 第二级：轻量救不动=真楔死（酒桶缝半悬空，物理推不动），就近传送脱困
+        // 仅脱困传送做实体级复核：栅栏等可从脚下伸入落点；也不应回传到刚楔死的旧格。
+        // findStandable 先调用过滤器，先做廉价的格子判定，避免对整片空间查询碰撞。
+        java.util.function.Predicate<BlockPos> canLand = p -> !NavOps.blocked(this, p)
+                && NavOps.isStandable(level, p)
+                && level.noCollision(this, this.getBoundingBox().move(
+                        p.getX() + 0.5D - this.getX(), p.getY() - this.getY(),
+                        p.getZ() + 0.5D - this.getZ()));
         BlockPos spot = NavOps.findStandable(level, here, 6,
-                here.getY() - 4, here.getY() + 4, here); // 排除自己所在格（避免原地空转）
+                here.getY() - 4, here.getY() + 4, here, canLand); // 排除自己所在格（避免原地空转）
         if (spot == null) {
             spot = NavOps.findStandable(level, here, 12,
-                    here.getY() - 6, here.getY() + 6, here);
+                    here.getY() - 6, here.getY() + 6, here, canLand);
         }
         // 落点优先城内（containsEntity XZ 口径，2026-11-19 实测：楔死在酒桶旁
         // 传到 19,69,21——酒馆区块外 1 格，把人传出城触发整条回城死链）。
@@ -2629,7 +2643,7 @@ public class Resident extends PathfinderMob {
         if (spot != null && !this.inOwnTown(level, spot)) {
             BlockPos inner = NavOps.findStandable(level, here, 24,
                     here.getY() - 8, here.getY() + 8, here,
-                    p -> this.inOwnTown(level, p));
+                    p -> this.inOwnTown(level, p) && canLand.test(p));
             if (inner != null) {
                 spot = inner;
             }
@@ -3123,9 +3137,9 @@ public class Resident extends PathfinderMob {
     /**
      * 尝试走到某个可站立的格子。
      *
-     * <p>站立检查：目标格和头顶必须有碰撞体积（墙/作物都算占位）→ 不走；
-     * 脚下必须踩得住 → 不走。都过再调原版寻路，{@code moveTo} 返回 false
-     * （找不到路径）同样视为失败——调用方决定换点还是放弃。
+     * <p>站立检查由 {@link NavOps#isStandable} 负责：脚下须有承托，
+     * 脚位和头位须有净空。不满足条件就不发起寻路；若原版寻路失败，
+     * 调用方决定换点还是放弃。
      */
     private boolean tryMoveToStandable(BlockPos pos, double speed) {
         if (!NavOps.isStandable(this.level(), pos)) return false;

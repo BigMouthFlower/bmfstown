@@ -19,11 +19,25 @@ public final class DylarMemory {
     private static final int PERIOD = 7;
     private static final int VISUAL_PERIOD = 480;
 
+    private static final String PHASE = "bmfstown:dylar_phase";
+
     static int phase(Resident resident) {
+        if (resident.level() instanceof ServerLevel level) {
+            var data = resident.getPersistentData();
+            if (data.contains(PHASE, Tag.TAG_INT)) return Math.floorMod(data.getInt(PHASE), PERIOD);
+            // 旧档优先沿用确实发生过的失忆日。实名外镇人物离开时会剥离实体 UUID。
+            if (data.contains(PENDING, Tag.TAG_LONG)) return Math.floorMod(data.getLong(PENDING), PERIOD);
+            if (data.contains(RECOVERED, Tag.TAG_LONG)) return Math.floorMod(data.getLong(RECOVERED), PERIOD);
+            if (resident.getIdentity().isForeignVisitor() && resident.isAddedToLevel()
+                    && level.getServer().isSameThread()) {
+                var person = com.bmf.bmfstown.town.ForeignVisits.personId(resident);
+                if (person != null) return Math.floorMod(person.hashCode(), PERIOD);
+            }
+        }
         return Math.floorMod(resident.getUUID().hashCode(), PERIOD);
     }
 
-    /** 仅共享固定排期；客户端用已收到的特性和世界日期提示，实际判定仍归服务端。 */
+    /** 仅供服务端做日历判断；不根据客户端临时实体编号重算。 */
     public static boolean isLossDay(Resident resident, long day) {
         return Math.floorMod(day, PERIOD) == phase(resident);
     }
@@ -40,6 +54,8 @@ public final class DylarMemory {
         }
         long day = TownCalendar.absoluteDay(level);
         var data = resident.getPersistentData();
+        // 出访单在实体入图后才可用，首个活动刻再固定；只读能力查询不得修改档案。
+        if (!data.contains(PHASE, Tag.TAG_INT)) data.putInt(PHASE, phase(resident));
         long previous = data.contains(OBSERVED, Tag.TAG_LONG) ? data.getLong(OBSERVED) : Long.MIN_VALUE;
         long pending = data.contains(PENDING, Tag.TAG_LONG) ? data.getLong(PENDING) : Long.MIN_VALUE;
         long rewarded = data.contains(RECOVERED, Tag.TAG_LONG) ? data.getLong(RECOVERED) : Long.MIN_VALUE;

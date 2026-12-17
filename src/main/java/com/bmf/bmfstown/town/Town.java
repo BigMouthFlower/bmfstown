@@ -57,7 +57,7 @@ public class Town {
 
     private final UUID id;
     private String name;
-    /** 创建者名字，仅手册里展示用；权限控制以后再加。 */
+    /** 创建者名字仅用于展示；授权按 ownerId、成员名单和具体业务规则判断。 */
     private final String ownerName;
     /** 所在维度，如 "minecraft:overworld"。跨维度不能选区。 */
     private final String dimension;
@@ -86,10 +86,9 @@ public class Town {
     private final long createdAt;
 
     /**
-     * 成员白名单（v0.11.1 领地权限）：UUID → 最近一次记录的名字。
-     * 成员与创建者**完全同权**（子区域增删改/容器/门/破坏放置），唯一例外
-     * 是解散城镇只归创建者。**空表 = 未启用保护**（老城镇向后兼容——
-     * 保护随第一次 `/bmfstown town add` 启用）。
+     * 显式登记的成员：UUID → 最近一次记录的名字。
+     * 空表表示未启用领地保护，不代表所有玩家都已登记。
+     * 各业务按自己的授权规则判断；例如抢夺要求是镇主或显式登记的成员。
      */
     private final java.util.Map<UUID, String> members = new java.util.HashMap<>();
     /** 创建者 UUID（解散权限判定）。老档没有此字段（null）——解散回退为全体成员。 */
@@ -205,7 +204,7 @@ public class Town {
         this.ownerId = ownerId;
     }
 
-    /** 是否为成员。空表 = 未启用保护，视为"谁都是成员"（老城镇兼容）。 */
+    /** 兼容性成员检查：空表时放行；需显式成员身份的业务不能把这个结果当成已登记。 */
     public boolean isMember(java.util.UUID playerId) {
         return this.members.isEmpty() || this.members.containsKey(playerId);
     }

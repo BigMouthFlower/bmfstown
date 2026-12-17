@@ -9,6 +9,7 @@
     "LivingDeathMixin",
     "SelflessDamageMixin",
     "LivingChargeAccessor",
+    "RavagerClockAccessor",
     "ServerPlayerDeathMixin",
     "BrewingStandBlockEntityMixin",
     "BrewingStandBlockEntityAccessor",

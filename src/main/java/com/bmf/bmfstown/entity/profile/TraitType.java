@@ -4,20 +4,15 @@ import net.minecraft.util.RandomSource;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * 镇民特性（v0.8.1 用户新增词条体系）：与喜好、性格并列的第三类人格词条，
- * 每个 NPC 按配置获得一个；新特性仅在末尾追加，不替换旧存档中的选择。
+ * 镇民特性的稳定标识与主特性抽取池。主特性按配置抽取；
+ * 仁慈与残暴互斥，攀比单独决定，三者都不占主特性名额。
  *
- * <h2>部分效果入口</h2>
- * <ul>
- *   <li>✅ 效果已实装（7）：轻浮（TraitState 漂浮检定）/ 鼓手主唱（Resident.hurt）/
- *       海象（ClientMoodState 语泡）/ 大智若愚（Perks.canChoose 门禁）/
- *       末影步（TraitState 路径瞬移）/ GATTACA（模仿四件套）/ 漫游癖（按所属城镇边界修正格斗倍率与有效心情；不自动出城）；</li>
- *   <li>爱逛街、认地方、爱听故事只保留旧档标识，不再抽取、指派或生效。</li>
- *   <li>⏳ 词条在抽取池、行为待实装：自毁倾向、
- *       Dylar实验对象、舍己为人、口是心非；</li>
- *   <li>⏸ 占位（依赖未建系统）（2）：狗骑兵（骑乘系统）、第二作者（神器/出版物，
- *       BookContent 完成钩子已留位）。用户原话："神器是一个坑，以后我跟你说"。</li>
- * </ul>
+ * <p>DylarMemory 管失忆和恢复，SelflessGuard 管代受伤害，
+ * PreferenceMasquerade 管喜好揭晓，KnightDogs 与 MountGoal 管狗骑兵，
+ * SecondAuthors 与 BookCredits 管普通书出版署名。
+ *
+ * <p>自毁倾向尚无自然行为；同理心属于主特性，但自然开导目前未开放。
+ * 爱逛街、认地方、爱听故事仅保留旧档标识，不再抽取、指派或生效。
  */
 public enum TraitType {
 

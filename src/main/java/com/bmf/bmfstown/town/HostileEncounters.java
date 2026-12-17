@@ -6,6 +6,7 @@ import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.event.Occurrence;
+import com.bmf.bmfstown.mixin.RavagerClockAccessor;
 import com.bmf.bmfstown.network.TributePackets;
 import com.bmf.bmfstown.town.HostileEncountersData.Actor;
 import com.bmf.bmfstown.town.HostileEncountersData.Phase;
@@ -27,7 +28,18 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.monster.Ravager;
+import net.minecraft.world.entity.monster.Vex;
+import net.minecraft.world.entity.projectile.EvokerFangs;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.entity.projectile.ThrownPotion;
+import net.minecraft.world.entity.raid.Raider;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.core.component.DataComponents;
+import net.neoforged.neoforge.event.entity.EntityMobGriefingEvent;
+import net.neoforged.neoforge.event.entity.living.MobEffectEvent;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -41,6 +53,7 @@ import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent;
 import net.minecraft.world.damagesource.DamageSource;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
@@ -117,7 +130,7 @@ public final class HostileEncounters {
         if (!site(level, town) || !level.hasChunkAt(t.rally) || !inReach(level, town, t.rally)) return false;
         for (var row : t.actors.entrySet()) {
             var e = level.getEntity(row.getKey());
-            if (e == null || !level.hasChunkAt(e.blockPosition())) return false;
+            if (e == null || !level.isPositionEntityTicking(e.blockPosition())) return false;
         }
         return true;
     }
@@ -385,10 +398,7 @@ public final class HostileEncounters {
         notifyReturning(level, town, t);
         if (!engaged(level, town, t)) return;
         if (t.remaining > 0) { t.remaining--; data.setDirty(); }
-        if (level.getGameTime() % 20 == 0) {
-            if (t.phase == Phase.BATTLE) orderRaiders(level, town, t);
-            else orderWithdrawal(level, data, town, t);
-        }
+        // 先判定重创与到时，不能在结算刻再派一次近战指令。
         if (t.phase == Phase.BATTLE) {
             if (t.initial > 0 && (t.casualties >= t.initial || t.initial >= 3 && t.casualties * 2 >= t.initial)) {
                 victory(level, data, town, t);
@@ -397,15 +407,18 @@ public final class HostileEncounters {
             } else if (t.remaining == 0 || level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) {
                 withdraw(level, data, t);
                 note(level, town, "time_up");
-            }
-        } else if (t.phase == Phase.WITHDRAW && (t.remaining == 0 || t.actors.isEmpty())) close(level, data, t, 0);
+            } else if (level.getGameTime() % 20 == 0) orderRaiders(level, town, t);
+        } else if (t.phase == Phase.WITHDRAW) {
+            if (level.getGameTime() % 20 == 0) orderWithdrawal(level, data, town, t);
+            if (t.remaining == 0 || t.actors.isEmpty()) close(level, data, t, 0);
+        }
     }
 
     private static void launch(ServerLevel level, HostileEncountersData data, Town town, Ticket t) {
         if (level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) return;
         int natives = ForeignWorld.availableNativePopulation(level, t.route.faction());
         int size = natives < 12 ? 3 : natives < 35 ? 6 : 9;
-        var points = battlePositions(level, town, size, t.id);
+        var points = battlePositions(level, town, size, t.id, t.rally.getY());
         if (points.size() < size) return;
         var shipment = ForeignWorld.startExpedition(level, t.route.faction(), true);
         if (shipment == null) shipment = ForeignWorld.startExpedition(level, t.route.faction(), false);
@@ -413,8 +426,7 @@ public final class HostileEncounters {
         t.expedition = shipment;
         t.phase = Phase.BATTLE;
         t.deadline = Long.MIN_VALUE;
-        t.remaining = RaidSize.values()[size / 3 - 1].ticks;
-        int nativeLimit = Math.min(natives, size / 2);
+        int nativeLimit = Math.min(natives, Math.min(3, size / 2));
         for (int i = 0; i < points.size(); i++) {
             var pos = points.get(i);
             Role role = i == 0 && shipment.person() != null ? Role.LEADER
@@ -424,11 +436,7 @@ public final class HostileEncounters {
                 actor = ForeignVisits.newResident(level, pos, role == Role.LEADER ? shipment.archive() : null);
                 if (actor != null && role == Role.NATIVE) actor.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.STONE_SWORD));
             } else {
-                actor = (i % 2 == 0 ? EntityType.PILLAGER : EntityType.VINDICATOR).create(level);
-                if (actor != null) {
-                    actor.moveTo(pos.getBottomCenter());
-                    actor.finalizeSpawn(level, level.getCurrentDifficultyAt(pos), MobSpawnType.EVENT, null);
-                }
+                actor = recruit(level, pos, size, i);
             }
             if (actor == null) continue;
             prepareActor(actor, t, role);
@@ -448,25 +456,62 @@ public final class HostileEncounters {
         note(level, town, "raid");
     }
 
-    private enum RaidSize {
-        SMALL(7200), MEDIUM(9600), LARGE(12000);
-        final int ticks;
-        RaidSize(int ticks) { this.ticks = ticks; }
+    // 按从队尾倒数的席位编组：首席留给重要人物，原生人手不足时只补普通兵。
+    static Raider recruit(ServerLevel level, BlockPos pos, int size, int slot) {
+        EntityType<? extends Raider> type = switch (size - slot) {
+            case 1 -> size == 6 ? EntityType.WITCH : EntityType.PILLAGER;
+            case 2 -> EntityType.VINDICATOR;
+            case 3 -> size == 9 ? EntityType.WITCH : EntityType.PILLAGER;
+            case 4 -> size == 9 ? EntityType.EVOKER : EntityType.VINDICATOR;
+            case 5 -> size == 9 ? EntityType.RAVAGER : EntityType.PILLAGER;
+            default -> EntityType.PILLAGER;
+        };
+        if (type == EntityType.RAVAGER && !ravagerFits(level, pos)) type = EntityType.PILLAGER;
+        var actor = type.create(level);
+        if (actor == null) return null;
+        actor.moveTo(pos.getBottomCenter());
+        actor.finalizeSpawn(level, level.getCurrentDifficultyAt(pos), MobSpawnType.EVENT, null);
+        return actor;
+    }
+
+    // 宽体必须有真实空间；边缘允许一级矮坡，不能悬在沟谷或贴进墙内。
+    private static boolean ravagerFits(ServerLevel level, BlockPos pos) {
+        var box = EntityType.RAVAGER.getSpawnAABB(pos.getX() + .5, pos.getY(), pos.getZ() + .5);
+        if (!level.hasChunksAt(pos.offset(-1, 0, -1), pos.offset(1, 0, 1))
+                || !level.getWorldBorder().isWithinBounds(box) || !level.noCollision(box)
+                || !level.getEntitiesOfClass(LivingEntity.class, box).isEmpty()) return false;
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+            var under = pos.offset(x, -1, z);
+            if (!level.getBlockState(under).isFaceSturdy(level, under, net.minecraft.core.Direction.UP)
+                    && !level.getBlockState(under.below()).isFaceSturdy(level, under.below(), net.minecraft.core.Direction.UP))
+                return false;
+        }
+        return true;
     }
 
     private static BlockPos envoySpot(ServerLevel level, Town town) {
         var plazas = town.zones(TownWandMode.PLAZA);
-        var seed = plazas.isEmpty() ? center(town) : plazas.getFirst().min();
-        for (int dy = 0; dy <= 16; dy++) for (int dx = 0; dx < 4; dx++) for (int dz = 0; dz < 4; dz++) {
-            var p = seed.offset(dx, dy, dz);
-            if (town.containsEntity(p) && safe(level, p) && inReach(level, town, p)) return p;
+        var seeds = new ArrayList<BlockPos>();
+        for (var plaza : plazas) seeds.add(plaza.min());
+        seeds.add(center(town));
+        // 没有广场或选区底部离地面太远时，在场成员附近也能安全递交索求。
+        for (var player : presenting(level, town)) seeds.add(player.blockPosition());
+        for (var seed : seeds) {
+            if (!level.isPositionEntityTicking(seed) || !inReach(level, town, seed)) continue;
+            for (int dy = 0; dy <= 16; dy++) for (int dx = -1; dx <= 2; dx++) for (int dz = -1; dz <= 2; dz++) {
+                var p = seed.offset(dx, dy, dz);
+                if (!town.containsEntity(p) || !safe(level, p) || !inReach(level, town, p)) continue;
+                var box = EntityType.PLAYER.getSpawnAABB(p.getX() + .5, p.getY(), p.getZ() + .5);
+                if (level.noCollision(box) && level.getEntitiesOfClass(LivingEntity.class, box).isEmpty()) return p;
+            }
         }
         return null;
     }
 
-    private static List<BlockPos> battlePositions(ServerLevel level, Town town, int wanted, UUID seed) {
+    private static List<BlockPos> battlePositions(ServerLevel level, Town town, int wanted, UUID seed, int ground) {
         var result = new ArrayList<BlockPos>(wanted);
-        var c = center(town);
+        // 镇界是按 XZ 认定的；选区底面可能深在地底，海拔参考使者实际落脚点。
+        var c = center(town).atY(ground);
         int side = Math.floorMod(seed.hashCode(), 4);
         for (int radius : new int[]{4, 8, 12}) for (int step = 0; step < 4; step++) {
             int direction = (side + step) & 3;
@@ -474,12 +519,23 @@ public final class HostileEncounters {
                 int x = direction == 0 ? town.min().getX() - radius : direction == 1 ? town.max().getX() + radius : c.getX() + shift;
                 int z = direction == 2 ? town.min().getZ() - radius : direction == 3 ? town.max().getZ() + radius : c.getZ() + shift;
                 var column = new BlockPos(x, c.getY(), z);
-                if (!level.hasChunkAt(column) || !inReach(level, town, column)) continue;
+                if (!level.isPositionEntityTicking(column) || !inReach(level, town, column)) continue;
                 var p = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
                 if (town.containsEntity(p) || Math.abs(p.getY() - c.getY()) > 20 || !safe(level, p)
                         || TownSaveData.get(level).townAt(level, p) != null || result.contains(p)) continue;
-                result.add(p.immutable());
-                if (result.size() == wanted) return result;
+                if (result.size() < wanted) {
+                    result.add(p.immutable());
+                    if (result.size() < wanted) continue;
+                    if (wanted != 9 || ravagerFits(level, result.get(4))) return result;
+                    // 优先交换现有九个站位。全都过窄才继续扫外缘，最多仍为 3×4×9 个候选点。
+                    for (int i = 0; i < wanted; i++) if (ravagerFits(level, result.get(i))) {
+                        java.util.Collections.swap(result, i, 4);
+                        return result;
+                    }
+                } else if (result.stream().noneMatch(q -> q.distSqr(p) < 9) && ravagerFits(level, p)) {
+                    result.set(4, p.immutable());
+                    return result;
+                }
             }
         }
         return result;
@@ -498,23 +554,30 @@ public final class HostileEncounters {
             if (!(level.getEntity(e.getKey()) instanceof Mob actor) || !actor.isAlive()) continue;
             t.actors.put(e.getKey(), new Actor(e.getValue().role(), actor.blockPosition().immutable()));
             var target = nearestTarget(level, town, actor, t);
+            if (e.getValue().role() == Role.LEADER) {
+                // 不沿着上一轮的集结路径继续冲进近战；没有目标时不独自进城。
+                actor.setTarget(null);
+                actor.getNavigation().stop();
+                if (target == null) continue;
+                actor.getLookControl().setLookAt(target);
+                if (actor.distanceToSqr(target) < 36) {
+                    var away = actor.position().subtract(target.position()).normalize().scale(6).add(actor.position());
+                    var pos = BlockPos.containing(away);
+                    if (level.isPositionEntityTicking(pos)) actor.getNavigation().moveTo(pos.getX() + .5, pos.getY(), pos.getZ() + .5, Speeds.hurry());
+                }
+                continue;
+            }
             if (target == null) {
                 actor.setTarget(null);
                 actor.getNavigation().moveTo(t.rally.getX() + .5, t.rally.getY(), t.rally.getZ() + .5, Speeds.hurry());
                 continue;
             }
-            if (e.getValue().role() == Role.LEADER) {
-                actor.setTarget(null);
-                actor.getLookControl().setLookAt(target);
-                if (actor.distanceToSqr(target) < 36) {
-                    var away = actor.position().subtract(target.position()).normalize().scale(6).add(actor.position());
-                    var pos = BlockPos.containing(away);
-                    if (level.hasChunkAt(pos)) actor.getNavigation().moveTo(pos.getX() + .5, pos.getY(), pos.getZ() + .5, Speeds.hurry());
-                }
-                continue;
-            }
             actor.setTarget(target);
-            if (actor instanceof Resident) {
+            if (actor.getType() == EntityType.EVOKER && (!actor.hasLineOfSight(target) || actor.distanceToSqr(target) > 144)) {
+                // 原版唤魔者没有追击 Goal，且尖牙可能穿墙；先寻路取得视野。
+                actor.setTarget(null);
+                actor.getNavigation().moveTo(target, Speeds.hurry());
+            } else if (actor instanceof Resident) {
                 actor.getLookControl().setLookAt(target);
                 if (actor.distanceToSqr(target) <= 6.25 && actor.hasLineOfSight(target)) actor.doHurtTarget(target);
                 else actor.getNavigation().moveTo(target, Speeds.hurry());
@@ -547,8 +610,25 @@ public final class HostileEncounters {
     private static void withdraw(ServerLevel level, HostileEncountersData data, Ticket t) {
         t.phase = Phase.WITHDRAW;
         t.remaining = 400;
-        for (UUID id : t.actors.keySet()) if (level.getEntity(id) instanceof Mob mob) mob.setTarget(null);
+        for (UUID id : t.actors.keySet()) if (level.getEntity(id) instanceof Mob mob) standDown(mob);
         data.setDirty();
+    }
+
+    // 仅限由外镇战局接管移动的领队与撤退队员。保留浮水，不保留独立攻击和日常漫步。
+    private static void standDown(Mob mob) {
+        if (mob instanceof Ravager beast && charging(beast)) {
+            // 原版 roar() 在 hurt 被拒后仍直接 push。仅撤离解除蓄势，暂停不改服务端计时。
+            var clocks = (RavagerClockAccessor) beast;
+            clocks.bmfstown$setStun(0);
+            clocks.bmfstown$setRoar(0);
+            syncCharge(beast, false);
+        }
+        mob.setTarget(null);
+        mob.getNavigation().stop();
+        mob.targetSelector.removeAllGoals(g -> true);
+        for (var running : List.copyOf(mob.goalSelector.getAvailableGoals())) {
+            if (!(running.getGoal() instanceof FloatGoal)) mob.goalSelector.removeGoal(running.getGoal());
+        }
     }
 
     private static void orderWithdrawal(ServerLevel level, HostileEncountersData data, Town town, Ticket t) {
@@ -592,8 +672,8 @@ public final class HostileEncounters {
                 ForeignWorld.nativeCasualty(level, t.route.faction(), id);
             }
             finishExpedition(level, t, !died && e instanceof Resident r ? archive(r) : null, died);
-            if (actor.role() == Role.LEADER && died && t.phase == Phase.BATTLE && !t.actors.isEmpty()) {
-                // 死亡已经事务落账；留下的普通队员由不带重要人物的新空租约继续占位。
+            if (actor.role() == Role.LEADER && !t.actors.isEmpty()) {
+                // 领队先死或先退也不能提前释放全队名额；剩余队员继续占用无重要人物的租约。
                 t.expedition = ForeignWorld.startExpedition(level, t.route.faction(), false);
             }
         } else if (actor.role() == Role.NATIVE && died) ForeignWorld.nativeCasualty(level, t.route.faction(), id);
@@ -657,7 +737,9 @@ public final class HostileEncounters {
         if (outgoing != null) {
             var town = TownSaveData.get(level).findTown(outgoing.route.town());
             if (!ForeignWorld.hostilityEnabled() || outgoing.phase != Phase.BATTLE || town == null
-                    || !engaged(level, town, outgoing) || !validVictim(event.getEntity(), town)) {
+                    || !engaged(level, town, outgoing) || !validVictim(event.getEntity(), town)
+                    || direct instanceof EvokerFangs fangs && (fangs.getOwner() == null
+                    || !fangs.getOwner().hasLineOfSight(event.getEntity()))) {
                 event.setCanceled(true);
                 return;
             }
@@ -679,10 +761,78 @@ public final class HostileEncounters {
 
     @SubscribeEvent
     public static void projectileJoin(EntityJoinLevelEvent event) {
-        if (event.getLevel() instanceof ServerLevel level && event.getEntity() instanceof Projectile shot
-                && shot.getOwner() instanceof Mob mob) {
-            var t = ticket(level, mob);
-            if (t != null && t.actors.containsKey(mob.getUUID())) mark(shot, t);
+        if (!(event.getLevel() instanceof ServerLevel level)) return;
+        Entity entity = event.getEntity();
+        if (entity instanceof Mob actor && managedActor(actor)) {
+            // 原版重载时重建 Goal；同一支军队不得又被原版村庄袭击征召或跨镇自行选敌。
+            if (actor instanceof Raider raider) {
+                raider.setCanJoinRaid(false);
+                raider.targetSelector.removeAllGoals(g -> true);
+            }
+            var t = ticket(level, actor);
+            // 领队由战局统一控距，不让普通镇民的散步和还击 Goal 抢回导航。
+            var state = t == null ? null : t.actors.get(actor.getUUID());
+            if (state != null && (t.phase == Phase.WITHDRAW || state.role() == Role.LEADER)) standDown(actor);
+            // 追踪事件可能早于其余队员加载，等战场首次可推进时统一补发剩余计时。
+            else if (state != null && t.phase == Phase.BATTLE && event.loadedFromDisk()
+                    && actor instanceof Ravager beast && charging(beast)) t.mutedRavagers.add(actor.getUUID());
+            return;
+        }
+        Entity owner = entity instanceof Projectile shot ? shot.getOwner()
+                : entity instanceof EvokerFangs fangs ? fangs.getOwner()
+                : entity instanceof Vex vex ? vex.getOwner() : null;
+        if (!(owner instanceof Mob mob) || !managedActor(mob)) return;
+        Ticket t = ticket(level, mob);
+        // 恼鬼可穿墙、另起人口且通常比战局长寿；本模组来袭只允许唤魔者施放尖牙。
+        if (t == null || t.phase != Phase.BATTLE || !t.actors.containsKey(mob.getUUID()) || entity instanceof Vex) {
+            event.setCanceled(true);
+            return;
+        }
+        if (entity instanceof ThrownPotion potion) {
+            // 原版中毒后续伤害不保留施药人，不能在玩家离镇后继续消耗生命值。
+            var contents = potion.getItem().get(DataComponents.POTION_CONTENTS);
+            if (contents != null && contents.is(Potions.POISON))
+                potion.setItem(PotionContents.createItemStack(Items.SPLASH_POTION, Potions.HARMING));
+        }
+        mark(entity, t);
+    }
+
+    @SubscribeEvent
+    public static void protectTerrain(EntityMobGriefingEvent event) {
+        if (event.getEntity() instanceof Raider raider && managedActor(raider)) event.setCanGrief(false);
+    }
+
+    @SubscribeEvent
+    public static void splashTarget(MobEffectEvent.Applicable event) {
+        Entity source = event.getEffectSource();
+        if (source == null || source == event.getEntity() || !source.getPersistentData().hasUUID(TOKEN)
+                || !(source.level() instanceof ServerLevel level)) return;
+        var t = ticket(level, source);
+        var town = t == null ? null : TownSaveData.get(level).findTown(t.route.town());
+        if (town == null || t.phase != Phase.BATTLE || !validVictim(event.getEntity(), town)
+                || !ForeignWorld.hostilityEnabled() || !engaged(level, town, t))
+            event.setResult(MobEffectEvent.Applicable.Result.DO_NOT_APPLY);
+    }
+
+    private static boolean charging(Ravager beast) {
+        return beast.getStunnedTick() > 0 || beast.getRoarTick() > 0;
+    }
+
+    private static void syncCharge(Ravager beast, boolean active) {
+        if (beast.level() instanceof ServerLevel level) {
+            for (var player : level.getChunkSource().chunkMap.getPlayersWatching(beast))
+                TributePackets.ravagerClock(player, beast, active);
+        }
+    }
+
+    // 新追踪的实体没有历史盾反动画；仅恢复还在进行的战斗。
+    @SubscribeEvent
+    public static void trackCharge(PlayerEvent.StartTracking event) {
+        if (event.getEntity() instanceof ServerPlayer player && event.getTarget() instanceof Ravager beast
+                && charging(beast) && managedActor(beast)) {
+            var t = ticket(player.serverLevel(), beast);
+            if (t != null && t.phase == Phase.BATTLE && !t.mutedRavagers.contains(beast.getUUID())
+                    && targetsTown(beast, t.route.town())) TributePackets.ravagerClock(player, beast, true);
         }
     }
 
@@ -691,13 +841,22 @@ public final class HostileEncounters {
         var e = event.getEntity();
         if (!(e.level() instanceof ServerLevel level) || !e.getPersistentData().hasUUID(TOKEN)) return;
         var t = ticket(level, e);
-        if (t == null || e instanceof Mob && !t.actors.containsKey(e.getUUID())) {
+        if (t == null || e instanceof Mob && !t.actors.containsKey(e.getUUID())
+                || !(e instanceof Mob) && t.phase != Phase.BATTLE) {
             e.discard(); event.setCanceled(true); return;
         }
         var town = TownSaveData.get(level).findTown(t.route.town());
+        // 无主尖牙原版会退化成不带来源的魔法伤害，必须在它执行攻击前退出。
+        if (e instanceof EvokerFangs fangs && (fangs.getOwner() == null || !t.actors.containsKey(fangs.getOwner().getUUID()))) {
+            e.discard(); event.setCanceled(true); return;
+        }
         if (!ForeignWorld.hostilityEnabled() || town == null || !engaged(level, town, t)) {
             if (e instanceof Mob mob) { mob.setTarget(null); mob.getNavigation().stop(); }
+            if (e instanceof Ravager beast && charging(beast) && t.mutedRavagers.add(e.getUUID()))
+                syncCharge(beast, false);
             event.setCanceled(true);
+        } else if (e instanceof Ravager beast && t.mutedRavagers.remove(e.getUUID()) && charging(beast)) {
+            syncCharge(beast, true);
         }
     }
 

@@ -26,7 +26,8 @@ public final class StableHerd extends SavedData {
     public record Entry(UUID town, UUID zone, BlockPos home, UUID rider, boolean out) {
         boolean validRider(Resident resident) {
             return resident != null && resident.isAlive() && resident.getUUID().equals(rider)
-                    && town.equals(resident.getIdentity().townId())
+                    && !KnightDogs.knight(resident) && !resident.getIdentity().isForeignVisitor()
+                    && !resident.getIdentity().isWanderer() && town.equals(resident.getIdentity().townId())
                     && resident.getIdentity().profession() == com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR;
         }
 
@@ -106,12 +107,18 @@ public final class StableHerd extends SavedData {
     public boolean assign(Horse horse, Town town, TownZone zone, Resident rider) {
         Entry old = entry(horse);
         if (old == null || !old.town().equals(town.id()) || !old.zone().equals(zone.id())
-                || !zone.contains(horse.blockPosition()) || horse.isVehicle() || !horse.isAlive()
+                || !zone.contains(old.home()) || !zone.contains(horse.blockPosition()) || horse.isVehicle() || !horse.isAlive()
                 || horse.isPassenger() || old.out() || !town.zones(TownWandMode.STABLE).contains(zone)) return false;
         if (rider != null && (!assignable(rider, town) || rider.level() != horse.level() || horseOf(rider) != null)) return false;
         if (rider == null && old.rider() == null) return false;
         put(horse.getUUID(), new Entry(old.town(), old.zone(), old.home(), rider == null ? null : rider.getUUID(), false));
         return true;
+    }
+
+    /** Retain ownership until the horse can be led to another stable, not a phantom rider slot. */
+    void retireAssignment(Horse horse, Entry row, boolean out) {
+        if (entry(horse) != row || row.rider() == null && out == row.out()) return;
+        put(horse.getUUID(), new Entry(row.town(), row.zone(), row.home(), null, out));
     }
 
     void mark(Horse horse, boolean out) {

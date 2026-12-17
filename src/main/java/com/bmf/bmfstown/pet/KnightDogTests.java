@@ -30,6 +30,41 @@ public final class KnightDogTests {
         return owner;
     }
 
+    @GameTest(template = CompanionTests.ROOM)
+    public static void companionApproachesWithinBoardingDistance(GameTestHelper h) {
+        var r = owner(h);
+        var dog = KnightDogs.mount(r);
+        dog.moveTo(r.getX() + 3, r.getY(), r.getZ());
+        var follow = dog.goalSelector.getAvailableGoals().stream().map(w -> w.getGoal())
+                .filter(g -> g instanceof CompanionGoal).findFirst().orElseThrow();
+        h.assertTrue(follow.canUse(), "专属狗停在原伴宠 5 格内，无法主动进入主人 2 格登骑范围");
+        h.succeed();
+    }
+
+    @GameTest(template = CompanionTests.ROOM)
+    public static void blockedChargeCannotSpendOldRunUp(GameTestHelper h) {
+        var r = owner(h);
+        var dog = KnightDogs.mount(r);
+        var target = h.spawn(EntityType.COW, new BlockPos(9, 1, 4));
+        r.setTarget(target);
+        h.assertTrue(r.startRiding(dog), "骑手未上狗");
+        var attack = new MountGoal(r);
+        attack.tickMounted();
+        dog.setPos(target.position().add(-2.2, 0, 0));
+        r.setPos(dog.position().add(0, .6, 0));
+        var wall = target.blockPosition().west();
+        for (int y = 0; y < 4; y++) h.getLevel().setBlockAndUpdate(wall.above(y), Blocks.STONE.defaultBlockState());
+        h.assertTrue(!r.hasLineOfSight(target), "反例未阻断视线");
+        attack.tickMounted();
+        for (int y = 0; y < 4; y++) h.getLevel().setBlockAndUpdate(wall.above(y), Blocks.AIR.defaultBlockState());
+        dog.setPos(target.position().add(-1, 0, 0));
+        r.setPos(dog.position().add(0, .6, 0));
+        float before = target.getHealth();
+        h.assertTrue(r.hasLineOfSight(target) && attack.strike(target, () -> true)
+                && target.getHealth() == before, "丢失视线后沿用旧冲锋，多结算一次咬击");
+        h.succeed();
+    }
+
     @GameTest(template = CompanionTests.ROOM, timeoutTicks = 270)
     public static void knightReturnsOnce(GameTestHelper h) {
         var r = owner(h);

@@ -39,6 +39,9 @@ public final class PreferenceMasquerade {
         var trueIds = new java.util.HashSet<>(resident.getPrefs().preferenceState().base().keySet());
         var trueNames = new java.util.HashSet<Component>();
         actual.forEach(v -> { trueIds.add(v.id()); trueNames.add(v.name()); });
+        // 同一天气等可能同时抽到喜欢与讨厌，不能向玩家显示两种相反的同名假偏好。
+        var shownIds = new java.util.HashSet<String>();
+        var shownNames = new java.util.HashSet<Component>();
         var result = new ArrayList<PreferenceView>(actual.size());
         for (var view : actual) {
             var row = data.getCompound(view.id());
@@ -49,14 +52,24 @@ public final class PreferenceMasquerade {
             if (!row.hasUUID("Slot")) {
                 UUID slot = UUID.randomUUID(); // 只暴露独立稳定的行标识，抽签熵不进快照。
                 row.putUUID("Slot", slot);
-                row.putString("Decoy", decoy(level, view, UUID.randomUUID(), trueIds, trueNames));
+                row.putString("Decoy", decoy(level, view, UUID.randomUUID(), trueIds, trueNames, shownIds, shownNames));
                 data.put(view.id(), row);
             }
             String fake = row.getString("Decoy");
             Component name = label(level, view.category(), fake);
+            if (name != null && !trueIds.contains(fake) && !trueNames.contains(name)
+                    && (shownIds.contains(fake) || shownNames.contains(name))) {
+                // 老档仅修正重复占用假对象的后一项，保留行身份和所有已揭晓项。
+                fake = decoy(level, view, UUID.randomUUID(), trueIds, trueNames, shownIds, shownNames);
+                row.putString("Decoy", fake);
+                name = label(level, view.category(), fake);
+            }
             if (trueIds.contains(fake) || name == null || trueNames.contains(name)) {
                 // 数据包卸载、后来生成偏好或候选池为空时不重新抽，不过滤出真正项。
                 name = Component.translatable("gui.bmfstown.resident.preference.masked_unavailable");
+            } else {
+                shownIds.add(fake);
+                shownNames.add(name);
             }
             result.add(new PreferenceView(PREFIX + row.getUUID("Slot"), view.category(), view.liked(), MASKED, name));
         }
@@ -65,7 +78,7 @@ public final class PreferenceMasquerade {
     }
 
     private static String decoy(ServerLevel level, PreferenceView view, UUID slot, Set<String> trueIds,
-                                Set<Component> trueNames) {
+                                Set<Component> trueNames, Set<String> shownIds, Set<Component> shownNames) {
         var candidates = new TreeSet<String>();
         String id = view.id();
         int slash = id.indexOf('/');
@@ -83,7 +96,11 @@ public final class PreferenceMasquerade {
             }
             default -> candidates.addAll(PreferenceContent.candidates(level).getOrDefault(group, Set.of()));
         }
-        candidates.removeIf(k -> trueIds.contains(k) || trueNames.contains(label(level, view.category(), k)));
+        candidates.removeIf(k -> {
+            if (trueIds.contains(k) || shownIds.contains(k)) return true;
+            var name = label(level, view.category(), k);
+            return name == null || trueNames.contains(name) || shownNames.contains(name);
+        });
         if (candidates.isEmpty()) return "";
         var list = List.copyOf(candidates);
         return list.get(Math.floorMod(slot.hashCode(), list.size()));

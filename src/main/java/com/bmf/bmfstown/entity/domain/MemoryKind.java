@@ -8,7 +8,7 @@ package com.bmf.bmfstown.entity.domain;
  *   <li>{@link #IMPRESSION}：随日衰减的浅层印象（如吃到爱吃的），走 {@code MemoryState.addImpression}。</li>
  * </ul>
  *
- * <p>第一批只在 {@link EventSpec} 里落地字段类型，执行器尚未接入（设计稿 §6 中间状态）。
+ * <p>由 {@link EventSpec} 声明，{@link Events} 在事件成功后执行相应写入。
  */
 public enum MemoryKind {
     FIRM,

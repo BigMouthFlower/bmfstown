@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.network;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.mixin.RavagerClockAccessor;
 import com.bmf.bmfstown.town.HostileEncounters;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.DecoderException;
@@ -9,9 +10,11 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.monster.Ravager;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.ArrayList;
@@ -91,6 +94,25 @@ public final class TributePackets {
         @Override public Type<Result> type() { return TYPE; }
     }
 
+    /** 仅同步本次外镇入侵劫掠兽的演出，既不传送实体也不触发额外伤害。 */
+    public record RavagerClock(int entityId, UUID uuid, int stun, int roar) implements CustomPacketPayload {
+        public static final Type<RavagerClock> TYPE = id("raid_ravager_clock");
+        public static final StreamCodec<ByteBuf, RavagerClock> CODEC = StreamCodec.of(
+                (b, x) -> {
+                    b.writeInt(x.entityId);
+                    writeUuid(b, x.uuid);
+                    b.writeByte(x.stun).writeByte(x.roar);
+                }, b -> new RavagerClock(b.readInt(), readUuid(b), b.readUnsignedByte(), b.readUnsignedByte()));
+        @Override public Type<RavagerClock> type() { return TYPE; }
+    }
+
+    public static void ravagerClock(ServerPlayer viewer, Ravager beast, boolean active) {
+        if (viewer.connection == null || !NetworkRegistry.hasChannel(viewer.connection, RavagerClock.TYPE.id())) return;
+        PacketDistributor.sendToPlayer(viewer, new RavagerClock(beast.getId(), beast.getUUID(),
+                active ? Math.clamp(beast.getStunnedTick(), 0, 40) : 0,
+                active ? Math.clamp(beast.getRoarTick(), 0, 20) : 0));
+    }
+
     private static void writeUuid(ByteBuf b, UUID id) {
         b.writeLong(id.getMostSignificantBits()).writeLong(id.getLeastSignificantBits());
     }
@@ -104,6 +126,15 @@ public final class TributePackets {
 
     public static void register(PayloadRegistrar registrar) {
         var optional = registrar.optional();
+        optional.playToClient(RavagerClock.TYPE, RavagerClock.CODEC, (clock, ctx) -> ctx.enqueueWork(() -> {
+            var level = ctx.player().level();
+            if (!level.isClientSide || clock.stun > 40 || clock.roar > 20
+                    || !(level.getEntity(clock.entityId) instanceof Ravager beast)
+                    || !clock.uuid.equals(beast.getUUID())) return;
+            var clocks = (RavagerClockAccessor) beast;
+            clocks.bmfstown$setStun(clock.stun);
+            clocks.bmfstown$setRoar(clock.roar);
+        }));
         optional.playToClient(Page.TYPE, Page.CODEC, (page, ctx) -> ctx.enqueueWork(() ->
                 com.bmf.bmfstown.client.TributeScreen.show(page)));
         optional.playToClient(Result.TYPE, Result.CODEC, (result, ctx) -> ctx.enqueueWork(() ->

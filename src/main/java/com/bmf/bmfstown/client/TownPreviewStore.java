@@ -34,9 +34,9 @@ import java.util.UUID;
  * 名字变了 → 移动文件；城镇没了 → 删文件并释放显存里的纹理。
  *
  * <h2>为什么在客户端截图</h2>
- * "玩家主视角"只有客户端有。仅单人游戏（内置服务端）能把图写进
- * 存档目录；联机时没有存档目录写权限，跳过截图，手册里显示占位
- * 文字——功能降级但不出错。
+ * 截图取自玩家的客户端视角，只由拥有内置服务端的客户端写入存档。
+ * 单人玩家和局域网房主可以拍摄；局域网加入者和专用服务器客户端
+ * 没有本地内置服务端，跳过截图，手册可显示占位提示。
  *
  * <h2>为什么用最近邻采样压像素</h2>
  * 用户要求"不用很清晰、等比例压缩像素"——最近邻就是最原始的
@@ -65,7 +65,7 @@ public final class TownPreviewStore {
     //  路径
     // ==========================================================
 
-    /** 存档目录下的 towns 文件夹（仅单人游戏有效）。 */
+    /** 内置服务端的存档目录下的 towns 文件夹，调用方须先检查内置服务端存在。 */
     private static Path townsDir(Minecraft mc) {
         return mc.getSingleplayerServer()
                 .getWorldPath(new LevelResource("bmfstown/towns"));
@@ -87,7 +87,7 @@ public final class TownPreviewStore {
      */
     public static void capture(Minecraft mc, TownHandbookClient.TownView town) {
         if (mc.getSingleplayerServer() == null) {
-            return; // 联机端写不了存档目录：静默降级为"无预览图"
+            return; // 加入方没有内置服务端，不写本地存档目录。
         }
         if (TEXTURES.containsKey(town.id())) {
             return; // 已有图（同一城镇重复推送），不重截

@@ -4,8 +4,8 @@ import com.bmf.bmfstown.entity.Resident;
 import net.minecraft.server.level.ServerLevel;
 
 /**
- * 闲暇活动（v0.10.3）：镇民空闲时随机挑一件事做——活动池动态登记，
- * 有多少种就从多少种里随机（用户定稿：不硬编码数量，以后酒吧等直接加）。
+ * 闲暇活动的生命周期。{@link LeisureGoal} 管候选选择，候选包含酒馆等场所；
+ * 根据活动条件、场所和社交倾向选择，不是全活动等概率抽取。
  *
  * <p><b>两条铁律</b>：
  * <ul>

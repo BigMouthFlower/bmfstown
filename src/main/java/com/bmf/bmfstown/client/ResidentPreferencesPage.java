@@ -32,8 +32,18 @@ final class ResidentPreferencesPage extends ResidentPage {
     /** 性格轴坐标条一行的高度（px）。 */
     private static final int AXIS_ROW_H = 12;
 
-    /** 性格轴名列宽（与旧偏好行标签列一致，装得下英文轴名）。 */
+    /** 中文默认沿用原列宽，长译名让标尺整列后移，至少留 64 像素给读数。 */
     private static final int AXIS_NAME_W = 52;
+    private static final int AXIS_GAP = 5;
+    private static final int AXIS_MIN_TRACK = 64;
+
+    private int axisLabelWidth(int contentRight) {
+        int width = AXIS_NAME_W;
+        for (PersonalityAxis axis : PersonalityAxis.activeAxes()) {
+            width = Math.max(width, font.width(I18n.get(axis.displayName())) + AXIS_GAP);
+        }
+        return Math.min(width, contentRight - 2 - TEXT_PAD - AXIS_MIN_TRACK);
+    }
 
     @Override int preferredHeight() { return HOBBY_GUI_HEIGHT; }
 
@@ -88,8 +98,9 @@ final class ResidentPreferencesPage extends ResidentPage {
         int[] axes = p.axes();
         PersonalityAxis hovered = null;
         int hoveredValue = 0;
+        int labelWidth = axisLabelWidth(contentRight);
         for (PersonalityAxis axis : PersonalityAxis.activeAxes()) {
-            int hit = drawAxisRow(gfx, axis, axes, y, contentRight, mouseX, mouseY);
+            int hit = drawAxisRow(gfx, axis, axes, y, labelWidth, contentRight, mouseX, mouseY);
             if (hit >= 0) {
                 hovered = axis;
                 hoveredValue = hit;
@@ -114,15 +125,15 @@ final class ResidentPreferencesPage extends ResidentPage {
     }
 
     private int drawAxisRow(GuiGraphics gfx, PersonalityAxis axis, int[] axes,
-                            int rowTop, int contentRight, int mouseX, int mouseY) {
+                            int rowTop, int labelWidth, int contentRight, int mouseX, int mouseY) {
         int v = axes == null || axes.length != PersonalityAxis.COUNT
                 ? PersonalityAxis.NEUTRAL
                 : Mth.clamp(axes[axis.ordinal()], 0, 100);
         // 绘制用相对坐标（画笔在面板原点）；鼠标命中判定用绝对坐标
-        gfx.drawString(this.font, I18n.get(axis.displayName()),
-                TEXT_PAD, rowTop + 2, INVENTORY.ink(), false);
+        host.drawFittedInfoText(gfx, I18n.get(axis.displayName()),
+                TEXT_PAD, rowTop + 2, labelWidth - AXIS_GAP, INVENTORY.ink());
 
-        int x0 = TEXT_PAD + AXIS_NAME_W;
+        int x0 = TEXT_PAD + labelWidth;
         int x1 = contentRight - 2;
         int trackW = x1 - x0;
         int trackY = rowTop + 4;

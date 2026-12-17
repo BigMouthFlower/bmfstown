@@ -909,11 +909,10 @@ public class TavernVisitActivity implements LeisureActivity {
     }
 
     /**
-     * 逗留：有座位 → <b>坐在原座位上</b>安静待到预算耗尽（聊天/看节目的壳挂在
-     * 坐姿上）；没座位 → 老的"走一步歇一阵"游走（安静待客，不永动机狂奔）。
-     * 站歇的这段时间就是将来"跟别人聊天/看节目"要填充的壳（#65 下一步）。
+     * 逗留时有座位就坐在原位，没有座位就短距离移动并歇脚。
+     * 符合条件时可发起或接续闲聊；演唱由独立状态管理，演唱时会中断闲聊。
      *
-     * <p>到点判定统一由 {@link #tick} 的进馆预算负责；本方法只管"在馆里待着"。
+     * <p>进馆预算由 {@link #tick} 统一检查。
      */
     private boolean tickLinger(Resident resident, ServerLevel level) {
         if (threatened(resident)) {

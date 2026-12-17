@@ -172,13 +172,55 @@ public final class StableTests {
             h.assertTrue(horse.getLeashHolder() == rider, "在役牵回时不抢绳");
             rider.changeProfession(ProfessionType.WORKER);
             StableBoundary.before(new net.neoforged.neoforge.event.tick.EntityTickEvent.Pre(horse));
-            h.assertTrue(horse.getLeashData() == null && stable.entry(horse).out(),
+            h.assertTrue(horse.getLeashData() == null && stable.entry(horse).out()
+                            && stable.horseOf(rider) == null && stable.entry(horse).rider() == null,
                     "改职后真正解开原骑手牵绳，返厩仍待完成");
             h.succeed();
         } finally {
             StableHerd.onDeath(horse);
             towns.remove(host.id().toString(), null);
             horse.discard();
+        }
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void resizingAwayFromHomeReleasesOnlyAssignment(GameTestHelper h) {
+        var level = h.getLevel();
+        var min = h.absolutePos(BlockPos.ZERO);
+        var max = h.absolutePos(new BlockPos(10, 4, 9));
+        var host = new Town(UUID.randomUUID(), "改区", "test", level.dimension().location().toString(), min, max);
+        var zone = new TownZone(UUID.randomUUID(), "棚", min, max);
+        host.addZone(TownWandMode.STABLE, zone);
+        var towns = TownSaveData.get(level);
+        towns.add(host);
+        var herd = StableHerd.get(level);
+        var rider = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(3, 1, 4));
+        var horse = h.spawn(EntityType.HORSE, new BlockPos(5, 1, 4));
+        try {
+            rider.getIdentity().setTownId(host.id());
+            rider.getIdentity().setProfession(ProfessionType.WARRIOR);
+            rider.getTraitState().setTraitForCommand(TraitType.WALRUS);
+            horse.setAge(0);
+            horse.setTamed(true);
+            horse.setLeashedTo(rider, true);
+            h.assertTrue(herd.register(horse, host, zone, rider) && herd.assign(horse, host, zone, rider), "登记分配失败");
+            // resizeZone returns the previous bounds for undo, not the new area.
+            host.resizeZone(TownWandMode.STABLE, zone.id(), min, h.absolutePos(new BlockPos(4,4,9)));
+            var next = host.zones(TownWandMode.STABLE).getFirst();
+            StableBoundary.before(new net.neoforged.neoforge.event.tick.EntityTickEvent.Pre(horse));
+            h.assertTrue(herd.horseOf(rider) == null && herd.entry(horse).rider() == null
+                    && herd.entry(horse).town().equals(host.id()) && horse.getLeashData() == null,
+                    "改区后不应占用骑手或丢失马的城镇产权");
+            horse.moveTo(h.absolutePos(new BlockPos(3,1,3)).getBottomCenter());
+            horse.setLeashedTo(rider, true);
+            h.assertTrue(!herd.register(horse, host, zone, rider), "旧区域对象不应继续授权");
+            h.assertTrue(herd.register(horse, host, next, rider) && herd.assign(horse, host, next, rider), "新区无法重新登记分配");
+            h.succeed();
+        } finally {
+            StableHerd.onDeath(horse);
+            towns.remove(host.id().toString(), null);
+            horse.discard();
+            rider.discard();
         }
     }
 

@@ -371,6 +371,78 @@ public class NavOpsTests {
     }
 
     @GameTest(template = "room11x4x11", timeoutTicks = 500)
+    public static void wedgeRescueSkipsFenceAndOldTrap(GameTestHelper helper) {
+        wedgeLanding(helper, Blocks.SPRUCE_FENCE, Blocks.OAK_STAIRS);
+    }
+
+    @GameTest(template = "room11x4x11", timeoutTicks = 500)
+    public static void wedgeRescueSkipsWallAndAllowsSlab(GameTestHelper helper) {
+        wedgeLanding(helper, Blocks.COBBLESTONE_WALL, Blocks.OAK_SLAB);
+    }
+
+    /** 同一圈先遇凸入落点的高碰撞脚下格，再遇已拉黑格，正常楼梯、半砖仍可落地。 */
+    private static void wedgeLanding(GameTestHelper helper, net.minecraft.world.level.block.Block high,
+                                     net.minecraft.world.level.block.Block floor) {
+        BlockPos start = new BlockPos(5, 1, 5);
+        // room 模板不自带地面，避免落到 y=0，令标黑位置与脚格高度不一致。
+        for (int x = 0; x <= 10; x++) {
+            for (int z = 0; z <= 10; z++) {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.SMOOTH_STONE);
+            }
+        }
+        helper.setBlock(start.west().below(), high);
+        helper.setBlock(start.south().below(), floor);
+        Resident r = helper.spawn(ModEntities.RESIDENT.get(), start);
+        BlockPos far = helper.absolutePos(new BlockPos(9, 1, 9));
+        var level = helper.getLevel();
+        Runnable repath = () -> {
+            if (!r.getNavigation().moveTo(far.getX() + 0.5D, far.getY(), far.getZ() + 0.5D, 1.0D)) {
+                helper.fail("未能建立脱困观察所需的路径");
+            }
+        };
+        helper.startSequence()
+                .thenWaitUntil(() -> {
+                    if (!r.onGround()) {
+                        throw new GameTestAssertException("等待落地");
+                    }
+                })
+                .thenExecute(() -> {
+                    r.setNoAi(true);
+                    if (!r.blockPosition().equals(helper.absolutePos(start))) {
+                        helper.fail("落脚位置与夹具不一致：" + r.blockPosition());
+                    }
+                    if (level.noCollision(r, r.getBoundingBox().move(-1.0D, 0.0D, 0.0D))) {
+                        helper.fail("西侧高碰撞夹具未形成");
+                    }
+                    NavOps.markWedge(r, helper.absolutePos(start.north()), 1200L);
+                    repath.run();
+                    r.unstickIfWedged(level);
+                })
+                .thenIdle(120)
+                .thenExecute(() -> {
+                    r.unstickIfWedged(level);
+                    repath.run();
+                })
+                .thenIdle(120)
+                .thenExecute(() -> {
+                    r.unstickIfWedged(level);
+                    repath.run();
+                })
+                .thenIdle(120)
+                .thenExecute(() -> {
+                    if (!NavOps.blocked(r, r.blockPosition().north())) {
+                        helper.fail("北侧应仍处于楔死拉黑期");
+                    }
+                    r.unstickIfWedged(level);
+                    if (!r.blockPosition().equals(helper.absolutePos(start.south()))
+                            || !level.noCollision(r, r.getBoundingBox())) {
+                        helper.fail("脱困落点应避开高碰撞和上次楔死位置，实际为 " + r.blockPosition());
+                    }
+                    helper.succeed();
+                });
+    }
+
+    @GameTest(template = "room11x4x11", timeoutTicks = 500)
     public static void residentIdleNotTeleported(GameTestHelper helper) {
         Resident r = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 2));
         r.setNoAi(true);

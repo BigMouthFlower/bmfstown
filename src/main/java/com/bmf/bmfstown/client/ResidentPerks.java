@@ -1,7 +1,6 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiScroll;
-import com.bmf.bmfstown.entity.DylarMemory;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.entity.profile.Perks;
@@ -100,8 +99,7 @@ final class ResidentPerks {
 
     private boolean amnesia() {
         Resident r = menu.getResident();
-        return r != null && TraitType.DYLAR.id().equals(ClientMoodState.traitOf(r.getUUID()))
-                && DylarMemory.isLossDay(r, r.level().getDayTime() / 24000L);
+        return r != null && r.dylarActive();
     }
 
     private int requiredTier(int node) {

@@ -183,7 +183,16 @@ public class WorkstationApproachTests {
         }
         var goal = new ScholarGoal(r);
         goal.start();
-        for (int i = 0; i < 50; i++) goal.tick();
+        goal.tick(); // 到达料箱
+        goal.tick(); // 开盖，但尚未取料
+        var libraries = town.zonesForWrite(com.bmf.bmfstown.town.TownWandMode.WORK);
+        var original = java.util.List.copyOf(libraries);
+        libraries.clear();
+        for (int i = 0; i < 15; i++) goal.tick();
+        h.assertTrue(chest.countItem(book) == 1 && chest.countItem(ink) == 1
+                && bag.countItem(book) == 0, "撤掉图书馆后不得从已开盖的旧料箱继续取书墨");
+        libraries.addAll(original);
+        for (int i = 0; i < 150; i++) goal.tick();
         h.assertTrue(chest.countItem(book) == 0 && bag.countItem(book) == 1
                 && chest.countItem(ink) == 1 && bag.countItem(ink) == 0, "只剩一个空位时墨囊留在箱内");
         bag.setItem(0, net.minecraft.world.item.ItemStack.EMPTY);
@@ -246,6 +255,17 @@ public class WorkstationApproachTests {
         for (int i = 0; i < 20; i++) first.tick();
         h.assertTrue(a.isScholarVisual() && manuscript == a.getWritingBook()
                 && manuscript.get(data).progress() > progress, "归位后从原稿续写");
+        var libraries = town.zonesForWrite(com.bmf.bmfstown.town.TownWandMode.WORK);
+        var original = java.util.List.copyOf(libraries);
+        libraries.clear();
+        long stopped = manuscript.get(data).progress();
+        for (int i = 0; i < 12; i++) first.tick();
+        h.assertTrue(!a.isScholarVisual() && a.getWritingBook() == manuscript
+                && manuscript.get(data).progress() == stopped, "撤掉图书馆但保留原讲台，旧认领必须停笔且保稿");
+        libraries.addAll(original);
+        for (int i = 0; i < 125; i++) first.tick();
+        h.assertTrue(a.isScholarVisual() && a.getWritingBook() == manuscript
+                && manuscript.get(data).progress() > stopped, "重划后仍可继续原稿");
         h.setBlock(north, Blocks.STONE);
         first.tick();
         h.assertTrue(!a.isScholarVisual(), "讲台被替换须停笔");
