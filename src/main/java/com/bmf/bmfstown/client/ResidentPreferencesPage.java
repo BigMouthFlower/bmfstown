@@ -216,7 +216,7 @@ final class ResidentPreferencesPage extends ResidentPage {
             addHobbyLine(lines, Component.translatable(key + (synced ? "empty" : "syncing")), width, CHARCOAL.muted());
         } else {
             for (var phrase : PreferenceSentences.describe(rows)) {
-                int color = phrase.masked() ? 0xE1ADF4 : phrase.liked() ? CHARCOAL.positive() : CHARCOAL.negative();
+                int color = phrase.liked() ? CHARCOAL.positive() : CHARCOAL.negative();
                 addHobbyLine(lines, phrase.text(), width, color);
             }
         }

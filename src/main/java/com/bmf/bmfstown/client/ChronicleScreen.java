@@ -50,8 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 从城镇手册进来时保留当时的页码，关闭纪事回到同一页；快捷键直达时关闭
  * 直接回到世界。
  */
-@EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT,
-        bus = EventBusSubscriber.Bus.MOD)
+@EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
 public class ChronicleScreen extends Screen {
     private static final UiTheme THEME = UiTheme.PAPER;
 
@@ -193,8 +192,7 @@ public class ChronicleScreen extends Screen {
     /**
      * 按键注册走 MOD 总线；tick 监听在注册时手动挂到 GAME 总线。
      *
-     * <p>这样只依赖一个明确的总线注解，不用猜 {@code @EventBusSubscriber}
-     * 的默认值，也不会因为嵌套类扫描策略变化而静默失效。
+     * <p>NeoForge 按事件类型注册订阅；客户端 tick 监听器只挂一次。
      */
     @SubscribeEvent
     public static void onRegisterKeyMappings(RegisterKeyMappingsEvent event) {

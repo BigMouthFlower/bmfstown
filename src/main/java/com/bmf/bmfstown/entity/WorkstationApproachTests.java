@@ -119,6 +119,31 @@ public class WorkstationApproachTests {
     }
 
     @GameTest(template = "navopstests.room11x4x11")
+    public static void benchPathEndsAtChosenOperatorTile(GameTestHelper h) {
+        BlockPos bench = new BlockPos(5, 1, 5);
+        for (int x = 1; x <= 9; x++) {
+            for (int z = 1; z <= 9; z++) h.setBlock(new BlockPos(x, 0, z), Blocks.SMOOTH_STONE);
+        }
+        h.setBlock(bench, Blocks.CRAFTING_TABLE);
+        Resident worker = h.spawn(ModEntities.RESIDENT.get(), bench.west(3));
+        var work = new WorkstationApproach();
+        h.runAtTickTime(3, () -> {
+            worker.setOnGround(true);
+            BlockPos target = h.absolutePos(bench), stand = h.absolutePos(bench.west());
+            h.assertTrue(work.work(worker, target, 3, Speeds.normal()) == NavOps.Nav.MOVING,
+                    "The worker must first walk to the position");
+            var path = worker.getNavigation().getPath();
+            h.assertTrue(path != null && stand.equals(path.getTarget()), "Expected the empty west operator tile");
+            var end = path.getEndNode();
+            h.assertTrue(end != null && stand.equals(end.asBlockPos()),
+                    "A reachable operator tile must not accept the vanilla path ending one block short");
+            work.reset();
+            worker.discard();
+            h.succeed();
+        });
+    }
+
+    @GameTest(template = "navopstests.room11x4x11")
     public static void adjacentWorkIsExclusiveAndRevalidated(GameTestHelper h) {
         BlockPos bench = new BlockPos(5, 1, 5);
         for (int x = 2; x <= 8; x++) {

@@ -1162,4 +1162,38 @@ public class PersonalityAxisTests {
 
         c.throwIfAny(helper, "sameTownNoAlarmAndNoAssist");
     }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void residentAlarmDoesNotRetargetItsOwnAttacker(GameTestHelper helper) {
+        Resident victim = spawnResident(helper, new BlockPos(2, 1, 2));
+        Resident attacker = spawnResident(helper, new BlockPos(4, 1, 2));
+        Resident bystander = spawnResident(helper, new BlockPos(3, 1, 4));
+        var town = java.util.UUID.randomUUID();
+        victim.getIdentity().setTownId(town);
+        bystander.getIdentity().setTownId(town);
+        attacker.getIdentity().setTownId(java.util.UUID.randomUUID());
+        attacker.getStatus().setAxis(PersonalityAxis.COURAGE, 100);
+        bystander.getStatus().setAxis(PersonalityAxis.COURAGE, 100);
+
+        // Exercise actual melee damage and the server damage event, not a synthetic alarm.
+        float before = victim.getHealth();
+        helper.assertTrue(attacker.doHurtTarget(victim) && victim.getHealth() < before,
+                "Outside resident must land a real hit");
+        helper.assertTrue(attacker.currentAlarm() == null,
+                "Attacker must not receive an alarm pointing to its own UUID");
+        var wrong = new CourageGoals.AssistGoal(attacker);
+        helper.assertTrue(!wrong.canUse() && attacker.getTarget() == null,
+                "Offender must not join its own alarm as a responder");
+        var assist = new CourageGoals.AssistGoal(bystander);
+        helper.assertTrue(bystander.currentAlarm() == attacker && assist.canUse(),
+                "Eligible third resident should still hear the genuine foreign threat");
+        assist.start();
+        helper.assertTrue(bystander.getTarget() == attacker && assist.canContinueToUse(),
+                "Positive control: genuine third-party response still targets the foreign attacker");
+        assist.stop();
+        victim.discard();
+        attacker.discard();
+        bystander.discard();
+        helper.succeed();
+    }
 }

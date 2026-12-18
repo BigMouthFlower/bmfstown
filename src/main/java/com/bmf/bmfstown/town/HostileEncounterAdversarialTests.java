@@ -83,14 +83,90 @@ public final class HostileEncounterAdversarialTests {
     }
 
     @GameTest(template = ROOM, batch = "hostileEncounterQA")
-    public static void attackWarningCoversResidentsWhoNeverLeave(GameTestHelper h) {
-        for (long threshold : new long[] {48_000, 24_000, 1_200, 200}) {
-            h.assertTrue(HostileEncounters.crossedWarning(threshold + 15, threshold - 5), "crossed: " + threshold);
-            h.assertTrue(!HostileEncounters.crossedWarning(threshold, threshold - 20), "duplicate: " + threshold);
+    public static void raidHudUsesDistinctClocks(GameTestHelper h) {
+        var pos=net.minecraft.core.BlockPos.ZERO;
+        var hudTown=new Town(UUID.randomUUID(),"HUD","owner","minecraft:overworld",pos,pos.above());
+        UUID owner=UUID.randomUUID(), member=UUID.randomUUID(), stranger=UUID.randomUUID();
+        h.assertTrue(hudTown.isMember(stranger) && !RaidHudSync.mayView(hudTown,stranger),"open workshop access must not leak raid feed");
+        hudTown.setOwnerId(owner); hudTown.addMember(member,"member");
+        h.assertTrue(RaidHudSync.mayView(hudTown,owner) && RaidHudSync.mayView(hudTown,member) && !RaidHudSync.mayView(hudTown,stranger),"owner and registered members only");
+        hudTown.removeMember(member);
+        h.assertTrue(!RaidHudSync.mayView(hudTown,member),"membership removed while online");
+        var id = UUID.randomUUID();
+        var active = new com.bmf.bmfstown.network.RaidHudPackets.View(id,
+                com.bmf.bmfstown.network.RaidHudPackets.State.BATTLE, "A", "B", 400, 7200, 2, true);
+        var paused = new com.bmf.bmfstown.network.RaidHudPackets.View(id,
+                com.bmf.bmfstown.network.RaidHudPackets.State.PAUSED_EMPTY, "A", "B", 400, 7200, 2, false);
+        h.assertTrue(active.after(20)==380 && active.after(900)==0 && paused.after(900)==400, "active ticks, not calendar or wall time");
+        var t = new HostileEncountersData.Ticket(id, UUID.randomUUID(), UUID.randomUUID(), net.minecraft.core.BlockPos.ZERO);
+        long day = h.getLevel().getServer().overworld().getDayTime();
+        t.deadline=day+72000;
+        h.assertTrue(HostileEncounters.termsRemaining(h.getLevel(), t)==72000,"calendar deadline independent of battle time");
+        var buf=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        try {
+            com.bmf.bmfstown.network.RaidHudPackets.View.CODEC.encode(buf,paused);
+            h.assertTrue(com.bmf.bmfstown.network.RaidHudPackets.View.CODEC.decode(buf).equals(paused),"all fields round-trip");
+        } finally { buf.release(); }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "hostileEncounterQA")
+    public static void refusingKeepsOriginalEnvoyAndCalendarDuringPursuit(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = town(h);
+        var envoy = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(5,1,5));
+        envoy.setNoAi(true);
+        var t = state(level,town,envoy,HostileEncountersData.Role.ENVOY);
+        var w = ForeignVisitsData.get(level);
+        var fid = t.route.faction();
+        var place = new ForeignWorld.Place(fid, new ForeignGeography(town.dimension(),4100,4100,List.of(),List.of()),0,2,100,0);
+        w.world.places.put(fid, place);
+        w.factions.put(fid,new ForeignVisitsData.Faction(fid,"Envoy QA",UUID.randomUUID(),new net.minecraft.nbt.CompoundTag(),false));
+        var player = new FeedbackPlayer(level,"envoy-pursuit");
+        player.moveTo(h.absolutePos(new BlockPos(4,1,5)).getBottomCenter());
+        town.setOwnerId(player.getUUID());
+        var actor = envoy.getUUID();
+        var world = level.getServer().overworld();
+        long now=world.getDayTime();
+        boolean enabled=Config.FOREIGN_ALLOWED_HOSTILE.get();
+        try {
+            Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+            t.deadline=now+72_000;
+            t.expedition=ForeignWorld.startExpedition(level,fid,false);
+            h.assertTrue(t.expedition!=null,"fixture has an active native lease");
+            h.assertTrue(HostileEncounters.refuse(player,t.id)==0 && !envoy.isRemoved() && !envoy.isNoAi()
+                    && level.getEntity(actor)==envoy,"refusal releases the original living entity for navigation");
+            long deadline=t.deadline;
+            h.assertTrue(t.phase==HostileEncountersData.Phase.WARNING && deadline==now+72_000
+                    && !t.actors.containsKey(actor) && t.expedition==null,"warning starts at refusal independently of the physical journey");
+            h.assertTrue(HostileEncounters.refuse(player,t.id)==1 && HostileEncounters.pay(player,t.id)==1,
+                    "stale confirmation cannot refund, pay or modify the deadline");
+            var home=w.world.returning.get(actor);
+            h.assertTrue(home!=null && home.fleeing() && home.battle().equals(t.id),"return owns origin identity and event");
+            var restored=new ForeignWorld();
+            ForeignWorldStorage.read(restored, ForeignWorldStorage.write(w.world));
+            h.assertTrue(restored.returning.containsKey(actor) && restored.returning.get(actor).battle().equals(t.id),
+                    "return also survives a save/load without a loaded actor");
+            world.setDayTime(now+12_000);
+            var keepsake = new ItemStack(Items.EMERALD,3);
+            keepsake.set(DataComponents.CUSTOM_NAME, Component.literal(actor.toString()));
+            envoy.getInventory().setItem(0,keepsake);
+            var damage=level.damageSources().genericKill();
+            h.assertTrue(envoy.hurt(damage,10000) && envoy.isDeadOrDying(),"physical runner accepts real lethal damage, even without a resident player");
+            h.assertTrue(!w.world.returning.containsKey(actor) && w.world.nativeDeaths.contains(actor) && place.population==99,
+                    "accepted death charges original foreign population");
+            var drops=level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,envoy.getBoundingBox().inflate(2),
+                    item -> actor.toString().equals(item.getItem().getHoverName().getString()));
+            h.assertTrue(drops.size()==1 && drops.get(0).getItem().getCount()==3 && envoy.getInventory().getItem(0).isEmpty(),
+                    "three actual carried items dropped once, not synthesized as a murder reward");
+            HostileEncounters.onDeathAccepted(envoy,damage);
+            h.assertTrue(place.population==99 && t.deadline==deadline && HostileEncounters.termsRemaining(level,t)==60_000,
+                    "a repeated receipt cannot debit twice or accelerate a refusal into a murder warning");
+        } finally {
+            world.setDayTime(now); Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+            cleanup(level,town,t); w.world.returning.remove(actor); w.world.nativeDeaths.remove(actor);
+            w.world.places.remove(fid); w.factions.remove(fid); w.setDirty();
         }
-        h.assertTrue(HostileEncounters.crossedWarning(49_000, 140), "sleep can skip thresholds");
-        h.assertTrue(!HostileEncounters.crossedWarning(210, 0) && !HostileEncounters.crossedWarning(-1, 140)
-                && !HostileEncounters.crossedWarning(120, 300), "no stale, reload or backwards reminder");
         h.succeed();
     }
 
@@ -341,30 +417,31 @@ public final class HostileEncounterAdversarialTests {
         try {
             for (int i = 0; i < expected.size(); i++) {
                 var loc = h.absolutePos(new BlockPos(3 + i % 3 * 3, 1, 4 + i / 3 * 3));
-                Raider mob = HostileEncounters.recruit(level, loc, 9, i + 4);
+                Raider mob = HostileEncounters.recruit(level, loc, HostileEncounters.mercenaryType(4 - i));
                 h.assertTrue(mob != null && mob.getType() == expected.get(i), "实际编组兵种错误 " + i);
                 squad.add(mob);
                 mob.getPersistentData().putUUID("BmfHostileTown", town.id());
                 mob.getPersistentData().putUUID("BmfHostileTicket", ticket.id);
                 ticket.actors.put(mob.getUUID(), new HostileEncountersData.Actor(HostileEncountersData.Role.MERCENARY, loc));
                 h.assertTrue(level.addFreshEntity(mob) && !mob.canJoinRaid()
-                        && mob.targetSelector.getAvailableGoals().isEmpty() && !EventHooks.canEntityGrief(level, mob),
+                        && !mob.targetSelector.getAvailableGoals().isEmpty() && !EventHooks.canEntityGrief(level, mob),
                         "混编成员不得转入村庄袭击、另行索敌或破坏地形 " + i);
             }
             var blocked = new BlockPos(8, 1, 2);
             h.setBlock(blocked.east(), Blocks.STONE);
-            h.assertTrue(HostileEncounters.recruit(level, h.absolutePos(blocked), 9, 4).getType() == EntityType.PILLAGER,
+            h.assertTrue(HostileEncounters.recruit(level, h.absolutePos(blocked), EntityType.RAVAGER) == null,
                     "窄小落点不得强塞劫掠兽");
             var evoker = squad.get(1);
             var summon = EntityType.VEX.create(level);
             summon.setOwner(evoker);
             summon.moveTo(evoker.position());
-            h.assertTrue(!level.addFreshEntity(summon), "禁止穿墙恼鬼游离于战局");
+            h.assertTrue(level.addFreshEntity(summon) && HostileEncounters.isRaider(summon)
+                    && !ticket.actors.containsKey(summon.getUUID()), "原版恼鬼绑定战局但不占用兵力名册");
             var fangs = new EvokerFangs(level, evoker.getX(), evoker.getY(), evoker.getZ(), 0, 0, evoker);
             var potion = new ThrownPotion(level, squad.get(2));
             potion.setItem(PotionContents.createItemStack(Items.SPLASH_POTION, Potions.POISON));
             h.assertTrue(level.addFreshEntity(fangs) && level.addFreshEntity(potion)
-                    && potion.getItem().get(DataComponents.POTION_CONTENTS).is(Potions.HARMING)
+                    && potion.getItem().get(DataComponents.POTION_CONTENTS).is(Potions.POISON)
                     && fangs.getPersistentData().getUUID("BmfHostileTicket").equals(ticket.id)
                     && potion.getPersistentData().getUUID("BmfHostileTicket").equals(ticket.id),
                     "尖牙和药瓶必须跟随战局，不能留下离场后仍持续伤人的毒");
@@ -396,7 +473,7 @@ public final class HostileEncounterAdversarialTests {
             } finally {
                 bytes.release();
             }
-            for (var effect : List.of(fangs, potion)) {
+            for (var effect : List.of(fangs, potion, summon)) {
                 HostileEncounters.actorTick(new net.neoforged.neoforge.event.tick.EntityTickEvent.Pre(effect));
                 h.assertTrue(effect.isRemoved(), "撤离时清理战局附属实体");
             }

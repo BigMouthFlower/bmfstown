@@ -186,7 +186,7 @@ public class WorkerGoal extends Goal {
         if (this.shortageIdle) {
             WorkshopCraft order = findOrder(level, this.resident.getJobState().orderItem());
             if (order == null
-                    || (inventorySets(order) <= 0 && poolSets(level, order) <= 0)) {
+                    || availableSets(level, order) <= 0) {
                 this.nextScanAt = this.resident.tickCount + 60;
                 return false;
             }
@@ -436,8 +436,7 @@ public class WorkerGoal extends Goal {
         this.craft = order;
 
         int invSets = inventorySets(order);
-        int poolSets = poolSets(level, order);
-        this.batchTarget = Math.min(BATCH_MAX, invSets + poolSets);
+        this.batchTarget = Math.min(BATCH_MAX, availableSets(level, order));
         if (this.townWork) {
             int reserved = this.townOrder.reserved(this.resident.getUUID());
             this.batchTarget = Math.min(this.batchTarget, (reserved + order.resultCount() - 1) / order.resultCount());
@@ -512,7 +511,7 @@ public class WorkerGoal extends Goal {
         takeFromChest(chest, this.craft);
 
         int invSets = inventorySets(this.craft);
-        if (invSets >= this.batchTarget || poolSets(level, this.craft) == 0) {
+        if (invSets >= this.batchTarget || availableSets(level, this.craft) <= invSets) {
             // 凑满目标批数 / 池子扫空：回岗合成（有几套做几套）
             this.batchTarget = Math.max(1, Math.min(this.batchTarget, invSets));
             this.fetchTarget = null;
@@ -785,7 +784,7 @@ public class WorkerGoal extends Goal {
             if (recipe == null || !WorkshopCrafts.lineAllowed(this.resident.getArchive(), recipe.result())) {
                 return 0;
             }
-            int sets = Math.min(BATCH_MAX, inventorySets(recipe) + poolSets(level, recipe));
+            int sets = Math.min(BATCH_MAX, availableSets(level, recipe));
             if (sets == 0) {
                 data.report(order, "materials");
             }
@@ -861,10 +860,13 @@ public class WorkerGoal extends Goal {
         return out;
     }
 
-    /** 全池虚拟盘点：配方各原料在所有登记容器里的总量能凑几套。 */
-    private int poolSets(ServerLevel level, WorkshopCraft order) {
+    /** 先按原料汇总背包和全部登记容器，再计算完整套数；取料中途也能跨箱补齐。 */
+    private int availableSets(ServerLevel level, WorkshopCraft order) {
         List<WorkshopCraft.Req> reqs = order.requirements();
         int[] have = new int[reqs.size()];
+        for (int i = 0; i < reqs.size(); i++) {
+            have[i] = countMatching(this.resident.getInventory(), reqs.get(i).ingredient());
+        }
         for (BlockPos pos : validContainers(level)) {
             Container c = containerAt(level, pos);
             if (c == null) {

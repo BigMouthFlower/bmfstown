@@ -32,12 +32,18 @@ final class HostileEncountersData extends SavedData {
         long deadline = Long.MIN_VALUE; // absolute overworld dayTime for peaceful terms, never for battle
         // 只用于暂停/恢复时各通知一次。重载由原版实体存档恢复真实计时，客户端重新追踪。
         final java.util.Set<UUID> mutedRavagers = new java.util.HashSet<>();
-        final java.util.Set<UUID> nearbyPlayers = new java.util.HashSet<>();
+        long warningDuration = 72_000; // Old saves lack the original opening time.
         int initial;
+        // Absence in an old save means that its original, already-materialised roster is complete.
+        final java.util.BitSet pendingSeats = new java.util.BitSet();
+        int leaderSeats, nativeSeats, admissionAttempts, searchPass, exteriorWaits, undeployed;
+        boolean waitingForExterior;
+        CompoundTag reserveLeader;
+        final java.util.List<net.minecraft.world.level.ChunkPos> stagingChunks = new java.util.ArrayList<>();
+        long nextStagingScan;
         int casualties;
         boolean won;
         final Map<UUID, Long> lastShown = new LinkedHashMap<>();
-        long lastWarningSample = -1; // Player reminders only; a reload already has its own arrival notice.
         boolean checkingOut; // includes callbacks; never saved
 
         Ticket(UUID id, UUID town, UUID faction, BlockPos rally) {
@@ -76,8 +82,19 @@ final class HostileEncountersData extends SavedData {
             catch (IllegalArgumentException invalid) { continue; }
             ticket.remaining = Math.clamp(row.getLong("Remaining"), 0, 72_000);
             if (row.contains("Deadline", Tag.TAG_LONG)) ticket.deadline = row.getLong("Deadline");
-            ticket.initial = Math.clamp(row.getInt("Initial"), 0, 16);
+            if (row.getLong("WarningDuration") == 24_000) ticket.warningDuration = 24_000;
+            ticket.initial = Math.max(row.getInt("Initial"), 0);
             ticket.casualties = Math.clamp(row.getInt("Casualties"), 0, ticket.initial);
+            ticket.leaderSeats = Math.clamp(row.getInt("Leaders"), 0, 1);
+            ticket.nativeSeats = Math.clamp(row.getInt("Natives"), 0, ticket.initial);
+            ticket.pendingSeats.or(java.util.BitSet.valueOf(row.getLongArray("Reserve")));
+            if (ticket.pendingSeats.length() > ticket.initial) ticket.pendingSeats.clear(ticket.initial, ticket.pendingSeats.length());
+            if (row.contains("ReserveLeader", Tag.TAG_COMPOUND)) ticket.reserveLeader = row.getCompound("ReserveLeader").copy();
+            ticket.admissionAttempts = Math.max(0,row.getInt("AssemblyAttempts"));
+            ticket.undeployed = Math.clamp(row.getInt("Undeployed"),0,ticket.initial);
+            ticket.waitingForExterior = row.getBoolean("WaitingForExterior");
+            ticket.exteriorWaits = Math.max(0,row.getInt("ExteriorWaits"));
+            ticket.searchPass = row.getInt("AssemblyPass");
             ticket.won = row.getBoolean("Won");
             if (row.hasUUID("Expedition")) ticket.expedition = new ForeignWorld.Expedition(ticket.route.faction(),
                     row.hasUUID("Person") ? row.getUUID("Person") : null, row.getUUID("Expedition"), null);
@@ -93,7 +110,6 @@ final class HostileEncountersData extends SavedData {
                 try { ticket.actors.put(actor.getUUID("Entity"),
                         new Actor(Role.valueOf(actor.getString("Role")), BlockPos.of(actor.getLong("Last")))); }
                 catch (IllegalArgumentException invalid) { continue; }
-                if (ticket.actors.size() >= 16) break;
             }
             data.tickets.putIfAbsent(ticket.route.town(), ticket);
         }
@@ -119,7 +135,14 @@ final class HostileEncountersData extends SavedData {
             row.putUUID("Id", ticket.id); row.putLong("Rally", ticket.rally.asLong());
             row.putString("Phase", ticket.phase.name()); row.putLong("Remaining", ticket.remaining);
             if (ticket.deadline != Long.MIN_VALUE) row.putLong("Deadline", ticket.deadline);
+            row.putLongArray("Reserve", ticket.pendingSeats.toLongArray());
+            row.putInt("Undeployed",ticket.undeployed); row.putInt("ExteriorWaits",ticket.exteriorWaits);
+            row.putBoolean("WaitingForExterior",ticket.waitingForExterior);
+            row.putInt("Leaders",ticket.leaderSeats); row.putInt("Natives",ticket.nativeSeats);
+            row.putInt("AssemblyAttempts",ticket.admissionAttempts); row.putInt("AssemblyPass",ticket.searchPass);
+            if (ticket.reserveLeader != null) row.put("ReserveLeader",ticket.reserveLeader.copy());
             row.putInt("Casualties", ticket.casualties);
+            row.putLong("WarningDuration", ticket.warningDuration);
             row.putInt("Initial", ticket.initial); row.putBoolean("Won", ticket.won);
             if (ticket.expedition != null) {
                 row.putUUID("Expedition", ticket.expedition.token());

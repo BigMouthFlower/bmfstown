@@ -102,18 +102,28 @@ public class AlchemistWaterTests {
      * 含水炼药锅（3 格水）：账实相符铁证——3 瓶缺口恰好取尽 3 格水，
      * 断言成品 4 瓶 **且** 锅变成空锅（Blocks.CAULDRON）。
      */
-    @GameTest(template = "water11x4x11", timeoutTicks = 24000)
+    @GameTest(batch = "alchemy_refill_cauldron", template = "water11x4x11", timeoutTicks = 24000)
     public static void refillDrainsWaterCauldron(GameTestHelper helper) {
         var s = baseScene(helper);
         helper.setBlock(STATION_REL, Blocks.WATER_CAULDRON.defaultBlockState()
                 .setValue(LayeredCauldronBlock.LEVEL, 3));
         registerStation(s, helper);
-        AlchemyScaffold.spawnAlchemist(s, helper,
+        var brewer = AlchemyScaffold.spawnAlchemist(s, helper,
                 "alch|minecraft:swiftness|none", new BlockPos(4, 1, 5));
+        // This fixture exercises finite water accounting, not the random shift of a late riser.
+        brewer.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.CHRONO, 50);
         helper.succeedWhen(() -> {
             // 先等成品（批量完成前锅可能还没被动过）
             if (AlchemyScaffold.countStamped(s, helper, Items.POTION) < 4) {
-                throw new GameTestAssertException("等待空瓶补水链产出 4 瓶盖章迅捷药水");
+                if (helper.getTick() < 23990) throw new GameTestAssertException("等待补水酿造");
+                throw new GameTestAssertException("等待空瓶补水链产出 4 瓶盖章迅捷药水"
+                        + "; dayTime=" + helper.getLevel().getDayTime()
+                        + "; work=" + java.util.Arrays.toString(brewer.workWindow())
+                        + "; relativePos=" + helper.relativePos(brewer.blockPosition())
+                        + "; alive=" + brewer.isAlive() + "; suspended=" + brewer.jobSuspended()
+                        + "; water=" + helper.getBlockState(STATION_REL)
+                        + "; stamped=" + AlchemyScaffold.countStamped(s, helper, Items.POTION)
+                        + "; chestFuel=" + AlchemyScaffold.countInChest(s, helper, Items.BLAZE_POWDER));
             }
             BlockState st = helper.getBlockState(STATION_REL);
             if (!st.is(Blocks.CAULDRON)) {
@@ -179,6 +189,180 @@ public class AlchemistWaterTests {
                 helper.fail("缺腐蛛眼不应产出瞬间伤害（NPC 应停等，点名播报腐蛛眼）");
             }
         }).thenSucceed();
+    }
+
+    /** Finite water must stay work stock across a real goal stop away from the chest. */
+    @GameTest(batch = "alchemy_finite_water_resume", template = "water11x4x11", timeoutTicks = 5000)
+    public static void finiteWaterSurvivesInterruptedRefillAwayFromChest(GameTestHelper helper) {
+        var base = AlchemyScaffold.prepareTown(helper,
+                new BlockPos(1, 0, 1), new BlockPos(9, 0, 9), 1);
+        // Place the registered chest diagonally across from the cauldron so that an
+        // adjacent pause cannot hit the legitimate return range even after a few ticks.
+        helper.setBlock(base.chestRel(), Blocks.AIR);
+        base.town().workshop().containers.remove(helper.absolutePos(base.chestRel()).asLong());
+        var chestRel = new BlockPos(9, 1, 9);
+        helper.setBlock(chestRel, Blocks.CHEST);
+        base.town().workshop().containers.add(helper.absolutePos(chestRel).asLong());
+        var s = new AlchemyScaffold.Setup(base.town(), base.residents(), base.standRels(),
+                chestRel, base.floorMin(), base.floorMax());
+        stockEmpties(s, helper);
+        var chest = s.chest(helper);
+        chest.setItem(2, new ItemStack(Items.GOLDEN_CARROT));
+        chest.setChanged();
+        helper.setBlock(STATION_REL, Blocks.WATER_CAULDRON.defaultBlockState()
+                .setValue(LayeredCauldronBlock.LEVEL, 3));
+        registerStation(s, helper);
+
+        var brewer = AlchemyScaffold.spawnAlchemist(s, helper,
+                "alch|minecraft:night_vision|none", new BlockPos(4, 1, 5));
+        brewer.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.GHOSTWRITER);
+        brewer.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.CHRONO, 50);
+        brewer.getStatus().setHunger(com.bmf.bmfstown.entity.domain.Status.MAX_HUNGER);
+        var lunch = new ItemStack(Items.GOLDEN_CARROT);
+        lunch.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                net.minecraft.network.chat.Component.literal("Personal lunch"));
+        brewer.getInventory().setItem(0, lunch.copy());
+
+        var water = net.minecraft.world.item.alchemy.PotionContents.createItemStack(Items.POTION,
+                net.minecraft.world.item.alchemy.Potions.WATER);
+        java.util.function.Predicate<ItemStack> isWater = stack -> ItemStack.isSameItemSameComponents(stack, water);
+        java.util.function.IntSupplier personalWater = () -> java.util.stream.IntStream
+                .range(0, brewer.getInventory().getContainerSize())
+                .map(i -> { var stack = brewer.getInventory().getItem(i); return isWater.test(stack) ? stack.getCount() : 0; })
+                .sum();
+        java.util.function.IntSupplier pendingWater = () -> {
+            var tag = brewer.saveWithoutId(new net.minecraft.nbt.CompoundTag());
+            int count = 0;
+            for (var entry : tag.getList("WorkshopReturns", net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+                var queued = (net.minecraft.nbt.CompoundTag) entry;
+                if (!queued.hasUUID("Town") || !s.town().id().equals(queued.getUUID("Town"))) continue;
+                var stack = ItemStack.parse(brewer.registryAccess(), queued.getCompound("Stack")).orElse(ItemStack.EMPTY);
+                if (isWater.test(stack)) count += stack.getCount();
+            }
+            return count;
+        };
+        var chestBefore = new java.util.ArrayList<ItemStack>();
+        var stand = s.stand(helper, s.standRels().getFirst());
+        var resumedIntoRealStand = new boolean[1];
+        helper.onEachTick(() -> {
+            for (int i = 0; i < 3; i++) if (isWater.test(stand.getItem(i))) resumedIntoRealStand[0] = true;
+        });
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(helper.getBlockState(STATION_REL).is(Blocks.CAULDRON)
+                                && brewer.getWorkCargo().stream().filter(isWater).mapToInt(ItemStack::getCount).sum() == 3,
+                        "fixture must physically fill exactly three work bottles before interruption"))
+                .thenExecute(() -> {
+                    helper.assertTrue(!com.bmf.bmfstown.entity.NavOps.canInteract(brewer,
+                                    helper.absolutePos(s.chestRel()), com.bmf.bmfstown.entity.JobKit.RETURN_REACH),
+                            "fixture must pause away from the registered chest");
+                    helper.assertTrue(!resumedIntoRealStand[0] && personalWater.getAsInt() == 0,
+                            "test must interrupt before depositing water or changing personal inventory");
+                    for (int i = 0; i < chest.getContainerSize(); i++) chestBefore.add(chest.getItem(i).copy());
+                    brewer.getJobState().setWorkerEnabled(false);
+                })
+                .thenExecuteAfter(6, () -> {
+                    for (int i = 0; i < chest.getContainerSize(); i++) {
+                        helper.assertTrue(ItemStack.matches(chestBefore.get(i), chest.getItem(i)),
+                                "interrupt must not debit or return work stock to a chest out of reach");
+                    }
+                    helper.assertTrue(!resumedIntoRealStand[0] && personalWater.getAsInt() == 0
+                                    && brewer.getWorkCargo().stream().noneMatch(isWater) && pendingWater.getAsInt() == 3,
+                            "stopping away from the chest must preserve the three water bottles in saved town-owned cargo, never personal stock");
+                    brewer.getJobState().setWorkerEnabled(true);
+                })
+                .thenWaitUntil(() -> helper.assertTrue(AlchemyScaffold.countStamped(s, helper, Items.POTION,
+                                net.minecraft.world.effect.MobEffects.NIGHT_VISION) >= 4,
+                        "after re-enabling work, resume the original finite-water batch and deposit its actual products"))
+                .thenExecuteAfter(100, () -> {
+                    helper.assertTrue(resumedIntoRealStand[0], "recovered water must enter an actual brewing stand");
+                    helper.assertTrue(AlchemyScaffold.countStamped(s, helper, Items.POTION,
+                                    net.minecraft.world.effect.MobEffects.NIGHT_VISION) == 4,
+                            "exactly one four-bottle batch may be delivered");
+                    helper.assertTrue(helper.getBlockState(STATION_REL).is(Blocks.CAULDRON)
+                                    && personalWater.getAsInt() == 0
+                                    && brewer.getWorkCargo().stream().noneMatch(isWater) && pendingWater.getAsInt() == 0
+                                    && ItemStack.matches(lunch, brewer.getInventory().getItem(0)),
+                            "finite water must be consumed once, with no stranded water or diversion of identical personal food");
+                })
+                .thenSucceed();
+    }
+
+    /** Old cargo still loads; saved pending returns stay segregated by owner town and from private inventory. */
+    @GameTest(batch = "alchemy_saved_returns", template = "water11x4x11", timeoutTicks = 1200)
+    public static void savedWorkshopReturnsKeepTownAndInventoryBoundaries(GameTestHelper helper) {
+        var scene = AlchemyScaffold.prepareTown(helper,
+                new BlockPos(1, 0, 1), new BlockPos(9, 0, 9), 1);
+        var level = helper.getLevel();
+        var chest = scene.chest(helper);
+        var brewer = AlchemyScaffold.spawnAlchemist(scene, helper,
+                "alch|minecraft:night_vision|none", scene.chestRel().north());
+        brewer.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.GHOSTWRITER);
+        brewer.getStatus().setHunger(com.bmf.bmfstown.entity.domain.Status.MAX_HUNGER);
+        brewer.getJobState().setWorkerEnabled(false);
+        var lunch = new ItemStack(Items.BREAD);
+        brewer.getInventory().setItem(0, lunch.copy());
+        brewer.getWorkCargo().add(new ItemStack(Items.PAPER, 4));
+
+        var old = brewer.saveWithoutId(new net.minecraft.nbt.CompoundTag()).copy();
+        helper.assertTrue(!old.contains("WorkshopReturns"), "fresh state must not add an empty saved field");
+        brewer.getJobState().setTakesTownOrders(true);
+        brewer.load(old.copy());
+        helper.assertTrue(brewer.getWorkCargo().stream().filter(s -> s.is(Items.PAPER))
+                                .mapToInt(ItemStack::getCount).sum() == 4
+                        && ItemStack.matches(lunch, brewer.getInventory().getItem(0)),
+                "legacy NBT without WorkshopReturns preserves existing work cargo and personal stock");
+        helper.assertTrue(!brewer.getJobState().takesTownOrders() && !brewer.getJobState().workerEnabled(),
+                "loading a job state replaces absent keys instead of retaining a later order opt-in");
+        var localOwner = scene.town().id();
+        var otherOwner = java.util.UUID.randomUUID();
+        var entries = new net.minecraft.nbt.ListTag();
+        java.util.function.BiConsumer<java.util.UUID, ItemStack> add = (owner, stack) -> {
+            var row = new net.minecraft.nbt.CompoundTag();
+            row.putUUID("Town", owner);
+            row.put("Stack", stack.save(brewer.registryAccess()));
+            entries.add(row);
+        };
+        add.accept(localOwner, new ItemStack(Items.PRISMARINE_SHARD, 2));
+        add.accept(otherOwner, new ItemStack(Items.AMETHYST_SHARD, 3));
+        old.put("WorkshopReturns", entries);
+        brewer.load(old.copy());
+        var persisted = brewer.saveWithoutId(new net.minecraft.nbt.CompoundTag());
+        var savedRows = persisted.getList("WorkshopReturns", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        helper.assertTrue(savedRows.size() == 2 && savedRows.containsAll(entries),
+                "both recorded owner compartments with exact item counts must survive a clean save");
+        brewer.load(persisted);
+        var deathSite = new net.minecraft.core.BlockPos[1];
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(com.bmf.bmfstown.town.WorkshopInventory.count(chest,
+                                Items.PRISMARINE_SHARD) == 2,
+                        "only goods owned by the current town may unload into its reachable registered chest"))
+                .thenExecuteAfter(25, () -> {
+                    var remainder = brewer.saveWithoutId(new net.minecraft.nbt.CompoundTag())
+                            .getList("WorkshopReturns", net.minecraft.nbt.Tag.TAG_COMPOUND);
+                    helper.assertTrue(com.bmf.bmfstown.town.WorkshopInventory.count(chest, Items.PRISMARINE_SHARD) == 2
+                                    && com.bmf.bmfstown.town.WorkshopInventory.count(chest, Items.AMETHYST_SHARD) == 0
+                                    && remainder.size() == 1 && remainder.getCompound(0).hasUUID("Town")
+                                    && remainder.getCompound(0).getUUID("Town").equals(otherOwner),
+                            "after settlement, exactly the other town's cargo remains, not a duplicate receipt");
+                    helper.assertTrue(brewer.getWorkCargo().stream().filter(s -> s.is(Items.PAPER))
+                                    .mapToInt(ItemStack::getCount).sum() == 4
+                                    && ItemStack.matches(lunch, brewer.getInventory().getItem(0)),
+                            "settlement must not consume old work cargo or personal inventory");
+                    deathSite[0] = brewer.blockPosition();
+                    brewer.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
+                    helper.assertTrue(!brewer.isAlive(), "actual resident death must happen");
+                })
+                .thenExecuteAfter(4, () -> {
+                    int returnedOnDeath = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                                    new net.minecraft.world.phys.AABB(deathSite[0]).inflate(3),
+                                    e -> e.getItem().is(Items.AMETHYST_SHARD))
+                            .stream().mapToInt(e -> e.getItem().getCount()).sum();
+                    helper.assertTrue(returnedOnDeath == 3
+                                    && brewer.saveWithoutId(new net.minecraft.nbt.CompoundTag())
+                                            .getList("WorkshopReturns", net.minecraft.nbt.Tag.TAG_COMPOUND).isEmpty()
+                                    && com.bmf.bmfstown.town.WorkshopInventory.count(chest, Items.PRISMARINE_SHARD) == 2,
+                            "unreturned goods drop exactly once at death and do not affect the already delivered cargo");
+                }).thenSucceed();
     }
 
     // ==========================================================

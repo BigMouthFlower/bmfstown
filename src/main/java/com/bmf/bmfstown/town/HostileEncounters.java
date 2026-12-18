@@ -33,11 +33,7 @@ import net.minecraft.world.entity.monster.Ravager;
 import net.minecraft.world.entity.monster.Vex;
 import net.minecraft.world.entity.projectile.EvokerFangs;
 import net.minecraft.world.entity.projectile.Projectile;
-import net.minecraft.world.entity.projectile.ThrownPotion;
 import net.minecraft.world.entity.raid.Raider;
-import net.minecraft.world.item.alchemy.PotionContents;
-import net.minecraft.world.item.alchemy.Potions;
-import net.minecraft.core.component.DataComponents;
 import net.neoforged.neoforge.event.entity.EntityMobGriefingEvent;
 import net.neoforged.neoforge.event.entity.living.MobEffectEvent;
 import net.minecraft.world.item.Item;
@@ -67,6 +63,7 @@ import java.util.UUID;
 /** One real envoy or battle per home town. Hostile actors only act while players can see a loaded battlefield. */
 @EventBusSubscriber(modid = BmfTown.MOD_ID)
 public final class HostileEncounters {
+    private static final String AUX = "BmfHostileSummon";
     private static final String TOWN = "BmfHostileTown", TOKEN = "BmfHostileTicket";
     private static final long DAY = 24_000L, NORMAL_WARNING = 3 * DAY, MURDER_WARNING = DAY;
     private static final int REST_DAYS = 12;
@@ -84,7 +81,8 @@ public final class HostileEncounters {
         if (!(living.level() instanceof ServerLevel level)) return false;
         var t = ticket(level, living);
         var actor = t == null ? null : t.actors.get(living.getUUID());
-        return actor != null && actor.role() != Role.ENVOY && t.phase == Phase.BATTLE;
+        return t != null && t.phase == Phase.BATTLE && (actor != null && actor.role() != Role.ENVOY
+                || living instanceof Vex && living.getPersistentData().getBoolean(AUX));
     }
 
     /** Tag check only; no background search. Default enemy targeting must not attack another town's envoy or raider. */
@@ -127,7 +125,7 @@ public final class HostileEncounters {
     }
 
     static boolean engaged(ServerLevel level, Town town, Ticket t) {
-        if (!site(level, town) || !level.hasChunkAt(t.rally) || !inReach(level, town, t.rally)) return false;
+        if (!site(level, town) || level.players().stream().noneMatch(p -> real(p) && town.containsEntity(p.blockPosition()))) return false;
         for (var row : t.actors.entrySet()) {
             var e = level.getEntity(row.getKey());
             if (e == null || !level.isPositionEntityTicking(e.blockPosition())) return false;
@@ -166,6 +164,7 @@ public final class HostileEncounters {
             int result = collect(level, town, player, validatedGoods(t), true);
             if (result != 0) return result;
             int streak = Math.min(4, data.terms.getOrDefault(t.route, new Terms(0, 0)).consecutive() + 1);
+            sendEnvoyHome(level, t, false);
             close(level, data, t, streak);
             note(level, town, "paid");
             return 0;
@@ -178,6 +177,7 @@ public final class HostileEncounters {
         var t = openFor(player, id);
         if (t == null) return 1;
         var level = player.serverLevel();
+        sendEnvoyHome(level, t, true);
         warning(level, HostileEncountersData.get(level), t, false);
         return 0;
     }
@@ -322,6 +322,7 @@ public final class HostileEncounters {
         estimate(level, town, today(level) - data.firstGameDay.getOrDefault(town.id(), today(level)), rate.consecutive())
                 .forEach((item, count) -> t.goods.put(BuiltInRegistries.ITEM.getKey(item).toString(), count));
         prepareActor(envoy, t, Role.ENVOY);
+        envoy.setEnvoyFaction(ForeignVisitsData.get(level).world.name(ForeignVisitsData.get(level), t.route.faction(), ""));
         envoy.setNoAi(true);
         data.tickets.put(town.id(), t);
         if (!level.addFreshEntity(envoy) || shipment.person() != null && !ForeignWorld.bindExpedition(level, shipment, envoy.getUUID())) {
@@ -329,8 +330,9 @@ public final class HostileEncounters {
             return false;
         }
         data.setDirty();
-        note(level, town, "envoy");
-        for (ServerPlayer player : presenting(level, town)) t.nearbyPlayers.add(player.getUUID());
+        var announcement = Component.translatable("town.bmfstown.tribute.envoy", town.name());
+        for (ServerPlayer player : presenting(level, town))
+            player.displayClientMessage(announcement, false);
         return true;
     }
 
@@ -357,6 +359,26 @@ public final class HostileEncounters {
         ticket.actors.put(actor.getUUID(), new Actor(role, actor.blockPosition().immutable()));
     }
 
+    private static void sendEnvoyHome(ServerLevel level, Ticket t, boolean fleeing) {
+        if (t.expedition == null) return;
+        for (var entry : List.copyOf(t.actors.entrySet())) {
+            if (entry.getValue().role() != Role.ENVOY) continue;
+            var home = new ForeignWorld.Returning(t.route.town(), t.id, t.expedition, fleeing);
+            if (!ForeignWorld.startReturn(ForeignVisitsData.get(level), entry.getKey(), home)) continue;
+            t.expedition = null;
+            t.actors.remove(entry.getKey());
+            if (level.getEntity(entry.getKey()) instanceof Resident r) EnvoyRoad.begin(r);
+            return;
+        }
+    }
+
+    private static boolean finishReturning(ServerLevel level, Resident r, boolean died) {
+        var data = ForeignVisitsData.get(level);
+        var home = data.world.returning.get(r.getUUID());
+        return home != null && home.battle().equals(r.getPersistentData().getUUID(TOKEN))
+                && ForeignWorld.finishReturn(data, r.getUUID(), home, died ? null : archive(r), died, today(level));
+    }
+
     private static void warning(ServerLevel level, HostileEncountersData data, Ticket t, boolean killed) {
         if (t.phase != Phase.DEMAND) return;
         switchToWarning(level, data, t, killed, calendarTime(level));
@@ -366,8 +388,9 @@ public final class HostileEncounters {
                                         boolean killed, long beginsAt) {
         t.phase = Phase.WARNING;
         t.deadline = beginsAt + (killed ? MURDER_WARNING : NORMAL_WARNING);
-        t.lastWarningSample = termsRemaining(level, t);
+        t.warningDuration = killed ? MURDER_WARNING : NORMAL_WARNING;
         t.remaining = 0;
+        if (!killed) sendEnvoyHome(level, t, false);
         for (UUID id : List.copyOf(t.actors.keySet())) removeActor(level, t, id, killed);
         data.setDirty();
         var town = TownSaveData.get(level).findTown(t.route.town());
@@ -375,7 +398,7 @@ public final class HostileEncounters {
     }
 
     private static void update(ServerLevel level, HostileEncountersData data, Town town, Ticket t) {
-        if (!ForeignWorld.hostilityEnabled()) { t.nearbyPlayers.clear(); return; }
+        if (!ForeignWorld.hostilityEnabled()) return;
         if (t.phase == Phase.DEMAND || t.phase == Phase.WARNING) {
             if (ForeignWorld.extinct(ForeignVisitsData.get(level), t.route.faction())) {
                 close(level, data, t, -1);
@@ -390,83 +413,139 @@ public final class HostileEncounters {
             if (t.phase == Phase.DEMAND && termsRemaining(level, t) == 0) {
                 switchToWarning(level, data, t, false, t.deadline);
             }
-            notifyReturning(level, town, t);
             if (t.phase == Phase.WARNING && termsRemaining(level, t) == 0
                     && level.getGameTime() % 40 == 0 && engaged(level, town, t)) launch(level, data, town, t);
             return;
         }
-        notifyReturning(level, town, t);
         if (!engaged(level, town, t)) return;
         if (t.remaining > 0) { t.remaining--; data.setDirty(); }
         // 先判定重创与到时，不能在结算刻再派一次近战指令。
         if (t.phase == Phase.BATTLE) {
             if (t.initial > 0 && (t.casualties >= t.initial || t.initial >= 3 && t.casualties * 2 >= t.initial)) {
                 victory(level, data, town, t);
-            } else if (t.actors.isEmpty()) {
-                close(level, data, t, 0); // 行政移除或切和平不是实际阵亡，也不冒充守胜。
+            } else if (t.actors.isEmpty() && t.pendingSeats.isEmpty()) {
+                if(t.undeployed>0) formationFailed(level,data,town,t);
+                else close(level, data, t, 0); // 行政移除或切和平不是实际阵亡，也不冒充守胜。
             } else if (t.remaining == 0 || level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) {
                 withdraw(level, data, t);
                 note(level, town, "time_up");
-            } else if (level.getGameTime() % 20 == 0) orderRaiders(level, town, t);
+            } else if (level.getGameTime() % 20 == 0) {
+                if (!t.pendingSeats.isEmpty() && level.getGameTime() % 40 == 0) launch(level,data,town,t);
+                if (t.phase == Phase.BATTLE) orderRaiders(level, town, t);
+            }
         } else if (t.phase == Phase.WITHDRAW) {
             if (level.getGameTime() % 20 == 0) orderWithdrawal(level, data, town, t);
             if (t.remaining == 0 || t.actors.isEmpty()) close(level, data, t, 0);
         }
     }
 
-    private static void launch(ServerLevel level, HostileEncountersData data, Town town, Ticket t) {
+    static void launch(ServerLevel level, HostileEncountersData data, Town town, Ticket t) {
         if (level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) return;
-        int natives = ForeignWorld.availableNativePopulation(level, t.route.faction());
-        int size = natives < 12 ? 3 : natives < 35 ? 6 : 9;
-        var points = battlePositions(level, town, size, t.id, t.rally.getY());
-        if (points.size() < size) return;
-        var shipment = ForeignWorld.startExpedition(level, t.route.faction(), true);
-        if (shipment == null) shipment = ForeignWorld.startExpedition(level, t.route.faction(), false);
-        if (shipment == null) return;
-        t.expedition = shipment;
-        t.phase = Phase.BATTLE;
-        t.deadline = Long.MIN_VALUE;
-        int nativeLimit = Math.min(natives, Math.min(3, size / 2));
-        for (int i = 0; i < points.size(); i++) {
-            var pos = points.get(i);
-            Role role = i == 0 && shipment.person() != null ? Role.LEADER
-                    : i > 0 && i <= nativeLimit ? Role.NATIVE : Role.MERCENARY;
-            Mob actor;
-            if (role == Role.LEADER || role == Role.NATIVE) {
-                actor = ForeignVisits.newResident(level, pos, role == Role.LEADER ? shipment.archive() : null);
-                if (actor != null && role == Role.NATIVE) actor.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.STONE_SWORD));
-            } else {
-                actor = recruit(level, pos, size, i);
-            }
-            if (actor == null) continue;
-            prepareActor(actor, t, role);
-            if (!level.addFreshEntity(actor)) t.actors.remove(actor.getUUID());
-            else if (role == Role.LEADER && !ForeignWorld.bindExpedition(level, shipment, actor.getUUID())) {
-                t.actors.remove(actor.getUUID());
-                actor.discard();
-            }
-        }
-        t.initial = t.actors.size();
+        if (t.phase != Phase.WARNING && t.phase != Phase.BATTLE) return;
         if (t.initial == 0) {
-            close(level, data, t, 0);
+            var forces = ForeignWorld.raidForces(level, t.route.faction());
+            var lease = forces.hired() == 0 ? null : ForeignWorld.startExpedition(level,t.route.faction(),true);
+            if (lease == null && forces.hired() > 0) lease = ForeignWorld.startExpedition(level,t.route.faction(),false);
+            if (lease == null) { failedPass(level,data,town,t); return; }
+            t.expedition = lease;
+            t.leaderSeats = lease.person() == null ? 0 : 1;
+            t.nativeSeats = forces.natives();
+            t.initial = forces.total(t.leaderSeats == 1);
+            t.reserveLeader = lease.archive();
+            t.pendingSeats.set(0,t.initial);
+            data.setDirty();
+        }
+        if (t.pendingSeats.isEmpty()) return;
+        var sites = staging(level,town,t);
+        if (sites == null) {
+            // Only reached on an actual in-town player's active tactical clock. No player: wait indefinitely without penalty.
+            t.waitingForExterior=true;
+            if (++t.exteriorWaits>=30) finishAssembly(level,data,town,t);
+            data.setDirty();
             return;
         }
-        t.remaining = t.initial <= 3 ? 7200 : t.initial <= 6 ? 9600 : 12000;
+        t.waitingForExterior=false;
+        t.exteriorWaits=0;
+        int before = t.pendingSeats.cardinality();
+        int hiredStart = t.leaderSeats+t.nativeSeats;
+        int beastSeat = hiredStart+4;
+        // Place the widest actor first where possible; its failure never holds up the smaller units.
+        if (t.pendingSeats.get(beastSeat)) admit(level,t,beastSeat,sites.beast);
+        var small = sites.small.iterator();
+        for (int i=t.pendingSeats.nextSetBit(0);i>=0 && small.hasNext();i=t.pendingSeats.nextSetBit(i+1)) {
+            if (i==beastSeat) continue;
+            admit(level,t,i,small.next());
+        }
+        if (before==t.pendingSeats.cardinality()) { failedPass(level,data,town,t); return; }
+        t.admissionAttempts = 0;
+        if (t.phase==Phase.WARNING) {
+            t.phase=Phase.BATTLE;
+            t.deadline=Long.MIN_VALUE;
+            t.remaining=RaidForces.battleTicks(t.initial);
+            note(level,town,"raid");
+        }
         data.setDirty();
-        note(level, town, "raid");
     }
 
-    // 按从队尾倒数的席位编组：首席留给重要人物，原生人手不足时只补普通兵。
-    static Raider recruit(ServerLevel level, BlockPos pos, int size, int slot) {
-        EntityType<? extends Raider> type = switch (size - slot) {
-            case 1 -> size == 6 ? EntityType.WITCH : EntityType.PILLAGER;
-            case 2 -> EntityType.VINDICATOR;
-            case 3 -> size == 9 ? EntityType.WITCH : EntityType.PILLAGER;
-            case 4 -> size == 9 ? EntityType.EVOKER : EntityType.VINDICATOR;
-            case 5 -> size == 9 ? EntityType.RAVAGER : EntityType.PILLAGER;
-            default -> EntityType.PILLAGER;
+    private static void admit(ServerLevel level, Ticket t, int seat, BlockPos pos) {
+        if (pos==null) return;
+        Role role = seat<t.leaderSeats ? Role.LEADER : seat<t.leaderSeats+t.nativeSeats ? Role.NATIVE : Role.MERCENARY;
+        Mob actor;
+        if (role==Role.MERCENARY) actor=recruit(level,pos,mercenaryType(seat-t.leaderSeats-t.nativeSeats));
+        else {
+            actor=ForeignVisits.newResident(level,pos,role==Role.LEADER ? t.reserveLeader : null);
+            if(actor!=null && role==Role.NATIVE) actor.setItemSlot(EquipmentSlot.MAINHAND,new ItemStack(Items.STONE_SWORD));
+        }
+        if(actor==null) return;
+        prepareActor(actor,t,role);
+        if(!level.addFreshEntity(actor)) {t.actors.remove(actor.getUUID());return;}
+        if(role==Role.LEADER && (t.expedition==null || !ForeignWorld.bindExpedition(level,t.expedition,actor.getUUID()))) {
+            t.actors.remove(actor.getUUID());
+            actor.discard();
+            return;
+        }
+        if(role==Role.LEADER) t.reserveLeader=null;
+        t.pendingSeats.clear(seat);
+    }
+
+    private static void failedPass(ServerLevel level,HostileEncountersData data,Town town,Ticket t) {
+        data.setDirty();
+        if (++t.admissionAttempts < Math.max(15,(t.stagingChunks.size()+7)/8)) return;
+        finishAssembly(level,data,town,t);
+    }
+
+    private static void finishAssembly(ServerLevel level,HostileEncountersData data,Town town,Ticket t) {
+        if(t.phase!=Phase.BATTLE) { formationFailed(level,data,town,t); return; }
+        t.undeployed+=t.pendingSeats.cardinality();
+        t.pendingSeats.clear();
+        t.reserveLeader=null;
+        t.waitingForExterior=false;
+        if(t.actors.isEmpty()) formationFailed(level,data,town,t);
+        else note(level,town,"reserve_turned_back");
+    }
+
+    private static void formationFailed(ServerLevel level,HostileEncountersData data,Town town,Ticket t) {
+        RaidHudSync.ended(level,town,t,"failed");
+        note(level,town,"formation_failed");
+        if (t.actors.isEmpty()) close(level,data,t,0);
+        else withdraw(level,data,t);
+    }
+
+    /** Every contract is counted independently of the number of residents sent.
+     * The first five contracts introduce one vanilla role each; further contracts add infantry. */
+    static EntityType<? extends Raider> mercenaryType(int seat) {
+        return switch (seat) {
+            case 0 -> EntityType.PILLAGER;
+            case 1 -> EntityType.VINDICATOR;
+            case 2 -> EntityType.WITCH;
+            case 3 -> EntityType.EVOKER;
+            case 4 -> EntityType.RAVAGER;
+            default -> seat % 2 == 0 ? EntityType.VINDICATOR : EntityType.PILLAGER;
         };
-        if (type == EntityType.RAVAGER && !ravagerFits(level, pos)) type = EntityType.PILLAGER;
+    }
+
+    static Raider recruit(ServerLevel level, BlockPos pos, EntityType<? extends Raider> type) {
+        if (type == EntityType.RAVAGER && !ravagerFits(level, pos)) return null;
         var actor = type.create(level);
         if (actor == null) return null;
         actor.moveTo(pos.getBottomCenter());
@@ -508,37 +587,76 @@ public final class HostileEncounters {
         return null;
     }
 
-    private static List<BlockPos> battlePositions(ServerLevel level, Town town, int wanted, UUID seed, int ground) {
-        var result = new ArrayList<BlockPos>(wanted);
-        // 镇界是按 XZ 认定的；选区底面可能深在地底，海拔参考使者实际落脚点。
-        var c = center(town).atY(ground);
-        int side = Math.floorMod(seed.hashCode(), 4);
-        for (int radius : new int[]{4, 8, 12}) for (int step = 0; step < 4; step++) {
-            int direction = (side + step) & 3;
-            for (int shift = -12; shift <= 12; shift += 3) {
-                int x = direction == 0 ? town.min().getX() - radius : direction == 1 ? town.max().getX() + radius : c.getX() + shift;
-                int z = direction == 2 ? town.min().getZ() - radius : direction == 3 ? town.max().getZ() + radius : c.getZ() + shift;
-                var column = new BlockPos(x, c.getY(), z);
-                if (!level.isPositionEntityTicking(column) || !inReach(level, town, column)) continue;
-                var p = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
-                if (town.containsEntity(p) || Math.abs(p.getY() - c.getY()) > 20 || !safe(level, p)
-                        || TownSaveData.get(level).townAt(level, p) != null || result.contains(p)) continue;
-                if (result.size() < wanted) {
-                    result.add(p.immutable());
-                    if (result.size() < wanted) continue;
-                    if (wanted != 9 || ravagerFits(level, result.get(4))) return result;
-                    // 优先交换现有九个站位。全都过窄才继续扫外缘，最多仍为 3×4×9 个候选点。
-                    for (int i = 0; i < wanted; i++) if (ravagerFits(level, result.get(i))) {
-                        java.util.Collections.swap(result, i, 4);
-                        return result;
-                    }
-                } else if (result.stream().noneMatch(q -> q.distSqr(p) < 9) && ravagerFits(level, p)) {
-                    result.set(4, p.immutable());
-                    return result;
+    private record Xz(BlockPos lo, BlockPos hi) {
+        int distance(int x, int z) {
+            return Math.max(Math.max(lo.getX() - x, x - hi.getX()), Math.max(lo.getZ() - z, z - hi.getZ()));
+        }
+        boolean touchesBelt(net.minecraft.world.level.ChunkPos c) {
+            return c.getMaxBlockX() >= lo.getX()-12 && c.getMinBlockX() <= hi.getX()+12
+                    && c.getMaxBlockZ() >= lo.getZ()-12 && c.getMinBlockZ() <= hi.getZ()+12
+                    && !(c.getMinBlockX() >= lo.getX() && c.getMaxBlockX() <= hi.getX()
+                    && c.getMinBlockZ() >= lo.getZ() && c.getMaxBlockZ() <= hi.getZ());
+        }
+    }
+    private record Staging(List<BlockPos> small, BlockPos beast) {}
+    private static Staging staging(ServerLevel level, Town town, Ticket t) {
+        var bounds = new ArrayList<Xz>();
+        bounds.add(new Xz(town.min(),town.max()));
+        for (var z : town.townBlocks()) bounds.add(new Xz(z.min(),z.max()));
+        // Cache the exterior strip, not every spawn position. Each actual query rechecks ticking.
+        var chunks=t.stagingChunks;
+        if (level.getGameTime() >= t.nextStagingScan || t.nextStagingScan == 0) {
+            chunks.clear();
+            var cm=(com.bmf.bmfstown.mixin.RaidLoadedChunksAccessor)level.getChunkSource().chunkMap;
+            for(var holder:cm.bmfstown$loadedForRaid()) {
+                var c=holder.getPos();
+                if(bounds.stream().anyMatch(b->b.touchesBelt(c)) && level.isPositionEntityTicking(c.getWorldPosition())) chunks.add(c);
+            }
+            chunks.sort(java.util.Comparator.comparingLong(c -> c.toLong()));
+            t.nextStagingScan=level.getGameTime()+200;
+        }
+        if(chunks.isEmpty()) return null;
+        int pass=t.searchPass++;
+        int start=Math.floorMod(t.id.hashCode()+pass*8,chunks.size());
+        int first=Math.floorMod(t.id.hashCode()+pass*19,256);
+        int need=t.pendingSeats.cardinality();
+        boolean needBeast=t.pendingSeats.get(t.leaderSeats+t.nativeSeats+4);
+        BlockPos beast=null;
+        boolean anyTicking=false;
+        var small=new ArrayList<BlockPos>();
+        var protectedTowns=TownSaveData.get(level).allTowns().stream().filter(other -> other.dimension().equals(town.dimension())).toList();
+        for(int j=0;j<Math.min(8,chunks.size());j++){
+            var c=chunks.get((start+j)%chunks.size());
+            if(!level.isPositionEntityTicking(c.getWorldPosition()))continue;
+            anyTicking=true;
+            for(int k=0;k<256;k++){
+                int col=(first+73*k)&255;
+                int x=c.getMinBlockX()+(col&15),z=c.getMinBlockZ()+(col>>>4);
+                int dist=Integer.MAX_VALUE;
+                for(var b:bounds)dist=Math.min(dist,b.distance(x,z));
+                if(dist<4 || dist>12)continue;
+                var p=landing(level,new BlockPos(x,0,z),protectedTowns);
+                if(p==null)continue;
+                if(needBeast && beast==null && ravagerFits(level,p)) {
+                    beast=p;
+                    small.removeIf(q -> Math.abs(q.getX()-p.getX())<=1 && Math.abs(q.getZ()-p.getZ())<=1);
+                } else if(small.size()<need && (beast==null || Math.abs(beast.getX()-x)>1 || Math.abs(beast.getZ()-z)>1)) {
+                    var box=EntityType.VINDICATOR.getSpawnAABB(x+.5,p.getY(),z+.5);
+                    if(level.noCollision(box) && level.getEntitiesOfClass(LivingEntity.class,box).isEmpty())small.add(p);
                 }
+                if((!needBeast || beast!=null) && small.size() >= need-(needBeast?1:0)) return new Staging(small,beast);
             }
         }
-        return result;
+        return anyTicking ? new Staging(small,beast) : null;
+    }
+
+    private static BlockPos landing(ServerLevel level, BlockPos column, List<Town> protectedTowns) {
+        var p=level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,column);
+        if(!safe(level,p)) return null;
+        // townAt uses three-dimensional protection bounds. Entry must also exclude roofs and
+        // cellars vertically outside ANY same-dimension registered town or town extension.
+        for(var other:protectedTowns) if(other.containsEntity(p)) return null;
+        return p.immutable();
     }
 
     private static boolean safe(ServerLevel level, BlockPos p) {
@@ -553,6 +671,8 @@ public final class HostileEncounters {
         for (var e : t.actors.entrySet()) {
             if (!(level.getEntity(e.getKey()) instanceof Mob actor) || !actor.isAlive()) continue;
             t.actors.put(e.getKey(), new Actor(e.getValue().role(), actor.blockPosition().immutable()));
+            if (actor instanceof net.minecraft.world.entity.monster.Witch && actor.getTarget() instanceof Raider ally
+                    && ally.isAlive() && ally.getHealth() < ally.getMaxHealth() && ticket(level, ally) == t) continue;
             var target = nearestTarget(level, town, actor, t);
             if (e.getValue().role() == Role.LEADER) {
                 // 不沿着上一轮的集结路径继续冲进近战；没有目标时不独自进城。
@@ -575,7 +695,6 @@ public final class HostileEncounters {
             actor.setTarget(target);
             if (actor.getType() == EntityType.EVOKER && (!actor.hasLineOfSight(target) || actor.distanceToSqr(target) > 144)) {
                 // 原版唤魔者没有追击 Goal，且尖牙可能穿墙；先寻路取得视野。
-                actor.setTarget(null);
                 actor.getNavigation().moveTo(target, Speeds.hurry());
             } else if (actor instanceof Resident) {
                 actor.getLookControl().setLookAt(target);
@@ -604,10 +723,14 @@ public final class HostileEncounters {
         withdraw(level, data, t);
         Chronicle.add(level, town.id(), "hostile:defended:" + t.id, "奇闻",
                 "「" + town.name() + "」击退了外镇来袭。", null, null);
+        com.bmf.bmfstown.entity.RaidCelebration.start(level,town,t.id);
         note(level, town, "defended");
     }
 
     private static void withdraw(ServerLevel level, HostileEncountersData data, Ticket t) {
+        t.pendingSeats.clear();
+        t.reserveLeader=null;
+        RaidHudSync.ended(level, TownSaveData.get(level).findTown(t.route.town()), t, t.won ? "won" : "withdrew");
         t.phase = Phase.WITHDRAW;
         t.remaining = 400;
         for (UUID id : t.actors.keySet()) if (level.getEntity(id) instanceof Mob mob) standDown(mob);
@@ -615,7 +738,7 @@ public final class HostileEncounters {
     }
 
     // 仅限由外镇战局接管移动的领队与撤退队员。保留浮水，不保留独立攻击和日常漫步。
-    private static void standDown(Mob mob) {
+    static void standDown(Mob mob) {
         if (mob instanceof Ravager beast && charging(beast)) {
             // 原版 roar() 在 hurt 被拒后仍直接 push。仅撤离解除蓄势，暂停不改服务端计时。
             var clocks = (RavagerClockAccessor) beast;
@@ -672,7 +795,7 @@ public final class HostileEncounters {
                 ForeignWorld.nativeCasualty(level, t.route.faction(), id);
             }
             finishExpedition(level, t, !died && e instanceof Resident r ? archive(r) : null, died);
-            if (actor.role() == Role.LEADER && !t.actors.isEmpty()) {
+            if (actor.role() == Role.LEADER && (!t.actors.isEmpty() || !t.pendingSeats.isEmpty())) {
                 // 领队先死或先退也不能提前释放全队名额；剩余队员继续占用无重要人物的租约。
                 t.expedition = ForeignWorld.startExpedition(level, t.route.faction(), false);
             }
@@ -693,6 +816,7 @@ public final class HostileEncounters {
     /** Called after the canonical engine death receipt, not at the cancelable death event. */
     public static void onDeathAccepted(LivingEntity entity, DamageSource damage) {
         if (!(entity.level() instanceof ServerLevel level) || !managedActor(entity)) return;
+        if (entity instanceof Resident r && finishReturning(level, r, true)) return;
         var t = ticket(level, entity);
         var actor = t == null ? null : t.actors.get(entity.getUUID());
         if (actor == null) return;
@@ -719,6 +843,7 @@ public final class HostileEncounters {
     public static void actorLeaves(EntityLeaveLevelEvent event) {
         if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof Mob actor)
                 || actor.getRemovalReason() != Entity.RemovalReason.DISCARDED || !managedActor(actor)) return;
+        if (actor instanceof Resident r && finishReturning(level, r, false)) return;
         var t = ticket(level, actor);
         if (t == null || !t.actors.containsKey(actor.getUUID())) return;
         var data = HostileEncountersData.get(level);
@@ -737,9 +862,7 @@ public final class HostileEncounters {
         if (outgoing != null) {
             var town = TownSaveData.get(level).findTown(outgoing.route.town());
             if (!ForeignWorld.hostilityEnabled() || outgoing.phase != Phase.BATTLE || town == null
-                    || !engaged(level, town, outgoing) || !validVictim(event.getEntity(), town)
-                    || direct instanceof EvokerFangs fangs && (fangs.getOwner() == null
-                    || !fangs.getOwner().hasLineOfSight(event.getEntity()))) {
+                    || !engaged(level, town, outgoing) || !validVictim(event.getEntity(), town)) {
                 event.setCanceled(true);
                 return;
             }
@@ -748,7 +871,7 @@ public final class HostileEncounters {
             return;
         }
         var incoming = ticket(level, event.getEntity());
-        if (incoming != null) { // 使者留在加载区也不能在本镇最后一位玩家离场后被杀。
+        if (incoming != null && incoming.actors.containsKey(event.getEntity().getUUID())) { // 使者留在加载区也不能在本镇最后一位玩家离场后被杀。
             var town = TownSaveData.get(level).findTown(incoming.route.town());
             if (!ForeignWorld.hostilityEnabled() || town == null || !engaged(level, town, incoming)) event.setCanceled(true);
         }
@@ -759,6 +882,65 @@ public final class HostileEncounters {
                 || victim instanceof ServerPlayer p && real(p) && town.containsEntity(p.blockPosition());
     }
 
+    /** Restrict collateral effects to the battle, not vanilla entities or their ordinary goals. */
+    public static boolean permitsCollateral(Entity source, LivingEntity victim, boolean mayHelpRaiders) {
+        if (!source.getPersistentData().hasUUID(TOKEN) || !(source.level() instanceof ServerLevel level)) return true;
+        var t = ticket(level, source);
+        var town = t == null ? null : TownSaveData.get(level).findTown(t.route.town());
+        return t != null && t.phase == Phase.BATTLE && town != null && ForeignWorld.hostilityEnabled()
+                && engaged(level, town, t) && (validVictim(victim, town)
+                || mayHelpRaiders && ticket(level, victim) == t);
+    }
+
+    private static final class BattleHealers extends net.minecraft.world.entity.ai.goal.target.NearestHealableRaiderTargetGoal<Raider> {
+        BattleHealers(net.minecraft.world.entity.monster.Witch witch) {
+            super(witch, Raider.class, true, ally -> ally != null && ally.getType() != EntityType.WITCH
+                    && ally instanceof Raider && managedActor(ally) && witch.level() instanceof ServerLevel level
+                    && ticket(level, witch) != null && ticket(level, ally) == ticket(level, witch));
+        }
+        @Override public boolean canUse() {
+            if (getCooldown() > 0 || !mob.getRandom().nextBoolean() || !isRaider(mob)) return false;
+            findTarget();
+            return target != null;
+        }
+    }
+
+    static UUID boundPoison(Entity source, LivingEntity target) {
+        if (source == null || !(target.level() instanceof ServerLevel level)) return null;
+        var t = ticket(level, source);
+        return t != null && poisonActive(level, t.id, target) ? t.id : null;
+    }
+
+    private static Ticket byId(ServerLevel level, UUID id) {
+        for (var t : HostileEncountersData.get(level).tickets.values()) if (t.id.equals(id)) return t;
+        return null;
+    }
+
+    static boolean poisonPending(ServerLevel level, UUID id) {
+        var t = byId(level, id);
+        return t != null && t.phase == Phase.BATTLE;
+    }
+
+    static boolean poisonActive(ServerLevel level, UUID id, LivingEntity victim) {
+        var t = byId(level, id);
+        var town = t == null ? null : TownSaveData.get(level).findTown(t.route.town());
+        return t != null && t.phase == Phase.BATTLE && town != null && validVictim(victim, town)
+                && ForeignWorld.hostilityEnabled() && engaged(level, town, t);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void scopeTargets(net.neoforged.neoforge.event.entity.living.LivingChangeTargetEvent e) {
+        var next = e.getNewAboutToBeSetTarget();
+        if (next == null || !(e.getEntity() instanceof Mob mob) || !managedActor(mob)
+                || !(mob.level() instanceof ServerLevel level)) return;
+        var t = ticket(level, mob);
+        var town = t == null ? null : TownSaveData.get(level).findTown(t.route.town());
+        boolean healAlly = mob instanceof net.minecraft.world.entity.monster.Witch
+                && next instanceof Raider && ticket(level, next) == t;
+        if (town == null || t.phase != Phase.BATTLE || !engaged(level, town, t)
+                || !healAlly && !validVictim(next, town)) e.setCanceled(true);
+    }
+
     @SubscribeEvent
     public static void projectileJoin(EntityJoinLevelEvent event) {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
@@ -767,7 +949,15 @@ public final class HostileEncounters {
             // 原版重载时重建 Goal；同一支军队不得又被原版村庄袭击征召或跨镇自行选敌。
             if (actor instanceof Raider raider) {
                 raider.setCanJoinRaid(false);
-                raider.targetSelector.removeAllGoals(g -> true);
+                if (raider instanceof net.minecraft.world.entity.monster.Witch witch) {
+                    var access = (com.bmf.bmfstown.mixin.WitchHealerAccessor) witch;
+                    if (!(access.bmfstown$getHealer() instanceof BattleHealers)) {
+                        witch.targetSelector.removeGoal(access.bmfstown$getHealer());
+                        var healing = new BattleHealers(witch);
+                        access.bmfstown$setHealer(healing);
+                        witch.targetSelector.addGoal(2, healing);
+                    }
+                }
             }
             var t = ticket(level, actor);
             // 领队由战局统一控距，不让普通镇民的散步和还击 Goal 抢回导航。
@@ -783,16 +973,13 @@ public final class HostileEncounters {
                 : entity instanceof Vex vex ? vex.getOwner() : null;
         if (!(owner instanceof Mob mob) || !managedActor(mob)) return;
         Ticket t = ticket(level, mob);
-        // 恼鬼可穿墙、另起人口且通常比战局长寿；本模组来袭只允许唤魔者施放尖牙。
-        if (t == null || t.phase != Phase.BATTLE || !t.actors.containsKey(mob.getUUID()) || entity instanceof Vex) {
+        if (t == null || t.phase != Phase.BATTLE || !t.actors.containsKey(mob.getUUID())) {
             event.setCanceled(true);
             return;
         }
-        if (entity instanceof ThrownPotion potion) {
-            // 原版中毒后续伤害不保留施药人，不能在玩家离镇后继续消耗生命值。
-            var contents = potion.getItem().get(DataComponents.POTION_CONTENTS);
-            if (contents != null && contents.is(Potions.POISON))
-                potion.setItem(PotionContents.createItemStack(Items.SPLASH_POTION, Potions.HARMING));
+        if (entity instanceof Vex) {
+            entity.getPersistentData().putBoolean(AUX, true);
+            entity.getPersistentData().putUUID("BmfHostileCaster", mob.getUUID());
         }
         mark(entity, t);
     }
@@ -809,7 +996,8 @@ public final class HostileEncounters {
                 || !(source.level() instanceof ServerLevel level)) return;
         var t = ticket(level, source);
         var town = t == null ? null : TownSaveData.get(level).findTown(t.route.town());
-        if (town == null || t.phase != Phase.BATTLE || !validVictim(event.getEntity(), town)
+        if (town == null || t.phase != Phase.BATTLE || !(validVictim(event.getEntity(), town)
+                || event.getEffectInstance().getEffect().value().isBeneficial() && ticket(level, event.getEntity()) == t)
                 || !ForeignWorld.hostilityEnabled() || !engaged(level, town, t))
             event.setResult(MobEffectEvent.Applicable.Result.DO_NOT_APPLY);
     }
@@ -841,15 +1029,40 @@ public final class HostileEncounters {
         var e = event.getEntity();
         if (!(e.level() instanceof ServerLevel level) || !e.getPersistentData().hasUUID(TOKEN)) return;
         var t = ticket(level, e);
-        if (t == null || e instanceof Mob && !t.actors.containsKey(e.getUUID())
-                || !(e instanceof Mob) && t.phase != Phase.BATTLE) {
+        if (e instanceof LivingEntity living && living.isDeadOrDying()) return;
+        if (e instanceof Resident resident) {
+            var foreign = ForeignVisitsData.get(level);
+            var home = foreign.world.returning.get(e.getUUID());
+            if (home != null && home.battle().equals(e.getPersistentData().getUUID(TOKEN))) {
+                resident.setEnvoyFaction(foreign.world.name(foreign, home.contract().faction(), ""));
+                if (EnvoyRoad.walk(level, resident, TownSaveData.get(level).findTown(home.host()), home.fleeing())) {
+                    finishReturning(level, resident, false);
+                    resident.discard();
+                    event.setCanceled(true);
+                }
+                return;
+            }
+            if (t != null && t.phase == Phase.DEMAND && t.actors.containsKey(e.getUUID())) {
+                resident.setEnvoyFaction(foreign.world.name(foreign, t.route.faction(), ""));
+                if (resident.tickCount % 5 == 0) {
+                    var viewer = level.getNearestPlayer(resident, 12);
+                    if (viewer != null && resident.hasLineOfSight(viewer)) {
+                        resident.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, viewer.getEyePosition());
+                        resident.setYHeadRot(resident.getYRot());
+                        resident.setYBodyRot(net.minecraft.util.Mth.approachDegrees(resident.yBodyRot, resident.getYRot(), 20));
+                    }
+                }
+            }
+        }
+        boolean auxiliary = e instanceof Vex && e.getPersistentData().getBoolean(AUX);
+        if (t == null || e instanceof Mob && !auxiliary && !t.actors.containsKey(e.getUUID())
+                || (auxiliary || !(e instanceof Mob)) && t.phase != Phase.BATTLE) {
             e.discard(); event.setCanceled(true); return;
         }
         var town = TownSaveData.get(level).findTown(t.route.town());
-        // 无主尖牙原版会退化成不带来源的魔法伤害，必须在它执行攻击前退出。
-        if (e instanceof EvokerFangs fangs && (fangs.getOwner() == null || !t.actors.containsKey(fangs.getOwner().getUUID()))) {
-            e.discard(); event.setCanceled(true); return;
-        }
+        if (auxiliary && e instanceof Vex vex && vex.getOwner() == null && e.getPersistentData().hasUUID("BmfHostileCaster")
+                && level.getEntity(e.getPersistentData().getUUID("BmfHostileCaster")) instanceof Mob owner
+                && ticket(level, owner) == t) vex.setOwner(owner);
         if (!ForeignWorld.hostilityEnabled() || town == null || !engaged(level, town, t)) {
             if (e instanceof Mob mob) { mob.setTarget(null); mob.getNavigation().stop(); }
             if (e instanceof Ravager beast && charging(beast) && t.mutedRavagers.add(e.getUUID()))
@@ -858,43 +1071,6 @@ public final class HostileEncounters {
         } else if (e instanceof Ravager beast && t.mutedRavagers.remove(e.getUUID()) && charging(beast)) {
             syncCharge(beast, true);
         }
-    }
-
-    // Sample crossings, not exact tick equality. Sleeping may skip several thresholds at once.
-    static boolean crossedWarning(long previous, long left) {
-        if (left <= 0 || previous <= left) return false;
-        return previous > 2 * DAY && left <= 2 * DAY || previous > DAY && left <= DAY
-                || previous > 1200 && left <= 1200 || previous > 200 && left <= 200;
-    }
-
-    private static void notifyReturning(ServerLevel level, Town town, Ticket ticket) {
-        if (level.getGameTime() % 20 != 0 || ticket.phase == Phase.WITHDRAW) return;
-        var current = new java.util.HashSet<UUID>();
-        long left = ticket.phase == Phase.BATTLE ? ticket.remaining : termsRemaining(level, ticket);
-        boolean reminder = ticket.phase == Phase.WARNING && crossedWarning(ticket.lastWarningSample, left);
-        if (ticket.phase == Phase.WARNING && (ticket.lastWarningSample < 0 || left < ticket.lastWarningSample))
-            ticket.lastWarningSample = left;
-        String key = switch (ticket.phase) {
-            case DEMAND -> "return_demand";
-            case WARNING -> "return_warning";
-            case BATTLE -> "return_battle";
-            default -> throw new IllegalStateException();
-        };
-        for (ServerPlayer p : presenting(level, town)) {
-            current.add(p.getUUID());
-            boolean returning = !ticket.nearbyPlayers.contains(p.getUUID());
-            if (returning || reminder) {
-                if (ticket.phase == Phase.WARNING && left <= 1200) {
-                    p.displayClientMessage(Component.translatable(left == 0 ? "town.bmfstown.tribute.warning_due"
-                            : "town.bmfstown.tribute.warning_seconds", town.name(), (left + 19) / 20), false);
-                } else {
-                    p.displayClientMessage(Component.translatable("town.bmfstown.tribute." + key,
-                            town.name(), (left + DAY - 1) / DAY, (left + 19) / 20), false);
-                }
-            }
-        }
-        ticket.nearbyPlayers.retainAll(current);
-        ticket.nearbyPlayers.addAll(current);
     }
 
     private static void note(ServerLevel level, Town town, String key) {

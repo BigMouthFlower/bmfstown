@@ -76,8 +76,15 @@ final class MasonDecorationGoal extends Goal {
         }
         if (!NavOps.canInteract(resident, target, REACH)) {
             WorkIcon.MASONRY.set(resident, false);
-            if (++approached > APPROACH_LIMIT
-                    || approach.approach(resident, target, REACH, Config.STROLL_SPEED.get()) == NavOps.Nav.STUCK) {
+            if (++approached > APPROACH_LIMIT) {
+                job.work(level, false);
+                return;
+            }
+            // The ground navigator cannot choose a new stand mid-fall; keep the current plan until landing.
+            if (!resident.onGround() && !resident.isInLiquid() && !resident.isPassenger()) {
+                return;
+            }
+            if (approach.approach(resident, target, REACH, Config.STROLL_SPEED.get()) == NavOps.Nav.STUCK) {
                 job.work(level, false);
             }
             return;

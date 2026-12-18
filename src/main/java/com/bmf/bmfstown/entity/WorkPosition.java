@@ -104,7 +104,7 @@ final class WorkPosition {
             return NavOps.Nav.MOVING;
         }
         if (!atStand(actor)) {
-            NavOps.Nav nav = NavOps.approachWithRange(actor, stand, speed, false, 0, false);
+            NavOps.Nav nav = NavOps.approachExactStand(actor, stand, speed);
             if (nav == NavOps.Nav.STUCK) reject(actor, now);
             return NavOps.Nav.MOVING;
         }

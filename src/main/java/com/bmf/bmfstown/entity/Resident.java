@@ -189,6 +189,14 @@ public class Resident extends PathfinderMob {
     private static final EntityDataAccessor<Boolean> DATA_DYLAR_ACTIVE =
             SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.BOOLEAN);
 
+    private static final EntityDataAccessor<String> DATA_ENVOY_FACTION =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.STRING);
+
+    public String envoyFaction() { return entityData.get(DATA_ENVOY_FACTION); }
+    public void setEnvoyFaction(String name) {
+        if (!envoyFaction().equals(name)) entityData.set(DATA_ENVOY_FACTION, name);
+    }
+
     LifeGestures.Lease lifeGesture;
     long lifeGestureSequence;
     private TownBoundedStrollGoal strollGoal;
@@ -237,6 +245,7 @@ public class Resident extends PathfinderMob {
      */
     private final java.util.List<ItemStack> workCargo = new java.util.ArrayList<>();
     private final java.util.List<ItemStack> townOrderCargo = new java.util.ArrayList<>();
+    final WorkshopReturns workshopReturns = new WorkshopReturns();
 
     public java.util.List<ItemStack> townOrderCargo() {
         return this.townOrderCargo;
@@ -443,6 +452,8 @@ public class Resident extends PathfinderMob {
      * 是否参战由 {@link CourageGoals.AssistGoal} 按勇气轴判定，这里只记录。
      */
     public void raiseAlarm(@Nullable LivingEntity attacker) {
+        // An offender can be inside the alarm radius; do not replace a genuine alarm with itself.
+        if (attacker == this) return;
         this.alarmAttacker = attacker;
         this.alarmTicks = 100; // 5 秒内响应有效
     }
@@ -723,6 +734,8 @@ public class Resident extends PathfinderMob {
         this.goalSelector.addGoal(0, new FloatGoal(this));
         this.hazardEscape = new HazardEscapeGoal(this);
         this.goalSelector.addGoal(0, this.hazardEscape);
+        this.goalSelector.addGoal(0, this.litChargeEscape = new LitChargeEscapeGoal(this));
+        this.goalSelector.addGoal(1, this.swimToBank = new SwimToBankGoal(this));
 
         // 优先级 1：面板被玩家查看时面向玩家站定（原版村民同款）。
         // 占 MOVE+LOOK 旗标，压过漫步(5)与战斗移动(3/4)——有人开着面板时他不干活
@@ -828,6 +841,7 @@ public class Resident extends PathfinderMob {
         builder.define(DATA_LIFE_EMOTE, 0L);
         builder.define(DATA_LEISURE_ICON, 0L);
         builder.define(DATA_DYLAR_ACTIVE, false);
+        builder.define(DATA_ENVOY_FACTION, "");
     }
 
     /**
@@ -884,7 +898,7 @@ public class Resident extends PathfinderMob {
 
     public boolean isFreeStrolling() {
         return strollGoal != null && strollGoal.strolling && strollGoal.buildingTarget == null
-                && !getNavigation().isDone() && (hazardEscape == null || !hazardEscape.active());
+                && !getNavigation().isDone() && !isShelterHazardEscaping();
     }
 
     /** Server-only; a visual lease must always yield to the actual activity, including MOVE-only escape. */
@@ -908,7 +922,7 @@ public class Resident extends PathfinderMob {
                 || localDutyBlocked() || getWorkMode() == WorkMode.FOLLOW || getWorkMode() == WorkMode.GUARD_POST
                 || !watching && leisureGoal != null && leisureGoal.hasQueuedLeisure()
                 || !watching && !com.bmf.bmfstown.social.DialogEngine.isMouthFree(this, level.getGameTime())
-                || hazardEscape != null && (hazardEscape.active() || hazardEscape.canUse())) return true;
+                || isShelterHazardEscaping() || hazardEscape != null && hazardEscape.canUse()) return true;
         for (var running : this.goalSelector.getAvailableGoals()) {
             if (!running.isRunning() || running.getGoal() == strollGoal) continue;
             // A reading visit owns MOVE itself. An unrelated visit must preempt a previous observation.
@@ -1240,6 +1254,10 @@ public class Resident extends PathfinderMob {
     }
 
     @Override
+    public void travel(Vec3 input) {
+        super.travel(this.isEffectiveAi() && this.swimToBank != null ? this.swimToBank.swimInput(input) : input);
+    }
+    @Override
     public void aiStep() {
         super.aiStep();
         if (this.isPassenger() && this.mountGoal != null) this.mountGoal.tickMounted();
@@ -1460,6 +1478,8 @@ public class Resident extends PathfinderMob {
     @Nullable
     private WorkerGoal workerGoal;
     private HazardEscapeGoal hazardEscape;
+    private SwimToBankGoal swimToBank;
+    private LitChargeEscapeGoal litChargeEscape;
     private ShelterGoal shelterGoal;
     /** 烟火工匠 Goal 引用（v0.13；面板状态显示用）。 */
     @Nullable
@@ -1610,6 +1630,7 @@ public class Resident extends PathfinderMob {
     }
 
     private void dropEverythingOnDeath() {
+        this.workshopReturns.drop(this);
         this.stonemasonGoal.dropCargo();
         this.townOrderCargo.forEach(this::spawnAtLocation);
         this.townOrderCargo.clear();
@@ -1934,6 +1955,7 @@ public class Resident extends PathfinderMob {
         if (this.followResidentId != null) {
             tag.putUUID("FollowResident", this.followResidentId);
         }
+        this.workshopReturns.write(this, tag);
         this.stonemasonGoal.saveCargo(tag);
         // 工作货列（酒保在途料——搬运窗口撞上存档不再丢料）
         if (!this.workCargo.isEmpty()) {
@@ -2040,6 +2062,7 @@ public class Resident extends PathfinderMob {
 
         // 工作货列：读档恢复（Goal 侧首轮 SCAN 孤儿回收，交还酒窖）
         this.stonemasonGoal.loadCargo(tag);
+        this.workshopReturns.read(this, tag);
         this.workCargo.clear();
         this.townOrderCargo.clear();
         for (Tag entry : tag.getList("TownOrderCargo", Tag.TAG_COMPOUND)) {
@@ -2057,6 +2080,8 @@ public class Resident extends PathfinderMob {
                         });
             }
         }
+
+        this.workshopReturns.restore(this);
 
         // 皮肤 id（v0.15）：旧档无此键 → 保持空串，首 tick ensureSkinAssigned 懒补抽
         this.setSkinId(tag.contains("SkinId", Tag.TAG_STRING)
@@ -2222,7 +2247,7 @@ public class Resident extends PathfinderMob {
         this.tickActivePerks();
 
         // 这些移动逻辑不经 GoalSelector。脱险时不能让回城、觅食或回床覆盖逃离路线。
-        boolean escaping = this.hazardEscape != null && this.hazardEscape.active();
+        boolean escaping = isShelterHazardEscaping();
         boolean sheltering = this.shelterGoal != null && this.shelterGoal.restrictsRoutine();
 
         // ---- 3.6 楔死分级脱困（独立于城检节流：20t 轮询一次，内部自带
@@ -3763,7 +3788,8 @@ public class Resident extends PathfinderMob {
 
     /** 放弃本轮睡觉：回 AWAKE，等 SLEEP_RETRY_TICKS 后再试。 */
     boolean isShelterHazardEscaping() {
-        return this.hazardEscape != null && this.hazardEscape.active();
+        return this.hazardEscape != null && this.hazardEscape.active()
+                || swimToBank != null && swimToBank.active() || litChargeEscape != null && litChargeEscape.active();
     }
 
     boolean maySleepInShelter(TownZone refuge) {

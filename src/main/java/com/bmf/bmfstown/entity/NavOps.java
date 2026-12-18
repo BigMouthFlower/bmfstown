@@ -139,6 +139,16 @@ public final class NavOps {
 
     static Nav approachWithRange(Resident r, BlockPos target, double speed, boolean inReach,
                                  int searchRange, boolean blacklistOnFailure) {
+        return approachWithRange(r, target, speed, inReach, searchRange, blacklistOnFailure, 1);
+    }
+
+    /** A reserved operator tile requires the exact floor block, not the adjacent node vanilla normally accepts. */
+    static Nav approachExactStand(Resident r, BlockPos target, double speed) {
+        return approachWithRange(r, target, speed, false, 0, false, 0);
+    }
+
+    private static Nav approachWithRange(Resident r, BlockPos target, double speed, boolean inReach,
+                                         int searchRange, boolean blacklistOnFailure, int pathAccuracy) {
         if (inReach && lineClear(r, target)) {
             return finishApproach(r, target);
         }
@@ -196,7 +206,7 @@ public final class NavOps {
                 r.getNavigation().moveTo(r.getNavigation().createPath(target, 0, searchRange), speed);
             } else {
                 r.getNavigation().moveTo(target.getX() + 0.5D, target.getY(),
-                        target.getZ() + 0.5D, speed);
+                        target.getZ() + 0.5D, pathAccuracy, speed);
             }
             s.attempts++;
             s.nextAttemptAt = now + RETRY_TICKS;

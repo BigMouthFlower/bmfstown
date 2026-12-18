@@ -369,7 +369,8 @@ public final class ForeignVisits {
     /** 商队和交易会话必须同时验证出访单、有效期限和现场成员。 */
     public static boolean current(ServerLevel level, UUID visitId, UUID entityId) {
         var visit = ForeignVisitsData.get(level).visits.get(visitId);
-        return visit != null && level.getServer().overworld().getDayTime() < visit.endsAt()
+        return visit != null && (level.getServer().overworld().getDayTime() < visit.endsAt()
+                || com.bmf.bmfstown.trade.HorseDelivery.delivering(level, visitId, entityId))
                 && visit.remaining().containsKey(entityId);
     }
 
@@ -389,7 +390,8 @@ public final class ForeignVisits {
                 || !guest.getIdentity().isForeignVisitor()) return null;
         var visit = activeVisit(ForeignVisitsData.get(level), guest);
         if (visit == null || !visit.route().townId().equals(guest.getIdentity().foreignHostTownId())
-                || level.getServer().overworld().getDayTime() >= visit.endsAt()) return null;
+                || level.getServer().overworld().getDayTime() >= visit.endsAt()
+                && !com.bmf.bmfstown.trade.HorseDelivery.delivering(level, visit.id(), guest.getUUID())) return null;
         Town host = TownSaveData.get(level).findTown(visit.route().townId());
         return host != null && host.dimension().equals(level.dimension().location().toString()) ? host : null;
     }
@@ -526,6 +528,11 @@ public final class ForeignVisits {
             return;
         }
         Town host = TownSaveData.get(level).findTown(visit.route().townId().toString());
+        if (host != null && host.dimension().equals(level.dimension().location().toString())
+                && com.bmf.bmfstown.trade.HorseDelivery.delivering(level, visit.id(), guest.getUUID())) {
+            com.bmf.bmfstown.trade.HorseDelivery.waitForHorse(level,visit.id(),guest);
+            return;
+        }
         if (now >= visit.endsAt() || host == null || !host.dimension().equals(level.dimension().location().toString())) {
             if (visit.remaining().size() == 1) {
                 Events.happen(guest, level, EventType.FOREIGN_VISIT_DEPARTED);
@@ -605,6 +612,7 @@ public final class ForeignVisits {
                 continue;
             }
             for (UUID member : List.copyOf(visit.remaining().keySet())) {
+                if (com.bmf.bmfstown.trade.HorseDelivery.delivering(level, visit.id(), member)) continue;
                 if (loadedGuest(level, member) instanceof Resident guest && guest.level() instanceof ServerLevel guestLevel
                         && guest.isAlive()) {
                     tickGuest(data, guest, guestLevel, now);

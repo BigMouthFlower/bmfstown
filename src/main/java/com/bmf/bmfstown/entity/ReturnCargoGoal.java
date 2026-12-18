@@ -36,8 +36,8 @@ import java.util.Set;
  * 先顾命，逃完回来接着还（待还在，Goal 会被重新选中）。
  *
  * <h2>生命周期注意</h2>
- * 待还任务仅内存态（不落盘）：存档重载后丢失，材料留在身上，
- * 下次 stop() 理货自然重试——与"全满留身上"同一兜底口径。
+ * 私人背包的旧归还任务为内存态；重载后由原职业流程重新安排。
+ * 炼金工坊的专属待还货物按原镇持久化，重载后仍尝试实际归还。
  */
 public class ReturnCargoGoal extends Goal {
 
@@ -50,6 +50,40 @@ public class ReturnCargoGoal extends Goal {
      */
     private final Set<BlockPos> failed = new HashSet<>();
 
+    private java.util.UUID workshopOwner;
+    private Resident.PendingReturn workshopTask;
+    private int retryWorkshopAt;
+    private boolean workshopDue() {
+        if (resident.tickCount < retryWorkshopAt || !(resident.level() instanceof ServerLevel level)) return false;
+        var owner=resident.getIdentity().townId();
+        if (!resident.workshopReturns.has(owner)) return false;
+        var town=resident.boundTown();
+        if (town==null) return false;
+        for (long packed : town.workshop().containers) {
+            var pos=BlockPos.of(packed);
+            if (!level.hasChunkAt(pos)) continue;
+            var container=JobKit.containerAt(level,pos);
+            if (container!=null && resident.workshopReturns.fits(owner,container)) return true;
+        }
+        retryWorkshopAt=resident.tickCount+80;
+        return false;
+    }
+
+    private boolean remaining(Resident.PendingReturn pending) {
+        return workshopTask!=null ? resident.workshopReturns.has(workshopOwner)
+                : JobKit.hasMatching(resident.getInventory(),pending.filter());
+    }
+
+    private void finishAttempt() {
+        if (workshopTask!=null) {
+            retryWorkshopAt=resident.tickCount+80;
+            workshopTask=null;
+            workstation.reset();
+            failed.clear();
+        } else resident.clearPendingReturn();
+        resident.getNavigation().stop();
+    }
+
     public ReturnCargoGoal(Resident resident) {
         this.resident = resident;
         this.setFlags(EnumSet.of(Goal.Flag.MOVE));
@@ -57,21 +91,26 @@ public class ReturnCargoGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        return this.resident.getPendingReturn() != null;
+        return this.resident.getPendingReturn() != null || workshopDue();
     }
 
     @Override
     public boolean canContinueToUse() {
-        return this.resident.getPendingReturn() != null;
+        return workshopTask != null ? workshopOwner.equals(resident.getIdentity().townId()) && resident.workshopReturns.has(workshopOwner) && resident.boundTown() != null : this.resident.getPendingReturn() != null;
     }
 
     @Override
     public void start() {
         this.failed.clear();
+        if (workshopDue()) {
+            var town=resident.boundTown(); workshopOwner=town.id();
+            workshopTask=new Resident.PendingReturn(town.workshop().containers.stream().map(BlockPos::of).toList(), stack -> false);
+        }
     }
 
     @Override
     public void stop() {
+        this.workshopTask=null; this.workshopOwner=null;
         this.workstation.reset();
         this.resident.getNavigation().stop();
     }
@@ -83,7 +122,7 @@ public class ReturnCargoGoal extends Goal {
 
     @Override
     public void tick() {
-        Resident.PendingReturn pending = this.resident.getPendingReturn();
+        Resident.PendingReturn pending = workshopTask != null ? workshopTask : this.resident.getPendingReturn();
         if (pending == null
                 || !(this.resident.level() instanceof ServerLevel level)) {
             return;
@@ -92,9 +131,8 @@ public class ReturnCargoGoal extends Goal {
         // ---- 1. 到位结算：可达范围内的容器挨个卸（沿路路过也顺手卸） ----
         settleInRange(level, pending);
 
-        if (!JobKit.hasMatching(this.resident.getInventory(), pending.filter())) {
-            this.resident.clearPendingReturn();
-            this.resident.getNavigation().stop();
+        if (!remaining(pending)) {
+            finishAttempt();
             return;
         }
 
@@ -102,12 +140,11 @@ public class ReturnCargoGoal extends Goal {
         BlockPos next = pickDest(pending);
         if (next == null) {
             // 池子全部试死（满/被拆）= #70 兜底口径：留身上，清待还
-            this.resident.clearPendingReturn();
-            this.resident.getNavigation().stop();
+            finishAttempt();
             return;
         }
         // 到位后的卸货由下一刻按实时距离核对；卡住时让出目标。
-        if (!level.hasChunkAt(next) || this.workstation.approach(this.resident, next, JobKit.RETURN_REACH,
+        if (workshopTask != null && !level.hasChunkAt(next) || this.workstation.approach(this.resident, next, JobKit.RETURN_REACH,
                 com.bmf.bmfstown.config.Speeds.normal()) == NavOps.Nav.STUCK) {
             this.failed.add(next);
         }
@@ -117,7 +154,7 @@ public class ReturnCargoGoal extends Goal {
     private void settleInRange(ServerLevel level, Resident.PendingReturn pending) {
         double reachSqr = JobKit.RETURN_REACH * JobKit.RETURN_REACH;
         for (BlockPos pos : sortedByDistance(pending.pool())) {
-            if (!JobKit.hasMatching(this.resident.getInventory(), pending.filter())) {
+            if (!remaining(pending)) {
                 return; // 卸空了
             }
             if (pos.distSqr(this.resident.blockPosition()) > reachSqr) {
@@ -129,6 +166,16 @@ public class ReturnCargoGoal extends Goal {
             Container target = JobKit.containerAt(level, pos);
             if (target == null) {
                 this.failed.add(pos); // 被拆了：当次会话内别再选它
+                continue;
+            }
+            if (workshopTask != null) {
+                var town=resident.boundTown();
+                if (town == null || !town.id().equals(workshopOwner) || !town.workshop().containers.contains(pos.asLong())) {
+                    failed.add(pos); continue;
+                }
+                if (resident.workshopReturns.deliver(workshopOwner, target)) {
+                    this.resident.containerFxOpenThenClose(level, pos, 10); failed.remove(pos);
+                } else failed.add(pos);
                 continue;
             }
             int before = JobKit.countMatching(this.resident.getInventory(), pending.filter());

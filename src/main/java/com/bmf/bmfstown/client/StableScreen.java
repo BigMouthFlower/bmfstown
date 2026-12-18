@@ -73,19 +73,20 @@ public final class StableScreen extends Screen {
         var state = page.horses().isEmpty() ? null : page.horses().get(horse).status();
         int col = (w - 20) / 3;
         boolean registered = state == Status.STABLED || state == Status.ASSIGNED;
+        boolean growing = state == Status.FOAL || state == Status.REGISTERED_UNTAMED;
         Component requirement = state == null ? text("lead") : state == Status.READY ? text("register_help")
                 : text("state." + state.ordinal());
         button(text("register"), 8, 111, col, state == Status.READY, () -> act(Action.REGISTER))
-                .setTooltip(Tooltip.create(registered ? text("already_registered") : requirement));
+                .setTooltip(Tooltip.create(registered || growing ? text("already_registered") : requirement));
         button(text("assign"), 10 + col, 111, col, registered, () -> act(Action.PICK))
                 .setTooltip(Tooltip.create(registered ? text(page.total() == 0 ? "no_rider" : "assign_help")
-                        : state == Status.AWAY ? requirement : text("register_first")));
+                        : growing || state == Status.AWAY ? requirement : text("register_first")));
         button(text("release"), 12 + 2 * col, 111, col, state == Status.ASSIGNED, () -> act(Action.RELEASE))
                 .setTooltip(Tooltip.create(state == Status.ASSIGNED ? text("release_help")
                         : state == Status.AWAY ? requirement : text("unbound")));
-        button(page.cost() == 0 ? text("no_seller") : text("order", page.cost()), 8, 133, w - 16,
-                page.cost() > 0, () -> act(Action.ORDER))
-                .setTooltip(Tooltip.create(text(page.cost() == 0 ? "seller_help" : "order_help")));
+        button(page.cost() < 0 ? text("withdraw") : page.cost() == 0 ? text("no_seller") : text("order", page.cost()), 8, 133, w - 16,
+                page.cost() != 0, () -> act(Action.ORDER))
+                .setTooltip(Tooltip.create(text(page.cost() < 0 ? "withdraw_help" : page.cost() == 0 ? "seller_help" : "order_help")));
         button(text("refresh"), 8, 177, (w - 18) / 2, true, () -> act(Action.REFRESH));
         button(Component.translatable("gui.done"), 10 + (w - 18) / 2, 177, (w - 18) / 2, true, this::onClose);
     }

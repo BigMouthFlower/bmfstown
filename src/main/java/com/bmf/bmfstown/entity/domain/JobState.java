@@ -182,13 +182,13 @@ public final class JobState {
         return tag;
     }
 
-    /** 实例级读回（六域常规读档 / GATTACA 快照复原用）。 */
+    /** 向已有实例读回职业状态，替换旧数据而不是追加。 */
     public void loadFrom(CompoundTag tag, CompoundTag legacyMoodTag, boolean legacy) {
         JobState j = load(tag, legacyMoodTag, legacy);
         this.workMode = j.workMode;
         this.guardPost = j.guardPost;
         this.followPlayerId = j.followPlayerId;
-        for (String k : this.data.getAllKeys()) {
+        for (String k : java.util.List.copyOf(this.data.getAllKeys())) {
             this.data.remove(k);
         }
         this.data.merge(j.data);

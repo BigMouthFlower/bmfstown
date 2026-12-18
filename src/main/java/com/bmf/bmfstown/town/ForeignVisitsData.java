@@ -102,7 +102,8 @@ public final class ForeignVisitsData extends SavedData {
 
     boolean personIsAway(UUID factionId) {
         var place = world.places.get(factionId);
-        return (place != null && place.expeditionPerson != null) || this.visits.values().stream().anyMatch(
+        return world.returning.values().stream().anyMatch(r -> factionId.equals(r.contract().faction()) && r.contract().person() != null)
+                || (place != null && place.expeditionPerson != null) || this.visits.values().stream().anyMatch(
                 visit -> visit.route().factionId().equals(factionId) && visit.remaining().containsValue(true));
     }
 

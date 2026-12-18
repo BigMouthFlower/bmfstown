@@ -89,4 +89,37 @@ public final class TownShelterTests {
             towns.remove(town.id().toString(), null);
         });
     }
+    @GameTest(template = ROOM, timeoutTicks = 420)
+    public static void civilianEventuallyChecksNinthShelterAfterSealedNearerZones(GameTestHelper h) {
+        var level = h.getLevel();
+        var towns = TownSaveData.get(level);
+        var bell = h.absolutePos(new BlockPos(1, 1, 7));
+        var town = new Town(UUID.randomUUID(), "shelter-fair-sweep", "a", level.dimension().location().toString(),
+                h.absolutePos(new BlockPos(1, 1, 1)), h.absolutePos(new BlockPos(11, 4, 8)));
+        for (int x = 1; x <= 11; x++) for (int z = 1; z <= 8; z++) {
+            h.setBlock(x, 0, z, Blocks.STONE);
+            for (int y = 1; y <= 3; y++) h.setBlock(x, y, z, Blocks.AIR);
+        }
+        // Eight independently painted one-cell refuges: standable floors but each lacks headroom.
+        for (int i = 0; i < 8; i++) {
+            int x = 2 + i % 4, z = 2 + 3 * (i / 4);
+            h.setBlock(x, 2, z, Blocks.STONE);
+            var cell = h.absolutePos(new BlockPos(x, 1, z));
+            town.addZone(TownWandMode.SAFE_ZONE, new TownZone(UUID.randomUUID(), "blocked-" + i, cell, cell));
+        }
+        var end = h.absolutePos(new BlockPos(10, 1, 4));
+        var refuge = new TownZone(UUID.randomUUID(), "ninth", end, end);
+        town.addZone(TownWandMode.SAFE_ZONE, refuge);
+        towns.add(town);
+        level.setBlockAndUpdate(bell, Blocks.BELL.defaultBlockState());
+        var r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(2, 1, 4));
+        r.getIdentity().setTownId(town.id());
+        h.assertTrue(TownShelters.toggleAt(level, bell) == TownShelters.Toggle.ENABLED, "physical bell enables refuge");
+        h.succeedWhen(() -> {
+            h.assertTrue(refuge.contains(r.blockPosition()), "must walk into the ninth refuge at " + end + "; got " + r.blockPosition());
+            TownShelters.toggleAt(level, bell);
+            towns.remove(town.id().toString(), null);
+        });
+    }
+
 }

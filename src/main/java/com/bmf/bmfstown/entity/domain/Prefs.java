@@ -99,8 +99,8 @@ public final class Prefs {
             @Override
             void saveValue(CompoundTag tag, Object v) {
                 ListTag blocks = new ListTag();
-                for (BlockMaterial m : (List<BlockMaterial>) v) {
-                    blocks.add(net.minecraft.nbt.StringTag.valueOf(m.name()));
+                for (Object entry : (List<?>) v) {
+                    blocks.add(net.minecraft.nbt.StringTag.valueOf(BlockMaterial.class.cast(entry).name()));
                 }
                 tag.put("LikedBlocks", blocks);
             }

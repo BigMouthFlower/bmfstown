@@ -11,7 +11,7 @@ import net.neoforged.neoforge.event.brewing.RegisterBrewingRecipesEvent;
  * 秘传混合登记于公共酿造表。酿造台按实际所在镇检查秘方权限，
  * 订单目录与配方表共用同一条配方定义。
  */
-@EventBusSubscriber(modid = BmfTown.MOD_ID, bus = EventBusSubscriber.Bus.MOD)
+@EventBusSubscriber(modid = BmfTown.MOD_ID)
 public final class SecretRecipesBootstrap {
 
     @SubscribeEvent

@@ -105,6 +105,9 @@ public final class ForeignWorld {
     final Map<ForeignVisitsData.Route, Long> discovered = new LinkedHashMap<>();
     final Map<UUID, Long> hostFirstDay = new LinkedHashMap<>();
     final Map<UUID, Long> hostRevealMonth = new LinkedHashMap<>();
+    record Returning(UUID host, UUID battle, Expedition contract, boolean fleeing) {}
+    // Away even after the demand ticket closes; a fleeing named envoy may not be cloned as raid leader.
+    final Map<UUID, Returning> returning = new LinkedHashMap<>();
     final Set<UUID> nativeDeaths = new LinkedHashSet<>();
     final ForeignHistory history = new ForeignHistory();
     long anchor = Long.MIN_VALUE;
@@ -621,6 +624,13 @@ public final class ForeignWorld {
 
     public record Expedition(UUID faction, UUID person, UUID token, CompoundTag archive) {}
 
+    static RaidForces raidForces(ServerLevel level, UUID id) {
+        var data = ForeignVisitsData.get(level);
+        var p = data.world.places.get(id);
+        if (p == null || p.fallen) return new RaidForces(0, 0);
+        return RaidForces.plan(p.scale, p.population, availableNativePopulation(data, id), POP_MIN[p.scale]);
+    }
+
     public static int availableNativePopulation(ServerLevel level, UUID faction) {
         var data = ForeignVisitsData.get(level);
         return availableNativePopulation(data, faction);
@@ -629,7 +639,9 @@ public final class ForeignWorld {
     static int availableNativePopulation(ForeignVisitsData data, UUID faction) {
         var p = data.world.places.get(faction);
         if (p == null || p.fallen) return 0;
-        return Math.max(0, p.population - Math.max(1, data.world.residents(faction).size() + (absent(data, faction) ? 0 : 1)));
+        int away = (int)data.world.returning.values().stream().filter(r -> faction.equals(r.contract().faction())
+                && r.contract().person() == null).count();
+        return Math.max(0, p.population - away - Math.max(1, data.world.residents(faction).size() + (absent(data, faction) ? 0 : 1)));
     }
 
     public static Expedition startExpedition(ServerLevel level, UUID faction, boolean sendsImportant) {
@@ -639,7 +651,8 @@ public final class ForeignWorld {
 
     static Expedition startExpedition(ForeignVisitsData data, UUID faction, long day, boolean sendsImportant) {
         var p = data.world.places.get(faction);
-        if (p == null || p.fallen || p.expeditionToken != null || data.personIsAway(faction)) return null;
+        if (p == null || p.fallen || p.expeditionToken != null || sendsImportant && data.personIsAway(faction)
+                || data.visits.values().stream().anyMatch(v -> faction.equals(v.route().factionId()) && v.remaining().containsValue(true))) return null;
         data.world.replaceLeader(data, p);
         var f = data.factions.get(faction);
         if (f == null || sendsImportant && (absent(data, faction) || data.world.residents(faction).isEmpty()
@@ -681,6 +694,37 @@ public final class ForeignWorld {
         p.expeditionToken = null;
         p.expeditionPerson = null;
         p.expeditionEntity = null;
+        settlePerson(data, expedition, archive, died, day, p, f, entity);
+        data.setDirty();
+        return true;
+    }
+
+    static boolean startReturn(ForeignVisitsData data, UUID actor, Returning r) {
+        var p = data.world.places.get(r.contract().faction());
+        if (!matches(p, r.contract()) || data.world.returning.containsKey(actor)
+                || p.expeditionEntity != null && !actor.equals(p.expeditionEntity)) return false;
+        data.world.returning.put(actor, r);
+        p.expeditionToken = null;
+        p.expeditionPerson = null;
+        p.expeditionEntity = null;
+        data.setDirty();
+        return true;
+    }
+
+    static boolean finishReturn(ForeignVisitsData data, UUID actor, Returning r, CompoundTag archive, boolean died, long day) {
+        if (!data.world.returning.remove(actor, r)) return false;
+        var contract = r.contract();
+        var p = data.world.places.get(contract.faction());
+        var f = data.factions.get(contract.faction());
+        if (p != null && contract.person() != null && f != null && f.personId().equals(contract.person()))
+            settlePerson(data, contract, archive, died, day, p, f, actor);
+        else if (died && contract.person() == null) nativeCasualty(data, contract.faction(), actor);
+        data.setDirty();
+        return true;
+    }
+
+    private static void settlePerson(ForeignVisitsData data, Expedition expedition, CompoundTag archive,
+                                     boolean died, long day, Place p, ForeignVisitsData.Faction f, UUID entity) {
         if (expedition.person() != null) {
             data.factions.put(f.id(), new ForeignVisitsData.Faction(f.id(), f.name(), f.personId(),
                     archive != null ? archive.copy() : f.person(), f.deceased() || died));
@@ -695,8 +739,6 @@ public final class ForeignWorld {
             }
             data.world.replaceLeader(data, p);
         }
-        data.setDirty();
-        return true;
     }
 
     public static boolean nativeCasualty(ServerLevel level, UUID faction, UUID entity) {

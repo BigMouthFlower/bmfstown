@@ -3682,6 +3682,7 @@ public final class ModNetworking {
         SpeechPackets.register(registrar);
         StablePackets.register(registrar);
         TributePackets.register(registrar);
+        RaidHudPackets.register(registrar);
         SparringNotice.register(registrar);
         StoryPackets.register(registrar);
         BookshelfPreviewPackets.register(registrar);

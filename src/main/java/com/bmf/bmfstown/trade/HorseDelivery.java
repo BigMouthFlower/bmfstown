@@ -61,23 +61,39 @@ public final class HorseDelivery {
         var cargo = CaravanCargo.get(level);
         for (var lot : cargo.lots.values()) {
             if (!lot.host.equals(town.id())) continue;
-            // An unloaded delivery cannot tick its own timeout. Persist the same deadline on
-            // the lot. Returning orphan horses are dismissed by the existing UUID check.
-            if (lot.horseOrder != null) {
-                if (lot.horseUntil == 0) {
-                    var old = level.getEntity(lot.horseOrder);
-                    long due = inTransit(old) ? old.getPersistentData().getCompound(KEY).getLong("Until") : 0;
-                    lot.horseUntil = due > 0 ? due : level.getGameTime() + 1800L; // pre-upgrade order
-                    cargo.setDirty();
-                } else if (level.getGameTime() > lot.horseUntil) {
-                    lot.horseOrder = null;
-                    lot.horseUntil = 0;
-                    cargo.setDirty();
-                }
-            }
             if (lot.horseOrder == null && seller(level, town, lot)) return lot.visit;
         }
         return null;
+    }
+
+    /** Pin only the real delivery merchant, not the rest of the visiting party. */
+    public static boolean delivering(ServerLevel level, UUID visit, UUID merchant) {
+        var lot = CaravanCargo.get(level).lots.get(visit);
+        return lot != null && lot.horseOrder != null && lot.merchant.equals(merchant);
+    }
+
+    /** Do not let the merchant walk off alone if the other side of a chunk boundary stops ticking. */
+    public static void waitForHorse(ServerLevel level, UUID visit, Resident merchant) {
+        var lot = CaravanCargo.get(level).lots.get(visit);
+        if (lot != null && lot.horseOrder != null && !(level.getEntity(lot.horseOrder) instanceof Horse))
+            merchant.getNavigation().stop();
+    }
+
+    public static UUID activeOrder(ServerPlayer p, Town town) {
+        for (var lot : CaravanCargo.get(p.serverLevel()).lots.values())
+            if (lot.host.equals(town.id()) && p.getUUID().equals(lot.horseBuyer) && lot.horseOrder != null)
+                return lot.horseOrder;
+        return null;
+    }
+
+    public static String withdraw(ServerPlayer p, Town town, UUID horse) {
+        var level = p.serverLevel();
+        for (var lot : CaravanCargo.get(level).lots.values())
+            if (lot.host.equals(town.id()) && p.getUUID().equals(lot.horseBuyer) && horse.equals(lot.horseOrder)) {
+                cancel(level, lot, "withdrawn");
+                return "withdrawn";
+            }
+        return "changed";
     }
 
     public static boolean inTransit(Entity entity) {
@@ -97,18 +113,17 @@ public final class HorseDelivery {
         }
     }
     @SubscribeEvent public static void ride(EntityMountEvent event) {
-        if (event.isMounting() && (inTransit(event.getEntityMounting()) || inTransit(event.getEntityBeingMounted())))
+        if (event.isMounting() && ((event.getEntityBeingMounted() instanceof Horse h && h.isBaby()
+                && h.level() instanceof ServerLevel level && StableHerd.get(level).entry(h) != null) || inTransit(event.getEntityMounting()) || inTransit(event.getEntityBeingMounted())))
             event.setCanceled(true);
     }
     @SubscribeEvent public static void portal(EntityTravelToDimensionEvent event) {
         if (inTransit(event.getEntity())) event.setCanceled(true);
     }
 
-    private static boolean buyer(ServerPlayer player, ServerLevel level, Town town, BlockPos rack) {
-        return player != null && !player.hasDisconnected() && player.level() == level && player.isAlive()
-                && !player.isSpectator() && (town.isMember(player.getUUID()) || player.getUUID().equals(town.ownerId()))
-                && rack.closerToCenterThan(player.position(), 12) && level.hasChunkAt(rack)
-                && level.getBlockState(rack).is(ModBlocks.TACK_RACK.get());
+    private static boolean buyer(ServerPlayer player, Town town) {
+        return player != null && !player.hasDisconnected() && player.isAlive() && !player.isSpectator()
+                && (town.isMember(player.getUUID()) || player.getUUID().equals(town.ownerId()));
     }
 
     @Occurrence(value = "stable.order", topic = "stable")
@@ -116,12 +131,12 @@ public final class HorseDelivery {
         ServerLevel level = customer.serverLevel();
         var cargo = CaravanCargo.get(level);
         var lot = cargo.lots.get(visit);
-        if (!buyer(customer, level, town, rack) || !zone.contains(rack)
+        if (!buyer(customer, town) || !rack.closerToCenterThan(customer.position(), 6) || !level.hasChunkAt(rack)
+                || !level.getBlockState(rack).is(ModBlocks.TACK_RACK.get()) || !zone.contains(rack)
                 || !town.zones(TownWandMode.STABLE).contains(zone)
                 || !seller(level, town, lot) || lot.horseOrder != null || price != Config.STABLE_HORSE_IRON.get()) return "changed";
         if (!new TradeInventory(customer.getInventory()).pay(Items.IRON_INGOT, price)) return "payment";
         Resident merchant = (Resident)level.getEntity(lot.merchant);
-        if (!rack.closerToCenterThan(merchant.position(), 64)) return "route";
         Horse horse = EntityType.HORSE.create(level);
         if (horse == null) return "route";
         BlockPos origin = landing(horse, level, merchant.blockPosition(), town, zone, false);
@@ -131,9 +146,12 @@ public final class HorseDelivery {
         // to search for a prospective entity that has not yet taken its first physics tick.
         horse.setOnGround(true);
         BlockPos destination = landing(horse, level, rack, town, zone, true);
-        if (destination == null) return "route";
-        var route = merchant.getNavigation().createPath(destination, 0, 68);
-        if (route == null || !route.canReach()) return "route";
+        if (destination == null) {
+            // A bounded immediate search is not proof of failure, especially with a long detour.
+            var pads = landingPads(horse,level,rack,town,zone,true);
+            if (pads.isEmpty()) return "route";
+            destination = pads.getFirst();
+        }
         horse.finalizeSpawn(level, level.getCurrentDifficultyAt(origin), MobSpawnType.MOB_SUMMONED, null);
         horse.setAge(0);
         horse.setTamed(true);
@@ -145,23 +163,32 @@ public final class HorseDelivery {
         tag.putLong("Rack", rack.asLong());
         tag.putLong("Destination", destination.asLong());
         tag.putInt("Iron", price);
-        tag.putLong("Until", level.getGameTime() + 1800);
         horse.getPersistentData().put(KEY, tag);
         lot.horseOrder = horse.getUUID();
-        lot.horseUntil = tag.getLong("Until");
+        lot.horseBuyer = customer.getUUID();
+        lot.reuniteHorse = false;
         if (!level.addFreshEntity(horse)) {
             lot.horseOrder = null;
-            lot.horseUntil = 0;
+            lot.horseBuyer = null;
             return "route";
         }
         cargo.setDirty();
         horse.setLeashedTo(merchant, true);
-        merchant.getNavigation().moveTo(route, Speeds.normal());
         return "ordered";
     }
 
     static BlockPos landing(Horse horse, ServerLevel level, BlockPos center, Town host, TownZone zone,
                                     boolean destination) {
+        var pads = landingPads(horse,level,center,host,zone,destination);
+        if (pads.isEmpty() || !destination) return pads.isEmpty() ? null : pads.getFirst();
+        // Cost limited to one native search, not the first N candidates. Wide horses
+        // cannot use a player's one-block doorway; test the path using their actual body.
+        var path = DeliveryWalk.exact(level,horse,new java.util.LinkedHashSet<>(pads));
+        return path == null ? null : path.getTarget();
+    }
+
+    private static java.util.List<BlockPos> landingPads(Horse horse, ServerLevel level, BlockPos center, Town host,
+                                                       TownZone zone, boolean destination) {
         var choices = new java.util.ArrayList<BlockPos>();
         for (BlockPos p : BlockPos.withinManhattan(center, 3, 2, 3)) {
             if (!host.containsEntity(p) || zone.contains(p) != destination
@@ -170,19 +197,64 @@ public final class HorseDelivery {
                     || !level.getBlockState(p.below()).isFaceSturdy(level, p.below(), Direction.UP)) continue;
             var box = horse.getDimensions(horse.getPose()).makeBoundingBox(p.getBottomCenter());
             if (!level.noCollision(horse, box) || !level.getEntities(horse, box).isEmpty()) continue;
-            if (!destination) return p.immutable();
             choices.add(p.immutable());
         }
-        // Prefer a point inside, not the nearest tile next to the door. A person may fit
-        // through a one-block gap where a horse cannot follow. Bound the search per click.
-        var middle = zone.min().getCenter().lerp(zone.max().getCenter(), .5);
-        choices.sort(java.util.Comparator.comparingDouble(p -> p.distToCenterSqr(middle)));
-        for (int n = 0; n < Math.min(8, choices.size()); n++) {
-            var p = choices.get(n);
-            var path = horse.getNavigation().createPath(p, 0, 68);
-            if (path != null && path.canReach()) return p;
+        if (destination) {
+            var middle = zone.min().getCenter().lerp(zone.max().getCenter(), .5);
+            choices.sort(java.util.Comparator.comparingDouble(p -> p.distToCenterSqr(middle)));
         }
-        return null;
+        return choices;
+    }
+
+    private static void cancel(ServerLevel level, CaravanCargo.Lot lot, String reason) {
+        if (lot.horseOrder == null) return;
+        var id = lot.horseOrder;
+        var buyer = lot.horseBuyer == null ? null : level.getServer().getPlayerList().getPlayer(lot.horseBuyer);
+        lot.horseOrder = null;
+        lot.horseBuyer = null;
+        CaravanCargo.get(level).setDirty();
+        for (var dimension : level.getServer().getAllLevels()) {
+            if (dimension.getEntity(id) instanceof Horse horse && inTransit(horse)) {
+                if (StableHerd.get(dimension).entry(horse) == null) dismiss(horse);
+                else horse.getPersistentData().remove(KEY);
+            }
+        }
+        if (buyer != null) buyer.displayClientMessage(Component.translatable("stable.bmfstown." + reason), false);
+    }
+
+    @SubscribeEvent public static void logout(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        for (var lot : CaravanCargo.get(player.serverLevel()).lots.values())
+            if (player.getUUID().equals(lot.horseBuyer)) {
+                player.getPersistentData().putBoolean("BmfCancelledHorseOnLogout",true);
+                cancel(player.serverLevel(), lot, "offline");
+            }
+    }
+
+    @SubscribeEvent public static void login(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer p && p.getPersistentData().getBoolean("BmfCancelledHorseOnLogout")) {
+            p.getPersistentData().remove("BmfCancelledHorseOnLogout");
+            p.displayClientMessage(Component.translatable("stable.bmfstown.offline"),false);
+        }
+    }
+
+    @SubscribeEvent public static void removed(net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent event) {
+        // A chunk save or dimension unload is not death. Never release another order's reservation.
+        var e = event.getEntity();
+        if (!(event.getLevel() instanceof ServerLevel level) || e.getRemovalReason() == null
+                || !(e instanceof Resident r && r.getIdentity().isForeignVisitor() || inTransit(e))) return;
+        if (e.getRemovalReason() == Entity.RemovalReason.UNLOADED_TO_CHUNK || e.getRemovalReason() == Entity.RemovalReason.UNLOADED_WITH_PLAYER) {
+            for (var lot : CaravanCargo.get(level).lots.values())
+                if (lot.horseOrder != null && (e.getUUID().equals(lot.horseOrder) || e.getUUID().equals(lot.merchant))) {
+                    lot.reuniteHorse = true;
+                    CaravanCargo.get(level).setDirty();
+                }
+            return;
+        }
+        if (!e.getRemovalReason().shouldDestroy()) return;
+        for (var lot : CaravanCargo.get(level).lots.values())
+            if (lot.horseOrder != null && (e.getUUID().equals(lot.horseOrder) || e.getUUID().equals(lot.merchant)))
+                cancel(level, lot, "lost");
     }
 
     @SubscribeEvent public static void lead(EntityTickEvent.Pre event) {
@@ -210,41 +282,61 @@ public final class HorseDelivery {
         TownZone zone = host == null ? null : host.zones(TownWandMode.STABLE).stream()
                 .filter(z -> z.id().equals(tag.getUUID("Zone")) && z.contains(rack) && z.contains(goal))
                 .findFirst().orElse(null);
-        boolean valid = horse.isAlive() && merchant != null && zone != null && seller(level, host, lot)
-                && level.getGameTime() <= tag.getLong("Until") && buyer(customer, level, host, rack)
-                && merchant.distanceToSqr(horse) < 81 && !horse.isVehicle() && !horse.isPassenger();
-        if (valid && horse.getLeashHolder() == null && horse.tickCount < 10) horse.setLeashedTo(merchant, true);
-        if (valid && horse.getLeashHolder() == merchant) {
-            if (zone.contains(horse.blockPosition()) && zone.contains(merchant.blockPosition())) {
-                int price = tag.getInt("Iron");
-                if (price == Config.STABLE_HORSE_IRON.get() && deliver(customer, host, zone, lot, merchant, horse, price)) return;
-            } else {
-                if (horse.tickCount % 10 == 0) {
-                    if (merchant.distanceToSqr(horse) > 25) merchant.getNavigation().stop();
-                    else merchant.getNavigation().moveTo(goal.getX()+.5, goal.getY(), goal.getZ()+.5, 0, Speeds.normal());
-                    StableLeadGoal.guide(horse, merchant, zone, goal);
-                }
+        if (lot.horseBuyer == null) { lot.horseBuyer = buyerId; cargo.setDirty(); } // migrate loaded legacy orders
+        if (!buyerId.equals(lot.horseBuyer) || zone == null) { cancel(level, lot, "destination_changed"); return; }
+        if (!buyer(customer, host)) { cancel(level, lot, customer == null ? "offline" : "buyer_changed"); return; }
+        if (!horse.isAlive() || horse.isVehicle() || horse.isPassenger()) { cancel(level, lot, "lost"); return; }
+        if (!level.hasChunkAt(rack) || merchant == null) { horse.getNavigation().stop(); return; } // streaming pause; no force load
+        if (!level.getBlockState(rack).is(ModBlocks.TACK_RACK.get())) { cancel(level, lot, "destination_changed"); return; }
+        if (!seller(level, host, lot)) { cancel(level, lot, "seller_changed"); return; }
+        var holder = horse.getLeashHolder();
+        if (holder != merchant) {
+            if (holder == null && merchant.distanceToSqr(horse) <= 49) horse.setLeashedTo(merchant, true);
+            else if (holder == null && lot.reuniteHorse) {
+                if (horse.tickCount % 10 == 0)
+                    deliveryProgress(customer,tag,DeliveryWalk.walk(level,merchant,merchant,horse.blockPosition(),null));
                 return;
+            } else { cancel(level, lot, "lead_lost"); return; }
+        }
+        if (lot.reuniteHorse) { lot.reuniteHorse = false; cargo.setDirty(); }
+        if (zone.contains(horse.blockPosition()) && zone.contains(merchant.blockPosition())) {
+            int price = tag.getInt("Iron");
+            if (price <= 0 || price != Config.STABLE_HORSE_IRON.get()) { cancel(level, lot, "changed"); return; }
+            if (!new TradeInventory(customer.getInventory()).pay(Items.IRON_INGOT, price)) { cancel(level, lot, "funds"); return; }
+            if (!deliver(customer, host, zone, lot, merchant, horse, price)) cancel(level, lot, "destination_changed");
+            return;
+        }
+        if (horse.tickCount % 10 != 0) return;
+        if (merchant.distanceToSqr(horse) > 25) merchant.getNavigation().stop();
+        else if (!zone.contains(merchant.blockPosition()) || merchant.blockPosition().distSqr(goal) > 1) {
+            if (!zone.contains(horse.blockPosition())) {
+                var walk = DeliveryWalk.walk(level,merchant,horse,goal,zone);
+                deliveryProgress(customer,tag,walk);
+            } else if (!zone.contains(merchant.blockPosition())) {
+                deliveryProgress(customer,tag,DeliveryWalk.walk(level,merchant,merchant,horse.blockPosition(),zone));
             }
         }
-        lot.horseOrder = null;
-        lot.horseUntil = 0;
-        cargo.setDirty();
-        if (customer != null) customer.displayClientMessage(Component.translatable("stable.bmfstown.cancelled"), false);
-        dismiss(horse);
+        StableLeadGoal.guide(horse, merchant, zone, goal);
+    }
+
+    private static void deliveryProgress(ServerPlayer customer, CompoundTag tag, DeliveryWalk.Result result) {
+        if (result == DeliveryWalk.Result.BLOCKED && !tag.getBoolean("Obstruction")) {
+            tag.putBoolean("Obstruction",true);
+            customer.displayClientMessage(Component.translatable("stable.bmfstown.obstructed"),false);
+        } else if (result == DeliveryWalk.Result.MOVING) tag.remove("Obstruction");
     }
 
     @Occurrence(value = "stable.deliver", topic = "stable", resumes = "stable.order")
     static boolean deliver(ServerPlayer player, Town town, TownZone zone, CaravanCargo.Lot lot,
                            Resident merchant, Horse horse, int price) {
-        if (lot.horseSold || !horse.getUUID().equals(lot.horseOrder) || player.containerMenu != player.inventoryMenu
+        if (lot.horseSold || !horse.getUUID().equals(lot.horseOrder) || lot.horseBuyer != null && !lot.horseBuyer.equals(player.getUUID())
                 || price <= 0 || !zone.contains(merchant.blockPosition())) return false;
         var plan = new TradeInventory(player.getInventory());
         if (!plan.pay(Items.IRON_INGOT, price)) return false;
-        var level = player.serverLevel();
+        var level = (ServerLevel)horse.level();
         if (!StableHerd.get(level).register(horse, town, zone, merchant)) return false;
         lot.horseOrder = null;
-        lot.horseUntil = 0;
+        lot.horseBuyer = null;
         lot.horseSold = true;
         CaravanCargo.get(level).setDirty();
         horse.getPersistentData().remove(KEY);
@@ -252,6 +344,7 @@ public final class HorseDelivery {
         horse.dropLeash(true, false);
         merchant.getNavigation().stop();
         player.inventoryMenu.broadcastChanges();
+        if (player.containerMenu != player.inventoryMenu) player.containerMenu.broadcastFullState();
         player.displayClientMessage(Component.translatable("stable.bmfstown.delivered", price), false);
         return true;
     }

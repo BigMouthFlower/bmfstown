@@ -54,13 +54,13 @@ public final class StablePackets {
     }
 
     public static final int PAGE_SIZE = 6;
-    public enum Status { READY, STABLED, ASSIGNED, AWAY, UNTAMED, NEED_LEAD, FOAL, BUSY, TOO_FAR }
+    public enum Status { READY, STABLED, ASSIGNED, AWAY, UNTAMED, NEED_LEAD, FOAL, BUSY, TOO_FAR, REGISTERED_UNTAMED }
     public enum RiderStatus { FREE, CURRENT, TAKEN, DOG, UNLOADED, UNLOADED_DOG, UNLOADED_TAKEN }
     public record HorseView(String name, String rider, int health, int speed, int jump, Status status) {}
     public record RiderView(String name, String skin, RiderStatus status, String mount) {}
     public record Page(UUID ticket, UUID previous, String zone, List<HorseView> horses, List<RiderView> riders,
                        int selected, int offset, int total, int cost, String message) implements CustomPacketPayload {
-        static final Type<Page> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "stable_view_v2"));
+        static final Type<Page> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "stable_view_v3"));
         static final StreamCodec<RegistryFriendlyByteBuf, Page> CODEC = StreamCodec.of((b, p) -> {
             b.writeUUID(p.ticket); b.writeUUID(p.previous); b.writeUtf(p.zone);
             b.writeVarInt(p.horses.size());
@@ -192,6 +192,7 @@ public final class StablePackets {
             Status state;
             if (home) {
                 state = !here || horse.isVehicle() || horse.isPassenger() || entry.out() ? Status.AWAY
+                        : horse.isBaby() ? Status.FOAL : !horse.isTamed() ? Status.REGISTERED_UNTAMED
                         : entry.rider() == null ? Status.STABLED : Status.ASSIGNED;
             } else {
                 state = switch (herd.registration(horse, town, stable, player)) {
@@ -240,8 +241,9 @@ public final class StablePackets {
             }
         }
         var ticket = UUID.randomUUID();
-        UUID offer = offset < 0 ? HorseDelivery.available(level, town) : null;
-        int price = offer == null ? 0 : Config.STABLE_HORSE_IRON.get();
+        UUID pending = offset < 0 ? HorseDelivery.activeOrder(player, town) : null;
+        UUID offer = pending != null ? pending : offset < 0 ? HorseDelivery.available(level, town) : null;
+        int price = pending != null ? -1 : offer == null ? 0 : Config.STABLE_HORSE_IRON.get();
         sessions.put(player, new Session(ticket, town.id(), stable.id(), rack, rows, ids, selected, offset,
                 offer, price, level.getGameTime() + 1200));
         player.connection.send(new Page(ticket, prev, shortName(stable.name()), horses, views, selected, offset,
@@ -270,7 +272,8 @@ public final class StablePackets {
         }
         if (q.action == Action.REFRESH || q.action == Action.BACK) response = "";
         else if (q.action == Action.ORDER && s.offer != null)
-            response = HorseDelivery.order(player, town, zone, s.rack, s.offer, s.price);
+            response = s.price < 0 ? HorseDelivery.withdraw(player, town, s.offer)
+                    : HorseDelivery.order(player, town, zone, s.rack, s.offer, s.price);
         else if (row != null && (s.offset < 0 || q.horse == s.selected)
                 && level.getEntity(row.horse) instanceof Horse horse && !HorseDelivery.inTransit(horse)
                 && zone.contains(horse.blockPosition()) && s.rack.closerToCenterThan(horse.position(), 66)) {

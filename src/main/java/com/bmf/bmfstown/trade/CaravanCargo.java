@@ -45,7 +45,8 @@ final class CaravanCargo extends SavedData {
         final BlockPos plaza;
         UUID animal;
         UUID horseOrder;
-        long horseUntil;
+        UUID horseBuyer;
+        boolean reuniteHorse;
         boolean horseSold;
         int stock;
 
@@ -109,7 +110,8 @@ final class CaravanCargo extends SavedData {
             if (lot.animal != null) row.putUUID("Animal", lot.animal);
             if (lot.horseOrder != null) {
                 row.putUUID("HorseOrder", lot.horseOrder);
-                row.putLong("HorseUntil", lot.horseUntil);
+                if (lot.horseBuyer != null) row.putUUID("HorseBuyer", lot.horseBuyer);
+                if (lot.reuniteHorse) row.putBoolean("ReuniteHorse", true);
             }
             if (lot.horseSold) row.putBoolean("HorseSold", true);
             cargo.add(row);
@@ -143,7 +145,8 @@ final class CaravanCargo extends SavedData {
             lot.horseSold = row.getBoolean("HorseSold");
             if (!lot.horseSold && row.hasUUID("HorseOrder")) {
                 lot.horseOrder = row.getUUID("HorseOrder");
-                lot.horseUntil = row.getLong("HorseUntil");
+                if (row.hasUUID("HorseBuyer")) lot.horseBuyer = row.getUUID("HorseBuyer");
+                lot.reuniteHorse = row.getBoolean("ReuniteHorse");
             }
             data.lots.putIfAbsent(lot.visit, lot);
         }

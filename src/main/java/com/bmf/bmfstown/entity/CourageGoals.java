@@ -232,7 +232,7 @@ public final class CourageGoals {
         @Override
         public boolean canContinueToUse() {
             LivingEntity target = this.mob.getTarget();
-            return !civilianSheltering() && target != null && target.isAlive();
+            return !civilianSheltering() && target != null && target != this.mob && target.isAlive();
         }
 
         private boolean civilianSheltering() {

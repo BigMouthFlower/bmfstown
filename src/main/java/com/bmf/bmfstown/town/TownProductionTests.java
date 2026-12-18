@@ -239,6 +239,62 @@ public final class TownProductionTests {
                 .thenSucceed();
     }
 
+    @GameTest(template = ROOM, batch = "townProduction", timeoutTicks = 2000)
+    public static void workerUsesComplementaryHeldAndStoredMaterials(GameTestHelper helper) {
+        verifySplitMaterials(helper, false);
+    }
+
+    @GameTest(template = ROOM, batch = "townProduction", timeoutTicks = 2000)
+    public static void workerFinishesFetchingAcrossSeparateBoxes(GameTestHelper helper) {
+        verifySplitMaterials(helper, true);
+    }
+
+    private static void verifySplitMaterials(GameTestHelper helper, boolean twoBoxes) {
+        var setup = setup(helper);
+        var level = helper.getLevel();
+        var town = setup.town();
+        var chest = setup.chest(helper);
+        var table = new BlockPos(6, 1, 6);
+        helper.setBlock(table, Blocks.CRAFTING_TABLE);
+        town.workshop().stations.add(helper.absolutePos(table).asLong());
+        var clerk = producer(helper, town, ProfessionType.BOOKKEEPER, new BlockPos(7, 1, 5));
+        var worker = producer(helper, town, ProfessionType.WORKER, new BlockPos(5, 1, 6));
+        worker.getStatus().setAxis(PersonalityAxis.CHRONO, PersonalityAxis.NEUTRAL);
+        worker.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.GHOSTWRITER);
+        worker.syncClient();
+        if (twoBoxes) {
+            var pos = new BlockPos(9, 1, 7);
+            helper.setBlock(pos, Blocks.BARREL);
+            town.workshop().containers.add(helper.absolutePos(pos).asLong());
+            ((BarrelBlockEntity) level.getBlockEntity(helper.absolutePos(pos))).setItem(0, new ItemStack(Items.STICK));
+        } else {
+            worker.getInventory().addItem(new ItemStack(Items.STICK));
+        }
+        chest.setItem(0, new ItemStack(Items.REDSTONE));
+        var data = TownProduction.get(level);
+        var order = data.add(town.id(), TORCH, 1, false);
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertTrue(!order.open(), "互补库存应能合成并实际交付一支红石火把"))
+                .thenExecute(() -> {
+                    for (var ingredient : java.util.List.of(Items.STICK, Items.REDSTONE)) {
+                        int stocked = WorkshopInventory.positions(town).stream()
+                                .map(pos -> WorkshopInventory.loadedContainer(level, town, pos))
+                                .filter(java.util.Objects::nonNull)
+                                .mapToInt(c -> WorkshopInventory.count(c, ingredient)).sum();
+                        helper.assertTrue(stocked == 0 && WorkshopInventory.count(worker.getInventory(), ingredient) == 0,
+                                "one stick and one dust must be consumed exactly once");
+                    }
+                    int delivered = WorkshopInventory.positions(town).stream()
+                            .map(p -> WorkshopInventory.loadedContainer(level, town, p)).filter(java.util.Objects::nonNull)
+                            .mapToInt(c -> WorkshopInventory.count(c, Items.REDSTONE_TORCH)).sum();
+                    helper.assertTrue(delivered == 1 && worker.getGrowth().skillXp(SkillType.CRAFTING)
+                            == Math.max(1, Config.CRAFT_XP_PER_ITEM.get()), "应有一支真实入库的成品和一次经验");
+                    worker.discard();
+                    clerk.discard();
+                    TownSaveData.get(level).remove(town.id().toString(), null);
+                }).thenSucceed();
+    }
+
     @GameTest(template = ROOM, batch = "townProduction", timeoutTicks = 8000)
     public static void townAlchemyDeliversRequestedBottle(GameTestHelper helper) {
         verifyTownAlchemy(helper, false);

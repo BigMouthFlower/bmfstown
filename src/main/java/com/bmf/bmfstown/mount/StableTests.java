@@ -40,7 +40,7 @@ public final class StableTests {
         try {
             horse.setAge(-100);
             horse.setTamed(false);
-            h.assertTrue(herd.registration(horse, town, zone, holder) == StableHerd.Registration.FOAL,
+            h.assertTrue(herd.registration(horse, town, zone, holder) == StableHerd.Registration.NEED_LEAD,
                     "幼马登记提示");
             horse.setAge(0);
             h.assertTrue(herd.registration(horse, town, zone, holder) == StableHerd.Registration.UNTAMED
@@ -70,6 +70,66 @@ public final class StableTests {
             holder.discard();
             other.discard();
         }
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11")
+    public static void registeredFoalAgesWithoutOwnershipChange(GameTestHelper h) {
+        var level = h.getLevel();
+        for (int x=1;x<11;x++) for (int z=1;z<9;z++) {
+            h.setBlock(new BlockPos(x,0,z),Blocks.STONE);
+            for (int y=1;y<4;y++) h.setBlock(new BlockPos(x,y,z),Blocks.AIR);
+        }
+        var zone = new TownZone(UUID.randomUUID(), "Stable", h.absolutePos(BlockPos.ZERO), h.absolutePos(new BlockPos(11,4,9)));
+        var town = new Town(UUID.randomUUID(), "Foal", "Test", level.dimension().location().toString(), zone.min(), zone.max());
+        town.addZone(TownWandMode.STABLE,zone);
+        var towns = TownSaveData.get(level);
+        towns.add(town); // StableBoundary and the rider must see a real town during the elapsed ticks.
+        var rider = h.spawn(ModEntities.RESIDENT.get(),new BlockPos(3,1,4));
+        rider.setNoAi(true); // Hold the fixture in place; the live horse continues to tick naturally.
+        rider.getIdentity().setTownId(town.id());
+        rider.changeProfession(ProfessionType.WARRIOR);
+        rider.getTraitState().setTraitForCommand(TraitType.WALRUS);
+        var horse = h.spawn(EntityType.HORSE,new BlockPos(4,1,4));
+        horse.setAge(-5);
+        horse.setTamed(false);
+        horse.setLeashedTo(rider,true);
+        var herd = StableHerd.get(level);
+        try {
+            h.assertTrue(StableHerd.assignable(rider,town), "invalid warrior fixture");
+            h.assertTrue(herd.register(horse,town,zone,rider) && !herd.register(horse,town,zone,rider)
+                    && !herd.assign(horse,town,zone,rider) && horse.getOwnerUUID() == null, "foal: register once, no service or ownership change");
+            var copy = StableHerd.load(herd.save(new CompoundTag(),level.registryAccess()),level.registryAccess());
+            h.assertTrue(copy.entry(horse).equals(herd.entry(horse)), "foal registration lost on reload");
+            h.runAfterDelay(10, () -> {
+                try {
+                    h.assertTrue(!horse.isBaby() && herd.entry(horse) != null && horse.getOwnerUUID() == null,
+                            "natural age-up lost registration or invented a vanilla owner");
+                    h.assertTrue(zone.contains(horse.blockPosition()) && StableHerd.assignable(rider,town),
+                            "fixture no longer has an eligible warrior and horse in the actual stable");
+                    h.assertTrue(!herd.assign(horse,town,zone,rider), "grown but untamed horse became assignable");
+                    var tamer = new net.neoforged.neoforge.common.util.FakePlayer(level,
+                            new com.mojang.authlib.GameProfile(UUID.randomUUID(),"foal-tamer"));
+                    horse.tameWithName(tamer);
+                    h.assertTrue(herd.assign(horse,town,zone,rider), "tamed adult unavailable");
+                    h.assertTrue(tamer.getUUID().equals(horse.getOwnerUUID()), "assignment changed the vanilla owner");
+                    h.succeed();
+                } finally {
+                    cleanFoalFixture(level,town,rider,horse);
+                }
+            });
+        } catch (RuntimeException ex) {
+            cleanFoalFixture(level,town,rider,horse);
+            throw ex;
+        }
+    }
+
+    private static void cleanFoalFixture(net.minecraft.server.level.ServerLevel level,Town town,
+                                         com.bmf.bmfstown.entity.Resident rider,
+                                         net.minecraft.world.entity.animal.horse.Horse horse) {
+        StableHerd.onDeath(horse);
+        horse.discard();
+        rider.discard();
+        com.bmf.bmfstown.town.TownMembership.disband(level,town.id());
     }
 
     @GameTest(template = "fireworkstests.room13x6x11")

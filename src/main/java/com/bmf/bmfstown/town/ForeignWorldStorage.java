@@ -48,6 +48,15 @@ final class ForeignWorldStorage {
             places.add(row);
         }
         root.put("Places", places);
+        var returning = new ListTag();
+        world.returning.forEach((entity, r) -> {
+            var row = new CompoundTag();
+            row.putUUID("Entity", entity); row.putUUID("Host", r.host()); row.putUUID("Battle", r.battle());
+            row.putUUID("Faction", r.contract().faction()); row.putUUID("Token", r.contract().token());
+            if (r.contract().person() != null) row.putUUID("Person", r.contract().person());
+            row.putBoolean("Fleeing", r.fleeing()); returning.add(row);
+        });
+        root.put("ReturningEnvoys", returning);
         ListTag people = new ListTag();
         for (var p : world.people.values()) {
             var row = new CompoundTag();
@@ -104,6 +113,13 @@ final class ForeignWorldStorage {
         world.anchor = root.contains("Anchor") ? root.getLong("Anchor") : Long.MIN_VALUE;
         world.hostCursor = root.getInt("NextHost");
         world.townCursor = root.getInt("NextTown");
+        for (Tag raw : root.getList("ReturningEnvoys", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) raw;
+            if (row.hasUUID("Entity") && row.hasUUID("Host") && row.hasUUID("Battle") && row.hasUUID("Faction") && row.hasUUID("Token"))
+                world.returning.put(row.getUUID("Entity"), new ForeignWorld.Returning(row.getUUID("Host"), row.getUUID("Battle"),
+                        new ForeignWorld.Expedition(row.getUUID("Faction"), ForeignHistory.uuid(row, "Person"), row.getUUID("Token"), null),
+                        row.getBoolean("Fleeing")));
+        }
         for (Tag raw : root.getList("Places", Tag.TAG_COMPOUND)) {
             CompoundTag row = (CompoundTag) raw;
             if (!row.hasUUID("Id") || row.getString("Dimension").isBlank()) continue;

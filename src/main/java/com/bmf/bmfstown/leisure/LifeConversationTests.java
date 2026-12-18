@@ -684,9 +684,8 @@ public final class LifeConversationTests {
     @GameTest(template = ROOM)
     public static void ordinaryListenerMayChooseSilenceOnTheSameDraw(GameTestHelper h) { campfire(h, 7); }
 
-    // This deliberately exercises stochastic scene arbitration and real campfire seats.
-    // Require two complete independent fixtures (conversation + relationship, not just a chosen line).
-    @GameTest(template = ROOM, attempts = 4, requiredSuccesses = 2)
+    // Require two complete independent fixtures, not retries until a particular topic happens to win.
+    @GameTest(template = ROOM, attempts = 2, requiredSuccesses = 2)
     public static void truePersonalInterestCanCompeteWithTrueExperience(GameTestHelper h) { campfire(h, 8); }
 
     @GameTest(template = ROOM)
@@ -943,6 +942,12 @@ public final class LifeConversationTests {
                         com.bmf.bmfstown.preference.food.FoodPreferenceIndex.PREFIX + "item/minecraft/bread");
                 bread.putBoolean("Likes", true);
                 items.add(bread);
+                // A real resident always has an admiration. Keep the two poles distinct so that
+                // migration cannot randomly create a third (shared social preference) topic.
+                var admiration = new CompoundTag();
+                admiration.putString("Id", SocialPreferences.admire(PersonalityAxis.HOPE, true));
+                admiration.putBoolean("Likes", true);
+                items.add(admiration);
                 preferences.put("Base", items);
                 preferences.putInt("Version", 1);
                 root.put("PreferenceState", preferences);
@@ -954,10 +959,17 @@ public final class LifeConversationTests {
                     var opposing = root.copy();
                     opposing.getCompound("PreferenceState").getList("Base", net.minecraft.nbt.Tag.TAG_COMPOUND)
                             .getCompound(0).putBoolean("Likes", false);
+                    opposing.getCompound("PreferenceState").getList("Base", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                            .getCompound(1).putString("Id", SocialPreferences.admire(PersonalityAxis.WARLIKE, true));
                     b.getPrefs().preferenceState().load(opposing, false);
                 }
                 a.getStatus().setAxis(PersonalityAxis.EXPRESSION, 50);
                 // 先权衡真实故事与真实嗜好；90t 短停留则只够二句，首值接近 0 也不能抢选三句故事。
+                if (mode == 8) {
+                    var rival = LifeStories.choose(level, a, b, Friendships.Venue.CAMPFIRE);
+                    h.assertTrue(rival != null && rival.kind() == LifeStories.Kind.BOOK,
+                            "A genuine book experience must compete with the interest");
+                }
                 a.getRandom().setSeed(mode == 8 ? 0L : 4096L);
                 try (var ear = new com.bmf.bmfstown.gametest.SpeechTests.Ear(level, a.position())) {
                     if (mode == 10) {
@@ -982,7 +994,8 @@ public final class LifeConversationTests {
                     }
                     boolean opened = fire.converse(host, level, () -> 0);
                     boolean told = a.getPersistentData().getCompound(DATA).getCompound("BOOK").getBoolean("Told");
-                    h.assertTrue(opened && ear.linesFrom(a).stream().anyMatch(s -> s.contains("dialog.bmfstown.plaza.like"))
+                    h.assertTrue(opened && ear.linesFrom(a).stream().anyMatch(s -> s.contains("dialog.bmfstown.plaza.like")
+                                    && s.contains("pref.bmfstown.food.item.minecraft.bread"))
                                     && !told,
                             "可回答的个人兴趣没有被一段真实故事彻底挤出；未讲出的故事不记已讲"
                                     + " / opened=" + opened + ", A=" + ear.linesFrom(a)

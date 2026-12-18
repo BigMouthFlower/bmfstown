@@ -75,6 +75,15 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     private static final double HORSE_RIDER_Y =
             -Player.DEFAULT_VEHICLE_ATTACHMENT.y - (1.501D - 12.0D / 16.0D) * (1.0D - 0.9375D);
 
+    @Override
+    protected void renderNameTag(Resident resident, net.minecraft.network.chat.Component name, PoseStack pose,
+                                 MultiBufferSource buffers, int light, float partial) {
+        var label = resident.envoyFaction().isEmpty() ? name :
+                net.minecraft.network.chat.Component.translatable("gui.bmfstown.tribute.envoy_label", resident.envoyFaction())
+                        .withStyle(net.minecraft.ChatFormatting.GOLD).append(" ").append(name.copy().withStyle(net.minecraft.ChatFormatting.WHITE));
+        super.renderNameTag(resident, label, pose, buffers, light, partial);
+    }
+
     private final ResidentModel classicModel;
     private final ResidentModel slimModel;
 

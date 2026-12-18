@@ -75,6 +75,8 @@ public final class StableHerd extends SavedData {
         READY, INVALID, FOREIGN, REGISTERED, AWAY, BUSY, FOAL, UNTAMED, NEED_LEAD, TOO_FAR
     }
 
+    public static boolean serviceReady(Horse horse) { return !horse.isBaby() && horse.isTamed(); }
+
     public Registration registration(Horse horse, Town town, TownZone zone, LivingEntity lead) {
         if (!(horse.level() instanceof ServerLevel level) || level != lead.level() || !lead.isAlive()
                 || !horse.isAlive() || !horse.isAddedToLevel() || !zone.contains(horse.blockPosition())
@@ -87,8 +89,7 @@ public final class StableHerd extends SavedData {
             if (old.out()) return Registration.AWAY;
         }
         if (horse.isVehicle() || horse.isPassenger()) return Registration.BUSY;
-        if (horse.isBaby()) return Registration.FOAL;
-        if (!horse.isTamed()) return Registration.UNTAMED;
+        if (!horse.isBaby() && !horse.isTamed()) return Registration.UNTAMED;
         if (horse.getLeashHolder() != lead) return Registration.NEED_LEAD;
         if (horse.distanceToSqr(lead) > 64) return Registration.TOO_FAR;
         return Registration.READY;
@@ -109,7 +110,7 @@ public final class StableHerd extends SavedData {
         if (old == null || !old.town().equals(town.id()) || !old.zone().equals(zone.id())
                 || !zone.contains(old.home()) || !zone.contains(horse.blockPosition()) || horse.isVehicle() || !horse.isAlive()
                 || horse.isPassenger() || old.out() || !town.zones(TownWandMode.STABLE).contains(zone)) return false;
-        if (rider != null && (!assignable(rider, town) || rider.level() != horse.level() || horseOf(rider) != null)) return false;
+        if (rider != null && (!serviceReady(horse) || !assignable(rider, town) || rider.level() != horse.level() || horseOf(rider) != null)) return false;
         if (rider == null && old.rider() == null) return false;
         put(horse.getUUID(), new Entry(old.town(), old.zone(), old.home(), rider == null ? null : rider.getUUID(), false));
         return true;

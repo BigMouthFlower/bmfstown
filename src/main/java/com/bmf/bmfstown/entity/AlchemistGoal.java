@@ -834,6 +834,7 @@ public class AlchemistGoal extends Goal {
         if (st.isEmpty()) {
             cargo().remove(idx);
         }
+        if (cargo().isEmpty()) this.resident.workshopReturns.liveOwner=null;
         return out;
     }
 
@@ -842,6 +843,7 @@ public class AlchemistGoal extends Goal {
         if (st.isEmpty()) {
             return;
         }
+        this.resident.workshopReturns.liveOwner=this.townId;
         int limit = st.getMaxStackSize();
         for (ItemStack have : cargo()) {
             if (have.getCount() < limit && ItemStack.isSameItemSameComponents(have, st)) {
@@ -859,10 +861,16 @@ public class AlchemistGoal extends Goal {
         cargo().add(st);
     }
 
-    /** 打断、下班、读档孤儿回收。先退可达容器，余量进背包，最后才落地。 */
+    /** 打断、下班、读档孤儿回收。先退可交互容器，余量留在本镇待还货列，不能混进私有背包。 */
     private void returnCargoToContainers(ServerLevel level) {
+        var returns = this.resident.workshopReturns;
+        UUID owner = returns.liveOwner != null ? returns.liveOwner : this.townId;
+        var town = this.resident.boundTown();
+        if (owner == null) return; // unidentified old cargo stays in the dedicated work list
         List<Container> targets = new ArrayList<>();
-        for (BlockPos pos : validContainers(level)) {
+        var pool = town != null && owner.equals(town.id()) ? town.workshop().containers : java.util.Collections.<Long>emptyList();
+        for (long packed : pool) {
+            var pos = BlockPos.of(packed);
             if (level.hasChunkAt(pos) && NavOps.canInteract(this.resident, pos, JobKit.RETURN_REACH)) {
                 Container target = containerAt(level, pos);
                 if (target != null) {
@@ -883,12 +891,9 @@ public class AlchemistGoal extends Goal {
                 }
                 JobKit.storeItem(target, st);
             }
-            // 远箱时先进背包，后续待还；入包前同样要拆分，防止重新保存超栈。
-            while (!st.isEmpty()) {
-                JobKit.stowOrDrop(this.resident, st.split(st.getMaxStackSize()));
-            }
         }
-        cargo().clear();
+        returns.take(owner, cargo());
+        returns.liveOwner=null;
     }
 
     /** 本周期缺什么料 → 去最近的登记容器拿（统一池）。定点补料模式只补缺的那件。 */

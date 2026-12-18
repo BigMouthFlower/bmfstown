@@ -42,6 +42,7 @@ public class BmfTown {
         // 注册必须在其它初始化之前，加载发生在 mod 构造之后、
         // 实体属性注册之前——所以 Config.* 在 createAttributes 里可用。
         modContainer.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+        modContainer.registerConfig(ModConfig.Type.CLIENT, com.bmf.bmfstown.config.RaidHudConfig.SPEC);
 
         // ---- 注册器挂载 ----
         // 每加一类内容（物品/方块/实体/组件），就在这里多一行。

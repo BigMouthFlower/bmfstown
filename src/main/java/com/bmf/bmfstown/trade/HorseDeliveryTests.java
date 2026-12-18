@@ -55,34 +55,49 @@ public final class HorseDeliveryTests {
     }
 
     @GameTest(template = "fireworkstests.room13x6x11", batch = "barter")
-    public static void unloadedOrderExpiresWithoutRestockingOrCharging(GameTestHelper h) {
+    public static void deliveryCanStartByWalkingAwayFromItsDestination(GameTestHelper h) {
+        for (int x=0;x<13;x++) for (int z=0;z<11;z++) {
+            h.setBlock(new BlockPos(x,0,z),Blocks.STONE);
+            for (int y=1;y<=4;y++) {
+                boolean wall = x==7 && z>=3 && z<=7 || x>=3 && x<=7 && (z==3 || z==7);
+                h.setBlock(new BlockPos(x,y,z),wall?Blocks.STONE:Blocks.AIR);
+            }
+        }
+        var horse = h.spawn(EntityType.HORSE,new BlockPos(5,1,5));
+        horse.setAge(0);
+        horse.setOnGround(true);
+        var from = horse.blockPosition();
+        var goal = h.absolutePos(new BlockPos(9,1,5));
+        var path = DeliveryWalk.findDetourForGameTest(h.getLevel(),horse,goal);
+        h.assertTrue(!path.isEmpty() && path.getLast().equals(goal)
+                && path.stream().anyMatch(p -> p.distSqr(goal)>from.distSqr(goal)+4),
+                "the horse should find the U-shaped detour even though it first increases the remaining straight-line distance");
+        h.succeed();
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", batch = "barter")
+    public static void unloadedOrderSurvivesLegacyDeadlineWithoutRestocking(GameTestHelper h) {
         try (var f = CaravanVisitTests.start(h)) {
             var cargo = CaravanCargo.get(f.level());
             var lot = cargo.lots.get(f.visit());
-            var missing = UUID.randomUUID();
-            lot.horseOrder = missing;
-            lot.horseUntil = f.level().getGameTime() + 1800;
+            var horse = UUID.randomUUID();
+            var customer = new FakePlayer(f.level(),new GameProfile(UUID.randomUUID(),"buyer"));
+            lot.horseOrder = horse;
+            lot.horseBuyer = customer.getUUID();
             var reg = f.level().registryAccess();
-            var reload = CaravanCargo.load(cargo.save(new CompoundTag(), reg), reg);
-            h.assertTrue(reload.lots.get(f.visit()).horseUntil == lot.horseUntil
-                    && missing.equals(reload.lots.get(f.visit()).horseOrder), "读档丢失在途单时限");
+            var saved = cargo.save(new CompoundTag(),reg);
+            for (var obj : saved.getList("Lots",net.minecraft.nbt.Tag.TAG_COMPOUND))
+                ((CompoundTag)obj).putLong("HorseUntil",-10);
+            var reload = CaravanCargo.load(saved,reg).lots.get(f.visit());
+            h.assertTrue(horse.equals(reload.horseOrder) && customer.getUUID().equals(reload.horseBuyer),
+                    "a legacy expired deadline must not consume or discard an unloaded order");
             HorseDelivery.available(f.level(), f.host());
-            h.assertTrue(missing.equals(lot.horseOrder), "区块卸载不应提前取消");
-            lot.horseUntil = f.level().getGameTime() - 1;
-            HorseDelivery.available(f.level(), f.host());
-            h.assertTrue(lot.horseOrder == null && !lot.horseSold && lot.horseUntil == 0, "马卸载过期后整趟商队无法再送马");
-            lot.horseOrder = missing;
-            HorseDelivery.available(f.level(), f.host());
-            h.assertTrue(missing.equals(lot.horseOrder) && lot.horseUntil == f.level().getGameTime() + 1800,
-                    "旧档缺少截止时间时，首次发现应留出兼容恢复窗口");
-            var present = h.spawn(EntityType.HORSE, new BlockPos(5,1,4));
-            lot.horseOrder = present.getUUID();
-            lot.horseUntil = f.level().getGameTime() - 1;
-            HorseDelivery.available(f.level(), f.host());
-            h.assertTrue(lot.horseOrder == null && !lot.horseSold, "实体可见但区块不走 tick 时，刷新也要清理过期单");
-            present.getPersistentData().put("BmfHorseOrder", new CompoundTag());
-            HorseDelivery.lead(new net.neoforged.neoforge.event.tick.EntityTickEvent.Pre(present));
-            h.assertTrue(present.isRemoved(), "无效在途标记不能变成免费活马");
+            h.assertTrue(horse.equals(lot.horseOrder) && HorseDelivery.delivering(f.level(),f.visit(),lot.merchant),
+                    "unloaded order or departure reservation lost");
+            var stranger = new FakePlayer(f.level(),new GameProfile(UUID.randomUUID(),"other"));
+            h.assertTrue(!"withdrawn".equals(HorseDelivery.withdraw(stranger,f.host(),horse)), "foreign buyer cancelled an order");
+            h.assertTrue("withdrawn".equals(HorseDelivery.withdraw(customer,f.host(),horse)) && lot.horseOrder == null && !lot.horseSold,
+                    "unloaded order cancellation permanently locked the trader");
         }
         h.succeed();
     }
@@ -105,10 +120,17 @@ public final class HorseDeliveryTests {
             h.assertTrue(!HorseDelivery.deliver(p, f.host(), zone, lot, f.guest(), horse, 24)
                     && p.getInventory().countItem(Items.IRON_INGOT) == 48, "到达前扣款");
             horse.setPos(f.guest().position());
+            p.setPos(f.guest().getX()+40, f.guest().getY(), f.guest().getZ());
+            var chest = new net.minecraft.world.SimpleContainer(27);
+            chest.setItem(0, new ItemStack(Items.IRON_INGOT,40));
+            p.containerMenu = net.minecraft.world.inventory.ChestMenu.threeRows(2,p.getInventory(),chest);
+            p.containerMenu.setCarried(new ItemStack(Items.IRON_INGOT,7));
             h.assertTrue(HorseDelivery.deliver(p, f.host(), zone, lot, f.guest(), horse, 24)
                     && StableHerd.get(f.level()).entry(horse) != null && horse.getLeashData() == null, "完成后未登记");
             h.assertTrue(!HorseDelivery.deliver(p, f.host(), zone, lot, f.guest(), horse, 24)
                     && p.getInventory().countItem(Items.IRON_INGOT) == 24, "同单重复结算");
+            h.assertTrue(chest.getItem(0).getCount()==40 && p.containerMenu.getCarried().getCount()==7,
+                    "open chest contents or cursor were debited");
             var reg = f.level().registryAccess();
             var reload = CaravanCargo.load(data.save(new CompoundTag(), reg), reg);
             h.assertTrue(reload.lots.get(f.visit()).horseSold && reload.lots.get(f.visit()).horseOrder == null, "重载补货");

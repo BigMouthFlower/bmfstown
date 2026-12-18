@@ -17,8 +17,7 @@ import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
  * 专用服务器上根本不会碰它 —— 所以这里放任何渲染相关代码都是安全的，
  * 比如注册实体渲染器、模型层、屏幕等。
  *
- * <p>注意：{@code bus = EventBusSubscriber.Bus.MOD} 在 NeoForge 21.1 中
- * 已标记为「待删除」，且默认就是 MOD 总线，所以不再显式写出。
+ * <p>NeoForge 按订阅方法的事件类型选择总线。
  */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
 public final class BmfTownClient {

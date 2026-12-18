@@ -371,6 +371,23 @@ public final class ChronicleTests {
                 h.assertTrue(state.mirror(mirror).getValue(BulletinBoardBlock.FACING) == mirror.mirror(facing),
                         "镜像错误：" + facing + "/" + mirror);
             }
+            var rackFacing = com.bmf.bmfstown.block.TackRackBlock.FACING;
+            var rack = ModBlocks.TACK_RACK.get().defaultBlockState().setValue(rackFacing, facing);
+            h.assertTrue(NbtUtils.readBlockState(blocks, NbtUtils.writeBlockState(rack)).equals(rack),
+                    "马具架朝向读档不一致：" + facing);
+            for (var rotation : Rotation.values()) {
+                h.assertTrue(rack.rotate(h.getLevel(), pos, rotation).getValue(rackFacing) == rotation.rotate(facing),
+                        "马具架旋转错误：" + facing + "/" + rotation);
+            }
+            for (var mirror : Mirror.values()) {
+                var mirrored = rack.mirror(mirror);
+                var expected = mirror.mirror(facing);
+                h.assertTrue(mirrored.getValue(rackFacing) == expected,
+                        "马具架镜像错误：" + facing + "/" + mirror);
+                var box = mirrored.getShape(h.getLevel(), pos).bounds();
+                h.assertTrue((box.getXsize() > box.getZsize()) == (expected.getAxis() == Direction.Axis.Z),
+                        "马具架镜像后的轮廓方向应与变换后的文字/模型朝向一致：" + facing + "/" + mirror);
+            }
             h.assertTrue(net.minecraft.world.level.block.Block.isShapeFullBlock(state.getShape(h.getLevel(), pos))
                     && net.minecraft.world.level.block.Block.isShapeFullBlock(state.getCollisionShape(h.getLevel(), pos)),
                     "公告栏的轮廓和碰撞应为完整一格：" + facing);

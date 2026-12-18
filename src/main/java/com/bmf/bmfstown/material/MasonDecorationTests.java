@@ -193,6 +193,48 @@ public final class MasonDecorationTests {
         });
     }
 
+    @GameTest(template = TEMPLATE, timeoutTicks = 400)
+    public static void masonCompletesConfirmedRoadAfterSteppingDown(GameTestHelper helper) {
+        Town town = town(helper);
+        ServerLevel level = helper.getLevel();
+        var old = Blocks.COBBLESTONE.defaultBlockState();
+        var mossy = Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+        var original = new java.util.LinkedHashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        for (int x = 0; x <= 8; x++) {
+            for (int z = 0; z <= 7; z++) {
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+                if (x <= 6 && z <= 1) {
+                    helper.setBlock(new BlockPos(x, 1, z), Blocks.COBBLESTONE);
+                    original.put(absolute(helper, x, 1, z), old);
+                }
+            }
+        }
+        // A valid, predetermined pattern isolates the walk off the road edge from procedural accent choices.
+        var changes = java.util.List.of(
+                new MasonDecoration.Change(absolute(helper, 0, 1, 0), old, mossy, 0),
+                new MasonDecoration.Change(absolute(helper, 4, 1, 0), old, mossy, 0),
+                new MasonDecoration.Change(absolute(helper, 0, 1, 1), old, mossy, 0));
+        var style = new MasonDecoration.Style("old", MasonDecoration.Surface.STONE_ROAD,
+                Blocks.COBBLESTONE, java.util.List.of());
+        var plan = new MasonDecoration.Plan(style, Direction.UP, java.util.Map.copyOf(original), changes);
+        var mason = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 6));
+        mason.getIdentity().setProfession(ProfessionType.STONEMASON);
+        mason.getIdentity().setTownId(town.id());
+        mason.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.GHOSTWRITER);
+        mason.syncClient();
+        var player = new ServerPlayer(level.getServer(), level,
+                new GameProfile(UUID.randomUUID(), "mason-road-edge"), ClientInformation.createDefault());
+        var store = MasonDecorationJobs.get(level.getServer());
+        require(store.submit(player, mason, town, plan).equals("accepted"), "Mason refused the valid edge plan");
+        require(changes.stream().allMatch(change -> level.getBlockState(change.pos()) == change.before()),
+                "Confirmation edited a block without physical work");
+        helper.succeedWhen(() -> {
+            require(store.job(mason.getUUID()) == null, "Mason has not settled the edge plan");
+            require(changes.stream().allMatch(change -> level.getBlockState(change.pos()) == change.after()),
+                    "A valid road cell was skipped when the mason stepped down");
+        });
+    }
+
     @GameTest(template = TEMPLATE)
     public static void onlyConfirmedMasonDeathCancelsJob(GameTestHelper helper) {
         Town town = town(helper);

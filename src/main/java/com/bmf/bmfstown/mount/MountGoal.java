@@ -119,7 +119,7 @@ public final class MountGoal extends Goal {
             if (battle && chargeTarget == target && owner.hasLineOfSight(target)) return;
         } else if (owner.getVehicle() instanceof Horse horse) {
             var bond = StableHerd.get(level).entry(horse);
-            if (bond != null && owner.getUUID().equals(bond.rider()) && (!battle || !bond.validRider(owner)
+            if (bond != null && owner.getUUID().equals(bond.rider()) && (!battle || !StableHerd.serviceReady(horse) || !bond.validRider(owner)
                     || owner.getControlledVehicle() != horse || !routeSafe(owner, horse, level))) {
                 horse.getNavigation().stop();
                 owner.stopRiding();
@@ -184,7 +184,7 @@ public final class MountGoal extends Goal {
             var id = herd.horseOf(owner);
             if (id == null || !(level.getEntity(id) instanceof Horse horse)) return false;
             var entry = herd.entry(horse);
-            if (entry == null || !entry.validRider(owner) || entry.stable(level) == null) return false;
+            if (!StableHerd.serviceReady(horse) || entry == null || !entry.validRider(owner) || entry.stable(level) == null) return false;
             if (returning && (!entry.out() || !level.hasChunkAt(entry.home()))) return false;
             if (!returning && !entry.out() && !entry.stable(level).contains(horse.blockPosition())) return false;
             home = entry.home();
@@ -206,7 +206,7 @@ public final class MountGoal extends Goal {
                 || (owner.getTarget() == null) != returning || owner.level().getGameTime() >= deadline) return false;
         if (mount instanceof Horse horse) {
             var row = StableHerd.get((ServerLevel)owner.level()).entry(horse);
-            if (row == null || !row.validRider(owner)
+            if (!StableHerd.serviceReady(horse) || row == null || !row.validRider(owner)
                     || row.stable((ServerLevel)owner.level()) == null || returning && !row.out()) return false;
         }
         return returning || owner.distanceToSqr(owner.getTarget()) > 4;
