@@ -9,7 +9,7 @@ import java.util.List;
  * 不代表只能用调试命令。工人线索、材质发现和配方书成书等业务会在满足各自条件后
  * 调用 {@link UnlockState#unlockIfNew}；管理命令也可用于调试。
  *
- * <p>战士不登记——初始职业永远可选（{@link JobUnlocks} 里特判）。
+ * <p>战士、簿记员与铁匠不登记——默认开放职业永远可选（{@link JobUnlocks} 里特判）。
  */
 public final class UnlockBootstrap {
 
@@ -22,8 +22,6 @@ public final class UnlockBootstrap {
         }
         UnlockRegistry.define(UnlockDefinition.manual("unlock.job.worker", "job",
                 List.of(), "unlock.bmfstown.job.worker.name"));
-        UnlockRegistry.define(UnlockDefinition.manual("unlock.job.bookkeeper", "job",
-                List.of(), "unlock.bmfstown.job.bookkeeper.name"));
         UnlockRegistry.define(UnlockDefinition.manual("unlock.job.scholar", "job",
                 List.of(), "unlock.bmfstown.job.scholar.name"));
     }

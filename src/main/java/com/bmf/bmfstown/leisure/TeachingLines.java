@@ -18,6 +18,7 @@ final class TeachingLines {
             case COMBAT, VIGILANCE, FIREWORKS, MASONRY -> 3;
             case CRAFTING, ALCHEMY -> 6;
             case BOOKKEEPING, SCHOLARSHIP -> 8;
+            case SMITHING -> 1;
         };
     }
 

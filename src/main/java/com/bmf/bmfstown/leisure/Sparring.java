@@ -339,6 +339,7 @@ final class Sparring {
         Events.happenWith(loser, level, EventType.SPAR_LOST, null,
                 new Events.Args(null, winner.getName().getString(), null, null, winner.getUUID().toString()).withPerson(winner.getUUID()));
         Friendships.get(level).jointActivity(level, first, second, day, Friendships.JointActivity.SPARRING);
+        com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "sparring", first, second);
         return true;
     }
 

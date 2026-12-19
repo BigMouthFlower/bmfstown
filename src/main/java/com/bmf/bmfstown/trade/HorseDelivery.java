@@ -123,7 +123,7 @@ public final class HorseDelivery {
 
     private static boolean buyer(ServerPlayer player, Town town) {
         return player != null && !player.hasDisconnected() && player.isAlive() && !player.isSpectator()
-                && (town.isMember(player.getUUID()) || player.getUUID().equals(town.ownerId()));
+                && town.isMember(player.getUUID());
     }
 
     @Occurrence(value = "stable.order", topic = "stable")

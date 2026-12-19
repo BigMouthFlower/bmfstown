@@ -419,6 +419,10 @@ public class MilestoneTests {
         for (ProfessionType profession : ProfessionType.values()) {
             String[] nodes = Perks.nodesFor(profession);
             String[][] branches = Perks.branchesFor(profession);
+            if (nodes.length == 0) {
+                c.isTrue(branches.length == 0, "无天赋职业不得借用分支 " + profession);
+                continue;
+            }
             String node = nodes[0];
             String branch = branches[0][0];
             nodes[0] = "probe";

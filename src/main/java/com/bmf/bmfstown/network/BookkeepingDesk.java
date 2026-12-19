@@ -62,7 +62,7 @@ public final class BookkeepingDesk {
 
     private static boolean permitted(ServerPlayer player, Town town) {
         return player.isAlive() && !player.isRemoved() && !player.isSpectator()
-                && (player.isCreative() || town.isMember(player.getUUID()));
+                && town.isMember(player.getUUID());
     }
 
     private static Town at(ServerLevel level, BlockPos pos) {

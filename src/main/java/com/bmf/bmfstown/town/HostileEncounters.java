@@ -166,7 +166,8 @@ public final class HostileEncounters {
             int streak = Math.min(4, data.terms.getOrDefault(t.route, new Terms(0, 0)).consecutive() + 1);
             sendEnvoyHome(level, t, false);
             close(level, data, t, streak);
-            note(level, town, "paid");
+            RaidHudSync.ended(level,town,t,"paid");
+            GuideProgress.get(level).discover(player, "envoy");
             return 0;
         } finally {
             t.checkingOut = false;
@@ -178,7 +179,9 @@ public final class HostileEncounters {
         if (t == null) return 1;
         var level = player.serverLevel();
         sendEnvoyHome(level, t, true);
+        t.warningReason="refused";
         warning(level, HostileEncountersData.get(level), t, false);
+        GuideProgress.get(level).discover(player, java.util.List.of("envoy", "raid"));
         return 0;
     }
 
@@ -292,7 +295,7 @@ public final class HostileEncounters {
             town.min().getY(), (int)(((long)town.min().getZ() + town.max().getZ()) / 2)); }
 
     private static boolean member(Town town, ServerPlayer player) {
-        return player.getUUID().equals(town.ownerId()) || town.isMember(player.getUUID());
+        return town.isMember(player.getUUID());
     }
 
     private static List<ServerPlayer> presenting(ServerLevel level, Town town) {
@@ -330,9 +333,6 @@ public final class HostileEncounters {
             return false;
         }
         data.setDirty();
-        var announcement = Component.translatable("town.bmfstown.tribute.envoy", town.name());
-        for (ServerPlayer player : presenting(level, town))
-            player.displayClientMessage(announcement, false);
         return true;
     }
 
@@ -386,6 +386,7 @@ public final class HostileEncounters {
 
     private static void switchToWarning(ServerLevel level, HostileEncountersData data, Ticket t,
                                         boolean killed, long beginsAt) {
+        if (killed) t.warningReason="killed";
         t.phase = Phase.WARNING;
         t.deadline = beginsAt + (killed ? MURDER_WARNING : NORMAL_WARNING);
         t.warningDuration = killed ? MURDER_WARNING : NORMAL_WARNING;
@@ -393,8 +394,6 @@ public final class HostileEncounters {
         if (!killed) sendEnvoyHome(level, t, false);
         for (UUID id : List.copyOf(t.actors.keySet())) removeActor(level, t, id, killed);
         data.setDirty();
-        var town = TownSaveData.get(level).findTown(t.route.town());
-        if (town != null) note(level, town, killed ? "warning_short" : "warning");
     }
 
     private static void update(ServerLevel level, HostileEncountersData data, Town town, Ticket t) {
@@ -411,6 +410,7 @@ public final class HostileEncounters {
                 data.setDirty();
             }
             if (t.phase == Phase.DEMAND && termsRemaining(level, t) == 0) {
+                t.warningReason="expired";
                 switchToWarning(level, data, t, false, t.deadline);
             }
             if (t.phase == Phase.WARNING && termsRemaining(level, t) == 0
@@ -428,7 +428,6 @@ public final class HostileEncounters {
                 else close(level, data, t, 0); // 行政移除或切和平不是实际阵亡，也不冒充守胜。
             } else if (t.remaining == 0 || level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) {
                 withdraw(level, data, t);
-                note(level, town, "time_up");
             } else if (level.getGameTime() % 20 == 0) {
                 if (!t.pendingSeats.isEmpty() && level.getGameTime() % 40 == 0) launch(level,data,town,t);
                 if (t.phase == Phase.BATTLE) orderRaiders(level, town, t);
@@ -482,7 +481,6 @@ public final class HostileEncounters {
             t.phase=Phase.BATTLE;
             t.deadline=Long.MIN_VALUE;
             t.remaining=RaidForces.battleTicks(t.initial);
-            note(level,town,"raid");
         }
         data.setDirty();
     }
@@ -521,12 +519,10 @@ public final class HostileEncounters {
         t.reserveLeader=null;
         t.waitingForExterior=false;
         if(t.actors.isEmpty()) formationFailed(level,data,town,t);
-        else note(level,town,"reserve_turned_back");
     }
 
     private static void formationFailed(ServerLevel level,HostileEncountersData data,Town town,Ticket t) {
         RaidHudSync.ended(level,town,t,"failed");
-        note(level,town,"formation_failed");
         if (t.actors.isEmpty()) close(level,data,t,0);
         else withdraw(level,data,t);
     }
@@ -724,7 +720,7 @@ public final class HostileEncounters {
         Chronicle.add(level, town.id(), "hostile:defended:" + t.id, "奇闻",
                 "「" + town.name() + "」击退了外镇来袭。", null, null);
         com.bmf.bmfstown.entity.RaidCelebration.start(level,town,t.id);
-        note(level, town, "defended");
+        GuideProgress.get(level).discoverWitnesses(presenting(level, town), "raid");
     }
 
     private static void withdraw(ServerLevel level, HostileEncountersData data, Ticket t) {
@@ -1073,8 +1069,4 @@ public final class HostileEncounters {
         }
     }
 
-    private static void note(ServerLevel level, Town town, String key) {
-        for (ServerPlayer player : presenting(level, town))
-            player.displayClientMessage(Component.translatable("town.bmfstown.tribute." + key, town.name()), false);
-    }
 }

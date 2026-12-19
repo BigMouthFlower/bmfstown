@@ -96,8 +96,7 @@ public final class CaravanTrade {
     private static String refusal(ServerPlayer player, Resident guest, Town host) {
         if (host == null || !guest.isAlive() || !player.isAlive() || player.isSpectator()
                 || player.hasDisconnected() || player.isRemoved() || player.level() != guest.level()
-                || player.containerMenu != player.inventoryMenu
-                || !(host.isMember(player.getUUID()) || player.getUUID().equals(host.ownerId()))) return "closed";
+                || player.containerMenu != player.inventoryMenu) return "closed";
         if (player.distanceToSqr(guest) > 64) return "visitor_far";
         return player.hasLineOfSight(guest) ? "" : "visitor_sight";
     }
@@ -130,6 +129,7 @@ public final class CaravanTrade {
         if (target == null) return new Quote(animal, null, false, false, denied);
         if (denied.isEmpty() && (!lot.plaza.closerToCenterThan(animal.position(), 12)
                 || !host.containsEntity(animal.blockPosition()))) denied = key("away");
+        if (!host.isMember(player.getUUID())) return new Quote(animal, null, false, false, "member.bmfstown.denied");
         if (resident == null) return new Quote(animal, null, false, false, key("left"));
         if (!denied.isEmpty()) return new Quote(animal, resident, false, false, denied);
         if (!Companions.supported(animal)) return new Quote(animal, resident, false, false, key("player_only"));
@@ -212,7 +212,7 @@ public final class CaravanTrade {
                 offer == null ? Component.empty() : offer.item.getDescription(),
                 q.animal == null ? Component.empty() : q.animal.getType().getDescription(),
                 q.recipient == null ? "" : q.recipient.getName().getString(), target != null, q.free, q.likes,
-                q.denied, ForeignVisits.canSettle(guest), message, offers, draft.offer, payment,
+                q.denied, host.isMember(player.getUUID()) && ForeignVisits.canSettle(guest), message, offers, draft.offer, payment,
                 plan == null ? 0 : Math.min(100, 100 * plan.offered() / offer.need),
                 plan != null && plan.serious(offer.need), draft.confirming);
     }
@@ -356,6 +356,7 @@ public final class CaravanTrade {
                     data.setDirty();
                     return key("changed");
                 }
+                com.bmf.bmfstown.town.GuideProgress.get(player.serverLevel()).discover(player, "companions");
             } else {
                 q.animal.setLeashedTo(player, true);
                 com.bmf.bmfstown.pet.AnimalNames.ensureNamed(q.animal);

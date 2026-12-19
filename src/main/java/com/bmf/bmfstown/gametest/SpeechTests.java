@@ -104,9 +104,7 @@ public final class SpeechTests {
         var level = h.getLevel();
         Resident ordinary = speaker(h, 2), comparator = speaker(h, 5);
         for (Resident r : List.of(ordinary, comparator)) {
-            var traits = new net.minecraft.nbt.CompoundTag();
-            traits.putBoolean("LegacyDispositionMigrated", true);
-            r.getTraitState().loadFrom(traits);
+            r.getTraitState().loadFrom(new net.minecraft.nbt.CompoundTag());
             r.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.HOPE, 50);
             r.getStatus().setMood(50);
         }
@@ -164,9 +162,9 @@ public final class SpeechTests {
         h.runAfterDelay(6, () -> {
             try (var ear = new Ear(level, newResident.position())) {
                 var active = newResident.getTraitState().trait();
-                h.assertTrue(active != null && active.isPrimary()
+                h.assertTrue(active != null && active.isPrimary() && !active.isRetiredPrimary()
                                 && active.id().equals(ear.primaryTraitFromPanel(newResident)),
-                        "自然初始化按首个有效 AI 心跳抽到合法主特性，真实面板包发同一个 ID");
+                        "自然初始化按首个有效 AI 心跳抽到合法有效特性，真实面板包发同一个 ID");
                 h.assertTrue("".equals(ear.primaryTraitFromPanel(empty)) && "".equals(ear.primaryTraitFromPanel(unknown))
                                 && "walrus".equals(ear.primaryTraitFromPanel(known))
                                 && unknown.getTraitState().save().getString("TraitId").equals("future:unrecognized"),

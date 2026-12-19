@@ -229,7 +229,7 @@ public final class SpeechOverlay {
                 drawSparNotice(mc, graphics, cue, Math.min(top, bottom), icons);
                 return;
             }
-            if (ChatHudBounds.any()) {
+            {
                 int safe = layoutStack(mc, graphics, entries, settings, now, top, bottom, icons, false);
                 if (safe < bottom) {
                     bottom = safe;

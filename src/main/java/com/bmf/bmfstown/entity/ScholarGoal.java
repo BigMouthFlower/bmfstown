@@ -566,6 +566,7 @@ public class ScholarGoal extends Goal {
         setActiveWip(ItemStack.EMPTY);
         this.resident.setScholarVisual(false);
         settlePublication(content, level);
+        com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "rare_books", this.resident);
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.BOOKS_WRITTEN, 1);
         this.resident.syncClient();

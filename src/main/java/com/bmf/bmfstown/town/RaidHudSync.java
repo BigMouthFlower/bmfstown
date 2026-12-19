@@ -18,24 +18,33 @@ import java.util.*;
 @EventBusSubscriber(modid=BmfTown.MOD_ID)
 public final class RaidHudSync {
     private record Sent(View view, long at) {}
-    private record Ending(UUID town, View view,long until) {}
     private record Entry(Town town,View view) {}
     private static final class Cache {
         final Map<ServerPlayer,Map<UUID,Sent>> viewers=new WeakHashMap<>();
-        final Map<UUID,Ending> endings=new HashMap<>();
         long lastDay=Long.MIN_VALUE;
     }
     private static final Map<MinecraftServer,Cache> caches=new WeakHashMap<>();
     private static Cache cache(MinecraftServer s) {return caches.computeIfAbsent(s,k->new Cache());}
+    /** Membership edits invalidate the subscription projection on the next server tick. */
+    public static void membersChanged(MinecraftServer server) {
+        var c=caches.get(server);
+        if(c!=null)c.lastDay=Long.MIN_VALUE;
+    }
     static boolean mayView(Town town, UUID player) {
         // Open workshop access does not make an outsider a recipient of town-wide alerts.
-        return player.equals(town.ownerId()) || town.members().containsKey(player);
+        return town.members().containsKey(player);
+    }
+    static boolean mayReceive(Town town, ServerPlayer player) {
+        if(mayView(town,player.getUUID())) return true;
+        return player.isAlive() && !player.isSpectator() && !player.isFakePlayer()
+                && player.serverLevel().dimension().location().toString().equals(town.dimension())
+                && town.containsEntity(player.blockPosition());
     }
     static void ended(ServerLevel level,Town town,Ticket t,String result) {
         if(town==null) return;
-        var state=switch(result){case "won" -> State.WON;case "failed"->State.FAILED;default->State.WITHDREW;};
-        var v=new View(t.id,state,town.name(),foreign(level,t),0,0,0,false);
-        cache(level.getServer()).endings.putIfAbsent(t.id,new Ending(town.id(),v,level.getGameTime()+120));
+        var data=HostileEncountersData.get(level);
+        var outcome=new HostileEncountersData.Outcome(town.id(),town.name(),foreign(level,t),result,level.getGameTime()+160);
+        if(data.outcomes.putIfAbsent(t.id,outcome)==null)data.setDirty();
     }
     private static String foreign(ServerLevel l,Ticket t) {
         var f=ForeignVisitsData.get(l).factions.get(t.route.faction()); return f==null?"":f.name();
@@ -60,30 +69,50 @@ public final class RaidHudSync {
             }
             running=n>0 && l.getServer().overworld().getGameRules().getBoolean(GameRules.RULE_DAYLIGHT);
         }
-        return new View(t.id,state,town.name(),foreign(l,t),n,total,enemies,running);
+        RaidHudPackets.Envoy envoy=null;
+        var goods=new ArrayList<RaidHudPackets.Cost>();
+        if(state==State.DEMAND) {
+            t.goods.forEach((id,count)->goods.add(new RaidHudPackets.Cost(id,count)));
+            for(var e:t.actors.entrySet()) if(e.getValue().role()==HostileEncountersData.Role.ENVOY) {
+                if(l.getEntity(e.getKey()) instanceof net.minecraft.world.entity.LivingEntity live && live.isAlive())
+                    envoy=new RaidHudPackets.Envoy(e.getKey(),live.getName().getString(),town.dimension(),live.blockPosition());
+                break;
+            }
+        }
+        String detail=state==State.WARNING?t.warningReason:
+                t.undeployed>0 && state==State.BATTLE?"reserve_turned_back":"";
+        return new View(t.id,state,town.name(),foreign(l,t),n,total,enemies,running,detail,List.copyOf(goods),envoy);
     }
     @SubscribeEvent public static void tick(ServerTickEvent.Post event) {
-        var s=event.getServer(); var ow=s.overworld(); var c=cache(s); long now=ow.getGameTime(),day=ow.getDayTime();
+        sync(event.getServer(),event.getServer().getPlayerList().getPlayers());
+    }
+    static void sync(MinecraftServer s,List<ServerPlayer> receivers) {
+        var ow=s.overworld(); var c=cache(s); long now=ow.getGameTime(),day=ow.getDayTime();
         boolean jump=c.lastDay==Long.MIN_VALUE || day<c.lastDay || day-c.lastDay>1;
         c.lastDay=day;
         if(!jump && now%5!=0) return;
-        c.endings.values().removeIf(e->now>=e.until);
-        if(c.viewers.isEmpty() && c.endings.isEmpty() && HostileEncountersData.get(ow).tickets.isEmpty())return;
+        var data=HostileEncountersData.get(ow);
+        if(data.outcomes.values().removeIf(e->now>=e.until()))data.setDirty();
+        if(c.viewers.isEmpty() && data.outcomes.isEmpty() && HostileEncountersData.get(ow).tickets.isEmpty())return;
         var entries=new ArrayList<Entry>();
         if(ForeignWorld.hostilityEnabled()){
-            for(var e:c.endings.values()) {
-                var town=TownSaveData.get(ow).findTown(e.town); if(town!=null)entries.add(new Entry(town,e.view));
-            }
+            data.outcomes.forEach((id,o)->{
+                var town=TownSaveData.get(ow).findTown(o.town());
+                if(town!=null){
+                    var state=switch(o.result()){case "won"->State.WON;case "failed"->State.FAILED;case "paid"->State.PAID;default->State.WITHDREW;};
+                    entries.add(new Entry(town,new View(id,state,o.townName(),o.faction(),0,0,0,false)));
+                }
+            });
             for(var t:HostileEncountersData.get(ow).tickets.values()){
-                var town=TownSaveData.get(ow).findTown(t.route.town()); if(town==null||c.endings.containsKey(t.id))continue;
+                var town=TownSaveData.get(ow).findTown(t.route.town()); if(town==null||data.outcomes.containsKey(t.id))continue;
                 for(var l:s.getAllLevels())if(l.dimension().location().toString().equals(town.dimension())){
                     var v=project(l,town,t);if(v!=null)entries.add(new Entry(town,v));break;
                 }
             }
         }
-        for(var p:s.getPlayerList().getPlayers()){
+        for(var p:receivers){
             var sent=c.viewers.get(p); var keep=new HashSet<UUID>();
-            for(var e:entries)if(mayView(e.town,p.getUUID())){
+            for(var e:entries)if(mayReceive(e.town,p)){
                 if(sent==null)sent=new HashMap<>();
                 var v=e.view; var prev=sent.get(v.encounter()); keep.add(v.encounter());
                 if(prev==null||now-prev.at>=80||!prev.view.withTime(prev.view.after(now-prev.at)).equals(v)){
@@ -91,7 +120,7 @@ public final class RaidHudSync {
                 }
             }
             if(sent!=null){
-                for(var id:List.copyOf(sent.keySet()))if(!keep.contains(id)){RaidHudPackets.send(p,RaidHudPackets.clear(id));sent.remove(id);}
+                for(var id:List.copyOf(sent.keySet()))if(!keep.contains(id) && RaidHudPackets.send(p,RaidHudPackets.clear(id)))sent.remove(id);
                 if(sent.isEmpty())c.viewers.remove(p);
             }
         }

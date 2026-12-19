@@ -1,7 +1,7 @@
 package com.bmf.bmfstown.client.speech;
 
 /** Local reading time and HUD geometry. These values must never affect server speech or social AI. */
-final class SpeechPresentation {
+public final class SpeechPresentation {
     private SpeechPresentation() {
     }
 
@@ -46,7 +46,13 @@ final class SpeechPresentation {
         return (float) (Math.atan2(-dx, dz) - Math.toRadians(cameraYaw % 360));
     }
 
-    static int elevation(double dy) {
+    /** Eight screen sectors clockwise from straight ahead; -1 means no horizontal bearing. */
+    public static int compassSector(double dx, double dz, float yaw) {
+        float angle = bearing(dx, dz, yaw);
+        return Float.isNaN(angle) ? -1 : Math.floorMod((int) Math.round(angle / (Math.PI / 4)), 8);
+    }
+
+    public static int elevation(double dy) {
         return dy >= 3 ? 1 : dy <= -3 ? -1 : 0;
     }
 }

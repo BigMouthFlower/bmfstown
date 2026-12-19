@@ -51,8 +51,7 @@ public final class SelflessGuard {
                 : target instanceof ServerPlayer ? TownSaveData.get(level).townAt(level, target.blockPosition()) : null;
         if (town == null) return null;
         // 领地空表不等于已入镇；只保护镇长、正式成员或自己居民。
-        if (target instanceof ServerPlayer player && !player.getUUID().equals(town.ownerId())
-                && !town.members().containsKey(player.getUUID())) return null;
+        if (target instanceof ServerPlayer player && !town.members().containsKey(player.getUUID())) return null;
         return town.id();
     }
 

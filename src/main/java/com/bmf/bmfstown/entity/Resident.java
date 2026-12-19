@@ -762,6 +762,8 @@ public class Resident extends PathfinderMob {
         // 只有玩家确实远离战场时才能抢占近战；普通随行仍让位给近战与盾牌。
         this.goalSelector.addGoal(2, new WarriorGoals.FollowPlayerGoal(this, true));
         this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this, false));
+        this.goalSelector.addGoal(4, new EquipmentRepairGoal(this));
+        this.goalSelector.addGoal(4, new ArmoryGoal(this));
         this.goalSelector.addGoal(4, new WarriorGoals.GuardPostGoal(this));
         // ---- 工人工作（只在职业=工人且白天激活，见 WorkerGoal） ----
         // 与战士工作 Goal 靠职业天然互斥（一个镇民只有一个职业）
@@ -876,7 +878,7 @@ public class Resident extends PathfinderMob {
                         com.bmf.bmfstown.calendar.TownCalendar
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
-                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), displayPreferences((ServerLevel) this.level()), this.traitState.dispositionIds(),
+                com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), displayPreferences((ServerLevel) this.level()),
                 com.bmf.bmfstown.preference.PreferenceMasquerade.applies(this)));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
@@ -1892,8 +1894,7 @@ public class Resident extends PathfinderMob {
             }
         }
 
-        // 生成一份全新的镇民数据：饥饿满、心情初值、偏好懒生成（首 tick 补抽）、无专长
-        this.traitState.initializeNewDisposition(this.getUUID());
+        // 生成一份全新的镇民数据：饥饿满、心情初值、偏好与特性懒生成（首 tick 补抽）、无专长
         this.status.setHunger(Status.MAX_HUNGER);
         this.status.setMood(com.bmf.bmfstown.config.Config.INITIAL_MOOD.get());
         // 皮肤首指派（目录为空则保持空串，首 tick 还会再试）
@@ -1912,7 +1913,6 @@ public class Resident extends PathfinderMob {
     @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
-        if (!this.level().isClientSide()) this.traitState.initializeNewDisposition(this.getUUID());
         // 边界情况：恰好存档时正在吃那一口。
         //
         // 此时主手和背包第 eatingSlot 格处于"对调"状态：
@@ -2036,7 +2036,6 @@ public class Resident extends PathfinderMob {
 
         // A placement/spawn has no resident save domains; a genuine legacy save does.
         if (tag.contains("Domains", Tag.TAG_COMPOUND) || tag.contains("ResidentProfile", Tag.TAG_COMPOUND)) {
-            this.traitState.migrateDisposition(this.status.axesView());
             // 外镇档案由账本迁移；在途访客等真正入图后再按出访单区分实名成员和普通队员。
             if (tag.hasUUID("UUID") && !this.identity.isForeignVisitor()) {
                 this.traitState.migrateRetiredPrimary(tag.getUUID("UUID"));
@@ -2173,7 +2172,6 @@ public class Resident extends PathfinderMob {
         // ---- 0. 工人状态打包同步（面板状态行用；set 同值不发包） ----
         this.refreshWorkerStatus();
         // ---- 0.4 特性逐 tick 行为（轻浮漂浮等；内部含 null 补抽，老档兼容） ----
-        this.traitState.initializeNewDisposition(this.getUUID());
         boolean firstRoll = this.traitState.trait() == null;
         this.traitState.ensureTrait(this.getRandom());
         if (firstRoll && this.traitState.trait() != null) com.bmf.bmfstown.book.SecondAuthors.observe(this);

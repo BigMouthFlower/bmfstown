@@ -71,6 +71,7 @@ public final class SocialNoticeTests {
         var town = new Town(UUID.randomUUID(), "听众镇", "tester", level.dimension().location().toString(),
                 inside.offset(-1, -1, -1), inside.offset(1, 1, 1));
         town.setOwnerId(owner.getUUID());
+        town.addMember(owner.getUUID(),"registered");
         town.addMember(member.getUUID(), "member");
         town.addMember(both.getUUID(), "both");
         TownSaveData.get(level).add(town);

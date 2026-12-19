@@ -5,6 +5,7 @@ import com.bmf.bmfstown.entity.NavOps;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.preference.PreferenceContent;
+import com.bmf.bmfstown.town.GuideProgress;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownWandMode;
 import net.minecraft.core.BlockPos;
@@ -101,6 +102,9 @@ final class RainShelter implements LeisureActivity {
     private boolean arrived(Resident r) {
         sheltered = true;
         r.getNavigation().stop();
+        if (r.level() instanceof ServerLevel level) {
+            GuideProgress.get(level).discoverWitnesses(level, "rain_shelter", r);
+        }
         return true;
     }
 

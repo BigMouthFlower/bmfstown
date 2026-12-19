@@ -2,9 +2,7 @@ package com.bmf.bmfstown.entity.domain;
 
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.TraitType;
-import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 
-import java.util.List;
 import java.util.UUID;
 
 import net.minecraft.nbt.CompoundTag;
@@ -14,12 +12,12 @@ import net.minecraft.util.RandomSource;
 import javax.annotation.Nullable;
 
 /**
- * 特性域：特性本体 + 特性行为的私有运行态 + GATTACA 模仿状态。
+ * 特性域：唯一特性本体 + 特性行为的私有运行态 + GATTACA 模仿状态。
  *
  * <h2>六域重构（v0.8.2）</h2>
  * 旧版特性塞在 MoodState 里（类名骗人的重灾区）。现在独立成域：
  * <ul>
- *   <li>{@link #trait}：特性本体（存档里只有这个 id 字符串）；</li>
+ *   <li>{@link #trait}：唯一生效特性（全部有效特性并列互斥，存档只存一个 id）；</li>
  *   <li>{@link #data}：通用 NBT 槽——<b>每条特性自己读写自己的键</b>，
  *       加新特性不再碰任何共享结构；</li>
  *   <li>{@link #mimicSnapshot} 等模仿四件套：GATTACA 专属状态。</li>
@@ -32,65 +30,13 @@ import javax.annotation.Nullable;
  */
 public final class TraitState {
 
-    /** 特性本体；null = 老档未抽，首 tick 补抽（ensureTrait）。 */
+    /** 唯一生效特性；null = 老档未抽或未知 ID 保留。 */
     private TraitType trait;
     // 未识别不代表空槽。原样保留，既不派发效果，也不以新特性覆盖。
     private String unknownTraitId = "";
 
-    // 独立于既有主特性和 GATTACA 模仿的出生性情。总共至多两项。
-    private TraitType disposition;
-    private boolean comparative;
-    private boolean dispositionInitialized;
-    // 历史原值只作本地迁移凭据，不发给客户端，不参与重新选定特性。
-    private int[] retiredAxisOrigin;
-
-    private static final int MERCY_MAX = 24, CRUELTY_MIN = 76, ENVY_MIN = 81;
-    private static final int LIFE_DISPOSITION_PER_MILLE = 45, COMPARISON_PER_MILLE = 21;
-
     public boolean hasTrait(TraitType type) {
-        if (type == null) return false;
-        if (type == TraitType.COMPARATIVE) return comparative || this.trait == type;
-        if (type == TraitType.CRUEL || type == TraitType.MERCIFUL) {
-            if (this.trait != null && this.trait.isDisposition() && this.trait != TraitType.COMPARATIVE) {
-                return this.trait == type;
-            }
-            return disposition == type;
-        }
-        return this.trait == type;
-    }
-
-    public List<String> dispositionIds() {
-        boolean merciful = hasTrait(TraitType.MERCIFUL);
-        boolean cruel = hasTrait(TraitType.CRUEL);
-        boolean compares = hasTrait(TraitType.COMPARATIVE);
-        if (merciful) return compares ? List.of("merciful", "comparative") : List.of("merciful");
-        if (cruel) return compares ? List.of("cruel", "comparative") : List.of("cruel");
-        return compares ? List.of("comparative") : List.of();
-    }
-
-    /** 读任一世代的实体 NBT 后运行；先保留旧人原主特性，再一次性迁移。 */
-    public void migrateDisposition(int[] axes) {
-        if (dispositionInitialized) return;
-        dispositionInitialized = true;
-        if (axes == null || axes.length < PersonalityAxis.ENVY.ordinal() + 1) return;
-        int oldViolence = axes[PersonalityAxis.CRUELTY.ordinal()];
-        int oldEnvy = axes[PersonalityAxis.ENVY.ordinal()];
-        retiredAxisOrigin = new int[]{oldViolence, oldEnvy};
-        if (oldViolence <= MERCY_MAX) disposition = TraitType.MERCIFUL;
-        else if (oldViolence >= CRUELTY_MIN) disposition = TraitType.CRUEL;
-        comparative = oldEnvy >= ENVY_MIN;
-    }
-
-    /** 从未读过历史 Domains 的新角色。另用独立种子，不消费主特性随机流。 */
-    public void initializeNewDisposition(UUID id) {
-        if (dispositionInitialized) return;
-        dispositionInitialized = true;
-        long a = id.getMostSignificantBits(), b = id.getLeastSignificantBits();
-        var random = RandomSource.create(Long.rotateLeft(a ^ 0x4C49464554524149L, 19) ^ b);
-        int roll = random.nextInt(1000);
-        if (roll < LIFE_DISPOSITION_PER_MILLE) disposition = TraitType.MERCIFUL;
-        else if (roll < LIFE_DISPOSITION_PER_MILLE * 2) disposition = TraitType.CRUEL;
-        comparative = random.nextInt(1000) < COMPARISON_PER_MILLE;
+        return type != null && this.trait == type;
     }
 
     private static final String EMPATHY_LAST_SUCCESS = "EmpathyLastSuccessDay";
@@ -185,21 +131,56 @@ public final class TraitState {
     /** 归档人物不实例化，也不取下一次访客实体 UUID。只碰实际命中的旧字段。 */
     public static boolean migrateRetiredArchive(CompoundTag archive, UUID identity) {
         if (archive.contains("Domains", net.minecraft.nbt.Tag.TAG_COMPOUND)) {
-            return fixRetiredTag(archive.getCompound("Domains").getCompound("Trait"), identity);
+            var domains = archive.getCompound("Domains");
+            return domains.contains("Trait", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                    && migrateTraitTag(domains.getCompound("Trait"), identity);
         }
         return archive.contains("ResidentProfile", net.minecraft.nbt.Tag.TAG_COMPOUND)
-                && fixRetiredTag(archive.getCompound("MoodState"), identity);
+                && archive.contains("MoodState", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                && migrateTraitTag(archive.getCompound("MoodState"), identity);
     }
 
-    private static boolean fixRetiredTag(CompoundTag traits, UUID identity) {
-        var retired = TraitType.byId(traits.getString("TraitId"));
-        if (retired == null || !retired.isRetiredPrimary()) return false;
-        var replacement = replacementFor(retired, identity);
-        traits.putString("TraitId", replacement.id());
-        if (retired.id().equals(traits.getString("MimicTraitId"))) {
-            traits.putString("MimicTraitId", replacement.id());
+    private static final String[] LEGACY_TRAIT_KEYS = {
+            "LifeDisposition", "Comparative", "LegacyDispositionMigrated", "RetiredAxisOrigin"
+    };
+
+    /**
+     * 把旧档特性标签迁成唯一 TraitId：合法原主特性优先；否则取旧 LifeDisposition，
+     * 再取 Comparative，再按既有机制处理退休/未知/空槽。旧附加字段一律清掉，避免重读复活。
+     */
+    private static boolean migrateTraitTag(CompoundTag traits, UUID identity) {
+        boolean changed = false;
+        String raw = traits.contains("TraitId") ? traits.getString("TraitId") : "";
+        TraitType parsed = raw.isEmpty() ? null : TraitType.byId(raw);
+        String resolved;
+        if (parsed != null && !parsed.isRetiredPrimary()) {
+            resolved = parsed.id();
+        } else {
+            TraitType life = TraitType.byId(traits.getString("LifeDisposition"));
+            if (life == TraitType.MERCIFUL || life == TraitType.CRUEL) {
+                resolved = life.id();
+            } else if (traits.getBoolean("Comparative")) {
+                resolved = TraitType.COMPARATIVE.id();
+            } else if (parsed != null) {
+                resolved = replacementFor(parsed, identity).id();
+            } else {
+                resolved = raw;
+            }
         }
-        return true;
+        if (!raw.equals(resolved)) {
+            traits.putString("TraitId", resolved);
+            changed = true;
+            if (!raw.isEmpty() && raw.equals(traits.getString("MimicTraitId"))) {
+                traits.putString("MimicTraitId", resolved);
+            }
+        }
+        for (String key : LEGACY_TRAIT_KEYS) {
+            if (traits.contains(key)) {
+                traits.remove(key);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     /** 调试命令直设特性（/bmfstown trait；置 null 再补抽等价于重抽）。 */
@@ -392,10 +373,6 @@ public final class TraitState {
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
         tag.putString("TraitId", this.trait == null ? this.unknownTraitId : this.trait.id());
-        if (dispositionInitialized) tag.putBoolean("LegacyDispositionMigrated", true);
-        if (disposition != null) tag.putString("LifeDisposition", disposition.id());
-        if (comparative) tag.putBoolean("Comparative", true);
-        if (retiredAxisOrigin != null) tag.putIntArray("RetiredAxisOrigin", retiredAxisOrigin.clone());
         tag.putString("MimicTarget", this.mimicTargetName);
         tag.putString("MimicTraitId", this.mimicTraitId);
         tag.putInt("MimicExpireDay", this.mimicExpireDay);
@@ -412,10 +389,6 @@ public final class TraitState {
     public void loadFrom(CompoundTag tag) {
         TraitState loaded = load(tag, false);
         this.trait = loaded.trait;
-        this.disposition = loaded.disposition;
-        this.comparative = loaded.comparative;
-        this.dispositionInitialized = loaded.dispositionInitialized;
-        this.retiredAxisOrigin = loaded.retiredAxisOrigin;
         this.unknownTraitId = loaded.unknownTraitId;
         this.mimicTargetName = loaded.mimicTargetName;
         this.mimicTraitId = loaded.mimicTraitId;
@@ -431,16 +404,28 @@ public final class TraitState {
     public static TraitState load(CompoundTag tag, boolean legacy) {
         TraitState t = new TraitState();
         String traitId = tag.contains("TraitId") ? tag.getString("TraitId") : "";
-        t.trait = traitId.isEmpty() ? null : TraitType.byId(traitId);
-        var life = TraitType.byId(tag.getString("LifeDisposition"));
-        t.disposition = life == TraitType.MERCIFUL || life == TraitType.CRUEL ? life : null;
-        t.comparative = tag.getBoolean("Comparative");
-        t.dispositionInitialized = tag.getBoolean("LegacyDispositionMigrated");
-        int[] archived = tag.getIntArray("RetiredAxisOrigin");
-        if (archived.length == 2) t.retiredAxisOrigin = archived.clone();
-        if (t.trait == null) t.unknownTraitId = traitId;
+        TraitType parsed = traitId.isEmpty() ? null : TraitType.byId(traitId);
+        if (parsed != null && !parsed.isRetiredPrimary()) {
+            t.trait = parsed;
+        } else {
+            TraitType life = TraitType.byId(tag.getString("LifeDisposition"));
+            if (life == TraitType.MERCIFUL || life == TraitType.CRUEL) {
+                t.trait = life;
+            } else if (tag.getBoolean("Comparative")) {
+                t.trait = TraitType.COMPARATIVE;
+            } else if (parsed != null) {
+                // 退休项等实际身份可用时再按稳定种子迁移，不在读档阶段扰动随机流。
+                t.trait = parsed;
+            } else if (!traitId.isEmpty()) {
+                t.unknownTraitId = traitId;
+            }
+        }
         t.mimicTargetName = tag.contains("MimicTarget") ? tag.getString("MimicTarget") : "";
         t.mimicTraitId = tag.getString("MimicTraitId");
+        if (!traitId.isEmpty() && !traitId.equals(t.trait != null ? t.trait.id() : t.unknownTraitId)
+                && traitId.equals(t.mimicTraitId)) {
+            t.mimicTraitId = t.trait != null ? t.trait.id() : "";
+        }
         t.mimicExpireDay = tag.contains("MimicExpireDay")
                 ? tag.getInt("MimicExpireDay") : Integer.MIN_VALUE;
         t.mimicSnapshot = tag.contains("MimicSnapshot")

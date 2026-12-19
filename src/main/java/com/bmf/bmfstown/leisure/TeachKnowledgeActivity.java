@@ -126,6 +126,7 @@ final class TeachKnowledgeActivity implements LeisureActivity {
         Events.happenWith(student, level, EventType.RECEIVED_TEACHING, null,
                 lessonArgs(skill, teacher, List.of(TeachingLines.reply(student.getRandom()))));
         Friendships.get(level).jointActivity(level, teacher, student, day, Friendships.JointActivity.TEACHING);
+        com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "teaching", teacher, student);
     }
 
     private static Events.Args lessonArgs(SkillType skill, Resident other, List<Component> directArgs) {

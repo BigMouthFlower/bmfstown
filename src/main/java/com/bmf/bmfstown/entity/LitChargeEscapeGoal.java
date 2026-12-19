@@ -13,6 +13,7 @@ final class LitChargeEscapeGoal extends Goal {
     private final Resident r;
     private int scanAt, planAt;
     private boolean active;
+    private boolean guideReported;
     private List<PrimedTnt> charges=List.of();
     LitChargeEscapeGoal(Resident r){this.r=r;setFlags(EnumSet.of(Flag.MOVE));}
     boolean active(){return active;}
@@ -23,7 +24,12 @@ final class LitChargeEscapeGoal extends Goal {
             charges=r.level().getEntitiesOfClass(PrimedTnt.class,r.getBoundingBox().inflate(12),
                 e->e.isAlive() && r.distanceToSqr(e)<=144 && r.hasLineOfSight(e));
         }
-        return charges.stream().anyMatch(e->e.isAlive() && r.distanceToSqr(e)<(active?100:64));
+        boolean close = charges.stream().anyMatch(e->e.isAlive() && r.distanceToSqr(e)<(active?100:64));
+        if (close && !guideReported && r.level() instanceof net.minecraft.server.level.ServerLevel sl) {
+            guideReported = true;
+            com.bmf.bmfstown.town.GuideProgress.get(sl).discoverWitnesses(sl, "fire_tnt", r);
+        }
+        return close;
     }
     @Override public boolean canUse(){return danger();}
     @Override public boolean canContinueToUse(){return danger();}

@@ -101,6 +101,9 @@ public final class StableHerd extends SavedData {
         Entry old = entry(horse);
         put(horse.getUUID(), new Entry(town.id(), zone.id(), horse.blockPosition(), old == null ? null : old.rider(), false));
         horse.setPersistenceRequired();
+        if (horse.level() instanceof net.minecraft.server.level.ServerLevel level) {
+            com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "horses", horse, lead);
+        }
         return true;
     }
 

@@ -239,7 +239,6 @@ public final class Milestones {
         for (ServerLevel dimension : level.getServer().getAllLevels()) {
             for (ServerPlayer player : dimension.players()) {
                 if (town.members().containsKey(player.getUUID())
-                        || player.getUUID().equals(town.ownerId())
                         || (town.dimension().equals(dimension.dimension().location().toString())
                         && town.contains(player.blockPosition()))) {
                     player.displayClientMessage(message, false);

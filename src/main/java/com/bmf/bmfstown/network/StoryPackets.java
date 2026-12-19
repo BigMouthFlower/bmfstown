@@ -129,7 +129,7 @@ public final class StoryPackets {
         } else {
             var town = TownSaveData.get(level).findTown(grave.townId());
             if (town == null || !town.dimension().equals(session.dimension().toString())
-                    || !(player.getUUID().equals(town.ownerId()) || town.isMember(player.getUUID())))
+                    || !town.isMember(player.getUUID()))
                 return denied(q);
         }
         return new Response(q.token(), true, PersonalStories.page(yard.person(grave.id()), yard.story(grave.id()),

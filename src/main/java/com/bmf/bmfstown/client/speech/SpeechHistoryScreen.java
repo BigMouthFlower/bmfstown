@@ -30,7 +30,8 @@ public final class SpeechHistoryScreen extends Screen {
     private enum Filter { ALL, PAIRED, SINGLE }
     private record Row(Received source, int indent, int color, FormattedCharSequence text) {}
 
-    private static final int TOP = 58;
+    private static final int BASE_TOP = 58;
+    private int contentTop(){return BASE_TOP+(com.bmf.bmfstown.client.RaidHud.hasEvents()?14:0);}
     private static final int STEP = 12;
     private static final int SPEAKER = 0xff774321;
     private static final int INK = UiStyle.INK;
@@ -156,7 +157,7 @@ public final class SpeechHistoryScreen extends Screen {
         layout(follow);
     }
 
-    private int visible() { return Math.max(1, (bottom - TOP - 8) / STEP); }
+    private int visible() { return Math.max(1, (bottom - contentTop() - 8) / STEP); }
     private int maxScroll() { return Math.max(0, rows.size() - visible()); }
 
     private void scroll(int row) {
@@ -228,23 +229,47 @@ public final class SpeechHistoryScreen extends Screen {
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
         if (rows.isEmpty()) {
-            g.drawWordWrap(font, tr(snapshot.isEmpty() ? (townMode ? status : "empty") : "no_match"), left + 7, TOP + 7,
+            g.drawWordWrap(font, tr(snapshot.isEmpty() ? (townMode ? status : "empty") : "no_match"), left + 7, contentTop() + 7,
                     Math.max(1, right - left - 14), INK);
         } else {
-            g.enableScissor(left + 1, TOP + 1, right - 1, bottom - 1);
+            g.enableScissor(left + 1, contentTop() + 1, right - 1, bottom - 1);
             for (int i = 0; i < visible() && first + i < rows.size(); i++) {
                 Row row = rows.get(first + i);
-                g.drawString(font, row.text, left + 6 + row.indent, TOP + 5 + i * STEP, row.color, false);
+                boolean hover = mouseY >= contentTop() + 5 + i * STEP && mouseY < contentTop() + 5 + (i + 1) * STEP
+                        && trackableRow(mouseX, mouseY) == row;
+                if (hover) UiStyle.row(g, left + 4, contentTop() + 3 + i * STEP, right - left - 12, STEP, true, false);
+                g.drawString(font, row.text, left + 6 + row.indent, contentTop() + 5 + i * STEP, row.color, false);
             }
             if (maxScroll() > 0) {
-                int track = bottom - TOP - 4;
+                int track = bottom - contentTop() - 4;
                 int thumb = Math.max(8, track * visible() / rows.size());
-                int y = TOP + 2 + (track - thumb) * first / maxScroll();
-                g.fill(right - 6, TOP + 2, right - 2, bottom - 2, 0xffc7b899);
+                int y = contentTop() + 2 + (track - thumb) * first / maxScroll();
+                g.fill(right - 6, contentTop() + 2, right - 2, bottom - 2, 0xffc7b899);
                 g.fill(right - 6, y, right - 2, y + thumb, 0xff805637);
             }
             g.disableScissor();
+            if (trackableRow(mouseX, mouseY) != null)
+                g.renderTooltip(font, ClientLocator.tr("speech_hint"), mouseX, mouseY);
         }
+    }
+
+    private Row trackableRow(double x, double y) {
+        int line = (int) (y - contentTop() - 5) / STEP;
+        if (townMode || x < left + 1 || x >= right - 8 || y < contentTop() + 5 || y >= bottom - 1
+                || line >= visible() || first + line >= rows.size()) return null;
+        Row row = rows.get(first + line);
+        return ClientLocator.canTrack(row.source.line()) ? row : null;
+    }
+
+    @Override
+    public boolean mouseClicked(double x, double y, int button) {
+        Row row = button == 0 ? trackableRow(x, y) : null;
+        if (row != null) {
+            ClientLocator.chooseSpeech(row.source.line());
+            minecraft.setScreen(null);
+            return true;
+        }
+        return super.mouseClicked(x, y, button);
     }
 
     @Override
@@ -279,7 +304,9 @@ public final class SpeechHistoryScreen extends Screen {
         String heading = font.plainSubstrByWidth(source.getString(),
                 Math.max(1, right - left - 180 - font.width(suffix))) + suffix;
         g.drawString(font, heading, width / 2 - font.width(heading) / 2, 15, UiStyle.TITLE, false);
-        UiStyle.rule(g, left, TOP - 2, right - left);
+        if(com.bmf.bmfstown.client.RaidHud.hasEvents())
+            com.bmf.bmfstown.client.RaidHud.historyLine(g,left+4,BASE_TOP,right-left-8);
+        UiStyle.rule(g, left, contentTop() - 2, right - left);
         UiStyle.rule(g, left, bottom, right - left);
     }
     @Override public boolean isPauseScreen() { return false; }

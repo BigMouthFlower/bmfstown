@@ -343,6 +343,7 @@ public final class Friendships extends SavedData {
         summary.lastTick = tick;
         setDirty();
         if (summary.days == HABIT_DAYS) {
+            com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "habits", a, b);
             Milestones.sharedConversation(level, a, b, venue, interest, summary.count, summary.days);
             // 此后由双方永久经历去重。候选只用于累积，完成后让出同义槽位，不保留聊天流水。
             bond.conversations.keySet().removeIf(old -> old.topic().equals(key.topic())
@@ -404,6 +405,7 @@ public final class Friendships extends SavedData {
         setDirty();
         checkFriendship(level, bond, a, b);
         if (newActivityDay && summary.days == HABIT_DAYS) {
+            com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "habits", a, b);
             Milestones.sharedActivity(level, a, b, activity.id, summary.count, summary.days);
         }
         feedback(level, a, b, before, bond.stage(), false, reunion, credited && firstEncounterToday);

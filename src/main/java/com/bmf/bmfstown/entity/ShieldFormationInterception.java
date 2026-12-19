@@ -151,8 +151,7 @@ public final class ShieldFormationInterception {
             return false;
         }
         // 旧镇空成员表是"未启用保护"的兼容口径，不能当成"所有玩家都是成员"。
-        return playerId.equals(town.ownerId())
-                || (!town.members().isEmpty() && town.members().containsKey(playerId));
+        return town.members().containsKey(playerId);
     }
 
     /**

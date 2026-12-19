@@ -35,7 +35,7 @@ import java.util.UUID;
  * 所以服务端每次变更后 {@code Resident.syncClient()} 构建一份<b>值拷贝</b>推进去；
  * 客户端从 entityData 读到的就是这份只读快照。
  *
- * <p>主特性及伪装仍走 MoodSyncPayload；性情特性使用快照附带项。JobState 不在快照里，使用
+ * <p>唯一特性及伪装仍走 MoodSyncPayload。JobState 不在快照里，使用
  * DATA_WORKER_STATUS 位打包两条已验证通道。
  *
  * <p>本类只存数据；等级/称号/心情档等派生值由字段现算。
@@ -58,7 +58,6 @@ public final class ResidentSnapshot {
                 && Objects.equals(skills, other.skills)
                 && Objects.equals(perks, other.perks)
                 && Objects.equals(preferenceViews, other.preferenceViews)
-                && dispositionIds.equals(other.dispositionIds)
                 && Objects.equals(hobbyFood, other.hobbyFood)
                 && likedProfession == other.likedProfession
                 && Objects.equals(likedBlocks, other.likedBlocks)
@@ -83,7 +82,7 @@ public final class ResidentSnapshot {
     @Override
     public int hashCode() {
         return Objects.hash(hunger, mood, profession, townId, foreignOrigin, homePos, housingZoneId, housingAssignedAt,
-                skills, perks, preferenceViews, dispositionIds, hobbyFood, likedProfession, likedBlocks,
+                skills, perks, preferenceViews, hobbyFood, likedProfession, likedBlocks,
                 likedAnimal, likedColor, likesMusic, dislikedWeather, dislikedMob,
                 Arrays.hashCode(axes), equippedBookId, learnedBooks, learnProgress,
                 writingPercent, copyingPercent, literacy, totalBooksRead, ageYears,
@@ -107,7 +106,6 @@ public final class ResidentSnapshot {
     private final Map<ProfessionType, List<String>> perks;
 
     private final List<PreferenceView> preferenceViews;
-    private final List<String> dispositionIds;
 
     // ---- Prefs ----
     private final Hobbies.Food hobbyFood;
@@ -171,11 +169,10 @@ public final class ResidentSnapshot {
             String equippedBookId, List<String> learnedBooks, Map<String, Long> learnProgress,
             int writingPercent, int copyingPercent,
             int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin,
-            boolean takesTownOrders, List<PreferenceView> preferenceViews, List<String> dispositionIds) {
+            boolean takesTownOrders, List<PreferenceView> preferenceViews) {
         this.preferenceViews = preferenceViews == null ? null : preferenceViews.stream()
                 .filter(view -> !com.bmf.bmfstown.preference.SocialPreferences.isRetiredAppreciation(view.id()))
                 .toList();
-        this.dispositionIds = List.copyOf(dispositionIds);
         this.hunger = hunger;
         this.mood = mood;
         this.profession = profession;
@@ -258,24 +255,15 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood, List<PreferenceView> preferenceViews) {
-        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears,
-                daysInTown, foreignOrigin, takesTownOrders, effectiveMood, preferenceViews, List.of());
-    }
-
-    public static ResidentSnapshot of(Identity identity, Growth growth,
-            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
-            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
-            int effectiveMood, List<PreferenceView> preferenceViews, List<String> dispositionIds) {
         return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears, daysInTown,
-                foreignOrigin, takesTownOrders, effectiveMood, preferenceViews, dispositionIds, false);
+                foreignOrigin, takesTownOrders, effectiveMood, preferenceViews, false);
     }
 
     /** 伪装已由服务端生成；同时堵住旧版摘要字段泄露未揭晓对象的旁路。 */
     public static ResidentSnapshot of(Identity identity, Growth growth,
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
-            int effectiveMood, List<PreferenceView> preferenceViews, List<String> dispositionIds,
-            boolean hideLegacyPreferences) {
+            int effectiveMood, List<PreferenceView> preferenceViews, boolean hideLegacyPreferences) {
         return new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -293,7 +281,7 @@ public final class ResidentSnapshot {
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
-                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews, dispositionIds);
+                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews);
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -304,7 +292,7 @@ public final class ResidentSnapshot {
                 Hobbies.Food.SWEET, ProfessionType.NONE,
                 List.of(), null, null, false, null, null,
                 neutralAxes(),
-                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null, List.of());
+                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null);
     }
 
     /** 全中性轴数组（兜底展示用）。 */
@@ -317,8 +305,6 @@ public final class ResidentSnapshot {
     // ==========================================================
     //  读接口（与旧 ResidentProfile 同名，调用点平移成本低）
     // ==========================================================
-
-    public List<String> dispositionIds() { return dispositionIds; }
 
     public boolean hasPreferenceViews() { return preferenceViews != null; }
 
@@ -543,11 +529,6 @@ public final class ResidentSnapshot {
         }
 
         PreferenceView.write(tag, preferenceViews);
-        if (!dispositionIds.isEmpty()) {
-            ListTag traits = new ListTag();
-            for (String id : dispositionIds) traits.add(net.minecraft.nbt.StringTag.valueOf(id));
-            tag.put("Dispositions", traits);
-        }
         tag.putString("HobbyFood", this.hobbyFood.getSerializedName());
         tag.putString("LikedProfession", this.likedProfession.getSerializedName());
         if (!this.likedBlocks.isEmpty()) {
@@ -721,24 +702,7 @@ public final class ResidentSnapshot {
                 tag.contains("AgeYears") ? tag.getInt("AgeYears") : -1,
                 tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1,
                 tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null,
-                tag.getBoolean("TownOrders"), PreferenceView.read(tag), readDispositions(tag));
-    }
-
-    private static List<String> readDispositions(CompoundTag tag) {
-        var ids = tag.getList("Dispositions", Tag.TAG_STRING);
-        if (ids.isEmpty()) return List.of();
-        var out = new java.util.LinkedHashSet<String>(2);
-        boolean hasLife = false;
-        for (int i = 0; i < ids.size(); i++) {
-            var trait = com.bmf.bmfstown.entity.profile.TraitType.byId(ids.getString(i));
-            if (trait == null || !trait.isDisposition()) continue;
-            if (trait != com.bmf.bmfstown.entity.profile.TraitType.COMPARATIVE) {
-                if (hasLife) continue;
-                hasLife = true;
-            }
-            out.add(trait.id());
-        }
-        return List.copyOf(out);
+                tag.getBoolean("TownOrders"), PreferenceView.read(tag));
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

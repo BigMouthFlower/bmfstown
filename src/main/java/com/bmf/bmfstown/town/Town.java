@@ -226,18 +226,13 @@ public class Town {
 
     /** 按 UUID 移除成员：返回被移除者的名字，没找到返回 null。 */
     public String removeMember(java.util.UUID playerId) {
-        return this.members.remove(playerId);
+        return members.size() > 1 ? members.remove(playerId) : null;
     }
 
     /** 按名字（忽略大小写）移除成员：返回被移除者的名字，没找到返回 null。 */
     public String removeMemberByName(String name) {
-        for (java.util.Map.Entry<UUID, String> e : this.members.entrySet()) {
-            if (e.getValue().equalsIgnoreCase(name)) {
-                this.members.remove(e.getKey());
-                return e.getValue();
-            }
-        }
-        return null;
+        var matches = members.entrySet().stream().filter(e -> e.getValue().equalsIgnoreCase(name)).toList();
+        return matches.size() == 1 ? removeMember(matches.getFirst().getKey()) : null;
     }
 
     // ==========================================================

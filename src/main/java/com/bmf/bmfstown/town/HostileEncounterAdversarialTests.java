@@ -4,6 +4,7 @@ import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.profile.TraitType;
+import com.bmf.bmfstown.network.RaidHudPackets;
 import com.bmf.bmfstown.network.TributePackets;
 import com.mojang.authlib.GameProfile;
 import io.netty.buffer.Unpooled;
@@ -18,6 +19,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -37,13 +39,16 @@ import net.minecraft.core.component.DataComponents;
 import net.neoforged.neoforge.event.EventHooks;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.block.Blocks;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.network.registration.ChannelAttributes;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -76,6 +81,7 @@ public final class HostileEncounterAdversarialTests {
     private static void cleanup(ServerLevel level, Town town, HostileEncountersData.Ticket ticket) {
         var data = HostileEncountersData.get(level);
         data.tickets.remove(town.id(), ticket);
+        data.outcomes.remove(ticket.id);
         data.terms.remove(ticket.route);
         data.firstGameDay.remove(town.id());
         data.setDirty();
@@ -89,9 +95,18 @@ public final class HostileEncounterAdversarialTests {
         UUID owner=UUID.randomUUID(), member=UUID.randomUUID(), stranger=UUID.randomUUID();
         h.assertTrue(hudTown.isMember(stranger) && !RaidHudSync.mayView(hudTown,stranger),"open workshop access must not leak raid feed");
         hudTown.setOwnerId(owner); hudTown.addMember(member,"member");
+        h.assertTrue(!RaidHudSync.mayView(hudTown,owner),"historical creator must not bypass actual membership");
+        hudTown.addMember(owner,"owner");
         h.assertTrue(RaidHudSync.mayView(hudTown,owner) && RaidHudSync.mayView(hudTown,member) && !RaidHudSync.mayView(hudTown,stranger),"owner and registered members only");
         hudTown.removeMember(member);
         h.assertTrue(!RaidHudSync.mayView(hudTown,member),"membership removed while online");
+        var history=new HostileEncountersData();
+        UUID ended=UUID.randomUUID();
+        var paid=new HostileEncountersData.Outcome(hudTown.id(),"A","B","paid",160);
+        history.outcomes.put(ended,paid);
+        var access=h.getLevel().registryAccess();
+        h.assertTrue(paid.equals(HostileEncountersData.load(history.save(new net.minecraft.nbt.CompoundTag(),access),access).outcomes.get(ended)),
+                "payment result keeps original expiration after a restart");
         var id = UUID.randomUUID();
         var active = new com.bmf.bmfstown.network.RaidHudPackets.View(id,
                 com.bmf.bmfstown.network.RaidHudPackets.State.BATTLE, "A", "B", 400, 7200, 2, true);
@@ -104,10 +119,167 @@ public final class HostileEncounterAdversarialTests {
         h.assertTrue(HostileEncounters.termsRemaining(h.getLevel(), t)==72000,"calendar deadline independent of battle time");
         var buf=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
         try {
+            var demand = new RaidHudPackets.View(id,RaidHudPackets.State.DEMAND,"A","B",200,72000,0,true,"",
+                    List.of(new RaidHudPackets.Cost("minecraft:bread",12)),new RaidHudPackets.Envoy(member,"Envoy","minecraft:overworld",pos));
+            RaidHudPackets.View.CODEC.encode(buf,demand);
+            h.assertTrue(demand.equals(RaidHudPackets.View.CODEC.decode(buf)),"envoy UUID, dimension, coordinates and actual terms survive transport");
             com.bmf.bmfstown.network.RaidHudPackets.View.CODEC.encode(buf,paused);
             h.assertTrue(com.bmf.bmfstown.network.RaidHudPackets.View.CODEC.decode(buf).equals(paused),"all fields round-trip");
         } finally { buf.release(); }
         h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "raidHudDelivery", timeoutTicks = 100)
+    public static void raidHudReachesLocalPlayersAndWithdrawsOnLeave(GameTestHelper h) {
+        var level = h.getLevel();
+        var town = town(h);
+        var ticket = new HostileEncountersData.Ticket(UUID.randomUUID(), town.id(), UUID.randomUUID(),
+                h.absolutePos(new BlockPos(5, 1, 5)));
+        ticket.phase = HostileEncountersData.Phase.WARNING;
+        ticket.deadline = level.getServer().overworld().getDayTime() + 72_000L;
+        ticket.warningDuration = 72_000L;
+        HostileEncountersData.get(level).tickets.put(town.id(), ticket);
+        var inside = h.absolutePos(new BlockPos(4, 1, 5)).getBottomCenter();
+        var outside = h.absolutePos(new BlockPos(12, 1, 5)).getBottomCenter();
+        boolean enabled = Config.FOREIGN_ALLOWED_HOSTILE.get();
+        Config.FOREIGN_ALLOWED_HOSTILE.set(true);
+
+        final HudProbe[] probes = new HudProbe[4];
+        boolean[] closed = {false};
+        Runnable release = () -> {
+            if (closed[0]) return;
+            closed[0] = true;
+            Config.FOREIGN_ALLOWED_HOSTILE.set(enabled);
+            for (var probe : probes) if (probe != null) probe.close();
+            cleanup(level, town, ticket);
+        };
+        try {
+            probes[0] = new HudProbe(level, inside, true);
+            probes[1] = new HudProbe(level, outside, true);
+            probes[2] = new HudProbe(level, outside, true);
+            probes[3] = new HudProbe(level, inside, false);
+            town.setOwnerId(probes[2].player.getUUID()); town.addMember(probes[2].player.getUUID(),"registered");
+
+            var fake = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "hud-fake"));
+            fake.moveTo(inside);
+            var cookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "hud-spectator"), false);
+            var spectator = new ServerPlayer(level.getServer(), level, cookie.gameProfile(), cookie.clientInformation()) {
+                @Override public boolean isSpectator() { return true; }
+            };
+            spectator.setPos(inside);
+            h.assertTrue(RaidHudSync.mayReceive(town, probes[0].player)
+                            && !RaidHudSync.mayReceive(town, probes[1].player)
+                            && RaidHudSync.mayReceive(town, probes[2].player),
+                    "同维度在镇内的非成员可见，场外非成员不可见，镇主离镇仍可见");
+            h.assertTrue(probes[0].player.connection.getConnection().isConnected(),
+                    "模拟连接必须真实可用");
+            h.assertTrue(!RaidHudSync.mayReceive(town, fake) && !RaidHudSync.mayReceive(town, spectator),
+                    "假玩家与旁观者不能凭在镇内冒充本地接收者");
+            var memberOnlyTown = new Town(UUID.randomUUID(), "Remote HUD", "owner", "minecraft:the_nether",
+                    h.absolutePos(new BlockPos(1, 0, 1)), h.absolutePos(new BlockPos(10, 5, 9)));
+            memberOnlyTown.setOwnerId(probes[2].player.getUUID()); memberOnlyTown.addMember(probes[2].player.getUUID(),"registered");
+            var memberCookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "remote-member"), false);
+            var member = new ServerPlayer(level.getServer(), level, memberCookie.gameProfile(), memberCookie.clientInformation());
+            member.setPos(inside);
+            memberOnlyTown.addMember(member.getUUID(), "remote-member");
+            h.assertTrue(!RaidHudSync.mayReceive(memberOnlyTown, probes[0].player),
+                    "坐标相同但维度不同的非成员不得收到广播");
+            h.assertTrue(RaidHudSync.mayReceive(memberOnlyTown, probes[2].player)
+                            && RaidHudSync.mayReceive(memberOnlyTown, member),
+                    "镇主与成员跨维度保留 HUD 可见");
+            var disconnectedCookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), "hud-nochan"), false);
+            var disconnected = new ServerPlayer(level.getServer(), level, disconnectedCookie.gameProfile(),
+                    disconnectedCookie.clientInformation());
+            var sample = new RaidHudPackets.View(ticket.id, RaidHudPackets.State.WARNING, town.name(), "", 10, 20, 0, true);
+            h.assertTrue(!RaidHudPackets.send(disconnected, sample)
+                            && !RaidHudPackets.send(probes[3].player, sample),
+                    "无连接或无频道的玩家发送失败但不抛异常");
+        } catch (RuntimeException error) {
+            release.run();
+            throw error;
+        }
+
+        atNextSyncBoundary(h, () -> {
+            try {
+                RaidHudSync.sync(level.getServer(), List.of(probes[0].player, probes[1].player,
+                        probes[2].player, probes[3].player));
+                h.assertTrue(probes[0].views.stream().anyMatch(v -> v.encounter().equals(ticket.id)
+                                && v.state() == RaidHudPackets.State.WARNING)
+                                && probes[2].views.stream().anyMatch(v -> v.encounter().equals(ticket.id)
+                                && v.state() == RaidHudPackets.State.WARNING),
+                        "在镇内的真实玩家与离镇镇主都收到备战倒计时");
+                h.assertTrue(probes[1].views.stream().noneMatch(v -> v.encounter().equals(ticket.id))
+                                && probes[3].views.stream().noneMatch(v -> v.encounter().equals(ticket.id)),
+                        "场外非成员与无频道玩家不收到广播");
+                probes[0].player.setPos(outside);
+                h.assertTrue(!town.containsEntity(probes[0].player.blockPosition()), "玩家已走到镇外");
+            } catch (RuntimeException error) {
+                release.run();
+                throw error;
+            }
+            atNextSyncBoundary(h, () -> {
+                try {
+                    RaidHudSync.sync(level.getServer(), List.of(probes[0].player, probes[1].player,
+                            probes[2].player, probes[3].player));
+                    h.assertTrue(probes[0].views.stream().anyMatch(v -> v.encounter().equals(ticket.id)
+                                    && v.state() == RaidHudPackets.State.CLEAR),
+                            "本地非成员离开城镇范围后撤回 HUD");
+                    probes[0].player.setPos(inside);
+                    h.assertTrue(town.containsEntity(probes[0].player.blockPosition()), "玩家回到镇内");
+                } catch (RuntimeException error) {
+                    release.run();
+                    throw error;
+                }
+                atNextSyncBoundary(h, () -> {
+                    try {
+                        RaidHudSync.sync(level.getServer(), List.of(probes[0].player, probes[1].player,
+                                probes[2].player, probes[3].player));
+                        var last = probes[0].views.stream()
+                                .filter(v -> v.encounter().equals(ticket.id))
+                                .reduce((first, second) -> second).orElse(null);
+                        h.assertTrue(last != null && last.state() == RaidHudPackets.State.WARNING,
+                                "回镇后重新显示备战倒计时");
+                    } finally {
+                        release.run();
+                    }
+                    h.succeed();
+                });
+            });
+        });
+    }
+
+    private static void atNextSyncBoundary(GameTestHelper h, Runnable action) {
+        h.runAfterDelay(1, () -> {
+            if (h.getLevel().getServer().overworld().getGameTime() % 5 == 0) action.run();
+            else atNextSyncBoundary(h, action);
+        });
+    }
+
+    /** 只在真实连接出站处截获 HUD 包的探针，不写入服务器或世界玩家列表。 */
+    private static final class HudProbe implements AutoCloseable {
+        final ServerPlayer player;
+        final EmbeddedChannel channel;
+        final List<RaidHudPackets.View> views = new ArrayList<>();
+
+        HudProbe(ServerLevel level, Vec3 position, boolean supportsHud) {
+            var cookie = CommonListenerCookie.createInitial(
+                    new GameProfile(UUID.randomUUID(), "HudProbe"), false);
+            this.player = new ServerPlayer(level.getServer(), level, cookie.gameProfile(), cookie.clientInformation());
+            var connection = new Connection(PacketFlow.SERVERBOUND);
+            this.channel = new EmbeddedChannel(connection);
+            if (supportsHud) ChannelAttributes.getOrCreateAdHocChannels(connection).add(RaidHudPackets.View.TYPE.id());
+            new ServerGamePacketListenerImpl(level.getServer(), connection, player, cookie) {
+                @Override public void send(Packet<?> packet) {
+                    if (packet instanceof ClientboundCustomPayloadPacket custom
+                            && custom.payload() instanceof RaidHudPackets.View view) views.add(view);
+                }
+            };
+            this.player.setPos(position);
+        }
+
+        @Override public void close() {
+            channel.finishAndReleaseAll();
+        }
     }
 
     @GameTest(template = ROOM, batch = "hostileEncounterQA")
@@ -124,7 +296,7 @@ public final class HostileEncounterAdversarialTests {
         w.factions.put(fid,new ForeignVisitsData.Faction(fid,"Envoy QA",UUID.randomUUID(),new net.minecraft.nbt.CompoundTag(),false));
         var player = new FeedbackPlayer(level,"envoy-pursuit");
         player.moveTo(h.absolutePos(new BlockPos(4,1,5)).getBottomCenter());
-        town.setOwnerId(player.getUUID());
+        town.setOwnerId(player.getUUID()); town.addMember(player.getUUID(),"member");
         var actor = envoy.getUUID();
         var world = level.getServer().overworld();
         long now=world.getDayTime();
@@ -252,9 +424,13 @@ public final class HostileEncounterAdversarialTests {
                     && box.getItem(0).getCount() == 4 && box.getItem(1).getCount() == 1
                     && HostileEncountersData.get(level).tickets.get(town.id()) == ticket,
                     "真实付款中最后一项不足，不能扣前一项或结单");
+            h.assertTrue(!HostileEncountersData.get(level).outcomes.containsKey(ticket.id),"no success HUD for failed payment");
             box.setItem(1, new ItemStack(Items.IRON_INGOT, 2));
             h.assertTrue(HostileEncounters.pay(a, ticket.id) == 0 && a.getInventory().getItem(0).isEmpty()
                     && box.getItem(0).isEmpty() && box.getItem(1).isEmpty(), "足额从背包和真实登记箱一次付齐");
+            var ending=HostileEncountersData.get(level).outcomes.get(ticket.id);
+            h.assertTrue(ending!=null && ending.result().equals("paid") && ending.until()==level.getGameTime()+160,
+                    "actual successful payment creates a visible HUD outcome with a bounded lifetime");
             h.assertTrue(HostileEncounters.pay(a, ticket.id) == 1 && HostileEncounters.pay(b, ticket.id) == 1
                     && b.getInventory().getItem(0).getCount() == 7 && b.getInventory().getItem(1).getCount() == 2
                     && HostileEncountersData.get(level).terms.get(ticket.route).consecutive() == 1
@@ -302,7 +478,7 @@ public final class HostileEncounterAdversarialTests {
                 player.setPos(within);
                 level.addNewPlayer(player);
                 Config.FOREIGN_ALLOWED_HOSTILE.set(true);
-                town.setOwnerId(player.getUUID());
+                town.setOwnerId(player.getUUID()); town.addMember(player.getUUID(),"member");
                 var tick = new LevelTickEvent.Post(() -> true, level);
                 h.assertTrue(level.players().contains(player) && !player.isFakePlayer()
                         && HostileEncounters.engaged(level, town, ticket), "world player must engage without a synthetic eligibility override");

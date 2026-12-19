@@ -19,6 +19,7 @@ final class SkillPromotion {
     static void afterExperience(ServerLevel level, Resident resident, SkillType skill,
                                 int beforeTier, int afterTier) {
         if (afterTier <= beforeTier) return;
+        com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "promotion", resident);
         if (afterTier < SkillTiers.MAX_TIER) {
             Events.happen(resident, level, EventType.SKILL_TIER_UP, null, null, skill.zhName());
             return;

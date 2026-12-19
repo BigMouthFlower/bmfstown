@@ -536,6 +536,7 @@ public final class ForeignVisitsTests {
             ForeignVisits.warning(data, level, host, true);
             helper.assertTrue(data.alerts.get(host.id()) == -1, "仅有无关玩家路过不能消耗预警");
             host.setOwnerId(member.getUUID());
+        host.addMember(member.getUUID(),"registered");
             level.addNewPlayer(member);
             ForeignVisits.warning(data, level, host, true);
             helper.assertTrue(member.warnings == 1 && data.alerts.get(host.id()) == 72000, "责任人首次回镇预警一次");

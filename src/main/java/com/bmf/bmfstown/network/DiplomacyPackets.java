@@ -119,6 +119,7 @@ public final class DiplomacyPackets {
                     || !com.bmf.bmfstown.town.ForeignVisits.setLibraryOpen(player, town.id(), request.libraryAction() == 1)) {
                 return new Response(request.token(), false, 1, 0, List.of(), List.of());
             }
+            com.bmf.bmfstown.town.GuideProgress.get(player.serverLevel()).discover(player, "library_exchange");
         }
         int libraryFlags = (com.bmf.bmfstown.town.ForeignVisits.libraryOpen(world, town.id()) ? 1 : 0)
                 | (com.bmf.bmfstown.town.ForeignVisits.canSetLibraryOpen(player, town.id()) ? 2 : 0);

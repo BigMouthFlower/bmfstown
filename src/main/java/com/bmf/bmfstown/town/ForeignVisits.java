@@ -141,7 +141,7 @@ public final class ForeignVisits {
         }
         Integer remaining = data.alerts.get(host.id());
         var present = level.players().stream().filter(p -> p.isAlive() && !p.isSpectator()
-                && (p.getUUID().equals(host.ownerId()) || host.members().containsKey(p.getUUID()))
+                && host.members().containsKey(p.getUUID())
                 && host.containsEntity(p.blockPosition())).toList();
         if (present.isEmpty()) {
             if (remaining == null || remaining > 0 && remaining != 3 * DAY) {
@@ -238,6 +238,12 @@ public final class ForeignVisits {
         }
         if (!wanderer && !exile && data == ForeignVisitsData.get(level) && ForeignWorld.hasProfile(data, faction.id())) {
             CaravanTrade.arrive(level, host, party.getFirst(), route.factionId());
+            GuideProgress guide = GuideProgress.get(level);
+            for (ServerPlayer player : level.players()) {
+                if (hearsArrival(host, party.getFirst(), player)) {
+                    guide.discover(player, "caravan");
+                }
+            }
         }
         data.setDirty();
         party.forEach(Resident::syncClient);
@@ -442,7 +448,7 @@ public final class ForeignVisits {
     private static boolean authorized(ServerPlayer player, Town host) {
         return host != null && player.isAlive() && !player.isSpectator()
                 && host.dimension().equals(player.level().dimension().location().toString())
-                && (host.isMember(player.getUUID()) || player.getUUID().equals(host.ownerId()));
+                && host.isMember(player.getUUID());
     }
 
     public static boolean canSetLibraryOpen(ServerPlayer player, UUID hostId) {
@@ -643,10 +649,15 @@ public final class ForeignVisits {
                 : Component.translatable(key,
                 Component.translatable("town.bmfstown.foreign.faction", faction.name()), host.name());
         for (var player : level.players()) {
-            if (host.containsEntity(player.blockPosition())
-                    || guest.blockPosition().closerThan(player.blockPosition(), PLAYER_RANGE)) {
+            if (hearsArrival(host, guest, player)) {
                 player.displayClientMessage(message, false);
             }
         }
+    }
+
+    /** 到访公告的实际接收者：镇内玩家，或访客附近的玩家。 */
+    private static boolean hearsArrival(Town host, Resident guest, ServerPlayer player) {
+        return host.containsEntity(player.blockPosition())
+                || guest.blockPosition().closerThan(player.blockPosition(), PLAYER_RANGE);
     }
 }

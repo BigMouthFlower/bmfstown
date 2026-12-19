@@ -129,6 +129,10 @@ public final class Perks {
             {METALLURGY, CRYSTALLOGRAPHY, SILICATE_TECHNOLOGY},
     };
 
+    /** 铁匠暂不设天赋节点与分支，面板不显示天赋区，也不能借用其他职业的节点。 */
+    private static final String[] NO_NODES = {};
+    private static final String[][] NO_BRANCHES = {};
+
     public static String[] nodesFor(ProfessionType profession) {
         return nodeIds(profession).clone();
     }
@@ -152,6 +156,7 @@ public final class Perks {
             case ALCHEMIST -> ALCHEMIST_NODE_IDS;
             case FIREWORKSMAN -> FIREWORKSMAN_NODE_IDS;
             case STONEMASON -> STONEMASON_NODES;
+            case BLACKSMITH -> NO_NODES;
             case null, default -> WARRIOR_NODE_IDS;
         };
     }
@@ -163,6 +168,7 @@ public final class Perks {
             case ALCHEMIST -> ALCHEMIST_BRANCH_IDS;
             case FIREWORKSMAN -> FIREWORKSMAN_BRANCH_IDS;
             case STONEMASON -> STONEMASON_BRANCHES;
+            case BLACKSMITH -> NO_BRANCHES;
             case null, default -> WARRIOR_BRANCH_IDS;
         };
     }

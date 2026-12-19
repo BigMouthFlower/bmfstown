@@ -34,14 +34,16 @@ final class ResidentWorkPage extends ResidentPage {
             int lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), imageWidth - 24).size();
             return workListBottom() + 32 + 12 * lines;
         }
-        if (job == ProfessionType.BOOKKEEPER) return skillTop() + 37;
+        if (job == ProfessionType.BOOKKEEPER || job == ProfessionType.BLACKSMITH) return skillTop() + 37;
         if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) return productionStatusY() + 15;
         return perks.perkAreaBottom() + 6;
     }
 
-    // The tavernkeeper has a skill but no manual job actions.
+    // The tavernkeeper and blacksmith have a skill but no manual job actions.
     int skillTop() {
-        return currentProfession() == ProfessionType.TAVERNKEEP ? workListBottom() + 5 : ResidentMenu.STATS_Y;
+        var job = currentProfession();
+        return job == ProfessionType.TAVERNKEEP || job == ProfessionType.BLACKSMITH
+                ? workListBottom() + 5 : ResidentMenu.STATS_Y;
     }
 
     @Override boolean modal() { return orders.open(); }
@@ -299,7 +301,8 @@ final class ResidentWorkPage extends ResidentPage {
                 barRight = practiceButtonX() - WORK_BTN_GAP;
             }
             CHARCOAL.well(gfx, x + 5, barY, barRight - 5, WORK_BTN_H);
-        } else if (workControlsVisible() && current != ProfessionType.TAVERNKEEP) {
+        } else if (workControlsVisible() && current != ProfessionType.TAVERNKEEP
+                && current != ProfessionType.BLACKSMITH) {
             int workMode = currentWorkMode();
             int bx = x + 5;
             int bw = this.imageWidth - 10;
@@ -325,7 +328,9 @@ final class ResidentWorkPage extends ResidentPage {
                 drawWorkButton(gfx, bx, halfW, guardY, workMode == 2, mouseX, mouseY);
                 drawWorkButton(gfx, bx + halfW + WORK_BTN_GAP, halfW, guardY, false, mouseX, mouseY);
             } else if (current == ProfessionType.BOOKKEEPER) {
-                drawWorkButton(gfx, bx, bw, guardY, workMode == 2, mouseX, mouseY);
+                int half = (bw - WORK_BTN_GAP) / 2;
+                drawWorkButton(gfx, bx, half, guardY, workMode == 2, mouseX, mouseY);
+                drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, guardY, false, mouseX, mouseY);
             }
         }
 
@@ -475,8 +480,11 @@ final class ResidentWorkPage extends ResidentPage {
             // 簿记员：查询物资按钮（统计+寻物都从这里进）
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_btn"),
                     5, bw, followY + 3, INVENTORY.ink());
+            int half = (bw - WORK_BTN_GAP) / 2;
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.production.title"),
-                    5, bw, guardY + 3, INVENTORY.ink());
+                    5, half, guardY + 3, INVENTORY.ink());
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.armory_btn"),
+                    5 + half + WORK_BTN_GAP, half, guardY + 3, INVENTORY.ink());
         } else if (current == ProfessionType.WORKER) {
             // 工人：开工开关（全宽，v0.12 工坊区自动认领后无"设置工坊"）；
             // 岗位从绑定城镇的登记工坊区自动认领，玩家只管登记方块和下订单
@@ -719,7 +727,12 @@ final class ResidentWorkPage extends ResidentPage {
             if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
                 Resident r = this.menu.getResident();
                 if (r != null) {
-                    TownProductionScreen.open(r.getId());
+                    int half = (listW - WORK_BTN_GAP) / 2;
+                    if (mouseX >= listX + half + WORK_BTN_GAP) {
+                        ArmoryScreen.open(r.getId());
+                    } else {
+                        TownProductionScreen.open(r.getId());
+                    }
                 }
                 return true;
             }

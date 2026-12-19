@@ -24,7 +24,7 @@ final class SwimToBankGoal extends Goal {
     private static final Map<Level,Budget> budgets=new WeakHashMap<>();
     private static final class Budget { long tick; int remaining; }
     private static int allowance(Level l){var b=budgets.computeIfAbsent(l,k->new Budget());if(b.tick!=l.getGameTime()){b.tick=l.getGameTime();b.remaining=192;}int n=Math.min(24,b.remaining);b.remaining-=n;return n;}
-    private boolean active, exploring;
+    private boolean active, exploring, guideReported;
     private final ArrayDeque<BlockPos> visitedLegs = new ArrayDeque<>();
     private double bearingX, bearingZ;
     private Vec3 sample, sampledNode;
@@ -51,6 +51,10 @@ final class SwimToBankGoal extends Goal {
     private boolean wet() { return r.isInWater() && !r.isPassenger() && !r.isNoAi(); }
     @Override public boolean canUse() {
         if (!wet()) { sample=null; sampledNode=null; sampledPath=null; samples=0; return false; }
+        if (!guideReported && r.level() instanceof net.minecraft.server.level.ServerLevel sl) {
+            guideReported = true;
+            com.bmf.bmfstown.town.GuideProgress.get(sl).discoverWitnesses(sl, "water", r);
+        }
         if (sample==null) { takeSample(); return false; }
         if (r.tickCount-sampleTick<20) return false;
         var nav=r.getNavigation(); var path=nav.getPath();

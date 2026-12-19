@@ -37,7 +37,7 @@ public final class CaravanIncidents {
     }
 
     static boolean registered(Town host, ServerPlayer player) {
-        return player.getUUID().equals(host.ownerId()) || host.members().containsKey(player.getUUID());
+        return host.members().containsKey(player.getUUID());
     }
 
     static boolean responsible(Town host, ServerPlayer player) {

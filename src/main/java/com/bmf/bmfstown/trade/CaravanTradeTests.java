@@ -266,7 +266,8 @@ public final class CaravanTradeTests {
             inv.setItem(1, ItemStack.EMPTY);
             var ticket = open(f, a);
             f.host().addMember(UUID.randomUUID(), "other");
-            h.assertTrue(send(a, ticket, Action.PRESENT).stock() == -2 && inv.countItem(Items.FEATHER) == 0, "撤权拒绝");
+            h.assertTrue(send(a, ticket, Action.PRESENT).stock() != -2 && inv.countItem(Items.FEATHER) == 2, "非成员可接受访客赠礼");
+            for(int i=0;i<36;i++) if(inv.getItem(i).is(Items.FEATHER)) inv.setItem(i,ItemStack.EMPTY);
             f.host().addMember(a.getUUID(), "buyer");
             ticket = open(f, a);
             a.setPos(a.position().add(9, 0, 0));
@@ -306,6 +307,7 @@ public final class CaravanTradeTests {
             h.assertTrue(send(a, open(f, a), Action.ROB).message().equals(CaravanTrade.key("rob_member")),
                     "旧镇开放读取不是外交授权");
             f.host().setOwnerId(a.getUUID());
+            f.host().addMember(a.getUUID(), "registered");
             var reply = send(a, open(f, a), Action.ROB);
             h.assertTrue(f.relation() == -30 && a.getInventory().countItem(Items.OAK_LOG) == 4, "仅实际抢夺扣关系");
             send(a, reply, Action.ROB);
@@ -334,6 +336,7 @@ public final class CaravanTradeTests {
                         && (view.stock() & CaravanTrade.SWAP) != 0 && (view.stock() & CaravanTrade.GIFT) != 0
                         && bytes.readableBytes() == 0, "开放镇能交易，但抢夺须登记；不影响货单和赠礼位");
             } finally { bytes.release(); }
+            f.host().addMember(UUID.randomUUID(), "other");
             f.host().addMember(p.getUUID(), "guest");
             var ready = send(p, start, Action.REFRESH);
             h.assertTrue(ready.robberyDenied().isEmpty(), "登记后刷新");
@@ -341,6 +344,8 @@ public final class CaravanTradeTests {
             h.assertTrue(send(p, ready, Action.ROB).message().equals(CaravanTrade.key("rob_member")),
                     "确认时已撤权，不能凭旧预览成交");
             f.host().setOwnerId(p.getUUID());
+            h.assertTrue(open(f,p).robberyDenied().equals(CaravanTrade.key("rob_member")), "历史创建者不能抢夺");
+            f.host().addMember(p.getUUID(), "participant");
             p.setPos(f.guest().position().add(4, 0, 0));
             h.assertTrue(open(f, p).robberyDenied().equals(CaravanTrade.key("rob_outside")),
                     "距访客四格但已出镇，单独说明镇界条件");
@@ -566,6 +571,7 @@ public final class CaravanTradeTests {
             var a = player(f);
             var outsider = player(f);
             f.host().setOwnerId(a.getUUID());
+            f.host().addMember(a.getUUID(), "registered");
             var animal = stage(h, f, EntityType.COW);
             var damage = f.level().damageSources();
             h.assertTrue(CaravanIncidents.source(damage.fall()) == null

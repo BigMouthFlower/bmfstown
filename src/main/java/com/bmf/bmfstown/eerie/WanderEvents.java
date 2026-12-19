@@ -390,6 +390,10 @@ public final class WanderEvents {
                     null, null);
             // 按线声明的效果 id 挂异象（空 = 只发公告；未登记 = 只 warn）
             VerificationEffects.run(line.effectId(), level, townId, resident);
+            com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "stories", resident);
+            if ("eclipse".equals(line.id())) {
+                com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "eclipse", resident);
+            }
         }
         return due;
     }

@@ -32,6 +32,7 @@ final class HostileEncountersData extends SavedData {
         long deadline = Long.MIN_VALUE; // absolute overworld dayTime for peaceful terms, never for battle
         // 只用于暂停/恢复时各通知一次。重载由原版实体存档恢复真实计时，客户端重新追踪。
         final java.util.Set<UUID> mutedRavagers = new java.util.HashSet<>();
+        String warningReason = "";
         long warningDuration = 72_000; // Old saves lack the original opening time.
         int initial;
         // Absence in an old save means that its original, already-materialised roster is complete.
@@ -53,6 +54,9 @@ final class HostileEncountersData extends SavedData {
         }
     }
 
+    // Short-lived public outcome survives a restart even when the corresponding ticket has closed.
+    record Outcome(UUID town, String townName, String faction, String result, long until) {}
+    final Map<UUID, Outcome> outcomes = new LinkedHashMap<>();
     final Map<UUID, Ticket> tickets = new LinkedHashMap<>();
     final Map<Route, Terms> terms = new LinkedHashMap<>();
     final Map<UUID, Long> firstGameDay = new LinkedHashMap<>();
@@ -64,6 +68,11 @@ final class HostileEncountersData extends SavedData {
 
     static HostileEncountersData load(CompoundTag root, HolderLookup.Provider registries) {
         var data = new HostileEncountersData();
+        for(Tag item:root.getList("HudOutcomes", Tag.TAG_COMPOUND)){
+            var row=(CompoundTag)item;
+            if(row.hasUUID("Id") && row.hasUUID("Town") && java.util.Set.of("paid","failed","won","withdrew").contains(row.getString("Result")))
+                data.outcomes.put(row.getUUID("Id"),new Outcome(row.getUUID("Town"),row.getString("Name"),row.getString("Faction"),row.getString("Result"),row.getLong("Until")));
+        }
         for (Tag item : root.getList("TownAge", Tag.TAG_COMPOUND)) {
             var row = (CompoundTag) item;
             if (row.hasUUID("Town")) data.firstGameDay.put(row.getUUID("Town"), row.getLong("Day"));
@@ -83,6 +92,7 @@ final class HostileEncountersData extends SavedData {
             ticket.remaining = Math.clamp(row.getLong("Remaining"), 0, 72_000);
             if (row.contains("Deadline", Tag.TAG_LONG)) ticket.deadline = row.getLong("Deadline");
             if (row.getLong("WarningDuration") == 24_000) ticket.warningDuration = 24_000;
+            ticket.warningReason = switch(row.getString("WarningReason")) { case "refused","killed","expired" -> row.getString("WarningReason"); default -> ""; };
             ticket.initial = Math.max(row.getInt("Initial"), 0);
             ticket.casualties = Math.clamp(row.getInt("Casualties"), 0, ticket.initial);
             ticket.leaderSeats = Math.clamp(row.getInt("Leaders"), 0, 1);
@@ -117,6 +127,13 @@ final class HostileEncountersData extends SavedData {
     }
 
     @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
+        var endings=new ListTag();
+        outcomes.forEach((id,e)->{
+            var row=new CompoundTag();row.putUUID("Id",id);row.putUUID("Town",e.town());
+            row.putString("Name",e.townName());row.putString("Faction",e.faction());row.putString("Result",e.result());
+            row.putLong("Until",e.until());endings.add(row);
+        });
+        root.put("HudOutcomes",endings);
         var ages = new ListTag();
         firstGameDay.forEach((town, day) -> {
             var row = new CompoundTag();
@@ -142,6 +159,7 @@ final class HostileEncountersData extends SavedData {
             row.putInt("AssemblyAttempts",ticket.admissionAttempts); row.putInt("AssemblyPass",ticket.searchPass);
             if (ticket.reserveLeader != null) row.put("ReserveLeader",ticket.reserveLeader.copy());
             row.putInt("Casualties", ticket.casualties);
+            if (!ticket.warningReason.isEmpty()) row.putString("WarningReason",ticket.warningReason);
             row.putLong("WarningDuration", ticket.warningDuration);
             row.putInt("Initial", ticket.initial); row.putBoolean("Won", ticket.won);
             if (ticket.expedition != null) {

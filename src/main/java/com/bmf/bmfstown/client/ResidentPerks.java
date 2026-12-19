@@ -175,7 +175,10 @@ final class ResidentPerks {
     }
 
     private boolean perkTreeVisible() {
-        return page.workControlsVisible() && currentProfession() != ProfessionType.BOOKKEEPER;
+        var current = currentProfession();
+        return page.workControlsVisible()
+                && current != ProfessionType.BOOKKEEPER
+                && current != ProfessionType.BLACKSMITH;
     }
 
     private int grab = -1;

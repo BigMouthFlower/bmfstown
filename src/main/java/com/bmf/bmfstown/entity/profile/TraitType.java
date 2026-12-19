@@ -4,15 +4,15 @@ import net.minecraft.util.RandomSource;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * 镇民特性的稳定标识与主特性抽取池。主特性按配置抽取；
- * 仁慈与残暴互斥，攀比单独决定，三者都不占主特性名额。
+ * 镇民特性的稳定标识与统一抽取池。全部 18 项有效特性并列互斥，
+ * 从同一权重池抽取（默认权重均为 1）；仁慈、残暴、攀比不再独立附加。
  *
  * <p>DylarMemory 管失忆和恢复，SelflessGuard 管代受伤害，
  * PreferenceMasquerade 管喜好揭晓，KnightDogs 与 MountGoal 管狗骑兵，
  * SecondAuthors 与 BookCredits 管普通书出版署名。
  *
- * <p>自毁倾向尚无自然行为；同理心属于主特性，但自然开导目前未开放。
- * 爱逛街、认地方、爱听故事仅保留旧档标识，不再抽取、指派或生效。
+ * <p>自毁倾向尚无自然行为；同理心属于有效特性，但自然开导目前未开放。
+ * 爱逛街、认地方、爱听故事仅保留旧档标识和枚举序号，不再抽取、指派或生效。
  */
 public enum TraitType {
 
@@ -33,26 +33,23 @@ public enum TraitType {
     RAMBLER("rambler", "爱逛街"),
     REGULAR("regular", "认地方"),
     STORY_LISTENER("story_listener", "爱听故事"),
-    /** 沿用单特性权重池，默认权重 1；既有镇民不补发。 */
+    /** 沿用统一特性权重池，默认权重 1；既有镇民不补发。 */
     EMPATHY("empathy", "同理心"),
     MERCIFUL("merciful", "仁慈"),
     CRUEL("cruel", "残暴"),
     COMPARATIVE("comparative", "攀比");
 
-    private static final TraitType[] PRIMARY = java.util.Arrays.stream(values())
+    private static final TraitType[] ACTIVE = java.util.Arrays.stream(values())
             .filter(TraitType::isPrimary).toArray(TraitType[]::new);
 
+    /** 三个退休标识保留枚举序号与旧档迁移，不再进入抽取池、指令或效果分支。 */
     public boolean isRetiredPrimary() {
         return this == RAMBLER || this == REGULAR || this == STORY_LISTENER;
     }
 
+    /** 当前有效特性；与退役三项相对，全部 18 项并列互斥。 */
     public boolean isPrimary() {
-        return !isDisposition() && !isRetiredPrimary();
-    }
-
-    /** 三项性情特性单独迁移、抽取，不改变原主特性池权重。 */
-    public boolean isDisposition() {
-        return this == MERCIFUL || this == CRUEL || this == COMPARATIVE;
+        return !isRetiredPrimary();
     }
 
     private final String id;
@@ -75,7 +72,7 @@ public enum TraitType {
 
     /** 等概率随机抽一个（配置未加载时的兜底）。 */
     public static TraitType random(RandomSource random) {
-        return PRIMARY[random.nextInt(PRIMARY.length)];
+        return ACTIVE[random.nextInt(ACTIVE.length)];
     }
 
     /**
@@ -88,7 +85,7 @@ public enum TraitType {
      */
     public static TraitType weightedRandom(RandomSource random) {
         java.util.Map<String, Long> weights = new java.util.HashMap<>();
-        for (TraitType t : PRIMARY) {
+        for (TraitType t : ACTIVE) {
             weights.put(t.id, 1L);
         }
         boolean loaded = com.bmf.bmfstown.config.Config.SPEC.isLoaded();
@@ -110,14 +107,14 @@ public enum TraitType {
             }
         }
         int total = 0;
-        for (TraitType t : PRIMARY) {
+        for (TraitType t : ACTIVE) {
             total += weights.get(t.id);
         }
         if (total <= 0) {
             return random(random); // 全 0 兜底：等概率
         }
         int point = random.nextInt(total);
-        for (TraitType t : PRIMARY) {
+        for (TraitType t : ACTIVE) {
             point -= weights.get(t.id);
             if (point < 0) {
                 return t;

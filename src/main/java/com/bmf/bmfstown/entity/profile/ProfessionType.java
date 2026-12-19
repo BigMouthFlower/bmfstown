@@ -97,7 +97,15 @@ public enum ProfessionType implements StringRepresentable {
      * 配方反推的，天然守恒：玩家把料切成台阶再拆回来不会多出材料，
      * 石匠的价值是"花时间把形态换回来"，不是"凭空造料"。
      */
-    STONEMASON("stonemason", "石匠", 10);
+    STONEMASON("stonemason", "石匠", 10),
+
+    /**
+     * 铁匠：在本镇铁砧旁为自愿配置送修的镇民维护武器、盾牌和盔甲。
+     * 每次成功服务消耗旁边登记箱内的适用原版材料，实际成功才获得锻造经验。
+     * 簿记员工作页统筹配装和维修；维修 AI、订单与分发界面由后续任务接入。
+     * 暂不设天赋与新书。
+     */
+    BLACKSMITH("blacksmith", "铁匠", 10);
 
     private final String name;
     private final String zhName;
@@ -148,6 +156,7 @@ public enum ProfessionType implements StringRepresentable {
             case FIREWORKSMAN -> SkillType.FIREWORKS;
             case TAVERNKEEP -> SkillType.COOKING; // #112：酒+肉干都是饮食产出，原 GATHERING 是无来源占位
             case STONEMASON -> SkillType.MASONRY;
+            case BLACKSMITH -> SkillType.SMITHING;
             default -> null;
         };
     }

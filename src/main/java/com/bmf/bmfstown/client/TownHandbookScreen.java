@@ -35,7 +35,7 @@ public class TownHandbookScreen extends Screen {
     private static final int FACE = ROW - 2;
     private enum Chapter { TOWN, ADMIN, BLOCK, ZONES, BUILDINGS }
     private enum Prompt { NONE, RENAME, DELETE }
-    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER }
+    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER, GUIDE, GUIDE_LINK }
 
     private HandbookPaper paper;
     private int left, right, col, top, body, foot;
@@ -51,7 +51,8 @@ public class TownHandbookScreen extends Screen {
     private int lastMember = -1;
     private UUID currentId, selectedBlock, selectedZone, selectedBuilding;
     private TownWandMode zoneKind;
-    private boolean initial = true, sessionEntry, editingSession;
+    private boolean initial = true, sessionEntry, editingSession, guideUnread;
+    private int guideInset;
     private int sortColumn, sortDirection, membersAt, blocksAt, entriesAt, proseAt;
     private String pendingProfile;
     private long profileDeadline;
@@ -150,13 +151,25 @@ public class TownHandbookScreen extends Screen {
         left = paper.left(); right = paper.right(); col = paper.column();
         top = paper.top(); body = paper.body(); foot = paper.foot();
         ink.clear(); notes.clear(); tracks.clear();
+        if (!GuideClient.synced()) GuideClient.requestSync();
+        guideUnread = GuideClient.anyUnread();
+        String guideLabel = tr("guide");
+        int guideW = 7 + font.width(guideLabel) + (guideUnread ? font.width("!") + 2 : 0);
+        int guideX = left + col - guideW;
+        int guideY = top + 2;
+        guideInset = guideW + 5;
+        button(guideX, guideY, guideW, 12, guideLabel, Mark.GUIDE,
+                () -> GuideClient.open(null, this));
         TownView t = town();
         editingSession = BuildingPreviewClient.isSessionActive();
         if (t == null) {
-            text(left, top + 4, col, title.getString(), INK);
-            prose(left, body, col, foot - 6, tr(TownHandbookClient.hasSnapshot() ? "empty" : "loading"), FAINT);
-            if (pin != null && TownHandbookClient.hasSnapshot()) unavailable();
-            closeControl();
+            if (!TownHandbookClient.hasSnapshot()) {
+                text(left, top + 4, col - guideInset, title.getString(), INK);
+                prose(left, body, col, foot - 6, tr("loading"), FAINT);
+                closeControl();
+                return;
+            }
+            noTown(pin);
             return;
         }
         // Never transfer selection or a dangerous prompt to a different object after a refresh.
@@ -204,7 +217,7 @@ public class TownHandbookScreen extends Screen {
             boolean pinned = t.id().equals(pin);
             String label = tr(pinned ? "unpin" : "pin");
             int w = font.width(label) + 17;
-            int nameWidth = Math.min(col - w - 3, font.width(t.name()));
+            int nameWidth = Math.min(col - guideInset - w - 3, font.width(t.name()));
             text(left, top + 4, nameWidth, t.name(), INK);
             button(left + nameWidth + 3, top, w, 16, label, pinned ? Mark.PINNED : Mark.PIN,
                     () -> setHome(pinned ? null : t.id()))
@@ -217,7 +230,7 @@ public class TownHandbookScreen extends Screen {
         } else {
             int w = font.width(tr("back")) + 5;
             button(left, top, w, 16, tr("back"), Mark.LINK, this::onClose);
-            text(left + w + 4, top + 4, col - w - 4, t.name(), FAINT);
+            text(left + w + 4, top + 4, col - guideInset - w - 4, t.name(), FAINT);
             String label = switch (chapter) {
                 case ADMIN -> tr("admin");
                 case BLOCK -> tr("manage_header");
@@ -244,6 +257,39 @@ public class TownHandbookScreen extends Screen {
     private void unavailable() {
         prose(right, body + 6, col, foot - 22, tr("unavailable"), FAINT);
         button(right, foot - 21, col, 16, tr("unpin"), Mark.LINK, () -> setHome(null));
+    }
+
+    /** 无城镇时的双页图文入门：建镇、过客与食宿接纳。加载态由调用方保留。 */
+    private void noTown(UUID pin) {
+        text(left, top + 4, col - guideInset, tr("welcome_left_title"), INK);
+        int y = illustration(left, body, col, 66, "textures/guide/town.png");
+        prose(left, y + 5, col, foot - 20, tr("welcome_left_body"), FAINT);
+        button(left, foot, col, 16, tr("guide_open"), Mark.GUIDE_LINK,
+                () -> GuideClient.open(null, this));
+        if (pin != null) {
+            unavailable();
+        } else {
+            text(right, top + 4, col, tr("welcome_right_title"), INK);
+            int ry = illustration(right, body, col, 66, "textures/guide/visitors.png");
+            prose(right, ry + 5, col, foot - 6, tr("welcome_right_body"), FAINT);
+        }
+        closeControl();
+    }
+
+    private int illustration(int x, int y, int w, int maxH, String path) {
+        int[] size = GuideImages.size(path);
+        if (size == null || size[0] <= 0 || size[1] <= 0) return y;
+        double scale = Math.min((double) (w - 4) / size[0], (double) maxH / size[1]);
+        int iw = Math.max(1, (int) Math.round(size[0] * scale));
+        int ih = Math.max(1, (int) Math.round(size[1] * scale));
+        int ix = x + (w - iw) / 2;
+        var tex = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                com.bmf.bmfstown.BmfTown.MOD_ID, path);
+        ink.add(g -> {
+            g.renderOutline(ix - 1, y - 1, iw + 2, ih + 2, 0xff9c8159);
+            g.blit(tex, ix, y, iw, ih, 0f, 0f, size[0], size[1], size[0], size[1]);
+        });
+        return y + ih;
     }
 
     private void chooseTown() {
@@ -386,10 +432,11 @@ public class TownHandbookScreen extends Screen {
         button(left, body + 108, col, 17, tr("rename"), Mark.LINK, () -> ask(Prompt.RENAME));
         if (pin != null && index(pin, -1) < 0) unavailable();
         else {
-            text(right, body + 6, col, tr("owner", t.owner()), FAINT);
+            text(right, body + 6, col, tr("founder", t.owner()), FAINT);
             text(right, body + 23, col, tr("dimension", dimensionName(t.dimension())), FAINT);
         }
-        button(right, foot, col - 22, 16, tr("delete_town"), Mark.DANGER, () -> ask(Prompt.DELETE));
+        button(right, foot, col - 22, 16, tr("members"), Mark.CHAPTER,
+                () -> TownMemberScreen.open(t.id().toString()));
     }
 
     private ZoneView block(TownView t) {
@@ -574,7 +621,7 @@ public class TownHandbookScreen extends Screen {
             default -> t.name();
         };
         boolean rename = prompt == Prompt.RENAME;
-        text(left, top + 4, col, t.name(), INK);
+        text(left, top + 4, col - guideInset, t.name(), INK);
         text(right, top + 4, col, tr(rename ? "rename_header" : "delete_forever"), rename ? SEPIA : RED);
         // Only the two prompt actions and the input are focusable while the modal is open.
         prose(left, body + 7, col, foot - 6,
@@ -616,7 +663,7 @@ public class TownHandbookScreen extends Screen {
 
     private void delete() {
         if (prompt != Prompt.DELETE || town() == null) return;
-        if (chapter == Chapter.ADMIN) TownHandbookClient.PIN.deleting(currentId);
+        if (chapter == Chapter.ADMIN) return; // Disband is confirmed in the Members screen.
         ModNetworking.sendToServer(new ModNetworking.HandbookDeletePayload(target()));
         dismiss();
     }
@@ -757,6 +804,22 @@ public class TownHandbookScreen extends Screen {
             }
             if (mark == Mark.COVER) {
                 HandbookPaper.camera(g, x, y, w, h, hot);
+                return;
+            }
+            if (mark == Mark.GUIDE) {
+                g.fill(x, y, x + w, y + h, hot ? 0xff125e5c : 0xff0c4747);
+                g.renderOutline(x, y, w, h, hot ? 0xfff2d688 : 0xffc9a55a);
+                String label = getMessage().getString();
+                int color = hot ? 0xfffffbe8 : 0xffe6f1e4;
+                int tx = x + 4, ty = y + (h - 8) / 2;
+                g.drawString(font, label, tx, ty, color, false);
+                if (guideUnread) g.drawString(font, "!", tx + font.width(label) + 2, ty, 0xffffcf4d, false);
+                return;
+            }
+            if (mark == Mark.GUIDE_LINK) {
+                String label = getMessage().getString();
+                int color = hot ? 0xffb5511f : 0xff8a6223;
+                g.drawString(font, label, x + (w - font.width(label)) / 2, y + (h - 8) / 2, color, false);
                 return;
             }
             if (hot || mark == Mark.SELECTED) UiTheme.PAPER.row(g, x, y, w, h, hot, mark == Mark.SELECTED);

@@ -3,6 +3,7 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -219,6 +220,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         clearDraggingState();
 
         active().resize();
+        reportSnapshotDiscovery();
         if (!requestedTowns) {
             requestedTowns = true;
             ModNetworking.sendToServer(new ModNetworking.HandbookRequestPayload());
@@ -432,10 +434,14 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             "gui.bmfstown.resident.tab.hobby",
             "gui.bmfstown.resident.tab.thoughts",
             "gui.bmfstown.resident.tab.knowledge"};
+    private static final String[] TAB_GUIDE_KEYS = {
+            "handbook", "visitors_adopt", "professions", "chronicle",
+            "axes", "conversation", "knowledge"};
     private static final int TAB_MARGIN = 6;
     private static final int TAB_GAP = 1;
     private static final int TAB_TOP = 4;
     private static final int TAB_HEIGHT = ResidentMenu.PANEL_Y - TAB_TOP;
+    private static final int GUIDE_BUTTON = 12;
     private record TabStrip(int[] edges, String[] names) {
         int left(int i) { return edges[i] + i * TAB_GAP; }
         int width(int i) { return edges[i + 1] - edges[i]; }
@@ -444,7 +450,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     /** Both outer margins are fixed. Give long localizations more space without leaving the frame. */
     private TabStrip tabStrip() {
         int count = TAB_KEYS.length;
-        int available = imageWidth - 2 * TAB_MARGIN - (count - 1) * TAB_GAP;
+        int available = imageWidth - 2 * TAB_MARGIN - GUIDE_BUTTON - 2 - (count - 1) * TAB_GAP;
         String[] names = new String[count];
         int[] weights = new int[count];
         int total = 0;
@@ -489,6 +495,66 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
             drawFittedInfoText(gfx, name, x + (w - textW) / 2, y + 2, textW,
                     active ? INVENTORY.title() : INVENTORY.ink());
         }
+        int qx = leftPos + imageWidth - TAB_MARGIN - GUIDE_BUTTON;
+        boolean qOver = mouseX >= qx && mouseX < qx + GUIDE_BUTTON
+                && mouseY >= y && mouseY < y + TAB_HEIGHT;
+        INVENTORY.button(gfx, qx, y, GUIDE_BUTTON, TAB_HEIGHT, qOver, true);
+        gfx.drawString(font, "?", qx + 4, y + 2, qOver ? INVENTORY.title() : INVENTORY.ink(), false);
+    }
+
+    private boolean clickGuide(double mouseX, double mouseY) {
+        int y = topPos + TAB_TOP;
+        int qx = leftPos + imageWidth - TAB_MARGIN - GUIDE_BUTTON;
+        return mouseX >= qx && mouseX < qx + GUIDE_BUTTON
+                && mouseY >= y && mouseY < y + TAB_HEIGHT;
+    }
+
+    /** 相关镇民界面的问号：直达本页对应的指南条目，关闭后凭票据重开原容器。 */
+    private void openGuideForCurrentPage() {
+        ResidentReturn previous = returnPoint();
+        closeContainerBeforeSwitch();
+        GuideClient.openAt(TAB_GUIDE_KEYS[Math.max(0, Math.min(page, TAB_GUIDE_KEYS.length - 1))], previous);
+    }
+
+    private int observedResidentId = -1;
+    private ResidentSnapshot observedSnapshot;
+    private String observedTrait = "";
+    private boolean observedHasThoughts;
+    private String observedStateKey = "";
+
+    /**
+     * 查看镇民同步快照时只报告实体 ID，由服务端读取权威数据发现职业、特性、知识书；
+     * 仅在打开面板或相关快照内容变化时发送，不每刻构建列表或刷包。
+     */
+    private void reportSnapshotDiscovery() {
+        Resident resident = menu.getResident();
+        if (resident == null) return;
+        ResidentSnapshot snap = resident.getArchive();
+        if (snap == null) return;
+        String trait = ClientMoodState.traitOf(resident.getUUID());
+        boolean hasThoughts = !ClientMoodState.thoughtsOf(resident.getUUID()).isEmpty();
+        if (resident.getId() == observedResidentId && snap == observedSnapshot
+                && trait.equals(observedTrait) && hasThoughts == observedHasThoughts) return;
+        var ledger = ClientLedgerState.of(resident.getId());
+        boolean hasLedger = ledger != null && (ledger.experienceTotal() > 0 || !ledger.experiences().isEmpty());
+        String key = resident.getId() + "|" + snap.profession().getSerializedName()
+                + "|" + snap.learnedBooks() + "|" + snap.equippedBookId()
+                + "|" + snap.hasPreferenceViews() + "|" + (snap.axes() != null)
+                + "|" + !snap.skills().isEmpty() + "|" + !snap.perks(snap.profession()).isEmpty()
+                + "|" + (snap.totalBooksRead() > 0) + "|" + trait + "|" + hasThoughts + "|" + hasLedger;
+        observedResidentId = resident.getId();
+        observedSnapshot = snap;
+        observedTrait = trait;
+        observedHasThoughts = hasThoughts;
+        if (key.equals(observedStateKey)) return;
+        observedStateKey = key;
+        GuideClient.observeResident(resident.getId());
+    }
+
+    @Override
+    protected void containerTick() {
+        super.containerTick();
+        reportSnapshotDiscovery();
     }
 
     private boolean clickTab(double mouseX, double mouseY) {
@@ -528,6 +594,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
         if (portraitVisible() && ResidentPortrait.contains(leftPos, topPos, mouseX, mouseY)) return true;
 
         ResidentPage tab = active();
+        if (button == 0 && !tab.modal() && menu.getCarried().isEmpty() && clickGuide(mouseX, mouseY)) {
+            openGuideForCurrentPage();
+            return true;
+        }
         if (button == 0 && !tab.modal() && menu.getCarried().isEmpty() && clickTab(mouseX, mouseY)) return true;
         if (button == 0 && menu.getCarried().isEmpty() && tab.click(mouseX, mouseY)) return true;
         if (tab.modal()) return true;

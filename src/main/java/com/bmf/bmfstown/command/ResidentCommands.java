@@ -317,8 +317,9 @@ public final class ResidentCommands {
                                         IntegerArgumentType.getInteger(ctx, "radius"))))));
 
         // ---- /bmfstown trait <目标> <特性|random> ----
-        // 直接指定目标镇民的特性（调试用；特性 14 选 1，靠 reroll 抽太慢）。
-        // "random" = 等概率重抽；id 见 lang 里 trait.bmfstown.*（如 walrus、flighty）。
+        // 直接指定目标镇民的唯一特性（调试用；全部 18 项有效特性并列互斥，含仁慈/残暴/攀比）。
+        // "random" = 按统一权重池重抽；id 见 lang 里 trait.bmfstown.*（如 walrus、merciful）。
+        // （可用 id 列表：random 或全部 18 项有效特性）
         root.then(Commands.literal("trait")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("trait", StringArgumentType.word())
@@ -591,7 +592,7 @@ public final class ResidentCommands {
         return 1;
     }
 
-    /** 直接指定特性（"random" = 等概率重抽）。生效即落 NBT，重开面板可见。 */
+    /** 直接指定唯一特性（"random" = 按统一权重池重抽）。生效即落 NBT，重开面板可见。 */
     private static int setTrait(CommandContext<CommandSourceStack> ctx,
                                 Collection<? extends Entity> targets,
                                 String traitArg) {
@@ -604,21 +605,21 @@ public final class ResidentCommands {
                     ? com.bmf.bmfstown.entity.profile.TraitType.weightedRandom(resident.getRandom())
                     : com.bmf.bmfstown.entity.profile.TraitType.byId(traitArg.toLowerCase());
             if (trait == null || !trait.isPrimary()) {
-                ctx.getSource().sendFailure(Component.literal(
-                        "未知或非主特性: " + traitArg + "（可用: random 或 "
-                                + String.join("/",
-                                java.util.Arrays.stream(com.bmf.bmfstown.entity.profile.TraitType.values())
-                                        .filter(com.bmf.bmfstown.entity.profile.TraitType::isPrimary)
-                                        .map(com.bmf.bmfstown.entity.profile.TraitType::id)
-                                        .toArray(String[]::new)) + "）"));
+                String available = String.join("/",
+                        java.util.Arrays.stream(com.bmf.bmfstown.entity.profile.TraitType.values())
+                                .filter(com.bmf.bmfstown.entity.profile.TraitType::isPrimary)
+                                .map(com.bmf.bmfstown.entity.profile.TraitType::id)
+                                .toArray(String[]::new));
+                ctx.getSource().sendFailure(Component.translatable(
+                        "msg.bmfstown.command.trait_invalid", traitArg, available));
                 return 0;
             }
             resident.getTraitState().setTraitForCommand(trait);
             com.bmf.bmfstown.book.SecondAuthors.observe(resident);
             changed++;
-            ctx.getSource().sendSuccess(() -> Component.literal(
-                    resident.getName().getString() + " 的特性 → "
-                            + trait.displayName() + "（重开面板查看）"), false);
+            ctx.getSource().sendSuccess(() -> Component.translatable(
+                    "msg.bmfstown.command.trait_set",
+                    resident.getName(), Component.translatable(trait.displayName())), false);
         }
         if (changed == 0) {
             ctx.getSource().sendFailure(Component.translatable("msg.bmfstown.command.no_resident"));
@@ -924,13 +925,10 @@ public final class ResidentCommands {
         if (town == null) {
             return 0;
         }
-        for (com.mojang.authlib.GameProfile profile : profiles) {
-            com.bmf.bmfstown.town.TownSaveData.get(source.getLevel()).addMember(
-                    town, profile.getId(), profile.getName());
-            source.sendSuccess(() -> Component.translatable(
-                    "msg.bmfstown.town.add_ok", profile.getName(), town.name()), false);
-        }
-        return profiles.size();
+        var p = source.getPlayer();
+        int sent = 0;
+        for (var profile : profiles) if (p != null && com.bmf.bmfstown.network.TownMemberPackets.invite(p, town, profile.getId())) sent++;
+        return sent;
     }
 
     private static int townRemove(CommandSourceStack source, String name) {
@@ -938,15 +936,9 @@ public final class ResidentCommands {
         if (town == null) {
             return 0;
         }
-        String removed = com.bmf.bmfstown.town.TownSaveData.get(source.getLevel()).removeMemberByName(town, name);
-        if (removed == null) {
-            source.sendFailure(Component.translatable(
-                    "msg.bmfstown.town.remove_none", town.name(), name));
-            return 0;
-        }
-        source.sendSuccess(() -> Component.translatable(
-                "msg.bmfstown.town.remove_ok", removed, town.name()), false);
-        return 1;
+        var ids=town.members().entrySet().stream().filter(e->e.getValue().equalsIgnoreCase(name)).toList();
+        var player=source.getPlayer();
+        return player!=null && ids.size()==1 && com.bmf.bmfstown.network.TownMemberPackets.remove(player,town,ids.getFirst().getKey()) ? 1 : 0;
     }
 
     private static int townList(CommandSourceStack source) {
@@ -973,16 +965,7 @@ public final class ResidentCommands {
             source.sendFailure(Component.literal("该命令需要玩家执行"));
             return 0;
         }
-        String removed = com.bmf.bmfstown.town.TownSaveData.get(source.getLevel()).removeMember(
-                town, player.getUUID());
-        if (removed == null) {
-            source.sendFailure(Component.translatable(
-                    "msg.bmfstown.town.not_member", town.name()));
-            return 0;
-        }
-        source.sendSuccess(() -> Component.translatable(
-                "msg.bmfstown.town.leave_ok", town.name()), false);
-        return 1;
+        return com.bmf.bmfstown.network.TownMemberPackets.remove(player,town,player.getUUID()) ? 1 : 0;
     }
 
     private static int townDisband(CommandSourceStack source) {
@@ -997,23 +980,7 @@ public final class ResidentCommands {
             source.sendFailure(Component.literal("该命令需要玩家执行"));
             return 0;
         }
-        if (town.ownerId() == null) {
-            // 老城镇没登记创建者：解散权无从判定，引导走手册删除（原有能力不变）
-            source.sendFailure(Component.translatable("msg.bmfstown.town.disband_legacy"));
-            return 0;
-        }
-        if (!town.ownerId().equals(player.getUUID())) {
-            source.sendFailure(Component.translatable(
-                    "msg.bmfstown.town.disband_denied", town.name()));
-            return 0;
-        }
-        boolean ok = com.bmf.bmfstown.town.TownMembership.disband(source.getLevel(), town.id());
-        if (ok) {
-            com.bmf.bmfstown.network.ModNetworking.sendHandbookSync(player, false);
-            source.sendSuccess(() -> Component.translatable(
-                    "msg.bmfstown.town.disband_ok", town.name()), true);
-        }
-        return ok ? 1 : 0;
+        return com.bmf.bmfstown.network.TownMemberPackets.challenge(player, town) ? 1 : 0;
     }
 
     private static com.bmf.bmfstown.town.Town resolveTown(

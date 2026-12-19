@@ -76,7 +76,7 @@ public final class TownSpeechPackets {
     /** 有白名单时沿用城镇纪事；无白名单的旧镇不允许陌生人远程枚举。 */
     public static boolean canRead(ServerPlayer player, Town town) {
         return ChroniclePackets.canRead(player, town)
-                && (town.protectionEnabled() || player.getUUID().equals(town.ownerId()) || inside(player, town));
+                && (town.protectionEnabled() || inside(player, town));
     }
 
     private static Response denied(int token) {

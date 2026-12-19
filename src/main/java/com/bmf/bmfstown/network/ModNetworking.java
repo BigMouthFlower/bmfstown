@@ -1968,7 +1968,18 @@ public final class ModNetworking {
     //  处理器
     // ==========================================================
 
-    /** perk 选档：复核段位与分支合法性，覆盖同节点旧选择（免费改选）。 */
+        private static boolean mayManageResident(ServerPlayer player, com.bmf.bmfstown.entity.Resident resident) {
+        if (player.isSpectator() || resident.getIdentity().isForeignVisitor()
+                || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return false;
+        var id = resident.getIdentity().townId();
+        if (id == null) return true; // Unassigned residents are not managed by another town.
+        var town = com.bmf.bmfstown.town.TownSaveData.get(player.serverLevel()).findTown(id);
+        if (town != null && town.isMember(player.getUUID())) return true;
+        player.displayClientMessage(Component.translatable("member.bmfstown.denied"), true);
+        return false;
+    }
+
+/** perk 选档：复核段位与分支合法性，覆盖同节点旧选择（免费改选）。 */
     private static void handlePerkChoose(PerkChoosePayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> {
             Player player = ctx.player();
@@ -1979,8 +1990,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了：静默丢弃
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (resident.getIdentity().profession() == com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON
                     && (!(serverPlayer.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu)
                     || menu.getResident() != resident || !menu.stillValid(serverPlayer))) {
@@ -2023,8 +2033,7 @@ public final class ModNetworking {
                         payload.entityId());
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (!resident.isWarrior()) {
                 com.mojang.logging.LogUtils.getLogger().info(
                         "[BmfTown][工作] {} 请求跟随被拒：职业={}，不是战士",
@@ -2063,8 +2072,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了（走远/死亡）：静默丢弃
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (!resident.isWarrior()) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.work.need_warrior"), true);
@@ -2091,8 +2099,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return; // 镇民不在了（走远/死亡）：静默丢弃
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (!resident.isWarrior()) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.work.need_warrior"), true);
@@ -2128,7 +2135,7 @@ public final class ModNetworking {
                 var id = identity.isForeignVisitor() ? identity.foreignHostTownId() : identity.townId();
                 var town = id == null ? null : com.bmf.bmfstown.town.TownSaveData.get(serverPlayer.serverLevel()).findTown(id);
                 if (town == null || !town.dimension().equals(serverPlayer.serverLevel().dimension().location().toString())
-                        || !town.isMember(serverPlayer.getUUID()) && !serverPlayer.getUUID().equals(town.ownerId())) return;
+                        || !town.isMember(serverPlayer.getUUID())) return;
             } else if (!serverPlayer.isCloseEnough(resident, 8.0D)) {
                 return;
             }
@@ -2182,7 +2189,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident target)) {
                 return;
             }
-            if (observer.getIdentity().isForeignVisitor() || target.getIdentity().isForeignVisitor()) return;
+            if (!mayManageResident(serverPlayer, observer) || target.getIdentity().isForeignVisitor()) return;
             if (observer.getTraitState().trait()
                     != com.bmf.bmfstown.entity.profile.TraitType.GATTACA
                     || observer.getTraitState().isMimicking()) {
@@ -2209,7 +2216,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident target)) {
                 return;
             }
-            if (scholar.getIdentity().isForeignVisitor() || target.getIdentity().isForeignVisitor()) return;
+            if (!mayManageResident(serverPlayer, scholar) || target.getIdentity().isForeignVisitor()) return;
             if (!com.bmf.bmfstown.entity.PracticeObserver.assignMentor(scholar, target)) {
                 return;
             }
@@ -2231,8 +2238,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             String name = payload.name().trim();
             if (name.isEmpty() || name.length() > 32) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2536,8 +2542,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             var prof = resident.getProfession();
             if (prof != com.bmf.bmfstown.entity.profile.ProfessionType.WORKER
                     && prof != com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST
@@ -2617,8 +2622,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.ALCHEMIST) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2672,8 +2676,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2797,8 +2800,7 @@ public final class ModNetworking {
                     instanceof com.bmf.bmfstown.entity.Resident resident)) {
                 return;
             }
-            if (resident.getIdentity().isForeignVisitor()
-                    || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
+            if (!mayManageResident(serverPlayer, resident)) return;
             if (resident.getProfession()
                     != com.bmf.bmfstown.entity.profile.ProfessionType.WORKER) {
                 serverPlayer.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -2916,6 +2918,10 @@ public final class ModNetworking {
         ctx.enqueueWork(() -> {
             if (ctx.player() instanceof ServerPlayer serverPlayer) {
                 sendHandbookSync(serverPlayer, false);
+                if (com.bmf.bmfstown.town.TownSaveData.get(serverPlayer.serverLevel()).townCount() > 0) {
+                    com.bmf.bmfstown.town.GuideProgress.get(serverPlayer.serverLevel())
+                            .discover(serverPlayer, "cover");
+                }
             }
         });
     }
@@ -3674,6 +3680,7 @@ public final class ModNetworking {
         PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
         TownProductionNetwork.register(registrar);
+        ArmoryNetwork.register(registrar);
         BookkeepingDesk.register(registrar);
         MasonDecorationNetwork.register(registrar);
         ChroniclePackets.register(registrar);
@@ -3685,6 +3692,9 @@ public final class ModNetworking {
         RaidHudPackets.register(registrar);
         SparringNotice.register(registrar);
         StoryPackets.register(registrar);
+        GuidePackets.register(registrar);
+        TownMemberPackets.register(registrar);
+        LocatorPackets.register(registrar);
         BookshelfPreviewPackets.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);

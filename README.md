@@ -1,6 +1,6 @@
 # BMF's Town —— BMF 的城镇
 
-当前开发版本：**v0.20.3**。适用 Minecraft Java 版 1.21.1、NeoForge 21.1.x。此版本同步源码与玩家 Wiki，不提供 GitHub Release 或公开 JAR。
+当前开发版本：**v0.20.4**。适用 Minecraft Java 版 1.21.1、NeoForge 21.1.x。此版本同步源码与玩家 Wiki，不提供 GitHub Release 或公开 JAR。
 
 镇民有九条性格轴。有人喜欢在广场与同伴相处，有人更愿意独坐看雨；爱不爱开口则由表达欲另行影响。镇民可以回忆亲历的事情，与同伴聊起经历，或日后向亲历者追问。
 
@@ -15,12 +15,12 @@ BMF’s Town 是一个镇民生活模组。玩家划定城镇、接纳过客、�
 | 看职业、工作、知识书、配置和命令 | [玩家百科目录](https://github.com/BigMouthFlower/bmfstown/wiki#%E7%99%BE%E7%A7%91) |
 | 了解版本变动 | [项目更新日志](CHANGELOG.md) |
 
-## 本版内容：外镇入侵、坐骑与镇民行为修正
+## 本版内容：城镇协作、人物指引与装备管理
 
-- [敌对外镇与入侵](https://github.com/BigMouthFlower/bmfstown/wiki/%E6%95%8C%E5%AF%B9%E5%A4%96%E9%95%87%E4%B8%8E%E5%85%A5%E4%BE%B5)：完善使者落脚、不同规模的来袭队伍，以及离镇暂停与撤退行为。
-- [马厩](https://github.com/BigMouthFlower/bmfstown/wiki/%E9%A9%AC%E5%8E%A9)：修复送马途中取消、重订及战后归厩；旧订单不能再次交付或扣款。
-- [特性](https://github.com/BigMouthFlower/bmfstown/wiki/%E7%89%B9%E6%80%A7)与[书](https://github.com/BigMouthFlower/bmfstown/wiki/%E4%B9%A6)：修正失忆日、未揭晓喜好、学者工位和书籍署名。
-- [完整更新日志](https://github.com/BigMouthFlower/bmfstown/wiki/%E6%9B%B4%E6%96%B0%E6%97%A5%E5%BF%97#v0202)：查阅外镇成长、坐骑、入侵与旧档兼容。
+- 打开城镇手册阅读指南，在「管理」中邀请在线玩家一起管理城镇。
+- 按 J 寻找使者、外镇访客和过客。入侵信息栏显示交涉期限、备战倒计时和战况。
+- 从簿记员的「工作」页安排装备领取和铁匠维修。镇民的 18 项特性互斥。
+- [完整更新日志](https://github.com/BigMouthFlower/bmfstown/wiki/更新日志#v0204)
 
 更新已有世界前建议备份。联机时请让客户端与服务端使用同一版模组。
 

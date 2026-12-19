@@ -56,9 +56,7 @@ public final class AcceptedDeathTests {
     private static Resident resident(GameTestHelper h, int x) {
         Resident r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(x, 1, 3));
         r.setNoAi(true);
-        var traits = new CompoundTag();
-        traits.putBoolean("LegacyDispositionMigrated", true);
-        r.getTraitState().loadFrom(traits);
+        r.getTraitState().loadFrom(new CompoundTag());
         r.getStatus().setAxis(PersonalityAxis.WARLIKE, 100);
         r.getStatus().setAxis(PersonalityAxis.HOPE, 50);
         return r;

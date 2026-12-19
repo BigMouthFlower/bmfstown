@@ -74,6 +74,23 @@ public final class ResidentReturn {
         request(child, level, entity, identity, mode);
     }
 
+    /** Abandon this screen's unanswered ticket but keep a tombstone so a late reply cannot reopen. */
+    static void abandon(Screen child) {
+        Pending ticket = pending;
+        if (child == null || ticket == null || ticket.source.get() != child) return;
+        pending = new Pending(new WeakReference<>(null), ticket.level, ticket.entity,
+                ticket.identity, ticket.mode, ticket.deadline);
+    }
+
+    /** True while this screen's reopen ticket is still waiting for a reply; abandons it on timeout. */
+    static boolean awaiting(Screen child) {
+        Pending ticket = pending;
+        if (child == null || ticket == null || ticket.source.get() != child) return false;
+        if (Util.getMillis() <= ticket.deadline) return true;
+        abandon(child);
+        return false;
+    }
+
     static void inspect(ResidentPicker picker, int entity, int mode) {
         Minecraft game = Minecraft.getInstance();
         if (game.level != null && game.level.getEntity(entity) instanceof Resident target) {

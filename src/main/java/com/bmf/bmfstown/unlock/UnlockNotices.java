@@ -36,7 +36,7 @@ public final class UnlockNotices {
         Component message = learning ? text : Component.translatable("msg.bmfstown.unlock.notice.town", town.name(), text);
         for (ServerLevel dimension : level.getServer().getAllLevels()) {
             for (ServerPlayer player : dimension.players()) {
-                if (town.members().containsKey(player.getUUID()) || player.getUUID().equals(town.ownerId())
+                if (town.members().containsKey(player.getUUID())
                         || (town.dimension().equals(dimension.dimension().location().toString())
                         && town.contains(player.blockPosition()))) {
                     player.displayClientMessage(message, false);

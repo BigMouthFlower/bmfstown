@@ -299,7 +299,7 @@ public final class ChronicleTests {
         var b = new Town(UUID.randomUUID(), "乙镇", "b", dim, pos.east(), pos.east());
         a.setOwnerId(alice.getUUID());
         b.setOwnerId(bob.getUUID());
-        a.addMember(UUID.randomUUID(), "member_a");
+        a.addMember(alice.getUUID(), "member_a");
         b.addMember(bob.getUUID(), "member_b");
         String firstTown = a.id().toString(), secondTown = b.id().toString();
         var towns = TownSaveData.get(level);
@@ -340,9 +340,10 @@ public final class ChronicleTests {
                 h.assertTrue(!denied.allowed() && !denied.hasMore() && denied.entries().isEmpty(),
                         "拒绝跨镇、跨页和未知城镇请求，不能泄漏普通记录或里程碑");
             }
-            b.removeMember(bob.getUUID());
-            h.assertTrue(ChroniclePackets.pageFor(alice, reqB).entries().size() == 1,
-                    "旧档空成员表保留原本未启用保护的语义");
+            h.assertTrue(b.removeMember(bob.getUUID()) == null && !ChroniclePackets.pageFor(alice, reqB).allowed(),
+                    "最后成员不可移除，其他玩家不能查阅");
+            var legacy = new Town(UUID.randomUUID(), "legacy", "", dim, pos, pos);
+            h.assertTrue(ChroniclePackets.canRead(alice, legacy), "历史空名单仍兼容");
         } finally {
             towns.remove(firstTown, null);
             towns.remove(secondTown, null);

@@ -28,7 +28,7 @@ public final class RaidHud {
         if(mc.level!=null)rows.put(v.encounter(),new Row(v,mc.level.getGameTime()));
     }
     @SubscribeEvent public static void logout(ClientPlayerNetworkEvent.LoggingOut e){rows.clear();}
-    @SubscribeEvent public static void begin(RenderGuiEvent.Pre e){bossLeft=Integer.MAX_VALUE;bossRight=bossBottom=0;}
+    @SubscribeEvent public static void begin(RenderGuiEvent.Pre e){TownHudLayout.reset();bossLeft=Integer.MAX_VALUE;bossRight=bossBottom=0;}
     @SubscribeEvent public static void boss(CustomizeGuiOverlayEvent.BossEventProgress e){
         var mc=Minecraft.getInstance(); int half=Math.max(91,(mc.font.width(e.getBossEvent().getName())+1)/2);
         int mid=e.getX()+91;
@@ -40,43 +40,66 @@ public final class RaidHud {
         var f=Minecraft.getInstance().font;
         return f.width(s)<=w?s:f.plainSubstrByWidth(s,Math.max(0,w-f.width("…")))+"…";
     }
-    @SubscribeEvent public static void render(RenderGuiEvent.Post e){
-        var mc=Minecraft.getInstance(); if(rows.isEmpty()||mc.player==null||mc.level==null||mc.screen!=null||mc.options.hideGui||mc.getDebugOverlay().showDebugScreen())return;
+    public static boolean hasEvents(){return !rows.isEmpty();}
+    /** The full speech journal reserves one text row instead of painting a floating HUD over controls. */
+    public static void historyLine(GuiGraphics g,int left,int y,int width){
+        var mc=Minecraft.getInstance();
+        if(mc.level==null||rows.isEmpty()||width<1)return;
+        long now=mc.level.getGameTime();
+        var row=rows.values().stream().skip(Math.floorMod(now/80,rows.size())).findFirst().orElseThrow();
+        var v=row.view();
+        long sec=(v.after(now-row.at())+19)/20;
+        String suffix=v.total()>0?String.format(Locale.ROOT,"  %02d:%02d",sec/60,sec%60):"";
+        String phase=txt(v.state().name().toLowerCase(Locale.ROOT));
+        String header=phase+suffix+" · "+v.town();
+        g.drawString(mc.font,fit(header,width),left,y,0xff694823,false);
+    }
+
+    @SubscribeEvent(priority=net.neoforged.bus.api.EventPriority.HIGH) public static void render(RenderGuiEvent.Post e){
+        var mc=Minecraft.getInstance(); if(mc.player==null||mc.level==null||mc.screen!=null||mc.options.hideGui||mc.getDebugOverlay().showDebugScreen())return;
         final long now=mc.level.getGameTime();
-        int idx=(int)Math.floorMod(now/100,rows.size());
+        var gfx=e.getGuiGraphics(); int w=gfx.guiWidth(),h=gfx.guiHeight();
+        var board=mc.level.getScoreboard(); var objective=board.getDisplayObjective(DisplaySlot.SIDEBAR);
+        var team=mc.player.getTeam();
+        if(team!=null){var slot=DisplaySlot.teamColorToSlot(team.getColor());if(slot!=null&&board.getDisplayObjective(slot)!=null)objective=board.getDisplayObjective(slot);}
+        if(objective!=null){
+            int n=(int)board.listPlayerScores(objective).stream().filter(i->!i.isHidden()).limit(15).count();
+            int scoreBottom=h/2+n*3;
+            TownHudLayout.reserve(w/2,scoreBottom-n*9-11,w-w/2,n*9+13);
+        }
+        int positive=0,negative=0;
+        for(var effect:mc.player.getActiveEffects())if(effect.showIcon()){
+            if(effect.getEffect().value().isBeneficial())positive++;else negative++;
+        }
+        int demo=mc.isDemo()?15:0;
+        TownHudLayout.reserve(w-positive*25,1+demo,positive*25,25);
+        TownHudLayout.reserve(w-negative*25,27+demo,negative*25,25);
+        if(bossRight>bossLeft)TownHudLayout.reserve(bossLeft,0,bossRight-bossLeft,bossBottom);
+        var toast=mc.getToasts().getToast(net.minecraft.client.gui.components.toasts.AdvancementToast.class,
+                net.minecraft.client.gui.components.toasts.Toast.NO_TOKEN);
+        if(toast!=null) TownHudLayout.reserve(w-toast.width(),0,toast.width(),toast.height());
+        if(com.bmf.bmfstown.client.speech.ClientLocator.isTracking())TownHudLayout.reserve((w-Math.min(160,w/2-14))/2,h/2-34,Math.min(160,w/2-14),26);
+        if(rows.isEmpty())return;
+        int idx=(int)Math.floorMod(now/80,rows.size());
         var row=rows.values().stream().skip(idx).findFirst().orElseThrow();
         var v=row.view();var state=v.state();
-        var gfx=e.getGuiGraphics(); int w=gfx.guiWidth(),h=gfx.guiHeight();
-        int width=Math.min(154,w-8), height=48;
-        if(width<80||h<height+16)return;
-        boolean left=RaidHudConfig.LEFT.get();
-        int x=left?4:w-width-4; int y=4+RaidHudConfig.TOP.get();
-        if(!left){
-            for(var effect:mc.player.getActiveEffects())if(effect.showIcon())
-                y=Math.max(y,(effect.getEffect().value().isBeneficial()?28:54)+(mc.isDemo()?15:0));
-            // Advancement notices use the upper-right toast slot even when the raid HUD is visible.
-            var advancement = mc.getToasts().getToast(net.minecraft.client.gui.components.toasts.AdvancementToast.class,
-                    net.minecraft.client.gui.components.toasts.Toast.NO_TOKEN);
-            if (advancement != null) {
-                int belowToast = Math.max(y, advancement.height() + 2);
-                if (belowToast + height <= h - 2) y = belowToast;
-                else x = 4;
-            }
-            var board=mc.level.getScoreboard(); var objective=board.getDisplayObjective(DisplaySlot.SIDEBAR);
-            var team=mc.player.getTeam();
-            if(team!=null){var slot=DisplaySlot.teamColorToSlot(team.getColor());if(slot!=null&&board.getDisplayObjective(slot)!=null)objective=board.getDisplayObjective(slot);}
-            if(objective!=null){int n=(int)board.listPlayerScores(objective).stream().filter(s->!s.isHidden()).limit(15).count();
-                if(y+height>h/2-6*n-11){x=4;y=4+RaidHudConfig.TOP.get();}}
+        int width=Math.min(162,w-8), height=state==State.DEMAND?68:48;
+        var box=TownHudLayout.place(w,h-40,width,height,RaidHudConfig.LEFT.get(),4+RaidHudConfig.TOP.get());
+        boolean compact=box==null;
+        if(compact){
+            height=34;
+            width=Math.min(width,Math.max(100,w/2-10));
+            box=TownHudLayout.place(w,h-40,width,height,RaidHudConfig.LEFT.get(),4);
         }
-        if(x<bossRight+2&&x+width>bossLeft-2)y=Math.max(y,bossBottom+2);
-        y=Math.clamp(y,2,h-height-2);
+        if(box==null)return;
+        int x=box.x(),y=box.y();
         int accent=state==State.WON?0xff90c782:(state==State.PAUSED_EMPTY||state==State.PAUSED_FIELD)?0xff92acb3:0xffd4a76a;
         gfx.fill(x,y,x+width,y+height,0xd91c2022);
         gfx.fill(x,y,x+2,y+height,accent);gfx.fill(x+2,y,x+width,y+1,0xff626363);
         gfx.fill(x+2,y+height-1,x+width,y+height,0xff525453);gfx.renderItem(SIGIL,x+4,y+3);
         var f=mc.font; String stateText=txt(state.name().toLowerCase(Locale.ROOT));
         String place=v.faction().isBlank()?v.town():v.faction();
-        if(rows.size()>1)place=v.town()+" · "+place;
+        if(!place.equals(v.town()))place=v.town()+" · "+place;
         gfx.drawString(f,fit(place,width-27),x+24,y+3,0xffd9c9aa,false);
         long seconds=(v.after(now-row.at())+19)/20;
         boolean timer=state==State.WARNING||state==State.DEMAND||state==State.BATTLE||state==State.PAUSED_FIELD||state==State.PAUSED_EMPTY;
@@ -84,15 +107,37 @@ public final class RaidHud {
         gfx.drawString(f,fit(stateText,width-14-(timer?f.width("00:00")+6:0)),x+7,y+19,0xffeeeeeb,false);
         if(timer)gfx.drawString(f,time,x+width-5-f.width(time),y+19,accent,false);
         String detail=switch(state){
-            case WARNING,DEMAND -> txt("sleep");
-            case BATTLE -> txt("remaining",v.enemies());
+            case WARNING -> v.detail().isEmpty()?txt("sleep"):txt(v.detail());
+            case DEMAND -> {
+                if(v.goods().isEmpty())yield txt("sleep");
+                var cost=v.goods().get((int)Math.floorMod(now/45,v.goods().size()));
+                var id=net.minecraft.resources.ResourceLocation.tryParse(cost.item());
+                yield (id==null?cost.item():net.minecraft.core.registries.BuiltInRegistries.ITEM.get(id).getDescription().getString())+" ×"+cost.count();
+            }
+            case BATTLE -> !v.detail().isEmpty() && now/60%2==0?txt(v.detail()):txt("remaining",v.enemies());
             case PAUSED_EMPTY -> txt("empty",v.enemies());
             case PAUSED_FIELD -> txt("field",v.enemies());
-            case ASSEMBLING,EXTERIOR,AWAIT_RETURN,WON,WITHDREW,FAILED -> v.town();
+            case ASSEMBLING,EXTERIOR,AWAIT_RETURN,WON,WITHDREW,FAILED,PAID -> v.town();
             default -> "";};
-        gfx.drawString(f,fit(detail,width-12),x+7,y+32,0xffc6cbcb,false);
-        int bar=width-12;gfx.fill(x+6,y+43,x+6+bar,y+45,0xff41474a);
+        if(!compact)gfx.drawString(f,fit(detail,width-12),x+7,y+32,0xffc6cbcb,false);
+        if(!compact && state==State.DEMAND){
+            var envoy=v.envoy();
+            if(envoy!=null){
+                String direction=envoy.dimension().equals(mc.level.dimension().location().toString())
+                    ?com.bmf.bmfstown.client.speech.ClientLocator.direction(net.minecraft.world.phys.Vec3.atCenterOf(envoy.pos())).getString():txt("other_dimension");
+                direction=fit(direction,width-25);
+                gfx.drawString(f,fit(envoy.name(),Math.max(4,width-16-f.width(direction))),x+7,y+42,0xffefdeb4,false);
+                gfx.drawString(f,direction,x+width-7-f.width(direction),y+42,accent,false);
+            }
+            gfx.drawString(f,fit(com.bmf.bmfstown.client.speech.ClientLocator.keyHint().getString(),width-12),x+7,y+53,0xffbed1c0,false);
+        }
+        if(compact && now/60%2==1){
+            String alternate=state==State.DEMAND?com.bmf.bmfstown.client.speech.ClientLocator.keyHint().getString():detail;
+            gfx.fill(x+23,y+2,x+width-2,y+15,0xff1c2022);
+            gfx.drawString(f,fit(alternate,width-27),x+24,y+3,0xffd9c9aa,false);
+        }
+        int bar=width-12;gfx.fill(x+6,y+height-5,x+6+bar,y+height-3,0xff41474a);
         int fill=v.total()>0?(int)(bar*Math.clamp(v.after(now-row.at())/(double)v.total(),0.0,1.0)):state==State.WON?bar:0;
-        gfx.fill(x+6,y+43,x+6+fill,y+45,accent);
+        gfx.fill(x+6,y+height-5,x+6+fill,y+height-3,accent);
     }
 }

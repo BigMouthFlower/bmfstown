@@ -50,7 +50,7 @@ public class PersonalityAxisTests {
         final StringBuilder fails = new StringBuilder();
 
         void eq(Object expect, Object actual, String what) {
-            if (!expect.equals(actual)) {
+            if (!java.util.Objects.equals(expect, actual)) {
                 this.fails.append(what).append(": 期望 ").append(expect)
                         .append(" 实际 ").append(actual).append("; ");
             }
@@ -76,6 +76,14 @@ public class PersonalityAxisTests {
                 helper.succeed();
             }
         }
+    }
+
+    private static void onlyTrait(Checks c, TraitState state, TraitType expected, String what) {
+        for (TraitType type : TraitType.values()) {
+            c.eq(type == expected, state.hasTrait(type), what + " 只应有 " + (expected == null ? "无" : expected.id())
+                    + " 而不应有 " + type.id());
+        }
+        c.eq(expected, state.trait(), what + " 唯一特性本体");
     }
 
     /** 摆一块地面（防御性；room13x6x11 本身有地板，setBlock 幂等无害）。 */
@@ -247,8 +255,9 @@ public class PersonalityAxisTests {
             var person = new java.util.UUID(21L, 127L + type.ordinal());
             c.eq(type.isRetiredPrimary(), state.migrateRetiredPrimary(person), "只重新选择三种被退役的主特性");
             var result = state.trait();
-            if (type.isRetiredPrimary()) c.isTrue(result.isPrimary(), "迁回合法主特性");
-            else c.eq(type, result, "正常特性仍保留");
+            if (type.isRetiredPrimary()) c.isTrue(result.isPrimary(), "迁回合法有效特性");
+            else c.eq(type, result, "有效特性仍保留");
+            onlyTrait(c, state, result, "单特性加载 " + type.id());
             state.loadFrom(state.save());
             c.isTrue(!state.migrateRetiredPrimary(person) && result == state.trait(), "再次读档不反复重抽");
         }
@@ -272,11 +281,93 @@ public class PersonalityAxisTests {
         r.getTraitState().restoreMimic(r);
         c.eq(TraitType.GATTACA, r.getTraitState().trait(), "恢复原特性");
         c.isTrue(java.util.Arrays.equals(before, r.getStatus().axesView()), "旧十轴原值原序");
+        // 旧档附加性情不得与 GATTACA 模仿或恢复后的本尊特性并存。
+        CompoundTag legacyGattaca = new CompoundTag();
+        legacyGattaca.putString("TraitId", TraitType.GATTACA.id());
+        legacyGattaca.putString("LifeDisposition", TraitType.MERCIFUL.id());
+        legacyGattaca.putBoolean("Comparative", true);
+        r.getTraitState().loadFrom(legacyGattaca);
+        onlyTrait(c, r.getTraitState(), TraitType.GATTACA, "GATTACA 旧档附加不复活");
+        other.getTraitState().setTraitForCommand(TraitType.CRUEL);
+        r.getTraitState().startMimic(r, other, 10);
+        onlyTrait(c, r.getTraitState(), TraitType.CRUEL, "模仿期间只应用被模仿者的唯一特性");
+        r.getTraitState().restoreMimic(r);
+        onlyTrait(c, r.getTraitState(), TraitType.GATTACA, "恢复后只保留 GATTACA");
         c.throwIfAny(helper, "oldTraits");
+    }
+
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    public static void allActiveTraitsShareOnePoolAndThreeAreIndividuallyGeneratable(GameTestHelper helper) {
+        Checks c = new Checks();
+        c.eq(21, TraitType.values().length, "枚举总数稳定");
+        c.eq(14, TraitType.RAMBLER.ordinal(), "爱逛街序号稳定");
+        c.eq(15, TraitType.REGULAR.ordinal(), "认地方序号稳定");
+        c.eq(16, TraitType.STORY_LISTENER.ordinal(), "爱听故事序号稳定");
+        c.eq(18, TraitType.MERCIFUL.ordinal(), "仁慈序号稳定");
+        c.eq(19, TraitType.CRUEL.ordinal(), "残暴序号稳定");
+        c.eq(20, TraitType.COMPARATIVE.ordinal(), "攀比序号稳定");
+        var active = java.util.Arrays.stream(TraitType.values()).filter(TraitType::isPrimary).toList();
+        c.eq(18, active.size(), "全部 18 项有效特性并列");
+        c.eq(List.of(TraitType.MERCIFUL, TraitType.CRUEL, TraitType.COMPARATIVE),
+                active.stream().filter(t -> t == TraitType.MERCIFUL
+                        || t == TraitType.CRUEL || t == TraitType.COMPARATIVE).toList(),
+                "仁慈残暴攀比属于同一有效池");
+        var rnd = RandomSource.create(20261219L);
+        var seen = java.util.EnumSet.noneOf(TraitType.class);
+        var drawn = java.util.EnumSet.noneOf(TraitType.class);
+        boolean exclusive = true;
+        for (int i = 0; i < 6000; i++) {
+            TraitType uniform = TraitType.random(rnd);
+            TraitType weighted = TraitType.weightedRandom(rnd);
+            c.isTrue(uniform.isPrimary() && !uniform.isRetiredPrimary(), "等概率池不抽退休项");
+            c.isTrue(weighted.isPrimary() && !weighted.isRetiredPrimary(), "权重池不抽退休项");
+            seen.add(uniform);
+            seen.add(weighted);
+            var state = new TraitState();
+            state.ensureTrait(rnd);
+            TraitType picked = state.trait();
+            if (picked == null || !picked.isPrimary() || picked.isRetiredPrimary()) {
+                exclusive = false;
+            } else {
+                drawn.add(picked);
+                int count = 0;
+                for (TraitType type : TraitType.values()) {
+                    if (state.hasTrait(type)) count++;
+                }
+                if (count != 1) exclusive = false;
+            }
+            if (i == 0) onlyTrait(c, state, picked, "自然抽取");
+        }
+        c.eq(java.util.EnumSet.copyOf(active), seen, "等概率与权重抽取均覆盖全部 18 项");
+        c.isTrue(drawn.containsAll(List.of(TraitType.MERCIFUL, TraitType.CRUEL, TraitType.COMPARATIVE))
+                && drawn.size() >= 18, "三项性情各自可自然生成");
+        c.isTrue(exclusive, "每名镇民任一时刻只持有一项特性");
+        for (TraitType type : active) {
+            var state = new TraitState();
+            state.setTraitForCommand(type);
+            onlyTrait(c, state, type, "指令直设 " + type.id());
+            state.loadFrom(state.save());
+            onlyTrait(c, state, type, "保存读回 " + type.id());
+            state.ensureTrait(rnd);
+            onlyTrait(c, state, type, "已有特性不补抽 " + type.id());
+        }
+        for (TraitType type : List.of(TraitType.MERCIFUL, TraitType.CRUEL, TraitType.COMPARATIVE)) {
+            var state = new TraitState();
+            state.setTraitForCommand(TraitType.WANDERLUST);
+            state.setTraitForCommand(type);
+            onlyTrait(c, state, type, "覆盖旧特性为 " + type.id());
+            CompoundTag saved = state.save();
+            c.eq(type.id(), saved.getString("TraitId"), "唯一有效特性写入 TraitId");
+            c.isTrue(!saved.contains("LifeDisposition") && !saved.contains("Comparative")
+                    && !saved.contains("LegacyDispositionMigrated") && !saved.contains("RetiredAxisOrigin"),
+                    "新档不再写独立附加或旧轴证据");
+        }
+        c.throwIfAny(helper, "singleTraitPool");
     }
 
     @GameTest(template = "fireworkstests.room13x6x11")
     public static void retiredTraitMigrationUsesStableArchiveAndLeavesOtherPayload(GameTestHelper h) {
+        Checks c = new Checks();
         var stableId = new java.util.UUID(2026, 1216);
         var random = RandomSource.create(321L);
         for (int n = 0; n < 1500; n++) {
@@ -286,12 +377,14 @@ public class PersonalityAxisTests {
         var local = spawnResident(h, new BlockPos(2, 1, 2));
         var original = local.saveWithoutId(new CompoundTag());
         for (var retired : List.of(TraitType.RAMBLER, TraitType.REGULAR, TraitType.STORY_LISTENER)) {
+            // 旧附加性情存在时优先于旧主特性，非原主特性且只保留优先的一项。
             var saved = original.copy();
             var old = saved.getCompound("Domains").getCompound("Trait");
             old.putString("TraitId", retired.id());
             old.putString("LifeDisposition", "merciful");
             old.putBoolean("Comparative", true);
             old.putBoolean("LegacyDispositionMigrated", true);
+            old.putIntArray("RetiredAxisOrigin", new int[]{24, 81});
             var data = new CompoundTag();
             data.putString("Sentinel", "keep");
             old.put("Data", data);
@@ -302,15 +395,48 @@ public class PersonalityAxisTests {
                     && TraitState.migrateRetiredArchive(otherVisitSameOriginal, stableId)
                     && foreign.equals(otherVisitSameOriginal) && !TraitState.migrateRetiredArchive(foreign, stableId),
                     "后台归档不用现场 UUID，原档重复导入稳定且迁一次");
+            var archivedTrait = foreign.getCompound("Domains").getCompound("Trait");
+            h.assertTrue("merciful".equals(archivedTrait.getString("TraitId"))
+                    && !archivedTrait.contains("LifeDisposition") && !archivedTrait.contains("Comparative")
+                    && archivedTrait.getCompound("Data").equals(data),
+                    "归档按旧 LifeDisposition 迁移并清除附加字段，保留专属数据");
             local.load(saved);
             var state = local.getTraitState();
-            var resolved = state.trait();
-            h.assertTrue(resolved.isPrimary() && state.hasTrait(TraitType.MERCIFUL) && state.hasTrait(TraitType.COMPARATIVE)
-                    && state.save().getCompound("Data").equals(data), "实体归档与额外性情及原数据独立");
+            onlyTrait(c, state, TraitType.MERCIFUL, "实体旧档 " + retired.id());
+            c.isTrue(state.save().getCompound("Data").equals(data), "实体迁移保留原特性数据");
+            c.isTrue(!state.save().contains("LifeDisposition") && !state.save().contains("Comparative")
+                    && !state.save().contains("RetiredAxisOrigin"), "实体迁移清除旧附加字段");
             local.load(local.saveWithoutId(new CompoundTag()));
-            h.assertTrue(local.getTraitState().trait() == resolved, "重载不重复抽主特性");
+            onlyTrait(c, local.getTraitState(), TraitType.MERCIFUL, "重载不复活额外特性");
+
+            // 没有旧附加项时沿用已有无主机制：退休主特性按稳定身份确定性迁移一次。
+            var plain = original.copy();
+            var plainTrait = plain.getCompound("Domains").getCompound("Trait");
+            plainTrait.putString("TraitId", retired.id());
+            plainTrait.remove("LifeDisposition");
+            plainTrait.remove("Comparative");
+            plainTrait.remove("LegacyDispositionMigrated");
+            plainTrait.remove("RetiredAxisOrigin");
+            plainTrait.remove("Data");
+            var plainArchive = plain.copy();
+            plainArchive.remove("UUID");
+            var plainCopy = plainArchive.copy();
+            h.assertTrue(TraitState.migrateRetiredArchive(plainArchive, stableId)
+                    && TraitState.migrateRetiredArchive(plainCopy, stableId)
+                    && plainArchive.equals(plainCopy) && !TraitState.migrateRetiredArchive(plainArchive, stableId),
+                    "无附加的退休项也按稳定身份确定性迁移");
+            var migratedId = plainArchive.getCompound("Domains").getCompound("Trait").getString("TraitId");
+            h.assertTrue(TraitType.byId(migratedId) != null && TraitType.byId(migratedId).isPrimary()
+                    && !migratedId.equals(retired.id()), "退休项迁成合法有效特性");
+            local.load(plain);
+            var resolved = local.getTraitState().trait();
+            c.isTrue(resolved != null && resolved.isPrimary() && !resolved.isRetiredPrimary(),
+                    "实体无附加退休项迁回合法特性 " + retired.id());
+            onlyTrait(c, local.getTraitState(), resolved, "无附加退休项迁移");
+            local.load(local.saveWithoutId(new CompoundTag()));
+            c.isTrue(local.getTraitState().trait() == resolved, "重载不重复重抽");
         }
-        h.succeed();
+        c.throwIfAny(h, "retiredTraitMigration");
     }
 
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
@@ -493,44 +619,92 @@ public class PersonalityAxisTests {
         state.putIntArray("Axes", ten.clone());
         r.readAdditionalSaveData(old.copy());
         var t = r.getTraitState();
-        c.isTrue(t.hasTrait(TraitType.EMPATHY) && t.hasTrait(TraitType.MERCIFUL)
-                && t.hasTrait(TraitType.COMPARATIVE) && !t.hasTrait(TraitType.CRUEL), "旧主特性与两项补充共存");
+        onlyTrait(c, t, TraitType.EMPATHY, "旧轴极值不再生成附加性情");
         var axes = r.getStatus().axesView();
         for (var axis : PersonalityAxis.activeAxes()) {
             if (axis != PersonalityAxis.EXPRESSION) c.eq(ten[axis.ordinal()], axes[axis.ordinal()], axis.name());
         }
         c.eq(50, axes[4], "历史暴力槽迁移后清空");
         c.eq(50, axes[5], "历史嫉妒槽迁移后清空");
-        c.eq(List.of("merciful", "comparative"), ResidentSnapshot.load(r.getArchive().save()).dispositionIds(),
-                "实体加载到面板快照往返");
+        var snapshot = r.getArchive();
+        c.isTrue(!snapshot.save().contains("Dispositions"), "面板快照不再携带附加特性");
+        var legacySnapshot = snapshot.save();
+        var legacyList = new net.minecraft.nbt.ListTag();
+        legacyList.add(net.minecraft.nbt.StringTag.valueOf("merciful"));
+        legacyList.add(net.minecraft.nbt.StringTag.valueOf("comparative"));
+        legacySnapshot.put("Dispositions", legacyList);
+        c.isTrue(!ResidentSnapshot.load(legacySnapshot).save().contains("Dispositions"),
+                "旧快照附加字段被忽略，不复活额外效果");
         r.readAdditionalSaveData(old.copy());
-        c.isTrue(java.util.Arrays.equals(axes, r.getStatus().axesView()), "未保存时重载也稳定");
+        c.isTrue(java.util.Arrays.equals(axes, r.getStatus().axesView()) && t.trait() == TraitType.EMPATHY,
+                "未保存时重载也稳定");
         CompoundTag persisted = new CompoundTag();
         r.addAdditionalSaveData(persisted);
         var persistedDomains = persisted.getCompound("Domains");
-        c.isTrue(java.util.Arrays.equals(new int[]{24, 81},
-                persistedDomains.getCompound("Trait").getIntArray("RetiredAxisOrigin")),
-                "不活动的旧数值只作为迁移证据保存");
+        var persistedTrait = persistedDomains.getCompound("Trait");
+        c.eq("empathy", persistedTrait.getString("TraitId"), "迁移后只写唯一特性");
+        c.isTrue(!persistedTrait.contains("LegacyDispositionMigrated") && !persistedTrait.contains("LifeDisposition")
+                        && !persistedTrait.contains("Comparative") && !persistedTrait.contains("RetiredAxisOrigin"),
+                "新档不再保存旧附加或旧轴证据");
         var changed = axes.clone();
         changed[4] = 100;
         changed[5] = 0;
         changed[10] = 89;
         persistedDomains.getCompound("Status").putIntArray("Axes", changed);
         r.readAdditionalSaveData(persisted.copy());
-        c.isTrue(t.hasTrait(TraitType.MERCIFUL) && !t.hasTrait(TraitType.CRUEL)
-                && t.hasTrait(TraitType.COMPARATIVE), "正常加载不得重用被改动的历史槽");
+        onlyTrait(c, t, TraitType.EMPATHY, "正常加载不得重用被改动的历史槽");
         c.eq(89, r.getStatus().axesView()[10], "十一轴中间版已有表达欲绝不补抽");
-        for (var entry : List.of(new int[]{24, 80, -1}, new int[]{25, 81, 0}, new int[]{50, 80, 0},
-                new int[]{75, 81, 0}, new int[]{76, 80, 1})) {
-            var boundary = new TraitState();
-            var raw = ten.clone();
-            raw[4] = entry[0];
-            raw[5] = entry[1];
-            boundary.migrateDisposition(raw);
-            c.eq(entry[2] == -1, boundary.hasTrait(TraitType.MERCIFUL), "仁慈阈值");
-            c.eq(entry[2] == 1, boundary.hasTrait(TraitType.CRUEL), "残暴阈值");
-            c.eq(entry[1] > 80, boundary.hasTrait(TraitType.COMPARATIVE), "攀比阈值");
-        }
+
+        // 旧档迁移优先顺序：合法原主特性 > 旧 LifeDisposition > Comparative > 既有退休/未知/空槽机制。
+        var retiredWithLife = new TraitState();
+        var tag = new CompoundTag();
+        tag.putString("TraitId", TraitType.RAMBLER.id());
+        tag.putString("LifeDisposition", "merciful");
+        tag.putBoolean("Comparative", true);
+        tag.putBoolean("LegacyDispositionMigrated", true);
+        retiredWithLife.loadFrom(tag);
+        onlyTrait(c, retiredWithLife, TraitType.MERCIFUL, "退休+旧LifeDisposition优先于攀比");
+        var retiredWithComparative = new TraitState();
+        var tag2 = new CompoundTag();
+        tag2.putString("TraitId", TraitType.REGULAR.id());
+        tag2.putBoolean("Comparative", true);
+        retiredWithComparative.loadFrom(tag2);
+        onlyTrait(c, retiredWithComparative, TraitType.COMPARATIVE, "退休+仅攀比");
+        var primaryWithExtras = new TraitState();
+        var tag3 = new CompoundTag();
+        tag3.putString("TraitId", TraitType.WANDERLUST.id());
+        tag3.putString("LifeDisposition", "cruel");
+        tag3.putBoolean("Comparative", true);
+        primaryWithExtras.loadFrom(tag3);
+        onlyTrait(c, primaryWithExtras, TraitType.WANDERLUST, "合法原主特性优先保留且不附加");
+        var emptyWithLife = new TraitState();
+        var tag4 = new CompoundTag();
+        tag4.putString("LifeDisposition", "cruel");
+        tag4.putBoolean("Comparative", true);
+        emptyWithLife.loadFrom(tag4);
+        onlyTrait(c, emptyWithLife, TraitType.CRUEL, "空主特性+旧LifeDisposition");
+        var emptyWithComparative = new TraitState();
+        var tag5 = new CompoundTag();
+        tag5.putBoolean("Comparative", true);
+        emptyWithComparative.loadFrom(tag5);
+        onlyTrait(c, emptyWithComparative, TraitType.COMPARATIVE, "空主特性+攀比");
+        var unknownWithLife = new TraitState();
+        var tag6 = new CompoundTag();
+        tag6.putString("TraitId", "future_trait");
+        tag6.putString("LifeDisposition", "merciful");
+        unknownWithLife.loadFrom(tag6);
+        onlyTrait(c, unknownWithLife, TraitType.MERCIFUL, "未知旧ID遇旧LifeDisposition按迁移优先");
+        var unknownPlain = new TraitState();
+        var tag7 = new CompoundTag();
+        tag7.putString("TraitId", "future_trait");
+        unknownPlain.loadFrom(tag7);
+        onlyTrait(c, unknownPlain, null, "未知旧ID无附加时保留");
+        unknownPlain.ensureTrait(RandomSource.create(4L));
+        c.eq("future_trait", unknownPlain.save().getString("TraitId"), "未知旧ID不被补抽覆盖");
+        var points = new TraitState();
+        points.setTraitForCommand(TraitType.MERCIFUL);
+        points.setTraitForCommand(TraitType.CRUEL);
+        onlyTrait(c, points, TraitType.CRUEL, "切换特性互斥覆盖");
         c.throwIfAny(helper, "retiredAxesMigrateThroughResidentSave");
     }
 
@@ -751,9 +925,7 @@ public class PersonalityAxisTests {
             r.setNoAi(true);
             r.getStatus().setAxis(PersonalityAxis.HOPE, 50);
             r.getStatus().setMood(50);
-            var traits = new CompoundTag();
-            traits.putBoolean("LegacyDispositionMigrated", true);
-            r.getTraitState().loadFrom(traits);
+            r.getTraitState().loadFrom(new CompoundTag());
         }
         kind.getTraitState().setTraitForCommand(TraitType.MERCIFUL);
         cruel.getTraitState().setTraitForCommand(TraitType.CRUEL);

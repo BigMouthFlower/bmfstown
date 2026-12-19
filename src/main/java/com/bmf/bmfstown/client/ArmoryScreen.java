@@ -1,0 +1,795 @@
+package com.bmf.bmfstown.client;
+
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.network.ArmoryNetwork;
+import com.bmf.bmfstown.network.ModNetworking;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.util.Mth;
+import net.minecraft.world.item.ItemStack;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+
+/** Bookkeeper's batch town equipment configuration and repair switch screen. */
+public final class ArmoryScreen extends Screen implements ResidentReturn.Source {
+    private static final int ROW_H = 44;
+    private static final int SLOT_H = 26;
+    private static final String[] SLOT_KEYS = {"weapon", "shield", "head", "chest", "legs", "feet"};
+    private static final int HEADING = 0xff363636;
+    private static final int TEXT = INVENTORY.ink();
+    private static final int MUTED = INVENTORY.muted();
+    private static final int GREEN = 0xff35652c;
+    private static final int AMBER = 0xff933a19;
+
+    private static WeakReference<Screen> opener = new WeakReference<>(null);
+    private static int openingEntity = Integer.MIN_VALUE;
+    private static String openingToken = "";
+
+    private final int entity;
+    private final ResidentReturn returnPoint;
+    private CompoundTag snapshot = new CompoundTag();
+    private final Set<UUID> selected = new LinkedHashSet<>();
+    private final Map<UUID, Map<String, String>> drafts = new LinkedHashMap<>();
+    private final Map<String, List<Option>> options = new LinkedHashMap<>();
+    private boolean dirty;
+    private String pendingSave = "";
+    private UUID pendingRepair;
+    private String feedback = "";
+    private boolean feedbackError;
+    private int listStart;
+    private int ticks;
+
+    private record Option(String id, int count) {}
+    private record BatchValue(String common, boolean mixed, boolean emptySelection) {}
+
+    private ArmoryScreen(ArmoryNetwork.Snapshot packet, ResidentReturn returnPoint) {
+        super(Component.translatable("gui.bmfstown.armory.title"));
+        this.entity = packet.entity();
+        this.returnPoint = returnPoint;
+        this.applySnapshot(packet.data(), false);
+    }
+
+    public static void open(int entity) {
+        Minecraft game = Minecraft.getInstance();
+        Screen source = game.screen;
+        if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) {
+            return;
+        }
+        if (!(source instanceof ResidentScreen resident)
+                || resident.getMenu() != game.player.containerMenu) {
+            return;
+        }
+        opener = new WeakReference<>(source);
+        openingEntity = entity;
+        openingToken = UUID.randomUUID().toString();
+        CompoundTag data = new CompoundTag();
+        data.putString("Token", openingToken);
+        ModNetworking.sendToServer(new ArmoryNetwork.Request(entity, "open", data));
+    }
+
+    public static void receive(ArmoryNetwork.Snapshot packet) {
+        Minecraft game = Minecraft.getInstance();
+        if (packet.open()) {
+            if (packet.entity() == openingEntity && !openingToken.isEmpty()
+                    && openingToken.equals(packet.data().getString("Token"))
+                    && !packet.data().getBoolean("Rejected")
+                    && game.screen != null && game.screen == opener.get()) {
+                Screen source = opener.get();
+                opener.clear();
+                openingToken = "";
+                openingEntity = Integer.MIN_VALUE;
+                if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) {
+                    return;
+                }
+                if (source instanceof ResidentScreen resident
+                        && game.player.containerMenu == resident.getMenu()) {
+                    ResidentReturn origin = resident.returnPoint();
+                    game.player.closeContainer();
+                    game.setScreen(new ArmoryScreen(packet, origin));
+                }
+            }
+            return;
+        }
+        if (game.screen instanceof ArmoryScreen screen && screen.entity == packet.entity()) {
+            screen.receiveSnapshot(packet.data());
+        }
+    }
+
+    private void receiveSnapshot(CompoundTag data) {
+        String reply = data.getString("Reply");
+        String error = data.getString("Error");
+        boolean errorText = data.getBoolean("Rejected") || !error.isEmpty();
+        boolean hasSnapshot = data.contains("Residents", Tag.TAG_LIST)
+                && data.contains("Options", Tag.TAG_LIST);
+        if (!pendingSave.isEmpty() && reply.equals(pendingSave)) {
+            String action = pendingSave;
+            pendingSave = "";
+            if (errorText) {
+                feedbackError = true;
+                feedback = "error." + (error.isEmpty() ? "rejected" : error);
+                if (hasSnapshot) {
+                    applySnapshot(data, true);
+                }
+            } else {
+                dirty = false;
+                feedbackError = false;
+                feedback = action.equals("clear") ? "cleared" : "saved";
+                if (hasSnapshot) {
+                    applySnapshot(data, false);
+                }
+            }
+            return;
+        }
+        if (pendingRepair != null && reply.equals("repair")) {
+            pendingRepair = null;
+            if (hasSnapshot) {
+                applySnapshot(data, dirty);
+            }
+            if (errorText) {
+                feedbackError = true;
+                feedback = "error." + (error.isEmpty() ? "rejected" : error);
+            }
+            return;
+        }
+        if (errorText) {
+            feedbackError = true;
+            feedback = "error." + (error.isEmpty() ? "rejected" : error);
+        }
+        if (hasSnapshot) {
+            applySnapshot(data, dirty);
+        }
+    }
+
+    private void applySnapshot(CompoundTag data, boolean preserveDrafts) {
+        this.snapshot = data;
+        this.options.clear();
+        for (Tag raw : data.getList("Options", Tag.TAG_COMPOUND)) {
+            CompoundTag slotTag = (CompoundTag) raw;
+            String slot = slotTag.getString("Slot");
+            List<Option> list = new ArrayList<>();
+            for (Tag itemRaw : slotTag.getList("Items", Tag.TAG_COMPOUND)) {
+                CompoundTag itemTag = (CompoundTag) itemRaw;
+                String id = itemTag.getString("Id");
+                if (!id.isEmpty()) {
+                    list.add(new Option(id, itemTag.getInt("Count")));
+                }
+            }
+            this.options.put(slot, list);
+        }
+        Map<UUID, Map<String, String>> server = new LinkedHashMap<>();
+        for (Tag raw : data.getList("Residents", Tag.TAG_COMPOUND)) {
+            CompoundTag row = (CompoundTag) raw;
+            if (!row.hasUUID("Id")) {
+                continue;
+            }
+            UUID id = row.getUUID("Id");
+            Map<String, String> targets = new LinkedHashMap<>();
+            CompoundTag saved = row.getCompound("Targets");
+            for (String key : SLOT_KEYS) {
+                targets.put(key, saved.getString(key));
+            }
+            server.put(id, targets);
+        }
+        if (!preserveDrafts || !dirty) {
+            drafts.clear();
+            for (var entry : server.entrySet()) {
+                drafts.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+            }
+        } else {
+            drafts.keySet().retainAll(server.keySet());
+            for (var entry : server.entrySet()) {
+                Map<String, String> draft = drafts.get(entry.getKey());
+                if (draft == null) {
+                    drafts.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+                } else {
+                    for (String key : SLOT_KEYS) {
+                        draft.putIfAbsent(key, entry.getValue().get(key));
+                    }
+                }
+            }
+        }
+        selected.removeIf(id -> !server.containsKey(id));
+        listStart = Mth.clamp(listStart, 0, Math.max(0, server.size() - visibleRows()));
+    }
+
+    private List<CompoundTag> residents() {
+        List<CompoundTag> rows = new ArrayList<>();
+        for (Tag raw : snapshot.getList("Residents", Tag.TAG_COMPOUND)) {
+            rows.add((CompoundTag) raw);
+        }
+        return rows;
+    }
+
+    private List<String> slotOptions(String slotKey) {
+        List<String> out = new ArrayList<>();
+        out.add("");
+        for (Option option : options.getOrDefault(slotKey, List.of())) {
+            out.add(option.id());
+        }
+        return out;
+    }
+
+    private BatchValue batchValue(String slotKey) {
+        if (selected.isEmpty()) {
+            return new BatchValue("", false, true);
+        }
+        String common = null;
+        for (UUID id : selected) {
+            String value = drafts.getOrDefault(id, Map.of()).getOrDefault(slotKey, "");
+            if (common == null) {
+                common = value;
+            } else if (!common.equals(value)) {
+                return new BatchValue("", true, false);
+            }
+        }
+        return new BatchValue(common == null ? "" : common, false, false);
+    }
+
+    private static ItemStack itemStack(String id) {
+        if (id == null || id.isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        ResourceLocation location = ResourceLocation.tryParse(id);
+        if (location == null) {
+            return ItemStack.EMPTY;
+        }
+        return BuiltInRegistries.ITEM.getOptional(location).map(ItemStack::new).orElse(ItemStack.EMPTY);
+    }
+
+    private static String itemName(String id) {
+        ItemStack stack = itemStack(id);
+        return stack.isEmpty() ? id : stack.getHoverName().getString();
+    }
+
+    private String repairStatus(CompoundTag row) {
+        String json = row.getString("RepairStatusJson");
+        if (!json.isEmpty() && minecraft != null && minecraft.level != null) {
+            try {
+                Component parsed = Component.Serializer.fromJson(json, minecraft.level.registryAccess());
+                if (parsed != null) {
+                    return parsed.getString();
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to the plain server rendering.
+            }
+        }
+        return row.getString("RepairStatus");
+    }
+
+    private String professionName(String id) {
+        ProfessionType type = ProfessionType.byName(id);
+        return type == null ? id : I18n.get(type.displayName());
+    }
+
+    private String summaryLine(CompoundTag row) {
+        StringBuilder line = new StringBuilder();
+        ListTag missing = row.getList("Missing", Tag.TAG_STRING);
+        if (!missing.isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (Tag entry : missing) {
+                names.add(itemName(entry.getAsString()));
+            }
+            line.append(I18n.get("gui.bmfstown.armory.missing", String.join(", ", names)));
+        }
+        if (row.getBoolean("Repair")) {
+            if (!line.isEmpty()) {
+                line.append(" · ");
+            }
+            line.append(I18n.get("gui.bmfstown.armory.repair_line", repairStatus(row)));
+        }
+        return line.toString();
+    }
+
+    private int panelWidth() { return Math.min(380, width - 12); }
+    private int panelHeight() { return Math.min(262, height - 10); }
+    private int left() { return (width - panelWidth()) / 2; }
+    private int top() { return (height - panelHeight()) / 2; }
+    private int contentY() { return top() + 30; }
+    private int footerY() { return top() + panelHeight() - 24; }
+    private int leftX() { return left() + 8; }
+    private int leftW() { return panelWidth() / 2 - 12; }
+    private int rightX() { return left() + panelWidth() / 2 + 2; }
+    private int rightW() { return panelWidth() - panelWidth() / 2 - 10; }
+    private int listY() { return contentY() + 18; }
+    private int visibleRows() {
+        int available = footerY() - 4 - listY();
+        return Math.max(1, available / ROW_H);
+    }
+
+    private int repairButtonX() {
+        int lw = leftW();
+        int repairW = Math.min(66, lw / 3);
+        return leftX() + lw - repairW - 3;
+    }
+
+    private int repairButtonW() {
+        return Math.min(66, leftW() / 3);
+    }
+
+    private static boolean inRect(double mx, double my, int x, int y, int w, int h) {
+        return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    private int maxSlotLabelWidth() {
+        int max = 0;
+        for (String key : SLOT_KEYS) {
+            max = Math.max(max, font.width(I18n.get("gui.bmfstown.armory.slot." + key)));
+        }
+        return max;
+    }
+
+    private int slotAt(double mouseX, double mouseY) {
+        for (int i = 0; i < SLOT_KEYS.length; i++) {
+            int y = listY() + i * SLOT_H;
+            if (inRect(mouseX, mouseY, rightX(), y, rightW(), SLOT_H - 2)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int clearConfigHeight() { return 16; }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (pendingSave.isEmpty() && pendingRepair == null && ++ticks % 80 == 0) {
+            send("read", new CompoundTag());
+        }
+    }
+
+    private void send(String action, CompoundTag data) {
+        ModNetworking.sendToServer(new ArmoryNetwork.Request(this.entity, action, data));
+    }
+
+    private void selectWarriors() {
+        selected.clear();
+        for (CompoundTag row : residents()) {
+            if (row.getBoolean("Warrior") && row.hasUUID("Id")) {
+                selected.add(row.getUUID("Id"));
+            }
+        }
+        feedback = "";
+        feedbackError = false;
+    }
+
+    private void cycleSlot(String slotKey, int direction) {
+        if (selected.isEmpty() || !pendingSave.isEmpty()) {
+            return;
+        }
+        List<String> choices = slotOptions(slotKey);
+        BatchValue current = batchValue(slotKey);
+        int index = current.mixed() ? -1 : choices.indexOf(current.common());
+        int next = index < 0
+                ? (direction > 0 ? 0 : choices.size() - 1)
+                : Math.floorMod(index + direction, choices.size());
+        String chosen = choices.get(next);
+        for (UUID id : selected) {
+            drafts.computeIfAbsent(id, ignored -> new LinkedHashMap<>()).put(slotKey, chosen);
+        }
+        dirty = true;
+        feedback = "";
+        feedbackError = false;
+    }
+
+    private void toggleRepair(CompoundTag row) {
+        if (pendingRepair != null || !row.hasUUID("Id")) {
+            return;
+        }
+        UUID id = row.getUUID("Id");
+        pendingRepair = id;
+        CompoundTag data = new CompoundTag();
+        data.putUUID("Resident", id);
+        data.putBoolean("Enabled", !row.getBoolean("Repair"));
+        send("repair", data);
+    }
+
+    private void saveSelected() {
+        if (selected.isEmpty() || !pendingSave.isEmpty()) {
+            return;
+        }
+        CompoundTag data = new CompoundTag();
+        ListTag list = new ListTag();
+        for (UUID id : selected) {
+            CompoundTag row = new CompoundTag();
+            row.putUUID("Id", id);
+            CompoundTag targets = new CompoundTag();
+            Map<String, String> draft = drafts.getOrDefault(id, Map.of());
+            for (String key : SLOT_KEYS) {
+                String value = draft.getOrDefault(key, "");
+                if (value != null && !value.isEmpty()) {
+                    targets.putString(key, value);
+                }
+            }
+            row.put("Targets", targets);
+            list.add(row);
+        }
+        data.put("Residents", list);
+        pendingSave = "save";
+        feedback = "saving";
+        feedbackError = false;
+        send("save", data);
+    }
+
+    private void clearSelected() {
+        if (selected.isEmpty() || !pendingSave.isEmpty()) {
+            return;
+        }
+        CompoundTag data = new CompoundTag();
+        ListTag list = new ListTag();
+        for (UUID id : selected) {
+            CompoundTag row = new CompoundTag();
+            row.putUUID("Id", id);
+            list.add(row);
+        }
+        data.put("Residents", list);
+        pendingSave = "clear";
+        feedback = "saving";
+        feedbackError = false;
+        send("clear", data);
+    }
+
+    private String feedbackText(String key) {
+        return I18n.get("gui.bmfstown.armory." + key);
+    }
+
+    private void drawFitted(GuiGraphics gfx, String text, int x, int y, int width, int color) {
+        if (text == null || text.isEmpty() || width <= 0) {
+            return;
+        }
+        String fitted = font.plainSubstrByWidth(text, width);
+        gfx.drawString(font, fitted, x, y, color, false);
+    }
+
+    private void drawCentered(GuiGraphics gfx, String text, int x, int width, int y, int color) {
+        if (text == null || text.isEmpty() || width <= 0) {
+            return;
+        }
+        String fitted = font.plainSubstrByWidth(text, Math.max(2, width - 4));
+        gfx.drawString(font, fitted, x + (width - font.width(fitted)) / 2, y, color, false);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        int rows = residents().size();
+        int max = Math.max(0, rows - visibleRows());
+        if (scrollY != 0 && inRect(mouseX, mouseY, leftX(), listY(), leftW(), footerY() - listY())) {
+            listStart = Mth.clamp(listStart - (int) Math.signum(scrollY), 0, max);
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (UiNavigation.inventoryMouse(minecraft, button)) {
+            UiNavigation.back(minecraft, null);
+            return true;
+        }
+        if (button == 0) {
+            int lx = leftX();
+            int lw = leftW();
+            int rw = rightW();
+            int rx = rightX();
+            int ly = listY();
+            int fy = footerY();
+            int half = (lw - 2) / 2;
+            if (inRect(mouseX, mouseY, left() + 8, fy, 55, 16)) {
+                onClose();
+                return true;
+            }
+            if (inRect(mouseX, mouseY, lx, contentY(), half, 14)) {
+                selectWarriors();
+                return true;
+            }
+            if (inRect(mouseX, mouseY, lx + half + 2, contentY(), lw - half - 2, 14)) {
+                selected.clear();
+                feedback = "";
+                feedbackError = false;
+                return true;
+            }
+            List<CompoundTag> rows = residents();
+            int visible = visibleRows();
+            listStart = Mth.clamp(listStart, 0, Math.max(0, rows.size() - visible));
+            int repairX = repairButtonX();
+            int repairW = repairButtonW();
+            for (int v = 0; v < visible; v++) {
+                int index = listStart + v;
+                if (index >= rows.size()) {
+                    break;
+                }
+                int y = ly + v * ROW_H;
+                if (inRect(mouseX, mouseY, lx, y, lw, ROW_H - 2)) {
+                    CompoundTag row = rows.get(index);
+                    if (!row.hasUUID("Id")) {
+                        return true;
+                    }
+                    if (inRect(mouseX, mouseY, repairX, y + 2, repairW, 12)) {
+                        toggleRepair(row);
+                    } else {
+                        UUID id = row.getUUID("Id");
+                        if (!selected.remove(id)) {
+                            selected.add(id);
+                        }
+                        feedback = "";
+                        feedbackError = false;
+                    }
+                    return true;
+                }
+            }
+            int slot = slotAt(mouseX, mouseY);
+            if (slot >= 0) {
+                int y = ly + slot * SLOT_H;
+                int leftArrow = rx + rw - 27;
+                int rightArrow = rx + rw - 13;
+                if (inRect(mouseX, mouseY, leftArrow, y + 5, 12, 14)) {
+                    cycleSlot(SLOT_KEYS[slot], -1);
+                } else if (inRect(mouseX, mouseY, rightArrow, y + 5, 12, 14)) {
+                    cycleSlot(SLOT_KEYS[slot], 1);
+                } else {
+                    cycleSlot(SLOT_KEYS[slot], 1);
+                }
+                return true;
+            }
+            int clearW = Math.max(62, rw / 2 - 2);
+            int saveW = rw - clearW - 4;
+            int clearX = rx;
+            int saveX = rx + rw - saveW;
+            if (inRect(mouseX, mouseY, saveX, fy, saveW, 16)) {
+                saveSelected();
+                return true;
+            }
+            if (inRect(mouseX, mouseY, clearX, fy, clearW, 16)) {
+                clearSelected();
+                return true;
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (UiNavigation.inventoryKey(minecraft, key, scanCode)) {
+            UiNavigation.back(minecraft, null);
+            return true;
+        }
+        return super.keyPressed(key, scanCode, modifiers);
+    }
+
+    @Override
+    public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
+        super.renderBackground(gfx, mx, my, tick);
+        INVENTORY.frame(gfx, left(), top(), panelWidth(), panelHeight());
+        INVENTORY.rule(gfx, left() + 10, top() + 20, panelWidth() - 20);
+    }
+
+    @Override
+    public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
+        super.render(gfx, mouseX, mouseY, partialTick);
+        int lx = leftX();
+        int lw = leftW();
+        int rx = rightX();
+        int rw = rightW();
+        int ly = listY();
+        int fy = footerY();
+        int contentY = contentY();
+        String header = I18n.get("gui.bmfstown.armory.header", snapshot.getString("Town"));
+        drawCentered(gfx, header, left(), panelWidth(), top() + 7, INVENTORY.title());
+
+        int half = (lw - 2) / 2;
+        INVENTORY.button(gfx, lx, contentY, half, 14, inRect(mouseX, mouseY, lx, contentY, half, 14), true);
+        drawCentered(gfx, I18n.get("gui.bmfstown.armory.select_warriors"), lx, half, contentY + 3, TEXT);
+        INVENTORY.button(gfx, lx + half + 2, contentY, lw - half - 2, 14,
+                inRect(mouseX, mouseY, lx + half + 2, contentY, lw - half - 2, 14), !selected.isEmpty());
+        drawCentered(gfx, I18n.get("gui.bmfstown.armory.clear_selection"), lx + half + 2, lw - half - 2,
+                contentY + 3, TEXT);
+
+        List<CompoundTag> rows = residents();
+        int visible = visibleRows();
+        listStart = Mth.clamp(listStart, 0, Math.max(0, rows.size() - visible));
+        if (rows.isEmpty()) {
+            drawCentered(gfx, I18n.get("gui.bmfstown.armory.no_residents"), lx, lw, ly + 16, MUTED);
+        }
+        CompoundTag hoverRow = null;
+        int repairX = repairButtonX();
+        int repairW = repairButtonW();
+        for (int v = 0; v < visible; v++) {
+            int index = listStart + v;
+            if (index >= rows.size()) {
+                break;
+            }
+            CompoundTag row = rows.get(index);
+            if (!row.hasUUID("Id")) {
+                continue;
+            }
+            UUID id = row.getUUID("Id");
+            int y = ly + v * ROW_H;
+            boolean hover = inRect(mouseX, mouseY, lx, y, lw, ROW_H - 2);
+            boolean sel = selected.contains(id);
+            INVENTORY.row(gfx, lx, y, lw, ROW_H - 2, hover, sel);
+            INVENTORY.well(gfx, lx + 4, y + 4, 10, 10);
+            if (sel) {
+                gfx.drawString(font, "✔", lx + 4, y + 2, HEADING, false);
+            }
+            gfx.drawString(font, font.plainSubstrByWidth(row.getString("Name"),
+                            Math.max(8, repairX - (lx + 18) - 2)),
+                    lx + 18, y + 2, sel ? HEADING : TEXT, false);
+            boolean repairOn = row.getBoolean("Repair");
+            boolean repairHover = inRect(mouseX, mouseY, repairX, y + 2, repairW, 12);
+            INVENTORY.button(gfx, repairX, y + 2, repairW, 12, repairHover,
+                    pendingRepair == null || pendingRepair.equals(id));
+            drawCentered(gfx, I18n.get(repairOn ? "gui.bmfstown.armory.repair_short_on"
+                    : "gui.bmfstown.armory.repair_short_off"), repairX, repairW, y + 4,
+                    repairOn ? GREEN : TEXT);
+            int configured = row.getInt("Configured");
+            int matched = row.getInt("Matched");
+            String progress = configured > 0
+                    ? I18n.get("gui.bmfstown.armory.progress", matched, configured)
+                    : I18n.get("gui.bmfstown.armory.not_configured");
+            gfx.drawString(font, font.plainSubstrByWidth(progress, lw - 22), lx + 18, y + 14,
+                    configured > 0 && matched >= configured ? GREEN : TEXT, false);
+            String line3 = summaryLine(row);
+            if (!line3.isEmpty()) {
+                boolean missing = !row.getList("Missing", Tag.TAG_STRING).isEmpty();
+                gfx.drawString(font, font.plainSubstrByWidth(line3, lw - 22), lx + 18, y + 25,
+                        missing ? AMBER : MUTED, false);
+            }
+            if (hover) {
+                hoverRow = row;
+            }
+        }
+        if (rows.size() > visible) {
+            int trackX = lx + lw - 3;
+            int trackTop = ly;
+            int trackH = visible * ROW_H - 2;
+            gfx.fill(trackX, trackTop, trackX + 2, trackTop + trackH, INVENTORY.edge());
+            int thumbH = Math.max(8, trackH * visible / rows.size());
+            int max = Math.max(1, rows.size() - visible);
+            int thumbY = trackTop + (trackH - thumbH) * listStart / max;
+            gfx.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, HEADING);
+        }
+
+        drawCentered(gfx, I18n.get("gui.bmfstown.armory.selected", selected.size()), rx, rw,
+                contentY + 3, TEXT);
+        int labelW = maxSlotLabelWidth();
+        int hoverSlot = slotAt(mouseX, mouseY);
+        for (int s = 0; s < SLOT_KEYS.length; s++) {
+            String key = SLOT_KEYS[s];
+            int y = ly + s * SLOT_H;
+            boolean rowHover = inRect(mouseX, mouseY, rx, y, rw, SLOT_H - 2);
+            INVENTORY.row(gfx, rx, y, rw, SLOT_H - 2, rowHover && !selected.isEmpty(), false);
+            gfx.drawString(font, I18n.get("gui.bmfstown.armory.slot." + key), rx + 4, y + 7, TEXT, false);
+            int iconX = rx + 6 + labelW;
+            INVENTORY.well(gfx, iconX, y + 3, 18, 18);
+            BatchValue value = batchValue(key);
+            String display;
+            int color = TEXT;
+            if (selected.isEmpty()) {
+                display = I18n.get("gui.bmfstown.armory.select_hint");
+                color = MUTED;
+            } else if (value.mixed()) {
+                display = I18n.get("gui.bmfstown.armory.mixed");
+                color = MUTED;
+            } else if (value.common().isEmpty()) {
+                display = I18n.get("gui.bmfstown.armory.unset");
+                color = MUTED;
+            } else {
+                ItemStack icon = itemStack(value.common());
+                display = icon.isEmpty() ? value.common() : icon.getHoverName().getString();
+                if (!icon.isEmpty()) {
+                    gfx.renderItem(icon, iconX + 1, y + 4);
+                }
+            }
+            int leftArrow = rx + rw - 27;
+            int rightArrow = rx + rw - 13;
+            int nameX = iconX + 20;
+            int nameW = Math.max(8, leftArrow - nameX - 2);
+            drawFitted(gfx, display, nameX, y + 7, nameW, color);
+            boolean enabled = !selected.isEmpty() && pendingSave.isEmpty();
+            INVENTORY.button(gfx, leftArrow, y + 5, 12, 14,
+                    inRect(mouseX, mouseY, leftArrow, y + 5, 12, 14), enabled);
+            INVENTORY.button(gfx, rightArrow, y + 5, 12, 14,
+                    inRect(mouseX, mouseY, rightArrow, y + 5, 12, 14), enabled);
+            drawCentered(gfx, "‹", leftArrow, 12, y + 7, enabled ? TEXT : INVENTORY.disabled());
+            drawCentered(gfx, "›", rightArrow, 12, y + 7, enabled ? TEXT : INVENTORY.disabled());
+        }
+
+        if (!feedback.isEmpty()) {
+            drawCentered(gfx, feedbackText(feedback), rx, rw, fy - 16, feedbackError ? AMBER : GREEN);
+        }
+
+        int clearW = Math.max(62, rw / 2 - 2);
+        int saveW = rw - clearW - 4;
+        int clearX = rx;
+        int saveX = rx + rw - saveW;
+        boolean backHover = inRect(mouseX, mouseY, left() + 8, fy, 55, 16);
+        INVENTORY.button(gfx, left() + 8, fy, 55, 16, backHover, true);
+        drawCentered(gfx, I18n.get("gui.bmfstown.armory.back"), left() + 8, 55, fy + 4, TEXT);
+        boolean canClear = !selected.isEmpty() && pendingSave.isEmpty();
+        INVENTORY.button(gfx, clearX, fy, clearW, 16,
+                inRect(mouseX, mouseY, clearX, fy, clearW, 16), canClear);
+        drawCentered(gfx, I18n.get("gui.bmfstown.armory.clear_config"), clearX, clearW, fy + 4,
+                canClear ? TEXT : INVENTORY.disabled());
+        boolean canSave = !selected.isEmpty() && pendingSave.isEmpty();
+        INVENTORY.button(gfx, saveX, fy, saveW, 16,
+                inRect(mouseX, mouseY, saveX, fy, saveW, 16), canSave);
+        drawCentered(gfx, I18n.get(pendingSave.equals("save")
+                ? "gui.bmfstown.armory.saving" : "gui.bmfstown.armory.save"),
+                saveX, saveW, fy + 4, canSave ? TEXT : INVENTORY.disabled());
+
+        if (hoverRow != null) {
+            renderResidentTooltip(gfx, hoverRow, mouseX, mouseY);
+        } else if (hoverSlot >= 0 && !selected.isEmpty()) {
+            BatchValue value = batchValue(SLOT_KEYS[hoverSlot]);
+            if (!value.mixed() && !value.common().isEmpty()) {
+                ItemStack stack = itemStack(value.common());
+                if (!stack.isEmpty()) {
+                    gfx.renderTooltip(font, stack, mouseX, mouseY);
+                }
+            }
+        }
+    }
+
+    private void renderResidentTooltip(GuiGraphics gfx, CompoundTag row, int mouseX, int mouseY) {
+        List<Component> lines = new ArrayList<>();
+        lines.add(Component.literal(row.getString("Name") + " · "
+                + professionName(row.getString("Profession"))));
+        int configured = row.getInt("Configured");
+        int matched = row.getInt("Matched");
+        lines.add(Component.literal(configured > 0
+                ? I18n.get("gui.bmfstown.armory.progress", matched, configured)
+                : I18n.get("gui.bmfstown.armory.not_configured")));
+        for (Tag raw : row.getList("Slots", Tag.TAG_COMPOUND)) {
+            CompoundTag slotTag = (CompoundTag) raw;
+            String target = slotTag.getString("Target");
+            if (target.isEmpty()) {
+                continue;
+            }
+            String key = "gui.bmfstown.armory.slot." + slotTag.getString("Slot");
+            String state = I18n.get("gui.bmfstown.armory.slot_state." + slotTag.getString("State"));
+            lines.add(Component.literal(I18n.get(key) + ": " + itemName(target) + " · " + state));
+        }
+        String repair = repairStatus(row);
+        if (!repair.isEmpty()) {
+            lines.add(Component.literal(I18n.get("gui.bmfstown.armory.repair_line", repair)));
+        }
+        gfx.renderComponentTooltip(font, lines, mouseX, mouseY);
+    }
+
+    @Override
+    public void onClose() {
+        if (returnPoint != null) {
+            returnPoint.reopen(this);
+        } else {
+            super.onClose();
+        }
+    }
+
+    @Override
+    public ResidentReturn residentReturn() {
+        return returnPoint;
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+}

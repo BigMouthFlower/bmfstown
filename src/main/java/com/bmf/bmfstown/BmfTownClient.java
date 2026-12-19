@@ -109,6 +109,7 @@ public final class BmfTownClient {
         com.bmf.bmfstown.client.ClientMoodState.clear();
         com.bmf.bmfstown.client.ClientSkinCatalog.clear();
         com.bmf.bmfstown.client.ClientLedgerState.clear();
+        com.bmf.bmfstown.client.GuideClient.clear();
     }
 
     /**

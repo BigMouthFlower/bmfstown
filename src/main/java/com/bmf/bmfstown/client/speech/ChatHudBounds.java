@@ -42,6 +42,6 @@ public final class ChatHudBounds {
                 anchor = Math.min(anchor, (int) Math.floor(boxes[i + 1]) - 2);
             }
         }
-        return anchor;
+        return com.bmf.bmfstown.client.TownHudLayout.above(left,top,right,bottom,anchor);
     }
 }

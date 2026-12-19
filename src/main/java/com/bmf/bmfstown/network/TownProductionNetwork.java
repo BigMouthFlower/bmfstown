@@ -85,7 +85,7 @@ public final class TownProductionNetwork {
                 reject(player, message, "unavailable");
                 return;
             }
-            if (!player.isCreative() && !town.isMember(player.getUUID())) {
+            if (!town.isMember(player.getUUID())) {
                 reject(player, message, "permission");
                 return;
             }

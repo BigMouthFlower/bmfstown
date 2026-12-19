@@ -118,13 +118,16 @@ public final class ClientSpeech {
         GuiGraphics g = event.getGuiGraphics();
         int top = mc.player.getActiveEffects().isEmpty() ? 5 : (mc.isDemo() ? 72 : 56);
         int bottom = g.guiHeight() / 2 - 4;
-        if (mc.level.getScoreboard().getDisplayObjective(DisplaySlot.SIDEBAR) != null) {
-            bottom = Math.min(bottom, g.guiHeight() / 2 - 104);
-        }
-        int count = Math.min(Math.min(entries.size(), PREVIEW_LIMIT), (bottom - top - 4) / STEP);
-        if (count < 1) return;
         int width = Math.min(216, g.guiWidth() * 2 / 5);
-        int left = g.guiWidth() - width - 8;
+        int count=Math.min(Math.min(entries.size(), PREVIEW_LIMIT),(bottom-5-4)/STEP);
+        com.bmf.bmfstown.client.TownHudLayout.Box slot=null;
+        for(;count>0;count--){
+            slot=com.bmf.bmfstown.client.TownHudLayout.place(g.guiWidth(),bottom,width+8,count*STEP+4,false,top);
+            if(slot!=null)break;
+        }
+        if(slot==null)return;
+        int left=slot.x()+4;
+        top=slot.y();
         boolean show = SpeechSettings.get().showName();
         if (preview == null || preview.width != width || preview.showName != show
                 || preview.language != Language.getInstance()) {

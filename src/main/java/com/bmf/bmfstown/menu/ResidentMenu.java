@@ -419,6 +419,15 @@ public class ResidentMenu extends AbstractContainerMenu {
             return false;
         }
         com.bmf.bmfstown.town.TownSaveData data = com.bmf.bmfstown.town.TownSaveData.get(level);
+        // These buttons manage work, home or membership. Public trade and dialogue do not use them.
+        var oldTownId = this.resident.getIdentity().townId();
+        if (oldTownId != null) {
+            var oldTown = data.findTown(oldTownId);
+            if (oldTown != null && !oldTown.isMember(player.getUUID())) {
+                player.displayClientMessage(net.minecraft.network.chat.Component.translatable("member.bmfstown.denied"), true);
+                return true;
+            }
+        }
         // 只给本维度的城镇——跨维度的城镇锁不住镇民，没有意义
         String dim = level.dimension().location().toString();
         java.util.List<com.bmf.bmfstown.town.Town> towns = new java.util.ArrayList<>();
@@ -596,6 +605,10 @@ public class ResidentMenu extends AbstractContainerMenu {
             int index = id - BTN_ASSIGN_BASE;
             if (index >= towns.size()) {
                 return true; // 列表刚变过，下标失效：忽略
+            }
+            if (!towns.get(index).isMember(player.getUUID())) {
+                player.displayClientMessage(net.minecraft.network.chat.Component.translatable("member.bmfstown.denied"), true);
+                return true;
             }
             TownMembership.join(level, this.resident, towns.get(index), player);
             return true;
@@ -979,10 +992,20 @@ public class ResidentMenu extends AbstractContainerMenu {
                 || resident.getArchive().foreignOrigin() != null);
     }
 
+    // This menu directly edits equipment, bags and manuscripts; public gifting is a distinct interaction.
+    private boolean readOnlyInventory(Player viewer) {
+        if (readOnlyGuest()) return true;
+        if (resident == null || !(viewer.level() instanceof net.minecraft.server.level.ServerLevel world)) return false;
+        var id = resident.getIdentity().townId();
+        if (id == null) return false;
+        var town = com.bmf.bmfstown.town.TownSaveData.get(world).findTown(id);
+        return town != null && !town.isMember(viewer.getUUID());
+    }
+
     /** 一律拦住访客容器交互，包括数字键、双击收集、拖拽和快速移动。 */
     @Override
     public void clicked(int slotId, int button, net.minecraft.world.inventory.ClickType type, Player player) {
-        if (!readOnlyGuest()) super.clicked(slotId, button, type, player);
+        if (!readOnlyInventory(player)) super.clicked(slotId, button, type, player);
     }
 
     /**
@@ -999,7 +1022,7 @@ public class ResidentMenu extends AbstractContainerMenu {
      */
     @Override
     public ItemStack quickMoveStack(Player player, int index) {
-        if (readOnlyGuest()) return ItemStack.EMPTY;
+        if (readOnlyInventory(player)) return ItemStack.EMPTY;
         Slot slot = this.slots.get(index);
         if (!slot.hasItem()) {
             return ItemStack.EMPTY;

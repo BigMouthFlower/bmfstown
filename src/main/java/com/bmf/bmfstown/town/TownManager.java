@@ -61,6 +61,7 @@ public final class TownManager {
         town.setOwnerId(player.getUUID());
         town.addMember(player.getUUID(), player.getName().getString());
         data.add(town);
+        GuideProgress.get(level).discover(player, "permissions");
 
         player.displayClientMessage(Component.translatable(
                 "msg.bmfstown.town.created", name,
@@ -1205,6 +1206,7 @@ public final class TownManager {
                 level.dimension().location().toString(), shape);
         town.buildingsForWrite().add(building);
         data.setDirty();
+        GuideProgress.get(level).discover(player, "building_perception");
 
         BuildingSessions.cancel(player.getUUID());
         ModNetworking.sendBuildingSync(player, false, "");
@@ -1567,25 +1569,11 @@ public final class TownManager {
     public static void delete(ServerPlayer player, String targetId) {
         TownSaveData data = TownSaveData.get(player.serverLevel());
         boolean ok = false;
-        // 领地权限（v0.11.1）：手册删除与命令解散**同一套规则**——
-        // 删城镇 = 仅创建者（老档无记录则不设防，与旧版行为一致）；
-        // 删子区域/区块 = 该镇成员。否则外人拿手册就能端掉受保护城镇。
+        // Disband requires a fresh player-bound server challenge (handbook and command).
         if (targetId.startsWith("T:")) {
             Town town = data.findTown(targetId.substring(2));
-            if (town != null) {
-                if (town.ownerId() != null
-                        && !town.ownerId().equals(player.getUUID())) {
-                    player.displayClientMessage(Component.translatable(
-                            "msg.bmfstown.town.disband_denied", town.name()), false);
-                    return;
-                }
-                if (!town.isMember(player.getUUID())) {
-                    player.displayClientMessage(Component.translatable(
-                            "msg.bmfstown.town.not_member", town.name()), false);
-                    return;
-                }
-            }
-            ok = town != null && TownMembership.disband(player.serverLevel(), town.id());
+            if (town != null) com.bmf.bmfstown.network.TownMemberPackets.challenge(player, town);
+            return;
         } else if (targetId.startsWith("Z:")) {
             java.util.UUID zoneId = java.util.UUID.fromString(targetId.substring(2));
             Town host = null;

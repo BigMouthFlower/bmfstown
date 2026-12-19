@@ -39,6 +39,7 @@ public final class TownSpeechHistoryTests {
         var town = new Town(UUID.randomUUID(), "甲镇", "a", level.dimension().location().toString(), pos, pos);
         var owner = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "town_owner"));
         town.setOwnerId(owner.getUUID());
+        town.addMember(owner.getUUID(),"registered");
         town.addMember(UUID.randomUUID(), "member");
         var towns = TownSaveData.get(level);
         towns.add(town);

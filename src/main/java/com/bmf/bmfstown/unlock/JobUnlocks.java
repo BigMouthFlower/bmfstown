@@ -18,8 +18,8 @@ import java.util.function.Predicate;
  * 客户端（列表渲染/点击下标/滚轮范围）都从这里取同一个列表，顺序天然一致。
  *
  * <p>规则：当前职业永远保留（否则面板看不出他现在是谁）；
- * 无业与战士是初始状态永远可选；其余职业按**所在城镇**的解锁状态
- * （unlock.job.*，访问空间=城镇）过滤——无城镇的镇民只有无业/战士。
+ * 无业、战士、簿记员与铁匠默认开放；其余职业按**所在城镇**的解锁状态
+ * （unlock.job.*，访问空间=城镇）过滤——无城镇的镇民只有默认开放职业。
  */
 public final class JobUnlocks {
 
@@ -51,6 +51,8 @@ public final class JobUnlocks {
                 || type == ProfessionType.FIREWORKSMAN
                 || type == ProfessionType.TAVERNKEEP
                 || type == ProfessionType.STONEMASON
+                || type == ProfessionType.BOOKKEEPER
+                || type == ProfessionType.BLACKSMITH
                 || (townId != null && UnlockState.get(level).isUnlocked(townId, idOf(type)));
     }
 
@@ -60,13 +62,16 @@ public final class JobUnlocks {
         for (ProfessionType type : ProfessionType.values()) {
             // 无业（NONE）/战士/学者（v0.11 用户定稿）/炼金术士（v0.12 先跑通机制，解锁链后接）
             // 永远可选；烟火工匠（v0.13 同口径：解锁引子用户搁置，先跑通机制）；
-            // 酒保（v0.16 #63 同口径：先跑通机制，解锁链后接）
+            // 酒保（v0.16 #63 同口径：先跑通机制，解锁链后接）；
+            // 簿记员同口径默认开放（2026-12-18）；铁匠同口径默认开放（2026-12-19）
             if (type == current || type == ProfessionType.WARRIOR
                     || type == ProfessionType.NONE || type == ProfessionType.SCHOLAR
                     || type == ProfessionType.ALCHEMIST
                     || type == ProfessionType.FIREWORKSMAN
                     || type == ProfessionType.TAVERNKEEP
                     || type == ProfessionType.STONEMASON
+                    || type == ProfessionType.BOOKKEEPER
+                    || type == ProfessionType.BLACKSMITH
                     || unlocked.test(type)) {
                 out.add(type);
             }

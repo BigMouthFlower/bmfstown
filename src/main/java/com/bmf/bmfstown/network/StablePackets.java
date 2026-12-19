@@ -113,7 +113,7 @@ public final class StablePackets {
                 || player.containerMenu != player.inventoryMenu || !pos.closerToCenterThan(player.position(), 6)
                 || !level.hasChunkAt(pos) || !level.getBlockState(pos).is(ModBlocks.TACK_RACK.get())) return null;
         var town = TownSaveData.get(level).townAt(level, pos);
-        return town != null && (town.isMember(player.getUUID()) || player.getUUID().equals(town.ownerId())) ? town : null;
+        return town != null && town.isMember(player.getUUID()) ? town : null;
     }
 
     private static TownZone zone(Town town, BlockPos pos) {
