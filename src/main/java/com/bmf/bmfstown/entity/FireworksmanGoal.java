@@ -16,6 +16,7 @@ import com.bmf.bmfstown.town.TownSaveData;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -114,6 +115,8 @@ public class FireworksmanGoal extends Goal {
      */
     private boolean shortageIdle;
     private boolean running;
+    private Component claimFailure = Component.empty();
+    private Component pendingClaimFailure;
 
     public FireworksmanGoal(Resident resident) {
         this.resident = resident;
@@ -142,18 +145,24 @@ public class FireworksmanGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        if (this.resident.getProfession() != ProfessionType.FIREWORKSMAN) {
+            return false;
+        }
         if (this.resident.localDutyBlocked()) {
+            WorkReasons.clear(this.resident);
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
-        if (this.resident.getProfession() != ProfessionType.FIREWORKSMAN
-                || this.resident.isSleeping() || this.resident.isForaging()) {
+        if (this.resident.isSleeping() || this.resident.isForaging()) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         ServerLevel level = serverLevel();
         if (level == null || !inWorkHours(level)) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
+            WorkReasons.clear(this.resident);
             return false; // 周末不上班，进闲暇池
         }
         JobState job = this.resident.getJobState();
@@ -161,14 +170,17 @@ public class FireworksmanGoal extends Goal {
             return canUseTownOrder(level);
         }
         if (!job.workerEnabled() || job.orderItem().isEmpty()) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         if (FireworksCatalog.parse(job.orderItem()) == null) {
+            WorkReasons.set(this.resident, recipeReason(job.orderItem()));
             return false; // 非烟火订单键（跨职业防护）
         }
         if (this.resident.boundTown() == null
                 || this.resident.boundTown().workshop().isEmpty()) {
             this.nextScanAt = this.resident.tickCount + 60;
+            WorkReasons.set(this.resident, WorkReasons.reason("station", WorkReasons.block(Blocks.CRAFTING_TABLE)));
             return false;
         }
         if (this.resident.tickCount < this.nextScanAt) {
@@ -176,18 +188,26 @@ public class FireworksmanGoal extends Goal {
         }
         // 缺料待工（决策 #62）：上次因全池无料收工 → 补料前不认领岗位，留在闲暇池
         if (this.shortageIdle) {
-            if (setsSupportedBy(level, validContainers(level)) <= 0) {
+            List<BlockPos> containers = validContainers(level);
+            if (setsSupportedBy(level, containers) <= 0) {
+                WorkReasons.set(this.resident, missingReason(level, containers, 1));
                 this.nextScanAt = this.resident.tickCount + 60;
                 return false;
             }
             this.shortageIdle = false;
         }
         if (this.rocketRemaining <= 0 && this.starsToCraft.isEmpty() && this.currentStar == null
-                && countInInventory(Items.FIREWORK_ROCKET) == 0 && WorkBreaks.defer(this.resident, level, Config.FIREWORK_TICKS_PER_ITEM.get())) return false;
+                && countInInventory(Items.FIREWORK_ROCKET) == 0
+                && WorkBreaks.defer(this.resident, level, Config.FIREWORK_TICKS_PER_ITEM.get())) {
+            WorkReasons.clear(this.resident);
+            return false;
+        }
         if (!claimPost(level)) {
+            WorkReasons.set(this.resident, this.claimFailure);
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
         }
+        WorkReasons.clear(this.resident);
         return true;
     }
 
@@ -199,40 +219,75 @@ public class FireworksmanGoal extends Goal {
         this.townId = this.resident.boundTown().id();
         var production = com.bmf.bmfstown.town.TownProduction.get(level);
         boolean fresh = !this.townOrder.hasCargo() && production.assigned(this.townId, this.resident.getUUID()) == null;
-        if (fresh && WorkBreaks.active(this.resident, level)) return false;
+        if (fresh && WorkBreaks.active(this.resident, level)) {
+            WorkReasons.clear(this.resident);
+            return false;
+        }
+        this.pendingClaimFailure = null;
         if (!this.townOrder.claim(level, candidate -> {
-            this.order = FireworksCatalog.parse(candidate.product());
-            int sets = setsSupportedBy(level, validContainers(level));
+            FwOrder parsed = FireworksCatalog.parse(candidate.product());
+            if (parsed == null) {
+                Component reason = recipeReason(candidate.product());
+                production.report(candidate, "recipe", reason);
+                WorkReasons.blocked(this.resident, candidate);
+                this.pendingClaimFailure = reason;
+                return 0;
+            }
+            this.order = parsed;
+            List<BlockPos> boxes = validContainers(level);
+            int sets = setsSupportedBy(level, boxes);
             if (sets == 0) {
-                production.report(candidate, "materials");
+                Component reason = missingReason(level, boxes, 1);
+                production.report(candidate, "materials", reason);
+                WorkReasons.blocked(this.resident, candidate);
+                this.pendingClaimFailure = reason;
             }
             return sets * 3;
         })) {
+            if (this.pendingClaimFailure != null) {
+                WorkReasons.set(this.resident, this.pendingClaimFailure);
+                this.pendingClaimFailure = null;
+            } else {
+                WorkReasons.clear(this.resident);
+            }
             return false;
         }
+        this.pendingClaimFailure = null;
         this.shortageIdle = false;
         if (fresh && WorkBreaks.defer(this.resident, level, Config.FIREWORK_TICKS_PER_ITEM.get())) {
+            WorkReasons.clear(this.resident);
             this.townOrder.release(level);
             return false;
         }
         if (this.townOrder.hasCargo() || claimPost(level)) {
+            WorkReasons.clear(this.resident);
             return true;
         }
-        this.townOrder.report(level, "station");
+        this.townOrder.report(level, "station", this.claimFailure);
+        WorkReasons.set(this.resident, this.claimFailure);
         this.townOrder.release(level);
         return false;
     }
 
     @Override
     public boolean canContinueToUse() {
+        ServerLevel level = serverLevel();
         if (this.tablePos != null && NavOps.blocked(resident, tablePos)
-                && (phase == Phase.GO_POST || phase == Phase.CRAFT)) return false;
+                && (phase == Phase.GO_POST || phase == Phase.CRAFT)) {
+            Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CRAFTING_TABLE));
+            WorkReasons.set(this.resident, reason);
+            if (this.townOrder.active() && level != null) {
+                this.townOrder.report(level, "station", reason);
+            }
+            return false;
+        }
         if (this.resident.localDutyBlocked()) {
+            WorkReasons.clear(this.resident);
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
-        ServerLevel level = serverLevel();
         if (level == null || this.resident.isSleeping() || this.resident.isForaging()
                 || !inWorkHours(level)) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         JobState job = this.resident.getJobState();
@@ -262,6 +317,11 @@ public class FireworksmanGoal extends Goal {
     public void start() {
         this.running = true;
         this.retryCooldown = 0;
+        WorkReasons.clear(this.resident);
+        ServerLevel startLevel = serverLevel();
+        if (startLevel != null && this.townOrder.active()) {
+            this.townOrder.clearReport(startLevel);
+        }
         this.order = FireworksCatalog.parse(this.townOrder.key());
         if (this.townOrder.active()) {
             finishBatch();
@@ -288,6 +348,9 @@ public class FireworksmanGoal extends Goal {
         WorkIcon.FIREWORKS.workshop(this.resident, false);
         ServerLevel level = serverLevel();
         if (this.townOrder.active() && level != null) {
+            if (!this.townOrder.open()) {
+                WorkReasons.clear(this.resident);
+            }
             if (!this.townOrder.hasCargo()) {
                 this.townOrder.release(level);
                 JobKit.giveBack(level, this.resident, validContainers(level),
@@ -373,6 +436,15 @@ public class FireworksmanGoal extends Goal {
             // 认领不占住就给共池的工人留机会，等料来了再抢回
             if (claimPost(level)) {
                 this.afterPostFetch = true;
+                WorkReasons.clear(this.resident);
+                if (this.townOrder.active()) {
+                    this.townOrder.clearReport(level);
+                }
+            } else {
+                WorkReasons.set(this.resident, this.claimFailure);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "station", this.claimFailure);
+                }
             }
             this.retryCooldown = IDLE_RETRY_TICKS;
             return;
@@ -380,6 +452,11 @@ public class FireworksmanGoal extends Goal {
         switch (this.workstation.work(this.resident, this.tablePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CRAFTING_TABLE));
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "station", reason);
+                }
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑）
                 return;
             }
@@ -387,6 +464,10 @@ public class FireworksmanGoal extends Goal {
                 return;
             }
             case ARRIVED -> {
+                WorkReasons.clear(this.resident);
+                if (this.townOrder.active()) {
+                    this.townOrder.clearReport(level);
+                }
             }
         }
         if (this.afterPostFetch) {
@@ -404,6 +485,11 @@ public class FireworksmanGoal extends Goal {
     private void tickFetchGo(ServerLevel level) {
         this.order = FireworksCatalog.parse(this.townOrder.key());
         if (this.order == null) {
+            Component reason = recipeReason(this.townOrder.key());
+            WorkReasons.set(this.resident, reason);
+            if (this.townOrder.active()) {
+                this.townOrder.report(level, "recipe", reason);
+            }
             LOGGER.warn("[BmfTown][烟火] {} 订单键非法（{}），停工待改单",
                     this.resident.getName().getString(),
                     this.resident.getJobState().orderItem());
@@ -414,7 +500,8 @@ public class FireworksmanGoal extends Goal {
         }
 
         List<BlockPos> containers = validContainers(level);
-        int sets = setsSupportedBy(level, containers);
+        int supported = setsSupportedBy(level, containers);
+        int sets = supported;
         if (this.townOrder.active()) {
             sets = Math.min(sets, this.townOrder.remainingCrafts(3));
         }
@@ -425,7 +512,18 @@ public class FireworksmanGoal extends Goal {
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
             logShortage(level, containers);
-            this.townOrder.report(level, "materials");
+            if (supported <= 0) {
+                Component reason = missingReason(level, containers, 1);
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "materials", reason);
+                }
+            } else {
+                WorkReasons.clear(this.resident);
+                if (this.townOrder.active()) {
+                    this.townOrder.clearReport(level);
+                }
+            }
             return;
         }
         this.batchTarget = sets;
@@ -441,13 +539,26 @@ public class FireworksmanGoal extends Goal {
             this.phase = Phase.GO_POST;
             this.afterPostFetch = false;
             if (inventoryCanCraft()) {
+                WorkReasons.clear(this.resident);
+                if (this.townOrder.active()) {
+                    this.townOrder.clearReport(level);
+                }
                 beginCraft();
             } else {
                 this.afterPostFetch = true;
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 logShortage(level, containers);
+                Component reason = missingReason(level, containers, 1);
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "materials", reason);
+                }
             }
             return;
+        }
+        WorkReasons.clear(this.resident);
+        if (this.townOrder.active()) {
+            this.townOrder.clearReport(level);
         }
         this.fetchTarget = target;
         navigateTo(this.fetchTarget);
@@ -459,6 +570,7 @@ public class FireworksmanGoal extends Goal {
         switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                WorkReasons.set(this.resident, WorkReasons.reason("path", WorkReasons.block(Blocks.CHEST)));
                 this.fetchTarget = null;
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：待机重排（箱已拉黑）
                 this.phase = Phase.FETCH_GO;
@@ -508,9 +620,18 @@ public class FireworksmanGoal extends Goal {
         NavOps.Nav atBench = this.workstation.work(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get());
         if (atBench != NavOps.Nav.ARRIVED) {
             if (atBench == NavOps.Nav.STUCK) {
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CRAFTING_TABLE));
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "station", reason);
+                }
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             return;
+        }
+        WorkReasons.clear(this.resident);
+        if (this.townOrder.active()) {
+            this.townOrder.clearReport(level);
         }
         com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.tablePos);
         if (--this.craftTicksLeft > 0) {
@@ -648,7 +769,11 @@ public class FireworksmanGoal extends Goal {
             this.storeTarget = this.townOrder.active() ? this.townOrder.output(level, this.tablePos) : nearestContainerWithSpaceForAny(level);
             if (this.storeTarget == null) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
-                this.townOrder.report(level, "storage");
+                Component reason = WorkReasons.reason("storage");
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "storage", reason);
+                }
                 return;
             }
         }
@@ -656,12 +781,21 @@ public class FireworksmanGoal extends Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：抱着成品等（箱已拉黑）
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CHEST));
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "storage", reason);
+                }
                 return;
             }
             case MOVING -> {
                 return;
             }
             case ARRIVED -> {
+                WorkReasons.clear(this.resident);
+                if (this.townOrder.active()) {
+                    this.townOrder.clearReport(level);
+                }
             }
         }
         this.resident.containerFx(level, this.storeTarget, true);
@@ -692,6 +826,7 @@ public class FireworksmanGoal extends Goal {
             this.storeTarget = null;
             this.phase = Phase.STORE_GO;
             if (!this.townOrder.hasCargo()) {
+                WorkReasons.clear(this.resident);
                 PracticeObserver.observe(level, this.resident, ProfessionType.FIREWORKSMAN);
                 this.shortageIdle = true;
             }
@@ -1124,21 +1259,28 @@ public class FireworksmanGoal extends Goal {
         releaseClaim();
         Town town = this.resident.boundTown();
         if (town == null) {
+            this.claimFailure = WorkReasons.reason("station", WorkReasons.block(Blocks.CRAFTING_TABLE));
             return false;
         }
         UUID self = this.resident.getUUID();
         BlockPos bestTable = null;
         double bestDist = Double.MAX_VALUE;
+        boolean alive = false;
+        boolean freeBlocked = false;
+        boolean busy = false;
         for (Long p : town.workshop().stations) {
             BlockPos pos = BlockPos.of(p);
             if (!isCraftingTable(level, pos)) {
                 continue; // 被拆了：等登记表惰性清理，这里直接跳过
             }
-            if (NavOps.blocked(this.resident, pos)) {
-                continue; // 寻路黑名单：放弃过的台 10 秒内不认领
-            }
+            alive = true;
             if (WorkshopClaims.isTaken(p, self)) {
+                busy = true;
                 continue;
+            }
+            if (NavOps.blocked(this.resident, pos)) {
+                freeBlocked = true;
+                continue; // 寻路黑名单：放弃过的台 10 秒内不认领
             }
             double d = pos.distSqr(this.resident.blockPosition());
             if (d < bestDist) {
@@ -1147,11 +1289,17 @@ public class FireworksmanGoal extends Goal {
             }
         }
         if (bestTable == null) {
+            Component table = WorkReasons.block(Blocks.CRAFTING_TABLE);
+            this.claimFailure = !alive || (!freeBlocked && !busy)
+                    ? WorkReasons.reason("station", table)
+                    : freeBlocked ? WorkReasons.reason("path", table)
+                    : WorkReasons.reason("busy", table);
             return false;
         }
         WorkshopClaims.put(bestTable.asLong(), self);
         this.tablePos = bestTable;
         this.townId = town.id();
+        this.claimFailure = Component.empty();
         return true;
     }
 
@@ -1424,6 +1572,75 @@ public class FireworksmanGoal extends Goal {
      * #68 收编：升级为 {@link JobKit#shortage} 的 16 格 actionbar（原先只在
      * DEBUG 日志里，玩家根本看不到——2026-11-16 用户点名后对齐炼金/酒保口径）。
      */
+    private Component recipeReason(String key) {
+        return WorkReasons.reason("recipe", Component.literal(String.valueOf(key)));
+    }
+
+    private Component missingReason(ServerLevel level, List<BlockPos> containers, int sets) {
+        if (this.order == null) {
+            return recipeReason(this.townOrder.key());
+        }
+        Map<String, Integer> perSet = new LinkedHashMap<>();
+        Map<String, StarSpec> specs = new LinkedHashMap<>();
+        for (StarSpec star : this.order.stars()) {
+            perSet.merge(star.encode(), 1, Integer::sum);
+            specs.putIfAbsent(star.encode(), star);
+        }
+        boolean moldReuse = this.resident.hasPerk(Perks.NODE_FW_LEGEND, "mold_reuse");
+        List<ItemStack> samples = new ArrayList<>();
+        List<Integer> counts = new ArrayList<>();
+        addRequirement(samples, counts, new ItemStack(Items.PAPER), sets);
+        int gunpowder = this.order.gunpowder() * sets;
+        for (var e : perSet.entrySet()) {
+            StarSpec spec = specs.get(e.getKey());
+            int craft = Math.max(0, e.getValue() * sets - countStars(containers, spec));
+            gunpowder += craft;
+        }
+        addRequirement(samples, counts, new ItemStack(Items.GUNPOWDER), gunpowder);
+        for (var e : perSet.entrySet()) {
+            StarSpec spec = specs.get(e.getKey());
+            int craft = Math.max(0, e.getValue() * sets - countStars(containers, spec));
+            if (craft <= 0) {
+                continue;
+            }
+            for (ItemStack mat : spec.materials()) {
+                if (mat.is(Items.GUNPOWDER)) {
+                    continue; // already covered by the star gunpowder added above
+                }
+                if (moldReuse && ItemStack.isSameItemSameComponents(mat, spec.shapeItem())) {
+                    continue;
+                }
+                addRequirement(samples, counts, mat, craft * mat.getCount());
+            }
+        }
+        List<Component> parts = new ArrayList<>();
+        var inv = this.resident.getInventory();
+        for (int i = 0; i < samples.size(); i++) {
+            ItemStack sample = samples.get(i);
+            int have = countItem(inv, sample) + poolCount(level, containers, sample);
+            int gap = counts.get(i) - have;
+            if (gap > 0) {
+                parts.add(WorkReasons.counted(WorkReasons.item(sample.getItem()), gap));
+            }
+        }
+        return WorkReasons.missing(parts);
+    }
+
+    private static void addRequirement(List<ItemStack> samples, List<Integer> counts,
+                                       ItemStack sample, int count) {
+        if (count <= 0 || sample.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < samples.size(); i++) {
+            if (ItemStack.isSameItemSameComponents(samples.get(i), sample)) {
+                counts.set(i, counts.get(i) + count);
+                return;
+            }
+        }
+        samples.add(sample.copyWithCount(1));
+        counts.add(count);
+    }
+
     private void logShortage(ServerLevel level, List<BlockPos> containers) {
         List<Need> needs = buildNeeds(containers);
         var inv = this.resident.getInventory();

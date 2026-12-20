@@ -1,0 +1,124 @@
+package com.bmf.bmfstown.entity;
+
+import com.bmf.bmfstown.town.TownProduction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Block;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.WeakHashMap;
+
+/** Server-side production blocking reasons for residents and town orders. */
+public final class WorkReasons {
+    private static final String KEY_PREFIX = "gui.bmfstown.work.reason.";
+    private static final Map<Resident, Component> PERSONAL =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
+    private record Attempt(UUID town, UUID order, long time) {}
+    private static final Map<Resident, Attempt> ATTEMPTS = Collections.synchronizedMap(new WeakHashMap<>());
+
+    static void blocked(Resident worker, TownProduction.Order order) {
+        ATTEMPTS.put(worker, new Attempt(worker.getIdentity().townId(), order.id(), worker.level().getGameTime()));
+    }
+
+    private WorkReasons() {
+    }
+
+    public static void set(Resident r, Component reason) {
+        if (r == null) {
+            return;
+        }
+        if (r.isRemoved() || reason == null || reason.getString().isEmpty()) {
+            clear(r);
+            return;
+        }
+        PERSONAL.put(r, reason);
+    }
+
+    public static void clear(Resident r) {
+        if (r != null) {
+            PERSONAL.remove(r);
+        }
+    }
+
+    public static Component get(Resident r) {
+        if (r == null) {
+            return Component.empty();
+        }
+        Attempt last = ATTEMPTS.get(r);
+        if (last != null && r.level() instanceof ServerLevel level) {
+            var order = TownProduction.get(level).find(last.town(), last.order());
+            if (order != null && order.open() && level.getGameTime() - last.time() <= 100
+                    && r.isAlive() && !r.isRemoved() && r.getJobState().takesTownOrders()
+                    && r.getJobState().workerEnabled() && java.util.Objects.equals(last.town(), r.getIdentity().townId())
+                    && TownProduction.professionFor(order.product()) == r.getProfession()
+                    && !order.blockedReason().getString().isBlank()
+                    && TownProduction.get(level).assigned(last.town(), r.getUUID()) == null)
+                return order.blockedReason();
+            ATTEMPTS.remove(r);
+            if (order == null || !order.open()) PERSONAL.remove(r);
+        }
+        Component reason = PERSONAL.get(r);
+        if (reason == null) {
+            return Component.empty();
+        }
+        if (r.isRemoved() || !r.isAlive()) {
+            PERSONAL.remove(r);
+            return Component.empty();
+        }
+        return reason;
+    }
+
+    public static Component order(ServerLevel level, UUID townId, TownProduction.Entry entry) {
+        if (level == null || townId == null || entry == null) {
+            return Component.empty();
+        }
+        String status = entry.status();
+        if (status == null || status.isEmpty() || status.equals("waiting") || status.equals("working")
+                || status.equals("done") || status.equals("cancelled") || status.equals("stock_covered")) {
+            return Component.empty();
+        }
+        TownProduction.Order order = TownProduction.get(level).find(townId, entry.id());
+        if (order == null || !order.open() || !order.product().equals(entry.product())) {
+            return Component.empty();
+        }
+        return order.blockedReason();
+    }
+
+    public static Component reason(String suffix, Object... args) {
+        return Component.translatable(KEY_PREFIX + suffix, args);
+    }
+
+    static Component item(Item item) {
+        return Component.translatable(item.getDescriptionId());
+    }
+
+    static Component block(Block block) {
+        return Component.translatable(block.getDescriptionId());
+    }
+
+    static Component counted(Component name, int count) {
+        return reason("count", name, count);
+    }
+
+    static Component join(List<Component> parts) {
+        MutableComponent out = Component.empty();
+        Component separator = reason("separator");
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) {
+                out.append(separator);
+            }
+            out.append(parts.get(i));
+        }
+        return out;
+    }
+
+    static Component missing(List<Component> materials) {
+        return reason("missing", join(materials));
+    }
+}

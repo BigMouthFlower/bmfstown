@@ -24,14 +24,22 @@ public final class SmithWork {
             default -> throw new IllegalArgumentException("Unknown forge operation");
         };
     }
+    public record Requirement(String branch, String talent, String translation) {}
+    public static Requirement requirement(Op op) {
+        return switch (op) {
+            case TEMPER -> new Requirement("blacksmith.master", "temper", "gui.bmfstown.resident.perk.bsbname.1.0");
+            case QUENCH -> new Requirement("blacksmith.master", "quench", "gui.bmfstown.resident.perk.bsbname.1.1");
+            case GILD, LEATHER, CHAIN -> new Requirement("blacksmith.legend", "composites", "gui.bmfstown.resident.perk.bsbname.2.0");
+            case WINGS, MASK, TURTLE, LAMP -> new Requirement("blacksmith.legend", "mechanisms", "gui.bmfstown.resident.perk.bsbname.2.1");
+            default -> null;
+        };
+    }
     public static boolean allowed(Resident smith,String action) {
         if(smith==null || smith.getProfession()!=ProfessionType.BLACKSMITH || action==null) return false;
-        try {return switch(op(action)){
-            case TEMPER,QUENCH -> smith.hasPerk("blacksmith.master",action);
-            case GILD,LEATHER,CHAIN -> smith.hasPerk("blacksmith.legend","composites");
-            case WINGS,MASK,TURTLE,LAMP -> smith.hasPerk("blacksmith.legend","mechanisms");
-            default -> true;
-        };} catch(IllegalArgumentException ex){return false;}
+        try {
+            var need = requirement(op(action));
+            return need == null || smith.hasPerk(need.branch(), need.talent());
+        } catch(IllegalArgumentException ex){ return false; }
     }
     public static List<Station> steps(Op op) {
         return switch(op){

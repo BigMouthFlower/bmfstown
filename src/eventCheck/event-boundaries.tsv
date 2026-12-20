@@ -36,7 +36,6 @@
 1	chronicle.Friendships.recordOutingDay(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long)	chronicle.Friendships.feedback(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,chronicle.Friendships.Stage,chronicle.Friendships.Stage,boolean,boolean,boolean)
 1	chronicle.Friendships.recordReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long,chronicle.Friendships.Venue,java.util.UUID,entity.domain.PreferenceView)	chronicle.Friendships.record(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long,boolean)
 2	chronicle.Friendships.recordReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long,chronicle.Friendships.Venue,java.util.UUID,entity.domain.PreferenceView)	chronicle.Friendships.rememberConversation(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,chronicle.Friendships.Bond,long,chronicle.Friendships.Venue,java.util.UUID,entity.domain.PreferenceView)
-1	chronicle.Friendships.recordReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long,chronicle.Friendships.Venue,java.util.UUID,entity.domain.PreferenceView)	leisure.FamiliarFaces.afterReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long)
 2	chronicle.Friendships.recordReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long,chronicle.Friendships.Venue,java.util.UUID,entity.domain.PreferenceView)	preference.SocialPreferences.revealAfterReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident)
 1	chronicle.Friendships.rememberConversation(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,chronicle.Friendships.Bond,long,chronicle.Friendships.Venue,java.util.UUID,entity.domain.PreferenceView)	chronicle.Milestones.sharedConversation(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,chronicle.Friendships.Venue,entity.domain.PreferenceView,int,int)
 1	chronicle.HistoryNames.person(java.util.UUID,java.lang.String)	town.GraveyardData.get(net.minecraft.server.level.ServerLevel)
@@ -630,3 +629,24 @@
 2	smithing.SmithOrders.deliver(entity.Resident,net.minecraft.server.level.ServerPlayer,java.util.UUID)	entity.domain.Events.happen(entity.Resident,net.minecraft.server.level.ServerLevel,entity.domain.EventType)
 1	entity.SmithOrderGoal.serviceCustomer(net.minecraft.server.level.ServerLevel)	smithing.SmithOrders.deliver(entity.Resident,net.minecraft.server.level.ServerPlayer,java.util.UUID)
 1	entity.SmithOrderGoal.tick()	entity.SmithOrderGoal.serviceCustomer(net.minecraft.server.level.ServerLevel)
+
+# v0.20.7: verified actual collaboration, rescue, duty handover and workmanship entry points.
+1	chronicle.Friendships.record(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long,boolean)	leisure.FamiliarFaces.afterReply(net.minecraft.server.level.ServerLevel,entity.Resident,entity.Resident,long)
+1	entity.CombatRescue.settle(net.neoforged.neoforge.event.tick.LevelTickEvent.Post)	entity.CombatRescue.thank(net.minecraft.server.level.ServerLevel,entity.Resident,net.minecraft.world.entity.LivingEntity,boolean) [lambda]
+1	entity.CombatRescue.thank(net.minecraft.server.level.ServerLevel,entity.Resident,net.minecraft.world.entity.LivingEntity,boolean)	entity.domain.Events.happen(entity.Resident,net.minecraft.server.level.ServerLevel,entity.domain.EventType)
+1	entity.CombatRescue.thank(net.minecraft.server.level.ServerLevel,entity.Resident,net.minecraft.world.entity.LivingEntity,boolean)	social.DialogEngine.sayOrdinary(entity.Resident,net.minecraft.network.chat.Component)
+1	entity.EquipmentRepairGoal.tickBlacksmith(net.minecraft.server.level.ServerLevel)	leisure.SharedPresence.worked(entity.Resident,net.minecraft.core.BlockPos)
+1	entity.EquipmentRepairGoal.tickHeat(net.minecraft.server.level.ServerLevel)	leisure.SharedPresence.worked(entity.Resident,net.minecraft.core.BlockPos)
+1	entity.SmithOrderGoal.tick()	leisure.SharedPresence.worked(entity.Resident,net.minecraft.core.BlockPos)
+1	entity.WarriorHandoverGoal.voice(entity.Resident,boolean,boolean,long)	social.DialogEngine.sayDirect(entity.Resident,net.minecraft.network.chat.Component,long)
+1	leisure.TavernVisitActivity.completeDrink(entity.Resident,net.minecraft.server.level.ServerLevel,leisure.TavernVisitActivity.DrinkPath)	workmanship.WorkCredit.batchUse(net.minecraft.world.entity.LivingEntity,entity.profile.ProfessionType,java.util.UUID)
+1	workmanship.WorkCredit.acknowledge(entity.Resident,net.minecraft.world.entity.LivingEntity,boolean)	entity.domain.Events.happen(entity.Resident,net.minecraft.server.level.ServerLevel,entity.domain.EventType)
+1	workmanship.WorkCredit.batchUse(net.minecraft.world.entity.LivingEntity,entity.profile.ProfessionType,java.util.UUID)	workmanship.WorkCredit.acknowledge(entity.Resident,net.minecraft.world.entity.LivingEntity,boolean)
+1	workmanship.WorkCredit.batchUse(net.minecraft.world.entity.LivingEntity,entity.profile.ProfessionType,java.util.UUID)	workmanship.WorkCredit.acknowledge(entity.Resident,net.minecraft.world.entity.LivingEntity,boolean) [lambda]
+1	workmanship.WorkCredit.observe(net.minecraft.world.entity.LivingEntity,net.minecraft.world.item.ItemStack)	workmanship.WorkCredit.acknowledge(entity.Resident,net.minecraft.world.entity.LivingEntity,boolean)
+1	workmanship.WorkWitnesses.placed(net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent)	workmanship.WorkCredit.batchUse(net.minecraft.world.entity.LivingEntity,entity.profile.ProfessionType,java.util.UUID) [lambda]
+1	workmanship.WorkWitnesses.tick(net.neoforged.neoforge.event.tick.EntityTickEvent.Post)	workmanship.WorkCredit.batchUse(net.minecraft.world.entity.LivingEntity,entity.profile.ProfessionType,java.util.UUID)
+1	workmanship.WorkWitnesses.used(net.neoforged.neoforge.event.entity.living.LivingEntityUseItemEvent.Finish)	workmanship.WorkCredit.batchUse(net.minecraft.world.entity.LivingEntity,entity.profile.ProfessionType,java.util.UUID)
+1	workmanship.WorkWitnesses.used(net.neoforged.neoforge.event.entity.living.LivingEntityUseItemEvent.Finish)	workmanship.WorkCredit.observe(net.minecraft.world.entity.LivingEntity,net.minecraft.world.item.ItemStack)
+2	entity.WarriorHandoverGoal.tick()	entity.WarriorHandoverGoal.voice(entity.Resident,boolean,boolean,long)
+2	workmanship.WorkWitnesses.tick(net.neoforged.neoforge.event.tick.EntityTickEvent.Post)	workmanship.WorkCredit.observe(net.minecraft.world.entity.LivingEntity,net.minecraft.world.item.ItemStack)

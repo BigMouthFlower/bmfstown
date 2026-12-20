@@ -45,13 +45,24 @@ public final class BookshelfPreviewPackets {
         @Override public Type<Name> type() { return TYPE; }
     }
 
+    public record BoundName(int id, Component text, int appearance) implements CustomPacketPayload {
+        public static final Type<BoundName> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "bookshelf_binding"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BoundName> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, BoundName::id, ComponentSerialization.STREAM_CODEC, BoundName::text,
+                ByteBufCodecs.VAR_INT, BoundName::appearance, BoundName::new);
+        @Override public Type<BoundName> type() { return TYPE; }
+    }
+
     public static void register(PayloadRegistrar registrar) {
         var optional = registrar.optional();
         optional.playToServer(Query.TYPE, Query.STREAM_CODEC, (query, context) -> {
             if (context.player() instanceof ServerPlayer player) answer(player, query);
         });
+        optional.playToClient(BoundName.TYPE, BoundName.STREAM_CODEC, (name, context) ->
+                com.bmf.bmfstown.client.BookshelfPreviewHud.receive(name.id(), name.text(), name.appearance()));
         optional.playToClient(Name.TYPE, Name.STREAM_CODEC, (name, context) ->
-                com.bmf.bmfstown.client.BookshelfPreviewHud.receive(name));
+                com.bmf.bmfstown.client.BookshelfPreviewHud.receive(name.id(), name.text(), 0));
     }
 
     private static void answer(ServerPlayer player, Query query) {
@@ -63,7 +74,12 @@ public final class BookshelfPreviewPackets {
         var level = player.serverLevel();
         if (player.getCamera() != player || !level.dimension().location().equals(query.dimension())
                 || !NetworkRegistry.hasChannel(player.connection, Name.TYPE.id())) return;
-        BookshelfPreview.lookup(player, level, query.pos(), query.slot()).ifPresent(text ->
-                PacketDistributor.sendToPlayer(player, new Name(query.id(), text)));
+        BookshelfPreview.inspect(player, level, query.pos(), query.slot()).ifPresent(preview -> {
+            if (NetworkRegistry.hasChannel(player.connection, BoundName.TYPE.id())) {
+                PacketDistributor.sendToPlayer(player, new BoundName(query.id(), preview.text(), preview.appearance()));
+            } else {
+                PacketDistributor.sendToPlayer(player, new Name(query.id(), preview.text()));
+            }
+        });
     }
 }

@@ -3678,6 +3678,7 @@ public final class ModNetworking {
         PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
         TownProductionNetwork.register(registrar);
+        BindingNetwork.register(registrar);
         ArmoryNetwork.register(registrar);
         BookkeepingDesk.register(registrar);
         MasonDecorationNetwork.register(registrar);

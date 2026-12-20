@@ -494,7 +494,7 @@ public class LeisureGoal extends Goal {
         return this.current instanceof PlazaGatherActivity plaza ? plaza.openPlaza(tick) : null;
     }
 
-    boolean isSparring() {
+    public boolean isSparring() {
         return this.current instanceof PlazaGatherActivity activity && activity.isSparring();
     }
 

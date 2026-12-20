@@ -7,6 +7,7 @@ import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
 import com.bmf.bmfstown.material.MasonDecorationJobs;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.goal.Goal;
 
@@ -79,6 +80,8 @@ final class MasonDecorationGoal extends Goal {
         if (!NavOps.canInteract(resident, target, REACH)) {
             WorkIcon.MASONRY.set(resident, false);
             if (++approached > APPROACH_LIMIT) {
+                WorkReasons.set(resident, WorkReasons.reason("path",
+                        Component.translatable("work.bmfstown.label.masonry_target")));
                 job.work(level, false);
                 return;
             }
@@ -87,11 +90,14 @@ final class MasonDecorationGoal extends Goal {
                 return;
             }
             if (approach.approach(resident, target, REACH, Config.STROLL_SPEED.get()) == NavOps.Nav.STUCK) {
+                WorkReasons.set(resident, WorkReasons.reason("path",
+                        Component.translatable("work.bmfstown.label.masonry_target")));
                 job.work(level, false);
             }
             return;
         }
         resident.getNavigation().stop();
+        WorkReasons.clear(resident);
         WorkIcon.MASONRY.set(resident, true);
         com.bmf.bmfstown.leisure.SharedPresence.worked(resident, target);
         WorkPosition.face(resident, target);
@@ -99,6 +105,7 @@ final class MasonDecorationGoal extends Goal {
             Events.happen(resident, level, EventType.MASON_DECORATION_SWING);
         }
         if (working >= WORK_TICKS) {
+            WorkReasons.clear(resident);
             job.work(level, true);
         }
     }

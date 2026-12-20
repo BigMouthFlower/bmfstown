@@ -53,6 +53,9 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private String feedback = "";
     private Object[] feedbackArgs = new Object[0];
     private boolean feedbackError;
+    private Component hoveredReason;
+    private int reasonMouseX;
+    private int reasonMouseY;
     private boolean supplyOpen;
     private boolean supplyPending;
     private boolean supplySubmitting;
@@ -64,6 +67,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private int ticks;
     private int first;
     private int selected;
+    private String savedBinding = "";
     private String pickedProduct = "";
     private List<String> matches = List.of();
     private List<ClientAlchemyCatalog.Entry> knownPotions = List.of();
@@ -193,6 +197,17 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             }
         } else if (!editing) {
             restoreSelection(previousSelection);
+            if (!savedBinding.isEmpty()) {
+                ListTag updated = rows();
+                for (int i = 0; i < updated.size(); i++) {
+                    CompoundTag entry = updated.getCompound(i);
+                    if (entry.hasUUID("Binding") && entry.getUUID("Binding").toString().equals(savedBinding)) {
+                        first = selected = i;
+                        break;
+                    }
+                }
+                savedBinding = "";
+            }
             if (data.getBoolean("Rejected")) {
                 showFeedback("rejected", true);
             }
@@ -335,10 +350,13 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         clearWidgets();
         int right = left + panelWidth;
         if (editing) {
-            int tabWidth = (panelWidth - 26) / 3;
+            int tabWidth = (panelWidth - 28) / 4;
             button("kind.workshop", left + 11, top + 24, tabWidth, () -> chooseProducer(ProfessionType.WORKER));
             button("kind.alchemy", left + 13 + tabWidth, top + 24, tabWidth, () -> chooseProducer(ProfessionType.ALCHEMIST));
             button("kind.fireworks", left + 15 + tabWidth * 2, top + 24, tabWidth, () -> chooseProducer(ProfessionType.FIREWORKSMAN));
+            button("kind.scholar", left + 17 + tabWidth * 3, top + 24, tabWidth, () -> {
+                if (pendingSave.isEmpty()) BindingScreen.open(entity, false);
+            });
             search = new EditBox(font, left + 11, top + 49, panelWidth - 22, 19, label("search"));
             search.setHint(label("search"));
             search.setResponder(this::filterProducts);
@@ -440,7 +458,9 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         if (!rows.isEmpty()) {
             button(automatic ? "remove" : "cancel", right - 88, top + panelHeight - 27, 80, () -> {
                 CompoundTag row = rows().getCompound(selected);
-                if (automatic) {
+                if (row.hasUUID("Binding")) {
+                    send("cancelBinding", row.getUUID("Binding").toString(), 0, 0);
+                } else if (automatic) {
                     send("unrule", row.getString("Product"), 0, 0);
                 } else if (row.hasUUID("Id") && !List.of("done", "cancelled", "stock_covered").contains(row.getString("Status"))) {
                     send("cancel", row.getUUID("Id").toString(), 0, 0);
@@ -633,6 +653,15 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             saveButton.active = pendingSave.isEmpty();
             saveButton.setMessage(label(pendingSave.isEmpty() ? "submit" : "saving"));
         }
+    }
+
+    boolean bindingRules() { return automatic; }
+
+    void bindingSaved(String key) {
+        savedBinding = key;
+        backToList();
+        first = selected = 0;
+        send("read", "", 0, 0);
     }
 
     private void backToList() {
@@ -970,6 +999,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
+        hoveredReason = null;
         super.render(gfx, mouseX, mouseY, partialTick);
         center(gfx, editing ? label(automatic ? "new_rule" : "new_order") : title, top + 9, INVENTORY.title());
         if (editing) {
@@ -987,6 +1017,10 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         if (supplyOpen) {
             renderSupply(gfx, mouseX, mouseY);
         }
+        if (hoveredReason != null && !fireworksOpen && !supplyOpen) {
+            int wrap = Math.max(60, Math.min(260, width - 24));
+            gfx.renderTooltip(font, font.split(hoveredReason, wrap), reasonMouseX, reasonMouseY);
+        }
     }
 
     @Override public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
@@ -1002,7 +1036,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     private void renderEditor(GuiGraphics gfx, int mouseX, int mouseY) {
         int indexOfProducer = producer == ProfessionType.WORKER ? 0 : producer == ProfessionType.ALCHEMIST ? 1 : 2;
-        int tabWidth = (panelWidth - 26) / 3;
+        int tabWidth = (panelWidth - 28) / 4;
         int tabX = left + 11 + indexOfProducer * (tabWidth + 2);
         gfx.fill(tabX + 1, top + 43, tabX + tabWidth - 1, top + 45, HEADING);
         gfx.drawString(font, label(automatic ? "target" : "quantity"), amount.getX(), amount.getY() - 11, TEXT, false);
@@ -1060,11 +1094,21 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             CompoundTag row = list.getCompound(i);
             int x = left + 8;
             int y = top + 48 + (i - first) * ROW_HEIGHT;
-            if (mouseX >= x && mouseX < x + rowWidth && mouseY >= y && mouseY < y + 24) {
+            if (!row.hasUUID("Binding") && mouseX >= x && mouseX < x + rowWidth && mouseY >= y && mouseY < y + 24) {
                 hoveredProduct = row.getString("Product");
             }
             INVENTORY.row(gfx, x + 2, y + 2, rowWidth - 4, 20, !hoveredProduct.isEmpty()
                     && mouseY >= y && mouseY < y + 24, i == selected);
+            if (row.hasUUID("Binding")) {
+                gfx.renderItem(new ItemStack(net.minecraft.world.item.Items.BOOK), x + 4, y + 4);
+                String kind = label(row.getBoolean("Scholar") ? "kind.scholar" : "kind.binding").getString();
+                gfx.drawString(font, font.plainSubstrByWidth(kind + " · "
+                        + row.getString("Book"), rowWidth - 30), x + 24, y + 3, TEXT, false);
+                gfx.drawString(font, font.plainSubstrByWidth(row.getString("Label"), rowWidth - 30),
+                        x + 24, y + 13, TEXT, false);
+                if (i == selected) gfx.renderOutline(x, y, rowWidth, 24, HEADING);
+                continue;
+            }
             gfx.renderItem(stack(row.getString("Product")), x + 4, y + 4);
             gfx.drawString(font, font.plainSubstrByWidth(itemName(row.getString("Product")), rowWidth - 30),
                     x + 24, y + 4, TEXT, false);
@@ -1077,7 +1121,33 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         CompoundTag row = list.getCompound(selected);
         int x = left + panelWidth / 2 + 3;
         int space = panelWidth / 2 - 12;
-        INVENTORY.row(gfx, x - 4, top + 48, space + 6, 98, false, false);
+        int detailTop = top + 48;
+        int detailH = Math.max(80, top + panelHeight - 46 - detailTop);
+        int detailBottom = detailTop + detailH;
+        INVENTORY.row(gfx, x - 4, detailTop, space + 6, detailH, false, false);
+        Component reason = reasonFor(row);
+        if (row.hasUUID("Binding")) {
+            String kind = label(row.getBoolean("Scholar") ? "kind.scholar" : "kind.binding").getString();
+            String book = row.getString("Book");
+            drawFitted(gfx, Component.literal(book.isEmpty() ? kind : kind + " · " + book),
+                    x + 2, Math.max(1, space - 5), top + 54, HEADING, false);
+            int labelStart = top + 67;
+            int bottom = detailBottom - 3;
+            if (reason == null) {
+                drawWrappedText(gfx, Component.literal(row.getString("Label")),
+                        x + 2, labelStart, space - 5, bottom, TEXT, false, mouseX, mouseY);
+                return;
+            }
+            int reasonMax = Math.max(1, (bottom - (labelStart + 10)) / 10);
+            int reasonLines = Math.min(4, Math.min(reasonMax,
+                    font.split(reason, Math.max(1, space - 5)).size()));
+            int reasonTop = Math.max(labelStart + 10, bottom - reasonLines * 10 + 1);
+            drawWrappedText(gfx, Component.literal(row.getString("Label")),
+                    x + 2, labelStart, space - 5, reasonTop - 2, TEXT, false, mouseX, mouseY);
+            drawWrappedText(gfx, reason, x + 2, reasonTop, space - 5, bottom,
+                    AMBER, true, mouseX, mouseY);
+            return;
+        }
         gfx.renderItem(stack(row.getString("Product")), x + 2, top + 54);
         gfx.drawString(font, font.plainSubstrByWidth(itemName(row.getString("Product")), space - 25), x + 23, top + 58, HEADING, false);
         int target = row.getInt("Target");
@@ -1101,12 +1171,70 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             gfx.drawString(font, font.plainSubstrByWidth(row.getString("Worker"), space - 4), x + 2, top + 133, TEXT, false);
         }
         gfx.drawString(font, font.plainSubstrByWidth(summary.getString(), space - 4), x + 2, top + 98, TEXT, false);
+        if (reason != null) {
+            int bottom = detailBottom - 3;
+            int reasonY = Math.min(top + 144, Math.max(top + 112, bottom - 10));
+            drawWrappedText(gfx, reason, x + 2, reasonY, space - 4, bottom,
+                    AMBER, true, mouseX, mouseY);
+        }
         if (mouseX >= x && mouseX < x + space && mouseY >= top + 53 && mouseY < top + 72) {
             hoveredProduct = row.getString("Product");
         }
         if (!hoveredProduct.isEmpty()) {
             gfx.renderTooltip(font, stack(hoveredProduct), mouseX, mouseY);
         }
+    }
+
+    private Component reasonFor(CompoundTag row) {
+        String json = row.getString("Reason");
+        if (json.isEmpty()) return null;
+        if (minecraft != null && minecraft.level != null) {
+            try {
+                Component parsed = Component.Serializer.fromJson(json, minecraft.level.registryAccess());
+                if (parsed != null && !parsed.getString().isEmpty()) return parsed;
+            } catch (RuntimeException ignored) {
+                // Keep the plain server rendering if a saved reason cannot be decoded.
+            }
+        }
+        return Component.literal(json);
+    }
+
+    private int drawWrappedText(GuiGraphics gfx, Component text, int x, int y, int width,
+                                int maxY, int color, boolean trackHover, int mouseX, int mouseY) {
+        if (text == null || text.getString().isEmpty() || width <= 0 || maxY < y) return 0;
+        int wrapWidth = Math.max(1, width);
+        var lines = font.split(text, wrapWidth);
+        int lineH = font.lineHeight + 1;
+        int maxLines = Math.max(0, (maxY - y + 1) / lineH);
+        if (maxLines <= 0) return 0;
+        if (lines.size() <= maxLines) {
+            for (int i = 0; i < lines.size(); i++) {
+                gfx.drawString(font, lines.get(i), x, y + i * lineH, color, false);
+            }
+        } else {
+            for (int i = 0; i < maxLines - 1; i++) {
+                gfx.drawString(font, lines.get(i), x, y + i * lineH, color, false);
+            }
+            StringBuilder line = new StringBuilder();
+            lines.get(maxLines - 1).accept((index, style, codePoint) -> {
+                line.appendCodePoint(codePoint);
+                return true;
+            });
+            String last = line.toString();
+            int ellipsis = font.width("…");
+            String clipped = wrapWidth > ellipsis
+                    ? font.plainSubstrByWidth(last, wrapWidth - ellipsis) + "…"
+                    : font.plainSubstrByWidth(last, wrapWidth);
+            gfx.drawString(font, clipped, x, y + (maxLines - 1) * lineH, color, false);
+        }
+        int drawn = Math.min(lines.size(), maxLines);
+        if (trackHover && mouseX >= x && mouseX < x + wrapWidth
+                && mouseY >= y && mouseY < y + drawn * lineH) {
+            hoveredReason = text;
+            reasonMouseX = mouseX;
+            reasonMouseY = mouseY;
+        }
+        return drawn;
     }
 
     private int rowColor(CompoundTag row) {

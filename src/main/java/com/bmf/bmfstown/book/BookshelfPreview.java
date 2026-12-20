@@ -38,6 +38,11 @@ public final class BookshelfPreview {
 
     /** A rejected target sends no information; an accepted but empty slot returns an empty name. */
     public static Optional<Component> lookup(Player player, Level level, BlockPos pos, int slot) {
+        return inspect(player, level, pos, slot).map(Preview::text);
+    }
+
+    public record Preview(Component text, int appearance) {}
+    public static Optional<Preview> inspect(Player player, Level level, BlockPos pos, int slot) {
         if (slot < 0 || slot >= ChiseledBookShelfBlockEntity.MAX_BOOKS_IN_STORAGE
                 || player.level() != level || !player.isAlive()) return Optional.empty();
 
@@ -66,7 +71,7 @@ public final class BookshelfPreview {
             return Optional.empty();
         }
         var stack = shelf.getItem(slot);
-        return Optional.of(stack.isEmpty() ? Component.empty() : displayName(stack.getHoverName()));
+        return Optional.of(new Preview(stack.isEmpty() ? Component.empty() : displayName(stack.getHoverName()), BookBinding.appearance(stack)));
     }
 
     /** Keep visible text and translation arguments, not hover NBT, commands, styles or lore. */

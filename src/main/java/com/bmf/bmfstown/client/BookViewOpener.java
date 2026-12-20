@@ -26,12 +26,12 @@ public final class BookViewOpener {
     }
 
     /** 用给定的正文页打开原版翻书界面（仅客户端调用）。 */
-    public static void open(List<Component> pages) {
+    public static void open(List<Component> pages, int appearance) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.screen != null) {
             return;
         }
-        mc.setScreen(new BookViewScreen(new BookViewScreen.BookAccess(paginate(mc.font.getSplitter(), pages))));
+        mc.setScreen(new DecoratedBookScreen(new BookViewScreen.BookAccess(paginate(mc.font.getSplitter(), pages)), appearance));
     }
 
     /** 原版正文宽 114 像素，高 128 像素，超过 14 行时原版只绘前 14 行。 */

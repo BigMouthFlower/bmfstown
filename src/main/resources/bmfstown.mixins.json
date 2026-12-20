@@ -26,9 +26,10 @@
     "StonecutterResultSlotMixin",
     "SmithStackMixin",
     "SmithLivingMixin",
-    "SmithOrbMixin"
+    "SmithOrbMixin",
+    "FriendlySweepMixin"
   ],
-  "client": ["GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin"],
+  "client": ["ChainArmorHudMixin", "GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin"],
   "injectors": {
     "defaultRequire": 1
   }

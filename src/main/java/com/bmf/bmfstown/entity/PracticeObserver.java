@@ -60,9 +60,12 @@ public final class PracticeObserver {
                     || !perk.professionId().equals(profession.getSerializedName())) {
                 continue; // 学者手里的书不是这个职业的
             }
+            boolean sharedPractice = isEligibleMentor(scholar, worker) && scholar.hasLineOfSight(worker);
             BookContent after = content.withPracticeIncremented();
             wip.set(ModDataComponents.BOOK_CONTENT.get(), after);
             scholar.setWritingBook(wip);
+            // This observation advanced the assigned manuscript; merely following is not shared work.
+            if (sharedPractice) com.bmf.bmfstown.leisure.FamiliarFaces.afterSharedAction(level, scholar, worker);
             if (after.checkpointPassed()) {
                 scholar.setFollowResidentId(null); // 实践满额：解除跟随，回去写书
             }

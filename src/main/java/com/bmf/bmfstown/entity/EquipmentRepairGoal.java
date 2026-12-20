@@ -50,6 +50,46 @@ public class EquipmentRepairGoal extends Goal {
     private String heat;
     private BlockPos heatStation;
     private net.minecraft.nbt.CompoundTag workNote;
+    private boolean idleAnvilReason;
+    private long nextAnvilCheck;
+
+    private boolean isWorkingSmith() {
+        return this.self != null && this.self.getProfession() == ProfessionType.BLACKSMITH;
+    }
+
+    private void setReason(Component reason) {
+        this.idleAnvilReason = false;
+        if (this.isWorkingSmith()) {
+            WorkReasons.set(this.self, reason);
+        }
+    }
+
+    private void clearReason() {
+        this.idleAnvilReason = false;
+        if (this.isWorkingSmith()) {
+            WorkReasons.clear(this.self);
+        }
+    }
+
+    private void reasonPath(Component station) {
+        this.setReason(WorkReasons.reason("path", station));
+    }
+
+    private void reasonMissing(ItemStack material) {
+        Component name = material == null || material.isEmpty()
+                ? Component.translatable("work.bmfstown.label.repair_material")
+                : material.getHoverName();
+        this.setReason(WorkReasons.reason("missing", name));
+    }
+
+    private static Component stationLabel(SmithWork.Station station) {
+        return switch (station) {
+            case ANVIL, COOL -> net.minecraft.world.level.block.Blocks.ANVIL.getName();
+            case FURNACE -> net.minecraft.world.level.block.Blocks.BLAST_FURNACE.getName();
+            case CAULDRON -> net.minecraft.world.level.block.Blocks.WATER_CAULDRON.getName();
+            case TABLE -> net.minecraft.world.level.block.Blocks.SMITHING_TABLE.getName();
+        };
+    }
 
     // ==========================================================
     // Called from mounted AI because vanilla may not run the rider's MOVE goals normally.
@@ -145,9 +185,26 @@ public class EquipmentRepairGoal extends Goal {
             EquipmentRepairCoordinator.Session assigned =
                     EquipmentRepairCoordinator.byBlacksmith(level, this.self.getUUID());
             if (assigned == null || assigned.closed()) {
+                long now = level.getGameTime();
+                if (now >= this.nextAnvilCheck) {
+                    this.nextAnvilCheck = now + EquipmentRepairRules.SCAN_INTERVAL_TICKS;
+                    if (EquipmentRepairRules.findTownAnvils(level, town).isEmpty()) {
+                        this.setReason(WorkReasons.reason("station",
+                                net.minecraft.world.level.block.Blocks.ANVIL.getName()));
+                        this.idleAnvilReason = true;
+                    } else if (this.idleAnvilReason) {
+                        this.clearReason();
+                    }
+                }
                 return false;
             }
             if (!sessionValid(level, assigned, this.self, false)) {
+                Town assignedTown = this.self.boundTown();
+                if (assignedTown != null
+                        && !EquipmentRepairRules.isValidAnvil(level, assignedTown, assigned.anvilPos())) {
+                    this.setReason(WorkReasons.reason("station",
+                            net.minecraft.world.level.block.Blocks.ANVIL.getName()));
+                }
                 EquipmentRepairCoordinator.release(level, assigned);
                 return false;
             }
@@ -213,12 +270,19 @@ public class EquipmentRepairGoal extends Goal {
             if (assigned == null || assigned.closed()
                     || !sessionValid(level, assigned, this.self, false)) {
                 if (assigned != null) {
+                    Town assignedTown = this.self.boundTown();
+                    if (assignedTown != null
+                            && !EquipmentRepairRules.isValidAnvil(level, assignedTown, assigned.anvilPos())) {
+                        this.setReason(WorkReasons.reason("station",
+                                net.minecraft.world.level.block.Blocks.ANVIL.getName()));
+                    }
                     EquipmentRepairCoordinator.release(level, assigned);
                 }
                 this.session = null;
                 this.aborted = true;
                 return;
             }
+            this.clearReason();
             this.session = assigned;
             if (level.getEntity(assigned.customerId()) instanceof Resident customer) {
                 workNote=SmithRepairProgress.match(level,customer,assigned);
@@ -266,6 +330,9 @@ public class EquipmentRepairGoal extends Goal {
 
     @Override
     public void stop() {
+        if (!this.customerRole && !this.aborted) {
+            this.clearReason();
+        }
         if(!customerRole)SmithWork.clearIcon(self);
         releaseHeat();
         ServerLevel level = this.self != null && this.self.level() instanceof ServerLevel sl ? sl : null;
@@ -349,9 +416,13 @@ public class EquipmentRepairGoal extends Goal {
         session.markArrived(false, arrived);
         if (!arrived) {
             SmithWork.clearIcon(self);
-            if (nav == NavOps.Nav.STUCK) abort(level, EquipmentRepairRules.SCAN_INTERVAL_TICKS);
+            if (nav == NavOps.Nav.STUCK) {
+                this.reasonPath(net.minecraft.world.level.block.Blocks.ANVIL.getName());
+                abort(level, EquipmentRepairRules.SCAN_INTERVAL_TICKS);
+            }
             return;
         }
+        this.clearReason();
         if (!this.session.customerArrived() || !this.session.blacksmithArrived()) {
             SmithWork.clearIcon(self);
             return;
@@ -365,12 +436,14 @@ public class EquipmentRepairGoal extends Goal {
             required=SmithWork.ticks(SmithWork.Op.REPAIR,this.session.expected(),this.self);
             workNote=SmithRepairProgress.start(level,customer,session,null,required);
         }
+        com.bmf.bmfstown.leisure.SharedPresence.worked(self, anvil);
         SmithWork.present(level,self,anvil,SmithWork.Op.REPAIR,SmithWork.Station.ANVIL,worked,session.expected(),required-worked);
         if(++worked<required) { workNote.putInt("Worked",worked); return; }
         EquipmentRepairRules.Transaction tx = EquipmentRepairRules.completeRepair(
                 level, this.session.townId(), anvil, customer, this.self,
                 this.session.slot(), this.session.expected());
         if (tx.success()) {
+            this.clearReason();
             SmithRepairProgress.clear(customer,session.slot());
             SmithWork.finishSound(level,self,anvil);
             ItemStack repaired=EquipmentRepairRules.stackAt(customer,this.session.slot());
@@ -381,6 +454,15 @@ public class EquipmentRepairGoal extends Goal {
                 workNote=SmithRepairProgress.start(level,customer,session,heat,required);
                 SmithWork.clearIcon(self);this.approach.reset();return;
             }
+        } else if (tx.outcome() == EquipmentRepairRules.Outcome.NO_MATERIALS) {
+            this.reasonMissing(EquipmentRepairRules.missingRepairMaterial(session.expected()));
+        } else if (tx.outcome() == EquipmentRepairRules.Outcome.INVALID) {
+            Town repairTown = self.boundTown();
+            if (repairTown == null
+                    || !EquipmentRepairRules.isValidAnvil(level, repairTown, session.anvilPos())) {
+                this.setReason(WorkReasons.reason("station",
+                        net.minecraft.world.level.block.Blocks.ANVIL.getName()));
+            }
         }
         this.finish(level, tx.success() ? 10 : EquipmentRepairRules.SCAN_INTERVAL_TICKS);
     }
@@ -389,19 +471,43 @@ public class EquipmentRepairGoal extends Goal {
         Resident customer=level.getEntity(session.customerId()) instanceof Resident r?r:null;
         if(customer==null || self.boundTown()==null){finish(level,10);return;}
         if (!session.customerArrived()) { SmithWork.clearIcon(self); return; }
-        if (!SmithWork.allowed(self,heat)) { finish(level,10); return; }
+        if (!SmithWork.allowed(self,heat)) {
+            var need = SmithWork.requirement(SmithWork.op(heat));
+            Component perk = need == null
+                    ? Component.translatable("work.bmfstown.label.repair_material")
+                    : Component.translatable(need.translation());
+            this.setReason(WorkReasons.reason("perk", perk));
+            finish(level,10);
+            return;
+        }
         var op=SmithWork.op(heat);var steps=SmithWork.steps(op);var type=steps.get(heatStage);
         if(heatStation==null){
             heatStation=SmithFacilities.nearest(level,self.boundTown(),self,type);
-            if(heatStation==null){finish(level,10);return;}
+            if(heatStation==null){
+                this.setReason(WorkReasons.reason("station", stationLabel(type)));
+                finish(level,10);
+                return;
+            }
         }
-        if(!SmithFacilities.registered(level,self.boundTown(),heatStation,type)||SmithFacilities.occupied(level,heatStation,self)){releaseHeat();finish(level,10);return;}
+        if(!SmithFacilities.registered(level,self.boundTown(),heatStation,type)){
+            this.setReason(WorkReasons.reason("station", stationLabel(type)));
+            releaseHeat();finish(level,10);return;
+        }
+        if(SmithFacilities.occupied(level,heatStation,self)){
+            this.setReason(WorkReasons.reason("busy", stationLabel(type)));
+            releaseHeat();finish(level,10);return;
+        }
         WorkshopClaims.put(level,heatStation.asLong(),self.getUUID());
         var nav=approach.work(self,heatStation,EquipmentRepairRules.INTERACT_RANGE,Config.STROLL_SPEED.get());
-        if(nav==NavOps.Nav.STUCK){releaseHeat();finish(level,10);return;}
+        if(nav==NavOps.Nav.STUCK){
+            this.reasonPath(stationLabel(type));
+            releaseHeat();finish(level,10);return;
+        }
         if(nav!=NavOps.Nav.ARRIVED || !approach.operating()){SmithWork.clearIcon(self);return;}
+        this.clearReason();
         var lastStation=heatStation;
         int span=SmithWork.span(required,heatStage,steps.size());
+        com.bmf.bmfstown.leisure.SharedPresence.worked(self, heatStation);
         SmithWork.present(level,self,heatStation,op,type,worked,session.expected(),heatStage==steps.size()-1 ? span-worked : Integer.MAX_VALUE);
         if(++worked<span){workNote.putInt("Worked",worked);return;}
         worked=0;releaseHeat();approach.reset();
@@ -410,6 +516,7 @@ public class EquipmentRepairGoal extends Goal {
                 && com.bmf.bmfstown.smith.SmithGear.install(EquipmentRepairRules.stackAt(customer,session.slot()),heat,ItemStack.EMPTY,level.registryAccess())) {
             SmithWork.awardCompletion(self, op);
             SmithWork.finishSound(level,self,lastStation);
+            this.clearReason();
         }
         SmithRepairProgress.clear(customer,session.slot());
         finish(level,10);

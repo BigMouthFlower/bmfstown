@@ -10,12 +10,10 @@ import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.social.DialogEngine;
 import com.bmf.bmfstown.unlock.UnlockState;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity;
 
 import javax.annotation.Nullable;
 import java.util.List;
@@ -285,69 +283,11 @@ public final class WanderEvents {
                 .withProgressAdded(1L); // 手记即时成书（居民随走随记，不走学者写作台）
         ItemStack book = new ItemStack(ModItems.FINISHED_BOOK.get());
         book.set(ModDataComponents.BOOK_CONTENT.get(), content);
-
-        BlockPos shelf = nearestLibraryShelfSlot(level, resident);
-        if (shelf != null && level.getBlockEntity(shelf)
-                instanceof ChiseledBookShelfBlockEntity be) {
-            for (int slot = 0; slot < be.getContainerSize(); slot++) {
-                if (be.getItem(slot).isEmpty()) {
-                    be.setItem(slot, book);
-                    return;
-                }
-            }
+        // 统一归还路径：入架前先标待还；最近同镇 WORK 书架空位确认入架，失败则携带待还。
+        com.bmf.bmfstown.book.LibraryReturns.markPendingReturn(book);
+        if (!com.bmf.bmfstown.book.LibraryReturns.tryShelve(level, resident, book)) {
+            com.bmf.bmfstown.book.LibraryReturns.stowOrDrop(resident, book);
         }
-        ItemStack over = resident.getInventory().addItem(book);
-        if (!over.isEmpty()) {
-            resident.spawnAtLocation(over);
-        }
-    }
-
-    /**
-     * 登记制寻架（决策 #74，2026-11-17 用户拍板）：手记归档<b>不扫野</b>——
-     * 只认镇上登记的图书馆（WORK 选区），区内找离发现者最近的、有空位的
-     * 雕纹书架（与 {@code LibraryReadActivity} 同款口径）。16 格半径扫描
-     * 废弃：野外碰巧有架就入、"镇里图书馆就在眼前却因为超 16 格不入"都
-     * 不对味；登记制才是功能区的正解。
-     *
-     * @return 目标书架坐标；没登记图书馆 / 区内没有空位雕纹书架 → null
-     *         （手记留身上，绝不吞）
-     */
-    @Nullable
-    private static BlockPos nearestLibraryShelfSlot(ServerLevel level,
-                                                    com.bmf.bmfstown.entity.Resident resident) {
-        UUID townId = resident.getIdentity().townId();
-        if (townId == null) {
-            return null;
-        }
-        var town = com.bmf.bmfstown.town.TownSaveData.get(level).findTown(townId.toString());
-        if (town == null) {
-            return null;
-        }
-        BlockPos best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (var zone : town.zones(com.bmf.bmfstown.town.TownWandMode.WORK)) {
-            for (BlockPos pos : com.bmf.bmfstown.town.TownZone.iterate(zone)) {
-                if (!(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity be)) {
-                    continue;
-                }
-                boolean hasSpace = false;
-                for (int slot = 0; slot < be.getContainerSize(); slot++) {
-                    if (be.getItem(slot).isEmpty()) {
-                        hasSpace = true;
-                        break;
-                    }
-                }
-                if (!hasSpace) {
-                    continue;
-                }
-                double d = resident.blockPosition().distSqr(pos);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = pos.immutable();
-                }
-            }
-        }
-        return best;
     }
 
     // ==========================================================

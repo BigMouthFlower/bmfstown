@@ -13,6 +13,7 @@ import com.bmf.bmfstown.town.TownProduction;
 import com.bmf.bmfstown.town.WorkshopInventory;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -109,6 +110,8 @@ public class WorkerGoal extends Goal {
     private boolean townWork;
     private boolean townBatchTrimmed;
     private TownProduction.Order townOrder;
+    private Component claimFailure = Component.empty();
+    private Component pendingClaimFailure;
 
     public WorkerGoal(Resident resident) {
         this.resident = resident;
@@ -136,18 +139,24 @@ public class WorkerGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        if ((this.resident.getProfession() != ProfessionType.WORKER && this.resident.townOrderCargo().isEmpty())) {
+            return false;
+        }
         if (this.resident.localDutyBlocked()) {
+            this.clearReason();
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
-        if ((this.resident.getProfession() != ProfessionType.WORKER && this.resident.townOrderCargo().isEmpty())
-                || this.resident.isSleeping() || this.resident.isForaging()) {
+        if (this.resident.isSleeping() || this.resident.isForaging()) {
+            this.clearReason();
             return false;
         }
         ServerLevel level = serverLevel();
         if (level == null || !inWorkHours(level)) {
+            this.clearReason();
             return false;
         }
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
+            this.clearReason();
             return false; // 周末（周六日）不上班，进闲暇池
         }
         JobState job = this.resident.getJobState();
@@ -164,12 +173,14 @@ public class WorkerGoal extends Goal {
             return canUseTownOrder(level);
         }
         if (!job.workerEnabled() || job.orderItem().isEmpty()) {
+            this.clearReason();
             return false;
         }
         // 城镇里没有任何登记方块：连扫描都省了（60 tick 节流）
         if (this.resident.boundTown() == null
                 || this.resident.boundTown().workshop().isEmpty()) {
             this.nextScanAt = this.resident.tickCount + 60;
+            this.block(WorkReasons.reason("station", WorkReasons.block(Blocks.CRAFTING_TABLE)));
             return false;
         }
         // 节流：刚扫过没有可用岗位，歇一会再试
@@ -180,32 +191,51 @@ public class WorkerGoal extends Goal {
         // 留在闲暇池闲逛；预检命中（补了料）才清标记走正常认领
         if (this.shortageIdle) {
             WorkshopCraft order = findOrder(level, this.resident.getJobState().orderItem());
-            if (order == null
-                    || availableSets(level, order) <= 0) {
+            if (order == null) {
+                this.block(this.recipeReason(job.orderItem()));
+                this.nextScanAt = this.resident.tickCount + 60;
+                return false;
+            }
+            if (availableSets(level, order) <= 0) {
+                this.block(this.missingReason(level, order, 1));
                 this.nextScanAt = this.resident.tickCount + 60;
                 return false;
             }
             this.shortageIdle = false;
         }
         if (this.craftRemaining <= 0 && !this.hasPersonalOutput(level, job.orderItem())
-                && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) return false;
+                && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) {
+            this.clearReason();
+            return false;
+        }
         if (!claimPost(level)) {
+            this.block(this.claimFailure);
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
         }
+        this.clearReason();
         return true;
     }
 
     @Override
     public boolean canContinueToUse() {
+        ServerLevel level = serverLevel();
         if (this.tablePos != null && NavOps.blocked(resident, tablePos)
-                && (phase == Phase.GO_POST || phase == Phase.CRAFT)) return false;
+                && (phase == Phase.GO_POST || phase == Phase.CRAFT)) {
+            Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CRAFTING_TABLE));
+            this.block(reason);
+            if (this.townWork && level != null && this.townOrder != null) {
+                TownProduction.get(level).report(this.townOrder, "station", reason);
+            }
+            return false;
+        }
         if (this.resident.localDutyBlocked()) {
+            this.clearReason();
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
-        ServerLevel level = serverLevel();
         if (level == null || this.resident.isSleeping() || this.resident.isForaging()
                 || !inWorkHours(level)) {
+            this.clearReason();
             return false;
         }
         JobState job = this.resident.getJobState();
@@ -236,6 +266,11 @@ public class WorkerGoal extends Goal {
     public void start() {
         this.running = true;
         this.retryCooldown = 0;
+        this.clearReason();
+        ServerLevel startLevel = serverLevel();
+        if (startLevel != null && this.townWork && this.townOrder != null) {
+            TownProduction.get(startLevel).clearReport(this.townOrder);
+        }
         if (this.townWork && !this.resident.townOrderCargo().isEmpty()) {
             this.phase = Phase.STORE_GO;
             return;
@@ -259,6 +294,9 @@ public class WorkerGoal extends Goal {
         WorkIcon.CRAFT.workshop(this.resident, false);
         ServerLevel level = serverLevel();
         if (this.townWork && level != null) {
+            if (this.townOrder != null && !this.townOrder.open()) {
+                this.clearReason();
+            }
             if (this.lidTimer > 0 && this.phase == Phase.FETCH_TAKE && this.fetchTarget != null) {
                 this.resident.containerFx(level, this.fetchTarget, false);
             }
@@ -398,12 +436,22 @@ public class WorkerGoal extends Goal {
     /** 回岗/出发：站在工作台旁就进入下一阶段（取料或合成）。 */
     private void tickGoPost(ServerLevel level) {
         if (this.tablePos == null) {
+            Component reason = WorkReasons.reason("station", WorkReasons.block(Blocks.CRAFTING_TABLE));
+            this.block(reason);
+            if (this.townWork && this.townOrder != null) {
+                TownProduction.get(level).report(this.townOrder, "station", reason);
+            }
             this.retryCooldown = IDLE_RETRY_TICKS;
             return;
         }
         switch (this.workstation.work(this.resident, this.tablePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CRAFTING_TABLE));
+                this.block(reason);
+                if (this.townWork && this.townOrder != null) {
+                    TownProduction.get(level).report(this.townOrder, "station", reason);
+                }
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台到不了：待机（台已拉黑）
                 return;
             }
@@ -411,6 +459,10 @@ public class WorkerGoal extends Goal {
                 return;
             }
             case ARRIVED -> {
+                this.clearReason();
+                if (this.townWork && this.townOrder != null) {
+                    TownProduction.get(level).clearReport(this.townOrder);
+                }
             }
         }
         if (this.afterPostFetch) {
@@ -424,7 +476,15 @@ public class WorkerGoal extends Goal {
     private void tickFetchGo(ServerLevel level) {
         String orderItem = this.townWork ? this.townOrder.product() : this.resident.getJobState().orderItem();
         WorkshopCraft order = findOrder(level, orderItem);
-        if (order == null || !WorkshopCrafts.lineAllowed(this.resident.getArchive(), order.result())) {
+        if (order == null) {
+            this.blockOrderOrSelf(level, "recipe", this.recipeReason(orderItem));
+            this.retryCooldown = IDLE_RETRY_TICKS;
+            this.phase = Phase.GO_POST;
+            this.afterPostFetch = true;
+            return;
+        }
+        if (!WorkshopCrafts.lineAllowed(this.resident.getArchive(), order.result())) {
+            this.blockOrderOrSelf(level, "perk", this.perkReason(order));
             this.retryCooldown = IDLE_RETRY_TICKS;
             this.phase = Phase.GO_POST;
             this.afterPostFetch = true;
@@ -443,15 +503,15 @@ public class WorkerGoal extends Goal {
                 // 全池空 + 背包空：收工进闲暇池（决策 #62 用户拍板：缺料不蹲岗闲逛去，
                 // 闲逛段还带随机事件；订单保留，补料后 60t 内自动复工）
                 this.shortageIdle = true;
-                if (this.townWork) {
-                    TownProduction.get(level).report(this.townOrder, "materials");
-                }
+                this.blockOrderOrSelf(level, "materials", this.missingReason(level, order, 1));
                 this.nextScanAt = this.resident.tickCount + 60;
                 LOGGER.debug("[BmfTown][工人] {} 没料可做，收工闲逛（补料自动复工）",
                         this.resident.getName().getString());
                 return;
             }
             // 池空但背包有存货：直接回岗合成
+            this.clearReason();
+            this.clearTownReport(level);
             this.phase = Phase.GO_POST;
             this.afterPostFetch = false;
             return;
@@ -461,14 +521,19 @@ public class WorkerGoal extends Goal {
         if (target == null) {
             // 盘点后有料、开跑前被抽干：有存货就地做，没有就收工进闲暇池（决策 #62）
             if (invSets > 0) {
+                this.clearReason();
+                this.clearTownReport(level);
                 this.phase = Phase.GO_POST;
                 this.afterPostFetch = false;
             } else {
                 this.shortageIdle = true;
+                this.blockOrderOrSelf(level, "materials", this.missingReason(level, order, 1));
                 this.nextScanAt = this.resident.tickCount + 60;
             }
             return;
         }
+        this.clearReason();
+        this.clearTownReport(level);
         this.fetchTarget = target;
         navigateTo(this.fetchTarget);
         this.phase = Phase.FETCH_TAKE;
@@ -479,6 +544,7 @@ public class WorkerGoal extends Goal {
         switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.block(WorkReasons.reason("path", WorkReasons.block(Blocks.CHEST)));
                 this.fetchTarget = null;
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：待机重排（箱已拉黑）
                 this.phase = Phase.FETCH_GO;
@@ -528,9 +594,18 @@ public class WorkerGoal extends Goal {
         NavOps.Nav atBench = this.workstation.work(this.resident, this.tablePos, OPEN_RANGE, Config.STROLL_SPEED.get());
         if (atBench != NavOps.Nav.ARRIVED) {
             if (atBench == NavOps.Nav.STUCK) {
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CRAFTING_TABLE));
+                this.block(reason);
+                if (this.townWork && this.townOrder != null) {
+                    TownProduction.get(level).report(this.townOrder, "station", reason);
+                }
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             return;
+        }
+        this.clearReason();
+        if (this.townWork && this.townOrder != null) {
+            TownProduction.get(level).clearReport(this.townOrder);
         }
         com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.tablePos);
         if (--this.craftTicksLeft > 0) {
@@ -543,6 +618,7 @@ public class WorkerGoal extends Goal {
                 && this.resident.getRandom().nextInt(100) < Config.CRAFT_THRIFT_PERCENT.get();
         if (!thrift && !consumeFromInventory(this.craft, 1)) {
             this.retryCooldown = IDLE_RETRY_TICKS;
+            this.blockOrderOrSelf(level, "materials", this.inventoryMissingReason(this.craft, 1));
             this.phase = this.townWork && !this.resident.townOrderCargo().isEmpty() ? Phase.STORE_GO : Phase.FETCH_GO;
             LOGGER.info("[BmfTown][工人] {} 合成中材料对不上，本批提前收工",
                     this.resident.getName().getString());
@@ -560,13 +636,15 @@ public class WorkerGoal extends Goal {
         if (this.townWork) {
             int limit = new ItemStack(this.craft.result()).getMaxStackSize();
             for (int left = count; left > 0; left -= limit) {
-                this.resident.townOrderCargo().add(new ItemStack(this.craft.result(), Math.min(left, limit)));
+                this.resident.townOrderCargo().add(com.bmf.bmfstown.workmanship.WorkCredit.produced(this.resident,
+                        new ItemStack(this.craft.result(), Math.min(left, limit))));
             }
             if (this.townOrder.automatic()) {
                 TownProduction.get(level).stage(this.townOrder, this.resident.getUUID(), townCargoCount());
             }
         } else {
-            this.resident.getInventory().addItem(new ItemStack(this.craft.result(), count));
+            this.resident.getInventory().addItem(com.bmf.bmfstown.workmanship.WorkCredit.produced(this.resident,
+                    new ItemStack(this.craft.result(), count)));
         }
         this.resident.addSkillXp(ProfessionType.WORKER.mainSkill(), Config.CRAFT_XP_PER_ITEM.get());
         // 终身统计（2026-11-28）：按实际件数记（含开源 perk 多出的那一份）
@@ -592,9 +670,7 @@ public class WorkerGoal extends Goal {
             if (this.storeTarget == null) {
                 // 全满：抱着成品待机，等玩家清箱
                 this.retryCooldown = IDLE_RETRY_TICKS;
-                if (this.townWork) {
-                    TownProduction.get(level).report(this.townOrder, "storage");
-                }
+                this.blockOrderOrSelf(level, "storage", WorkReasons.reason("storage"));
                 return;
             }
         }
@@ -602,6 +678,11 @@ public class WorkerGoal extends Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：抱着成品等（箱已拉黑）
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CHEST));
+                this.block(reason);
+                if (this.townWork && this.townOrder != null) {
+                    TownProduction.get(level).report(this.townOrder, "storage", reason);
+                }
                 if (this.townWork) {
                     this.storeTarget = null;
                 }
@@ -611,6 +692,8 @@ public class WorkerGoal extends Goal {
                 return;
             }
             case ARRIVED -> {
+                this.clearReason();
+                this.clearTownReport(level);
             }
         }
         this.resident.containerFx(level, this.storeTarget, true);
@@ -639,6 +722,7 @@ public class WorkerGoal extends Goal {
             TownProduction.get(level).deliver(this.townOrder, this.resident.getUUID(), delivered);
             this.storeTarget = null;
             if (this.resident.townOrderCargo().isEmpty()) {
+                this.clearReason();
                 PracticeObserver.observe(level, this.resident, ProfessionType.WORKER);
                 releaseTownOrder(level);
             } else {
@@ -676,21 +760,28 @@ public class WorkerGoal extends Goal {
         releaseClaim();
         Town town = this.resident.boundTown();
         if (town == null) {
+            this.claimFailure = WorkReasons.reason("station", WorkReasons.block(Blocks.CRAFTING_TABLE));
             return false;
         }
         UUID self = this.resident.getUUID();
         BlockPos bestTable = null;
         double bestDist = Double.MAX_VALUE;
+        boolean alive = false;
+        boolean freeBlocked = false;
+        boolean busy = false;
         for (Long p : town.workshop().stations) {
             BlockPos pos = BlockPos.of(p);
             if (!isCraftingTable(level, pos)) {
                 continue; // 被拆了：等登记表惰性清理，这里直接跳过
             }
-            if (NavOps.blocked(this.resident, pos)) {
-                continue; // 寻路黑名单：放弃过的台 10 秒内不认领
-            }
+            alive = true;
             if (WorkshopClaims.isTaken(p, self)) {
+                busy = true;
                 continue;
+            }
+            if (NavOps.blocked(this.resident, pos)) {
+                freeBlocked = true;
+                continue; // 寻路黑名单：放弃过的台 10 秒内不认领
             }
             double d = pos.distSqr(this.resident.blockPosition());
             if (d < bestDist) {
@@ -699,11 +790,17 @@ public class WorkerGoal extends Goal {
             }
         }
         if (bestTable == null) {
+            Component table = WorkReasons.block(Blocks.CRAFTING_TABLE);
+            this.claimFailure = !alive || (!freeBlocked && !busy)
+                    ? WorkReasons.reason("station", table)
+                    : freeBlocked ? WorkReasons.reason("path", table)
+                    : WorkReasons.reason("busy", table);
             return false;
         }
         WorkshopClaims.put(bestTable.asLong(), self);
         this.tablePos = bestTable;
         this.townId = town.id();
+        this.claimFailure = Component.empty();
         return true;
     }
 
@@ -762,9 +859,11 @@ public class WorkerGoal extends Goal {
             this.townId = origin;
             this.shortageIdle = false;
             data.stage(this.townOrder, this.resident.getUUID(), townCargoCount());
+            this.clearReason();
             return true;
         }
         if (town == null || !job.workerEnabled() || this.resident.getProfession() != ProfessionType.WORKER) {
+            this.clearReason();
             return false;
         }
         this.nextScanAt = this.resident.tickCount + 60;
@@ -774,35 +873,65 @@ public class WorkerGoal extends Goal {
             return false;
         }
         boolean fresh = data.assigned(town.id(), this.resident.getUUID()) == null;
-        if (fresh && WorkBreaks.active(this.resident, level)) return false;
+        if (fresh && WorkBreaks.active(this.resident, level)) {
+            this.clearReason();
+            return false;
+        }
+        this.pendingClaimFailure = null;
         this.townOrder = data.claim(town.id(), this.resident.getUUID(), this.resident.getName().getString(), order -> {
             if (TownProduction.professionFor(order.product()) != ProfessionType.WORKER) {
+                this.pendingClaimFailure = WorkReasons.reason("profession");
                 return 0;
             }
             WorkshopCraft recipe = findOrder(level, order.product());
-            if (recipe == null || !WorkshopCrafts.lineAllowed(this.resident.getArchive(), recipe.result())) {
+            if (recipe == null) {
+                Component reason = this.recipeReason(order.product());
+                data.report(order, "recipe", reason);
+                WorkReasons.blocked(this.resident, order);
+                this.pendingClaimFailure = reason;
+                return 0;
+            }
+            if (!WorkshopCrafts.lineAllowed(this.resident.getArchive(), recipe.result())) {
+                Component reason = this.perkReason(recipe);
+                data.report(order, "perk", reason);
+                WorkReasons.blocked(this.resident, order);
+                this.pendingClaimFailure = reason;
                 return 0;
             }
             int sets = Math.min(BATCH_MAX, availableSets(level, recipe));
             if (sets == 0) {
-                data.report(order, "materials");
+                Component reason = this.missingReason(level, recipe, 1);
+                data.report(order, "materials", reason);
+                WorkReasons.blocked(this.resident, order);
+                this.pendingClaimFailure = reason;
+                return 0;
             }
             return sets * recipe.resultCount();
         });
         if (this.townOrder == null) {
+            if (this.pendingClaimFailure != null) {
+                this.block(this.pendingClaimFailure);
+                this.pendingClaimFailure = null;
+            } else {
+                this.clearReason();
+            }
             return false;
         }
+        this.pendingClaimFailure = null;
         job.setTownOrder(town.id(), this.townOrder.id());
         if (fresh && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) {
+            this.clearReason();
             releaseTownOrder(level);
             return false;
         }
         if (!this.townOrder.open()) {
+            this.clearReason();
             releaseTownOrder(level);
             return false;
         }
         if (!claimPost(level)) {
-            data.report(this.townOrder, "station");
+            data.report(this.townOrder, "station", this.claimFailure);
+            this.block(this.claimFailure);
             releaseTownOrder(level);
             return false;
         }
@@ -811,6 +940,7 @@ public class WorkerGoal extends Goal {
         this.shortageIdle = false;
         this.craft = null;
         this.craftRemaining = 0;
+        this.clearReason();
         return true;
     }
 
@@ -934,6 +1064,86 @@ public class WorkerGoal extends Goal {
     }
 
 
+
+    private void clearReason() {
+        if (this.resident.getProfession() == ProfessionType.WORKER) {
+            WorkReasons.clear(this.resident);
+        }
+    }
+
+    private void block(Component reason) {
+        if (this.resident.getProfession() == ProfessionType.WORKER) {
+            WorkReasons.set(this.resident, reason);
+        }
+    }
+
+    private void blockOrderOrSelf(ServerLevel level, String state, Component reason) {
+        if (this.townWork && this.townOrder != null) {
+            TownProduction.get(level).report(this.townOrder, state, reason);
+        }
+        this.block(reason);
+    }
+
+    private void clearTownReport(ServerLevel level) {
+        if (this.townWork && this.townOrder != null) {
+            TownProduction.get(level).clearReport(this.townOrder);
+        }
+    }
+
+    private Component recipeReason(String orderItem) {
+        Item item = WorkshopCrafts.BuiltInItemKey.item(orderItem);
+        Component name = item == net.minecraft.world.item.Items.AIR
+                ? Component.literal(String.valueOf(orderItem)) : WorkReasons.item(item);
+        return WorkReasons.reason("recipe", name);
+    }
+
+    private Component perkReason(WorkshopCraft order) {
+        int branch = order.tier() == 1 ? 0 : 1;
+        return WorkReasons.reason("perk",
+                Component.translatable("gui.bmfstown.resident.perk.wbname.1." + branch));
+    }
+
+    private Component missingReason(ServerLevel level, WorkshopCraft order, int sets) {
+        List<WorkshopCraft.Req> reqs = order.requirements();
+        int[] have = new int[reqs.size()];
+        for (int i = 0; i < reqs.size(); i++) {
+            have[i] = countMatching(this.resident.getInventory(), reqs.get(i).ingredient());
+        }
+        for (BlockPos pos : validContainers(level)) {
+            Container c = containerAt(level, pos);
+            if (c == null) {
+                continue;
+            }
+            for (int i = 0; i < reqs.size(); i++) {
+                have[i] += countMatching(c, reqs.get(i).ingredient());
+            }
+        }
+        return this.missingFromHave(reqs, have, sets);
+    }
+
+    private Component inventoryMissingReason(WorkshopCraft order, int sets) {
+        List<WorkshopCraft.Req> reqs = order.requirements();
+        int[] have = new int[reqs.size()];
+        for (int i = 0; i < reqs.size(); i++) {
+            have[i] = countMatching(this.resident.getInventory(), reqs.get(i).ingredient());
+        }
+        return this.missingFromHave(reqs, have, sets);
+    }
+
+    private Component missingFromHave(List<WorkshopCraft.Req> reqs, int[] have, int sets) {
+        List<Component> parts = new ArrayList<>();
+        for (int i = 0; i < reqs.size(); i++) {
+            int deficit = reqs.get(i).count() * sets - have[i];
+            if (deficit <= 0) {
+                continue;
+            }
+            ItemStack[] samples = reqs.get(i).ingredient().getItems();
+            Component name = samples.length == 0 ? Component.literal("?")
+                    : WorkReasons.item(samples[0].getItem());
+            parts.add(WorkReasons.counted(name, deficit));
+        }
+        return WorkReasons.missing(parts);
+    }
 
     /** 订单解析：产物注册名 → 真实配方目录条目。 */
     private boolean hasPersonalOutput(ServerLevel level, String key) {

@@ -7,11 +7,13 @@ import com.bmf.bmfstown.entity.domain.JobState;
 import com.bmf.bmfstown.entity.profile.Perks;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.town.Town;
+import com.bmf.bmfstown.town.TownProduction;
 import com.bmf.bmfstown.town.TownSaveData;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -105,6 +107,8 @@ public class AlchemistGoal extends Goal {
     private boolean townBatchDone;
     private UUID shortOrder;
     private int retryShortOrderAt;
+    private Component claimFailure = Component.empty();
+    private Component pendingClaimFailure;
 
     // ---- 认领上下文 ----
     private UUID townId;
@@ -175,26 +179,33 @@ public class AlchemistGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        if (this.resident.getProfession() != ProfessionType.ALCHEMIST) {
+            return false;
+        }
         if (this.resident.localDutyBlocked()) {
+            WorkReasons.clear(this.resident);
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
-        if (this.resident.getProfession() != ProfessionType.ALCHEMIST
-                || this.resident.isSleeping() || this.resident.isForaging()) {
+        if (this.resident.isSleeping() || this.resident.isForaging()) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         ServerLevel level = serverLevel();
         if (level == null || !inWorkHours(level)
                 || !com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         JobState job = this.resident.getJobState();
         boolean townMode = job.takesTownOrders() || this.townOrder.hasCargo();
         if (!townMode && (!job.workerEnabled() || !job.orderItem().startsWith("alch|"))) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         if (this.resident.boundTown() == null
                 || (this.resident.boundTown().workshop().brewStations.isEmpty() && !this.townOrder.hasCargo())) {
             this.nextScanAt = this.resident.tickCount + 60;
+            WorkReasons.set(this.resident, WorkReasons.reason("station", WorkReasons.block(Blocks.BREWING_STAND)));
             return false;
         }
         if (this.resident.tickCount < this.nextScanAt) {
@@ -205,30 +216,53 @@ public class AlchemistGoal extends Goal {
         }
         boolean freshTownBatch = townMode && !this.townOrder.active() && !this.townOrder.hasCargo()
                 && job.townBrewStand() == null && cargo().isEmpty();
-        if (freshTownBatch && WorkBreaks.active(this.resident, level)) return false;
+        if (freshTownBatch && WorkBreaks.active(this.resident, level)) {
+            WorkReasons.clear(this.resident);
+            return false;
+        }
         if (townMode) {
             this.nextScanAt = this.resident.tickCount + 60;
+            this.pendingClaimFailure = null;
             if (!this.townOrder.claim(level, candidate -> {
                 if (candidate.id().equals(this.shortOrder) && this.resident.tickCount < this.retryShortOrderAt) {
                     return 0;
                 }
-                return AlchemyCatalog.canOrder(level, this.resident.getIdentity().townId(), candidate.product()) ? 4 : 0;
+                if (!AlchemyCatalog.canOrder(level, this.resident.getIdentity().townId(), candidate.product())) {
+                    Component reason = recipeReason(candidate.product());
+                    TownProduction.get(level).report(candidate, "recipe", reason);
+                    this.pendingClaimFailure = reason;
+                    return 0;
+                }
+                return 4;
             })) {
+                if (this.pendingClaimFailure != null) {
+                    WorkReasons.set(this.resident, this.pendingClaimFailure);
+                    this.pendingClaimFailure = null;
+                } else if (!(this.shortOrder != null && this.resident.tickCount < this.retryShortOrderAt)) {
+                    WorkReasons.clear(this.resident);
+                }
                 return false;
             }
+            this.pendingClaimFailure = null;
             if (freshTownBatch && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) {
+                WorkReasons.clear(this.resident);
                 this.townOrder.release(level);
                 return false;
             }
             this.townId = this.resident.getIdentity().townId();
             this.townBatchDone = false;
             if (this.townOrder.hasCargo()) {
+                WorkReasons.clear(this.resident);
                 return true;
             }
         }
         String key = this.townOrder.key();
         this.recipe = AlchemyCatalog.resolve(level, key);
         if (this.recipe == null) {
+            WorkReasons.set(this.resident, recipeReason(key));
+            if (this.townOrder.active()) {
+                this.townOrder.report(level, "recipe", recipeReason(key));
+            }
             this.townOrder.release(level);
             this.nextScanAt = this.resident.tickCount + 200;
             return false;
@@ -237,12 +271,22 @@ public class AlchemistGoal extends Goal {
         this.orderMod = key.split("\\|")[2];
         this.finalPotion = this.recipe.finalPotion(this.orderMod);
         if (this.finalPotion == null) {
+            Component reason = recipeReason(key);
+            WorkReasons.set(this.resident, reason);
+            if (this.townOrder.active()) {
+                this.townOrder.report(level, "recipe", reason);
+            }
             this.nextScanAt = this.resident.tickCount + 200;
             return false;
         }
         // 秘传门禁（决策 #25）：配方书未发现 → 不酿
         String secretId = com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(this.finalPotion);
         if (secretId != null && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(level, this.resident.getIdentity().townId(), secretId)) {
+            Component reason = lockedRecipeReason(this.finalPotion);
+            WorkReasons.set(this.resident, reason);
+            if (this.townOrder.active()) {
+                this.townOrder.report(level, "recipe", reason);
+            }
             this.nextScanAt = this.resident.tickCount + 200;
             return false;
         }
@@ -254,18 +298,26 @@ public class AlchemistGoal extends Goal {
                     && ownsTownStand(stand) && this.resident.boundTown().workshop().brewStations.contains(saved.asLong())) {
                 this.standPos = saved;
                 BREW_CLAIMS.put(saved.asLong(), new Claim(this.resident, System.currentTimeMillis()));
+                WorkReasons.clear(this.resident);
                 return true;
             }
             if (saved != null && !level.hasChunkAt(saved)) {
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.BREWING_STAND));
+                WorkReasons.set(this.resident, reason);
+                this.townOrder.report(level, "station", reason);
                 return false;
             }
             if (!claimStand(level)) {
-                this.townOrder.report(level, "station");
+                this.townOrder.report(level, "station", this.claimFailure);
+                WorkReasons.set(this.resident, this.claimFailure);
                 this.townOrder.release(level);
                 return false;
             }
             var stand = standAt(level);
             if (stand == null) {
+                Component reason = WorkReasons.reason("station", WorkReasons.block(Blocks.BREWING_STAND));
+                WorkReasons.set(this.resident, reason);
+                this.townOrder.report(level, "station", reason);
                 releaseClaim();
                 this.townOrder.release(level);
                 return false;
@@ -273,15 +325,20 @@ public class AlchemistGoal extends Goal {
             stand.getPersistentData().putUUID(TOWN_BREW_OWNER, this.resident.getUUID());
             stand.setChanged();
             job.setTownBrewStand(this.standPos);
+            WorkReasons.clear(this.resident);
             return true;
         }
-        if (WorkBreaks.active(this.resident, level) && cargo().isEmpty()) return false;
+        if (WorkBreaks.active(this.resident, level) && cargo().isEmpty()) {
+            WorkReasons.clear(this.resident);
+            return false;
+        }
         // 续作优先：已认领的台还活着且认领权在自己手里 → 原台接着用；
         // 只有没台/台被拆/认领已被别人接管才重新认领（防"换台双份原料"）
         if (this.standPos != null && isBrewingStand(level, this.standPos)) {
             Claim claim = BREW_CLAIMS.get(this.standPos.asLong());
             boolean stillOurs = claim != null && claim.holder().equals(this.resident.getUUID());
             if (!stillOurs && !claimStand(level)) {
+                WorkReasons.set(this.resident, this.claimFailure);
                 this.nextScanAt = this.resident.tickCount + 60;
                 return false;
             }
@@ -290,9 +347,11 @@ public class AlchemistGoal extends Goal {
                         new Claim(this.resident, System.currentTimeMillis()));
             }
         } else if (!claimStand(level)) {
+            WorkReasons.set(this.resident, this.claimFailure);
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
         }
+        WorkReasons.clear(this.resident);
         return true;
     }
 
@@ -304,12 +363,16 @@ public class AlchemistGoal extends Goal {
     @Override
     public boolean canContinueToUse() {
         if (this.resident.localDutyBlocked() || this.standUnreachable) {
+            if (this.resident.localDutyBlocked()) {
+                WorkReasons.clear(this.resident);
+            }
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         ServerLevel level = serverLevel();
         if (level == null || this.resident.isSleeping() || this.resident.isForaging()
                 || !inWorkHours(level)
                 || this.resident.getProfession() != ProfessionType.ALCHEMIST) {
+            WorkReasons.clear(this.resident);
             return false;
         }
         JobState job = this.resident.getJobState();
@@ -317,16 +380,25 @@ public class AlchemistGoal extends Goal {
                 : com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(this.finalPotion);
         if (secretId != null && !this.townOrder.hasCargo()
                 && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(level, this.resident.getIdentity().townId(), secretId)) {
+            Component reason = lockedRecipeReason(this.finalPotion);
+            WorkReasons.set(this.resident, reason);
+            if (this.townOrder.active()) {
+                this.townOrder.report(level, "recipe", reason);
+            }
             return false;
         }
         if (this.townOrder.active()) {
             return !this.townBatchDone && this.townOrder.canContinue() && townAlive(level)
                     && (this.townOrder.hasCargo() || this.standPos != null && isBrewingStand(level, this.standPos));
         }
-        return !WorkBreaks.active(this.resident, level) && !job.takesTownOrders()
-                && job.workerEnabled() && job.orderItem().startsWith("alch|")
-                && townAlive(level)
-                && (this.standPos == null || isBrewingStand(level, this.standPos));
+        if (WorkBreaks.active(this.resident, level) || job.takesTownOrders()
+                || !job.workerEnabled() || !job.orderItem().startsWith("alch|")
+                || !townAlive(level)
+                || (this.standPos != null && !isBrewingStand(level, this.standPos))) {
+            WorkReasons.clear(this.resident);
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -342,6 +414,11 @@ public class AlchemistGoal extends Goal {
         this.brewStallTicks = 0;
         this.stallRetries = 0;
         this.phase = Phase.GO_POST;
+        WorkReasons.clear(this.resident);
+        ServerLevel startLevel = serverLevel();
+        if (startLevel != null && this.townOrder.active()) {
+            this.townOrder.clearReport(startLevel);
+        }
         if (this.townOrder.active() && this.townOrder.hasCargo()) {
             this.storeTarget = null;
             this.phase = Phase.STORE_GO;
@@ -420,6 +497,7 @@ public class AlchemistGoal extends Goal {
     }
 
     private void finishTownOrder(ServerLevel level, boolean reclaimContents) {
+        boolean wasOpen = this.townOrder.open();
         var stand = standAt(level);
         if (stand != null && ownsTownStand(stand)) {
             if (reclaimContents) {
@@ -430,6 +508,9 @@ public class AlchemistGoal extends Goal {
         }
         releaseClaim();
         this.townOrder.release(level);
+        if (!wasOpen) {
+            WorkReasons.clear(this.resident);
+        }
     }
 
     @Override
@@ -496,13 +577,32 @@ public class AlchemistGoal extends Goal {
     private boolean reachStand() {
         if (this.standPos == null || !this.resident.level().hasChunkAt(this.standPos)) {
             this.standUnreachable = true;
+            Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.BREWING_STAND));
+            WorkReasons.set(this.resident, reason);
+            ServerLevel level = serverLevel();
+            if (level != null && this.townOrder.active()) {
+                this.townOrder.report(level, "station", reason);
+            }
             return false;
         }
         return switch (this.workstation.work(this.resident, this.standPos, OPEN_RANGE, Config.STROLL_SPEED.get())) {
-            case ARRIVED -> true;
+            case ARRIVED -> {
+                WorkReasons.clear(this.resident);
+                ServerLevel arrived = serverLevel();
+                if (arrived != null && this.townOrder.active()) {
+                    this.townOrder.clearReport(arrived);
+                }
+                yield true;
+            }
             case MOVING -> false;
             case STUCK -> {
                 this.standUnreachable = true;
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.BREWING_STAND));
+                WorkReasons.set(this.resident, reason);
+                ServerLevel level = serverLevel();
+                if (level != null && this.townOrder.active()) {
+                    this.townOrder.report(level, "station", reason);
+                }
                 this.nextScanAt = this.resident.tickCount + IDLE_RETRY_TICKS;
                 yield false;
             }
@@ -612,6 +712,7 @@ public class AlchemistGoal extends Goal {
      */
     private void onOrderChanged(ServerLevel level) {
         this.pendingNeed = null;
+        WorkReasons.clear(this.resident);
         var recipe = AlchemyCatalog.resolve(level, this.currentOrderKey);
         Holder<Potion> finalPotion = recipe == null
                 ? null : recipe.finalPotion(this.currentOrderKey.split("\\|")[2]);
@@ -619,6 +720,9 @@ public class AlchemistGoal extends Goal {
                 : com.bmf.bmfstown.alchemy.ModPotions.secretIdOf(finalPotion);
         if (recipe == null || (secretId != null
                 && !com.bmf.bmfstown.alchemy.AlchemyGate.isOpen(level, this.resident.getIdentity().townId(), secretId))) {
+            Component reason = finalPotion == null
+                    ? recipeReason(this.currentOrderKey) : lockedRecipeReason(finalPotion);
+            WorkReasons.set(this.resident, reason);
             LOGGER.debug("[BmfTown][炼金] {} 订单变更：{} 解析失败（野键/秘传未解锁），待机",
                     this.resident.getName().getString(), this.currentOrderKey);
             releaseClaim();
@@ -644,6 +748,39 @@ public class AlchemistGoal extends Goal {
     /** 物品展示名（translatable 保持不解析，渲染时按玩家语言取词）。 */
     private static net.minecraft.network.chat.Component itemName(Item item) {
         return net.minecraft.network.chat.Component.translatable(item.getDescriptionId());
+    }
+
+    private Component missingReason(List<Need> needs) {
+        List<Component> parts = new ArrayList<>();
+        for (Need need : needs) {
+            parts.add(WorkReasons.counted(need.label(), need.count()));
+        }
+        return WorkReasons.missing(parts);
+    }
+
+    private Component recipeReason(String key) {
+        if (key != null) {
+            int start = key.indexOf('|');
+            int end = key.lastIndexOf('|');
+            if (start >= 0) {
+                String id = end > start ? key.substring(start + 1, end) : key.substring(start + 1);
+                net.minecraft.resources.ResourceLocation rl = net.minecraft.resources.ResourceLocation.tryParse(id);
+                if (rl != null) {
+                    return WorkReasons.reason("recipe",
+                            Component.translatable("item.minecraft.potion.effect." + rl.getPath()));
+                }
+            }
+        }
+        return WorkReasons.reason("recipe", Component.literal(String.valueOf(key)));
+    }
+
+    private Component lockedRecipeReason(Holder<Potion> potion) {
+        if (potion != null) {
+            var rl = net.minecraft.core.registries.BuiltInRegistries.POTION.getKey(potion.value());
+            return WorkReasons.reason("recipe",
+                    Component.translatable("item.minecraft.potion.effect." + rl.getPath()));
+        }
+        return WorkReasons.reason("recipe", Component.literal(""));
     }
 
     /** 本周期缺料清单（对货列求差额，#84）：水瓶×3+地狱疣+[底药中间步]+主料+（修饰）+（烈焰粉缺则 1）。 */
@@ -925,6 +1062,10 @@ public class AlchemistGoal extends Goal {
         List<Need> needs = this.pendingNeed != null
                 ? List.of(this.pendingNeed) : planNeeds();
         if (needs.isEmpty()) {
+            WorkReasons.clear(this.resident);
+            if (this.townOrder.active()) {
+                this.townOrder.clearReport(level);
+            }
             this.phase = Phase.LOAD;
             return;
         }
@@ -979,6 +1120,10 @@ public class AlchemistGoal extends Goal {
             }
         }
         if (needs.isEmpty()) {
+            WorkReasons.clear(this.resident);
+            if (this.townOrder.active()) {
+                this.townOrder.clearReport(level);
+            }
             this.phase = Phase.LOAD;
             return;
         }
@@ -995,10 +1140,12 @@ public class AlchemistGoal extends Goal {
                     this.resident.getName().getString(), valid.size(), needDesc);
             // 等料可视化（2026-11-07 用户抓出信息断层）：附近玩家 30 秒节流播报缺什么
             notifyShortage(level, needs);
+            Component reason = missingReason(needs);
+            WorkReasons.set(this.resident, reason);
             if (this.townOrder.active()) {
                 this.shortOrder = this.resident.getJobState().townOrderId();
                 this.retryShortOrderAt = this.resident.tickCount + 120;
-                this.townOrder.report(level, "materials");
+                this.townOrder.report(level, "materials", reason);
                 var stand = standAt(level);
                 if (stand != null && ownsTownStand(stand)) {
                     salvageStand(stand);
@@ -1006,6 +1153,10 @@ public class AlchemistGoal extends Goal {
                 this.townBatchDone = true;
             }
             return;
+        }
+        WorkReasons.clear(this.resident);
+        if (this.townOrder.active()) {
+            this.townOrder.clearReport(level);
         }
         this.fetchTarget = target;
         navigateTo(this.fetchTarget);
@@ -1016,6 +1167,7 @@ public class AlchemistGoal extends Goal {
         switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                WorkReasons.set(this.resident, WorkReasons.reason("path", WorkReasons.block(Blocks.CHEST)));
                 this.fetchTarget = null;
                 this.phase = Phase.FETCH_GO; // 箱到不了：换下一箱（箱已拉黑）
                 return;
@@ -1054,6 +1206,12 @@ public class AlchemistGoal extends Goal {
         this.phase = wasPending
                 ? (this.fetchForWater ? Phase.WATER_GO : Phase.LOAD)
                 : (planNeeds().isEmpty() ? Phase.LOAD : Phase.FETCH_GO);
+        if (this.phase == Phase.LOAD || this.phase == Phase.WATER_GO) {
+            WorkReasons.clear(this.resident);
+            if (this.townOrder.active()) {
+                this.townOrder.clearReport(level);
+            }
+        }
         this.fetchForWater = false;
     }
 
@@ -1074,6 +1232,7 @@ public class AlchemistGoal extends Goal {
         switch (this.workstation.approachWater(this.resident, this.waterTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get(), 2)) {
             case STUCK -> {
+                WorkReasons.set(this.resident, WorkReasons.reason("path", WorkReasons.block(Blocks.WATER)));
                 this.waterTarget = null;
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 this.phase = Phase.FETCH_GO;
@@ -1142,6 +1301,7 @@ public class AlchemistGoal extends Goal {
         LOGGER.info("[BmfTown][炼金] {} 水源站装水 ×{}（{}）",
                 this.resident.getName().getString(), filled,
                 cauldron ? "炼药锅扣格" : "水源/含水方块");
+        WorkReasons.clear(this.resident);
         this.waterTarget = null;
         this.phase = Phase.FETCH_GO;
     }
@@ -1214,9 +1374,18 @@ public class AlchemistGoal extends Goal {
     private void tickLoad(ServerLevel level) {
         BrewingStandBlockEntity stand = standAt(level);
         if (stand == null) {
+            Component reason = WorkReasons.reason("station", WorkReasons.block(Blocks.BREWING_STAND));
+            WorkReasons.set(this.resident, reason);
+            if (this.townOrder.active()) {
+                this.townOrder.report(level, "station", reason);
+            }
             this.retryCooldown = IDLE_RETRY_TICKS;
             this.phase = Phase.GO_POST;
             return;
+        }
+        WorkReasons.clear(this.resident);
+        if (this.townOrder.active()) {
+            this.townOrder.clearReport(level);
         }
         int loaded = 0;
         for (int slot = 0; slot < 3 && loaded < 3; slot++) {
@@ -1253,6 +1422,7 @@ public class AlchemistGoal extends Goal {
                 return;
             }
             stand.setItem(3, splitCargo(from, 1));
+            com.bmf.bmfstown.workmanship.WorkCredit.loaded(this.resident, stand, stand.getItem(3));
             this.brewStallTicks = 0;
         }
         this.phase = Phase.BREW;
@@ -1372,7 +1542,7 @@ public class AlchemistGoal extends Goal {
         ItemStack extra = PotionContents.createItemStack(
                 finalContainer(containerMod(this.orderMod)), this.finalPotion);
         PurityRules.stamp(extra, rollPurity(), this.resident);
-        this.townOrder.produce(level, extra);
+        this.townOrder.produce(level, com.bmf.bmfstown.workmanship.WorkCredit.produced(this.resident, extra));
         bottles++;
         // 经验按链长结算（决策 #33 修订 2026-11-07，用户拍板）：步是整批一次的劳动
         // （一次投料 3 瓶同时酿），一批只付一次——批经验 = 步数 × 每步经验，不乘瓶数
@@ -1396,13 +1566,22 @@ public class AlchemistGoal extends Goal {
                     : nearestContainerWithSpace(level, Items.POTION);
             if (this.storeTarget == null) {
                 this.retryCooldown = IDLE_RETRY_TICKS;
-                this.townOrder.report(level, "storage");
+                Component reason = WorkReasons.reason("storage");
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "storage", reason);
+                }
                 return; // 抱着成品等清箱
             }
         }
         switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                Component reason = WorkReasons.reason("path", WorkReasons.block(Blocks.CHEST));
+                WorkReasons.set(this.resident, reason);
+                if (this.townOrder.active()) {
+                    this.townOrder.report(level, "storage", reason);
+                }
                 this.retryCooldown = IDLE_RETRY_TICKS; // 箱到不了：抱着成品等（箱已拉黑，下轮选别的）
                 return;
             }
@@ -1410,6 +1589,10 @@ public class AlchemistGoal extends Goal {
                 return;
             }
             case ARRIVED -> {
+                WorkReasons.clear(this.resident);
+                if (this.townOrder.active()) {
+                    this.townOrder.clearReport(level);
+                }
             }
         }
         this.resident.containerFx(level, this.storeTarget, true);
@@ -1438,6 +1621,9 @@ public class AlchemistGoal extends Goal {
             this.townOrder.deliver(level, output);
             this.storeTarget = null;
             this.townBatchDone = !this.townOrder.hasCargo();
+            if (this.townBatchDone) {
+                WorkReasons.clear(this.resident);
+            }
             this.phase = Phase.STORE_GO;
             return;
         }
@@ -1752,6 +1938,7 @@ public class AlchemistGoal extends Goal {
         releaseClaim();
         Town town = this.resident.boundTown();
         if (town == null) {
+            this.claimFailure = WorkReasons.reason("station", WorkReasons.block(Blocks.BREWING_STAND));
             return false;
         }
         UUID self = this.resident.getUUID();
@@ -1759,27 +1946,36 @@ public class AlchemistGoal extends Goal {
         town.workshop().migrateBrewStands(level);
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
+        boolean alive = false;
+        boolean freeBlocked = false;
+        boolean busy = false;
         for (Long p : town.workshop().brewStations) {
             BlockPos pos = BlockPos.of(p);
             if (!isBrewingStand(level, pos)) {
                 continue;
             }
-            if (NavOps.blocked(this.resident, pos)) {
-                continue; // 寻路黑名单：放弃过的酿造台 10 秒内不认领
-            }
+            alive = true;
+            boolean taken = false;
             if (level.getBlockEntity(pos) instanceof BrewingStandBlockEntity stand
                     && stand.getPersistentData().hasUUID(TOWN_BREW_OWNER)) {
                 UUID owner = stand.getPersistentData().getUUID(TOWN_BREW_OWNER);
                 var active = com.bmf.bmfstown.town.TownProduction.get(level).assigned(town.id(), owner);
                 if (active != null && !owner.equals(self)) {
-                    continue;
+                    taken = true;
                 }
             }
             Claim claim = BREW_CLAIMS.get(p);
-            boolean taken = claim != null && !claim.holder().equals(self)
-                    && System.currentTimeMillis() - claim.at() < CLAIM_STALE_MS;
+            if (claim != null && !claim.holder().equals(self)
+                    && System.currentTimeMillis() - claim.at() < CLAIM_STALE_MS) {
+                taken = true;
+            }
             if (taken) {
+                busy = true;
                 continue;
+            }
+            if (NavOps.blocked(this.resident, pos)) {
+                freeBlocked = true;
+                continue; // 寻路黑名单：放弃过的酿造台 10 秒内不认领
             }
             double d = pos.distSqr(this.resident.blockPosition());
             if (d < bestDist) {
@@ -1788,11 +1984,17 @@ public class AlchemistGoal extends Goal {
             }
         }
         if (best == null) {
+            Component stand = WorkReasons.block(Blocks.BREWING_STAND);
+            this.claimFailure = !alive || (!freeBlocked && !busy)
+                    ? WorkReasons.reason("station", stand)
+                    : freeBlocked ? WorkReasons.reason("path", stand)
+                    : WorkReasons.reason("busy", stand);
             return false;
         }
         BREW_CLAIMS.put(best.asLong(), new Claim(this.resident, System.currentTimeMillis()));
         this.standPos = best;
         this.townId = town.id();
+        this.claimFailure = Component.empty();
         return true;
     }
 

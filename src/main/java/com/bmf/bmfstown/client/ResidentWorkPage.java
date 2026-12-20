@@ -29,14 +29,39 @@ final class ResidentWorkPage extends ResidentPage {
     // their last visible row; never move the scholar's vanilla inventory coordinates.
     @Override int preferredHeight() {
         var job = currentProfession();
-        if (job == ProfessionType.SCHOLAR) return ResidentMenu.GUI_HEIGHT;
         if (job == null || job == ProfessionType.NONE) {
             int lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), imageWidth - 24).size();
             return workListBottom() + 32 + 12 * lines;
         }
-        if (job == ProfessionType.BOOKKEEPER) return skillTop() + 37;
-        if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) return productionStatusY() + 15;
-        return perks.perkAreaBottom() + 6;
+        int base;
+        if (job == ProfessionType.SCHOLAR) base = ResidentMenu.GUI_HEIGHT;
+        else if (job == ProfessionType.BOOKKEEPER) base = skillTop() + 37;
+        else if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) base = productionStatusY() + 15;
+        else base = perks.perkAreaBottom() + 6;
+        return Math.max(base, workHintY(job) + 12);
+    }
+
+    /** A uniform status hint line reserved below each profession's work controls. */
+    private int workHintY(ProfessionType job) {
+        if (job == ProfessionType.SCHOLAR) return ResidentMenu.GUI_HEIGHT + 2;
+        if (job == ProfessionType.BOOKKEEPER) return skillTop() + 32;
+        if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) return productionStatusY() + 10;
+        return perks.perkAreaBottom() + 3;
+    }
+
+    private static final int SCHOLAR_MODE_X = 80;
+    private static final int SCHOLAR_MODE_W = ResidentMenu.GUI_WIDTH - 90;
+
+    private int scholarCopyW() {
+        return (SCHOLAR_MODE_W - WORK_BTN_GAP) / 2;
+    }
+
+    private int scholarWriteX() {
+        return SCHOLAR_MODE_X + scholarCopyW() + WORK_BTN_GAP;
+    }
+
+    private int scholarWriteW() {
+        return SCHOLAR_MODE_W - scholarCopyW() - WORK_BTN_GAP;
     }
 
     // The tavernkeeper and blacksmith have a skill but no manual job actions.
@@ -285,17 +310,20 @@ final class ResidentWorkPage extends ResidentPage {
         // 只有当前职业有"工作方式"时才画（无业 = 什么都没有）。
         // 按当前职业显示工作控件：学者写抄、石匠操作、生产订单或战士跟随与站岗。
         if (current == ProfessionType.SCHOLAR) {
-            // 学者：写作槽 + 抄写槽并排（物品由 vanilla 渲染），右侧写书/抄书
+            // 学者：书稿槽（左）＋装帧入口，右侧写书/抄书
             // 切换按钮，下方进度条（当前模式的 WIP）
             int slotY = y + ResidentMenu.WIP_SLOT_Y;
             int slotX = x + ResidentMenu.WIP_SLOT_X;
             int copyX = x + ResidentMenu.COPY_SLOT_X;
             INVENTORY.well(gfx, slotX - 1, slotY - 1, 18, 18);
             INVENTORY.well(gfx, copyX - 1, slotY - 1, 18, 18);
-            // 切换按钮（按下的样子 = 当前处于抄书模式）
+            drawWorkButton(gfx, x + 5, 27, y + workButtonsTop(), false, mouseX, mouseY);
+            // 模式按钮（按下的样子 = 当前所处模式）：抄书打开选书；写书直接退出抄书。
             boolean copyMode = currentWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY.ordinal();
-            drawWorkButton(gfx, x + 80, this.imageWidth - 90, y + workButtonsTop(),
+            drawWorkButton(gfx, x + SCHOLAR_MODE_X, scholarCopyW(), y + workButtonsTop(),
                     copyMode, mouseX, mouseY);
+            drawWorkButton(gfx, x + scholarWriteX(), scholarWriteW(), y + workButtonsTop(),
+                    !copyMode, mouseX, mouseY);
             int barY = y + workButtonsTop() + WORK_BTN_H + WORK_BTN_GAP;
             int barRight = this.imageWidth - 5;
             if (stalledPracticeBook() != null) {
@@ -414,12 +442,15 @@ final class ResidentWorkPage extends ResidentPage {
             int copying = resident.getArchive().copyingPercent();
             int activePercent = copyMode ? copying : writing;
             boolean hasWip = activePercent >= 0;
-            // 切换按钮文案：当前模式（按下的那个）
-            String modeLabel = I18n.get(copyMode
-                    ? "gui.bmfstown.resident.work.scholar_mode_copy"
-                    : "gui.bmfstown.resident.work.scholar_mode_write");
-            drawCenteredInPanel(gfx, modeLabel, 80, this.imageWidth - 90,
+            // 模式按钮文案：当前处于该模式时亮起
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.scholar_mode_copy_short"),
+                    SCHOLAR_MODE_X, scholarCopyW(),
                     workButtonsTop() + 3, optionInk(copyMode));
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.scholar_mode_write_short"),
+                    scholarWriteX(), scholarWriteW(),
+                    workButtonsTop() + 3, optionInk(!copyMode));
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.binding.button_short"),
+                    5, 27, workButtonsTop() + 3, INVENTORY.ink());
             // 进度条：深槽 + 亮绿填充；槽内居中"研究/抄写进度 · N%"（白字带影）
             int barX = 5;
             boolean showPractice = stalledPracticeBook() != null;
@@ -608,6 +639,15 @@ final class ResidentWorkPage extends ResidentPage {
                     5, bw, productionStatusY(), INVENTORY.muted());
         }
 
+        // ---- 统一状态提示：所有职业工作页预留一行，空内容时不占视觉 ----
+        if (resident != null && current != null && current != ProfessionType.NONE) {
+            Component reason = WorkReasons.get(resident);
+            if (reason != null && !reason.getString().isEmpty()) {
+                host.drawFittedInfoText(gfx, reason.getString(), 8, workHintY(current),
+                        imageWidth - 16, 0xff933a19);
+            }
+        }
+
         // ---- 经验条（原版风格：灰底空槽 + 原版经验绿的进度，黑色外框）----
         // Show the actual skill rather than implying the old shared production XP.
         if (resident != null) {
@@ -766,12 +806,30 @@ final class ResidentWorkPage extends ResidentPage {
             }
         }
         if (workControlsVisible() && clickedProf == ProfessionType.SCHOLAR) {
-            int toggleX = host.leftPos() + 80;
             int toggleY = host.topPos() + workButtonsTop();
-            if (mouseX >= toggleX && mouseX < toggleX + this.imageWidth - 90
+            int bindX = host.leftPos() + 5;
+            int copyX = host.leftPos() + SCHOLAR_MODE_X;
+            int copyW = scholarCopyW();
+            int writeX = host.leftPos() + scholarWriteX();
+            int writeW = scholarWriteW();
+            if (mouseX >= bindX && mouseX < bindX + 27
                     && mouseY >= toggleY && mouseY < toggleY + WORK_BTN_H) {
-                host.clickMenu(ResidentMenu.BTN_TOGGLE_COPY);
+                Resident r = this.menu.getResident();
+                if (r != null) BindingScreen.open(r.getId(), true);
                 return true;
+            }
+            if (mouseY >= toggleY && mouseY < toggleY + WORK_BTN_H) {
+                if (mouseX >= copyX && mouseX < copyX + copyW) {
+                    Resident r = this.menu.getResident();
+                    if (r != null) BindingScreen.openCopy(r.getId());
+                    return true;
+                }
+                if (mouseX >= writeX && mouseX < writeX + writeW) {
+                    if (currentWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY.ordinal()) {
+                        host.clickMenu(ResidentMenu.BTN_TOGGLE_COPY);
+                    }
+                    return true;
+                }
             }
         }
         // ---- 学者：跟随见习按钮（perk 书卡点时出现）→ 打开对口选人列表 ----

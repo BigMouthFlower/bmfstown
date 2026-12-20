@@ -240,6 +240,8 @@ public final class Friendships extends SavedData {
         boolean first = bond == null;
         if (first) bond = firstMeeting(level, pair, initiator, responder, day);
         if (day < bond.lastEncounter || day < bond.lastJointDay) return false;
+        // Familiarity is a parallel result of the meeting, never a fee or prerequisite for points.
+        FamiliarFaces.afterReply(level, initiator, responder, day);
         Stage before = bond.stage();
         boolean reunion = bond.friends && day - bond.lastEncounter >= RECENT_WINDOW;
         boolean firstEncounterToday = day > bond.lastEncounter;
@@ -293,7 +295,6 @@ public final class Friendships extends SavedData {
             interest = null;
         }
         record(level, initiator, responder, day, interest != null);
-        FamiliarFaces.afterReply(level, initiator, responder, day);
         SocialPreferences.revealAfterReply(level, initiator, responder);
         SocialPreferences.revealAfterReply(level, responder, initiator);
         if (zone == null || venue == null) return;
@@ -383,7 +384,10 @@ public final class Friendships extends SavedData {
     public boolean jointActivity(ServerLevel level, Resident a, Resident b, long day, JointActivity activity) {
         if (activity == null || !validPair(level, a, b)) return false;
         Bond bond = bonds.get(Pair.of(socialId(a), socialId(b)));
-        if (bond == null || day < bond.lastEncounter || day < bond.lastJointDay) return false;
+        if (bond != null && (day < bond.lastEncounter || day < bond.lastJointDay)) return false;
+        // An actual lesson or bout can make strangers familiar without inventing a first conversation.
+        FamiliarFaces.afterSharedAction(level, a, b, day);
+        if (bond == null) return false;
         long tick = level.getGameTime();
         ActivitySummary summary = bond.activities.computeIfAbsent(activity, unused -> new ActivitySummary());
         if (day == summary.lastDay && tick <= summary.lastTick) return false;

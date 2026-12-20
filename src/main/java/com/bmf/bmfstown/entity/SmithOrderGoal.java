@@ -102,15 +102,17 @@ final class SmithOrderGoal extends Goal {
         if(station==null&&l.getGameTime()<nextTry)return;
         if(station==null||!SmithFacilities.registered(l,smith.boundTown(),station,type)){
             release();station=SmithFacilities.nearest(l,smith.boundTown(),smith,type);
-            if(station==null){SmithWork.clearIcon(smith); nextTry=l.getGameTime()+40; order=null; return;}
+            if(station==null){WorkReasons.set(smith, SmithFacilities.unavailable(l, smith, type)); SmithWork.clearIcon(smith); nextTry=l.getGameTime()+40; order=null; return;}
         }
-        if(SmithFacilities.occupied(l,station,smith)){order=null;return;}
+        if(SmithFacilities.occupied(l,station,smith)){WorkReasons.set(smith, WorkReasons.reason("busy", l.getBlockState(station).getBlock().getName()));order=null;return;}
         WorkshopClaims.put(l,station.asLong(),smith.getUUID());
         var nav=approach.work(smith,station,EquipmentRepairRules.INTERACT_RANGE,Config.STROLL_SPEED.get());
-        if(nav==NavOps.Nav.STUCK){order=null;nextTry=l.getGameTime()+40;return;}
+        if(nav==NavOps.Nav.STUCK){WorkReasons.set(smith, WorkReasons.reason("path", l.getBlockState(station).getBlock().getName()));order=null;nextTry=l.getGameTime()+40;return;}
         if(nav!=NavOps.Nav.ARRIVED||!approach.operating()){SmithWork.clearIcon(smith);return;}
         int total=SmithOrders.beginWork(smith,order); if(total<=0){order=null;return;}
         WorkPosition.face(smith,station);int done=w.stageTicks()+1;
+        WorkReasons.clear(smith);
+        com.bmf.bmfstown.leisure.SharedPresence.worked(smith, station);
         SmithWork.present(l,smith,station,op,type,done-1,visual,i+1==steps.size()?SmithWork.span(total,i,steps.size())-done+1:Integer.MAX_VALUE);
         if(done<SmithWork.span(total,i,steps.size()))SmithOrders.advance(smith,order,i,done);
         else if(i+1<steps.size()){SmithOrders.advance(smith,order,i+1,0);release();}

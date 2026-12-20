@@ -151,6 +151,73 @@ public final class BookshelfPreviewTests {
         h.succeed();
     }
 
+    @GameTest(template = TEMPLATE)
+    public static void fourBindingsSevenInlaysAndUndecorated(GameTestHelper h) {
+        BookDraft[] drafts = {new BookDraft.Idle(147L), new BookDraft.Unlock("unlock.alchemy.haste"),
+                new BookDraft.Perk("warrior_missile_guard","warrior",0,30), new BookDraft.Unlock("horror_glow_lichen#1")};
+        var combinations = new java.util.HashSet<Integer>();
+        for (int t=0;t<drafts.length;t++) {
+            var s=finished(drafts[t]);
+            var original=s.copy();
+            for (BookBinding.Inlay material : BookBinding.Inlay.values()) {
+                BookBinding.set(s,material);
+                var copy = ItemStack.parseOptional(h.getLevel().registryAccess(),
+                        (net.minecraft.nbt.CompoundTag)s.save(h.getLevel().registryAccess()));
+                h.assertTrue(BookBinding.theme(copy).ordinal()==t+1 && BookBinding.inlay(copy)==material
+                        && FinishedBookItem.readPages(copy).equals(FinishedBookItem.readPages(original)),
+                        "book content or decoration changed on load");
+                combinations.add(BookBinding.appearance(copy));
+            }
+            BookBinding.set(s, BookBinding.Inlay.NONE);
+            h.assertTrue(BookBinding.inlay(s)==BookBinding.Inlay.NONE,"could not remove inlay");
+        }
+        var plain=new ItemStack(Items.WRITTEN_BOOK);
+        BookBinding.set(plain,BookBinding.Inlay.GOLD);
+        h.assertTrue(combinations.size()==32 && BookBinding.appearance(plain)==0 && !plain.has(DataComponents.CUSTOM_DATA),
+                "missing appearance or unrelated vanilla item modified");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void trialInlaySurvivesShelfStorageAndRemoval(GameTestHelper h) {
+        var level = h.getLevel();
+        var p = FakePlayerFactory.get(level,new com.mojang.authlib.GameProfile(UUID.randomUUID(),"BindingTest"));
+        var pos = clearBay(h);
+        var b=finished(new BookDraft.Unlock("unlock.alchemy.haste"));
+        var main=net.minecraft.world.InteractionHand.MAIN_HAND;
+        var off=net.minecraft.world.InteractionHand.OFF_HAND;
+        p.setItemInHand(main,b);
+        p.setItemInHand(off,new ItemStack(Items.EMERALD,3));
+        p.setShiftKeyDown(false);
+        b.use(level,p,main);
+        h.assertTrue(BookBinding.inlay(b)==BookBinding.Inlay.NONE,"opening a book changed the binding");
+        p.setShiftKeyDown(true);
+        b.use(level,p,main);
+        h.assertTrue(BookBinding.inlay(b)==BookBinding.Inlay.NONE && p.getItemInHand(off).getCount()==3,
+                "using a book bypassed scholar binding");
+        BookBinding.set(b, BookBinding.Inlay.DIAMOND);
+        h.assertTrue(BookBinding.applyPaid(b, BookBinding.Inlay.EMERALD).isEmpty(),
+                "free trial yielded a real diamond");
+        level.setBlockAndUpdate(pos, Blocks.CHISELED_BOOKSHELF.defaultBlockState()
+                .setValue(HorizontalDirectionalBlock.FACING,Direction.SOUTH));
+        var shelf=(ChiseledBookShelfBlockEntity)level.getBlockEntity(pos);
+        shelf.setItem(0,b.copy());
+        aim(p,hit(pos,Direction.SOUTH,.16,.75),1.5);
+        var view=BookshelfPreview.inspect(p,level,pos,0).orElseThrow();
+        h.assertTrue(view.appearance()==BookBinding.appearance(b),"shelf response lost inlay");
+        var returned=shelf.removeItem(0,1);
+        h.assertTrue(BookBinding.inlay(returned)==BookBinding.Inlay.EMERALD,"removing the book lost the inlay");
+        p.setItemInHand(main,returned);
+        p.setItemInHand(off,new ItemStack(Items.SHEARS));
+        returned.use(level,p,main);
+        h.assertTrue(BookBinding.inlay(returned)==BookBinding.Inlay.EMERALD, "shears bypassed the scholar");
+        h.assertTrue(BookBinding.applyPaid(returned, BookBinding.Inlay.NONE).is(Items.EMERALD)
+                && BookBinding.applyPaid(returned, BookBinding.Inlay.NONE).isEmpty(), "incorrect refund");
+        h.assertTrue(BookBinding.inlay(returned)==BookBinding.Inlay.NONE
+                && BookBinding.theme(returned)==BookBinding.Theme.ALCHEMY,"removing the inlay lost the theme");
+        h.succeed();
+    }
+
     private static BlockPos clearBay(GameTestHelper h) {
         for (int x = 1; x <= 7; x++) for (int z = 1; z <= 7; z++) {
             h.setBlock(new BlockPos(x, 2, z), Blocks.AIR);

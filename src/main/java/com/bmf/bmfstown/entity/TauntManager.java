@@ -61,6 +61,7 @@ public final class TauntManager {
         UUID targetId = target.getUUID();
         // 目标事件需要看见新的锁定者，才能允许覆盖先前的嘲讽。
         Taunt previous = TAUNTED.put(targetId, new Taunt(taunter.getUUID(), until));
+        LivingEntity priorTarget = target.getTarget();
         target.setTarget(taunter);
         if (target.getTarget() != taunter) {
             if (previous == null) {
@@ -71,6 +72,9 @@ public final class TauntManager {
             return false;
         }
         // 同步给附近客户端：渲染层据此给怪罩红
+        if (priorTarget instanceof Resident victim && victim != taunter) {
+            CombatRescue.redirected(level, target, victim, taunter);
+        }
         var payload = new com.bmf.bmfstown.network.ModNetworking.TauntSyncPayload(targetId.toString(), until);
         int sent = 0;
         for (net.minecraft.server.level.ServerPlayer sp : level.players()) {

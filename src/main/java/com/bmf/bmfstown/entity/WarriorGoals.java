@@ -4,6 +4,7 @@ import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.town.HostileEncounters;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
@@ -78,6 +79,28 @@ public final class WarriorGoals {
         return Math.max(2.0D, corrected);
     }
 
+    private static void clearReason(Resident resident) {
+        if (resident != null && resident.isWarrior()) {
+            WorkReasons.clear(resident);
+        }
+    }
+
+    private static void pathReason(Resident resident, Component destination) {
+        if (resident != null && resident.isWarrior()) {
+            WorkReasons.set(resident, WorkReasons.reason("path", destination));
+        }
+    }
+
+    private static void stationReason(Resident resident, Component station) {
+        if (resident != null && resident.isWarrior()) {
+            WorkReasons.set(resident, WorkReasons.reason("station", station));
+        }
+    }
+
+    private static Component label(String key) {
+        return Component.translatable("work.bmfstown.label." + key);
+    }
+
     /** 跟随目标的玩家（已校验维度一致）；不在本维度/已下线返回 null。 */
     static Player followedPlayer(Resident resident) {
         if (!(resident.level() instanceof ServerLevel level) || resident.getGuardFollowPlayerId() == null) {
@@ -148,6 +171,7 @@ public final class WarriorGoals {
         @Override
         public void start() {
             nextPlan = resident.tickCount;
+            clearReason(resident);
             // 接管移动时清一次旧路径；在4～8格缓冲区不重复 stop/moveTo。
             resident.getNavigation().stop();
         }
@@ -155,6 +179,7 @@ public final class WarriorGoals {
         @Override
         public void stop() {
             WorkIcon.PATROL.set(resident, false);
+            clearReason(resident);
             resident.getNavigation().stop();
             moving = false;
             destination = null;
@@ -182,6 +207,7 @@ public final class WarriorGoals {
                 if (resident.tickCount >= nextPlan) nextPlan = resident.tickCount + REPATH_TICKS;
                 moving = false;
                 destination = null;
+                clearReason(resident);
                 return;
             }
             moving = true;
@@ -190,6 +216,7 @@ public final class WarriorGoals {
             if (emergency && far(resident, player) && tryTeleport(resident, player)) {
                 resident.getNavigation().stop();
                 destination = null;
+                clearReason(resident);
                 return;
             }
             if (destination != null && plannedOwner != null
@@ -290,6 +317,7 @@ public final class WarriorGoals {
             if (!resident.getNavigation().moveTo(route,com.bmf.bmfstown.config.Speeds.follow())) return false;
             destination = last;
             plannedOwner = owner.blockPosition();
+            clearReason(resident);
             return true;
         }
 
@@ -334,6 +362,7 @@ public final class WarriorGoals {
                     if (!candidates.isEmpty() && accept(nav.createPath(candidates,0),owner)) return;
                 }
             }
+            pathReason(resident, owner.getName());
             nav.stop();
             destination = null;
         }
@@ -368,6 +397,13 @@ public final class WarriorGoals {
         public boolean canUse() {
             // 罢工检查（v0.7）：见 FollowPlayerGoal.canUse 的注释
             // 自主觅食已持有进食路线：巡逻让行，吃完自动回到原岗；索敌/自卫不由本 Goal 决定。
+            if (!this.resident.onStrike() && !this.resident.isForaging()
+                    && WarriorDuty.active(this.resident)
+                    && !this.resident.isSleepRoutineActive() && !this.resident.localDutyBlocked()
+                    && this.resident.getWorkMode() == WorkMode.GUARD_POST
+                    && this.resident.getGuardPost() == null) {
+                stationReason(this.resident, label("guard_post"));
+            }
             return !this.resident.onStrike() && !this.resident.isForaging()
                     && WarriorDuty.active(this.resident)
                     && !this.resident.isSleepRoutineActive() && !this.resident.localDutyBlocked()
@@ -383,11 +419,15 @@ public final class WarriorGoals {
         @Override
         public void start() {
             this.wanderTimer = 0;
+            clearReason(this.resident);
         }
 
         @Override
         public void stop() {
             WorkIcon.PATROL.set(resident, false);
+            if (this.resident.getGuardPost() != null) {
+                clearReason(this.resident);
+            }
             this.resident.endGuardStroll();
             this.resident.getNavigation().stop();
         }
@@ -404,8 +444,14 @@ public final class WarriorGoals {
                 if (--wanderTimer <= 0) {
                     wanderTimer = 20 + resident.getRandom().nextInt(10);
                     var towards = HostileEncounters.rallyPosition(level,resident.boundTown(),resident);
-                    if (towards != null) resident.getNavigation().moveTo(towards.getX()+.5, towards.getY(),
-                            towards.getZ()+.5, com.bmf.bmfstown.config.Speeds.normal());
+                    if (towards != null) {
+                        if (resident.getNavigation().moveTo(towards.getX()+.5, towards.getY(),
+                                towards.getZ()+.5, com.bmf.bmfstown.config.Speeds.normal())) {
+                            clearReason(resident);
+                        } else {
+                            pathReason(resident, label("rally_point"));
+                        }
+                    }
                 }
                 return;
             }
@@ -427,6 +473,7 @@ public final class WarriorGoals {
             BlockPos post = this.resident.getGuardPost();
             dutyIcon(resident, post != null);
             if (post == null) {
+                stationReason(this.resident, label("guard_post"));
                 return;
             }
             double radius = Config.WARRIOR_GUARD_RADIUS.get();
@@ -436,11 +483,16 @@ public final class WarriorGoals {
                     post.getX() + 0.5D, post.getY(), post.getZ() + 0.5D) > radius * radius * 2.25D) {
                 LOGGER.debug("[BmfTown][站岗] {} 距岗哨超过 {} 格，回岗",
                         this.resident.getName().getString(), radius * 1.5D);
-                this.resident.getNavigation().moveTo(
+                if (!this.resident.getNavigation().moveTo(
                         post.getX() + 0.5D, post.getY(), post.getZ() + 0.5D,
-                        com.bmf.bmfstown.config.Speeds.normal());
+                        com.bmf.bmfstown.config.Speeds.normal())) {
+                    pathReason(this.resident, label("guard_post"));
+                } else {
+                    clearReason(this.resident);
+                }
                 return;
             }
+            clearReason(this.resident);
 
             // 到了导航终点就站着眺望；隔一阵在半径内换个位置溜达
             if (--this.wanderTimer <= 0) {

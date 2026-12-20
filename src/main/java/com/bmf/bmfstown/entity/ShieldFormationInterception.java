@@ -107,6 +107,7 @@ public final class ShieldFormationInterception {
 
         // 真正改判之后才落标记：普通箭矢不带标记，已经改判过的同一支箭不再二次分配。
         arrow.getPersistentData().putBoolean(INTERCEPT_MARKER, true);
+        if (ally instanceof Resident rescued) CombatRescue.intercepted(level, rescued, best, owner);
         return new EntityHitResult(best, impact);
     }
 

@@ -42,6 +42,8 @@ public class BookkeeperGoal extends Goal {
     /** 正在执行的差事目标：撒粒子途中被换单时用于识别并丢弃旧进度。 */
     @Nullable
     private BlockPos activeTarget;
+    /** 本次差事是否因寻路失败结束；stop 时保留该原因，其余正常收尾清除。 */
+    private boolean blocked;
 
     public BookkeeperGoal(Resident resident) {
         this.resident = resident;
@@ -79,6 +81,8 @@ public class BookkeeperGoal extends Goal {
     @Override
     public void start() {
         this.running = true;
+        this.blocked = false;
+        WorkReasons.clear(this.resident);
         // 清残留计时器：上次标记中途被顶会留下 markTimer，
         // 不清的话新差事直接跳进"撒粒子"分支原地站桩（v0.8.1 实测 bug）
         this.markTimer = 0;
@@ -100,6 +104,9 @@ public class BookkeeperGoal extends Goal {
     @Override
     public void stop() {
         WorkIcon.FIND.set(resident, false);
+        if (!this.blocked) {
+            WorkReasons.clear(this.resident);
+        }
         this.workstation.reset();
         if (this.running) {
             com.mojang.logging.LogUtils.getLogger().info(
@@ -150,6 +157,7 @@ public class BookkeeperGoal extends Goal {
             this.resident.getNavigation().stop();
             if (markTimer <= 0) {
                 WorkIcon.FIND.set(resident, false);
+                WorkReasons.clear(this.resident);
                 BookkeepingDesk.finish(resident, null);
                 this.resident.setBookkeeperFindTarget(null); // 差事完成
             }
@@ -161,6 +169,9 @@ public class BookkeeperGoal extends Goal {
                 BookkeepingDesk.meeting(resident) ? 2.25D : ARRIVE_RANGE,
                 com.bmf.bmfstown.config.Config.STROLL_SPEED.get());
         if (nav == NavOps.Nav.STUCK) {
+            this.blocked = true;
+            WorkReasons.set(this.resident, WorkReasons.reason("path",
+                    new net.minecraft.world.item.ItemStack(level.getBlockState(target).getBlock()).getHoverName()));
             WorkIcon.FIND.set(resident, false);
             BookkeepingDesk.finish(resident, "blocked");
             this.resident.setBookkeeperFindTarget(null); // 差事作废，下轮换目标
@@ -169,6 +180,7 @@ public class BookkeeperGoal extends Goal {
         if (nav != NavOps.Nav.ARRIVED) {
             return;
         }
+        WorkReasons.clear(this.resident);
         if (BookkeepingDesk.meet(resident)) return;
         this.markTimer = MARK_TICKS;
         this.particleCooldown = 0;

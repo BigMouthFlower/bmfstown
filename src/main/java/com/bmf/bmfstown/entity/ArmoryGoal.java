@@ -1,11 +1,15 @@
 package com.bmf.bmfstown.entity;
 
 import com.bmf.bmfstown.config.Speeds;
+import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.town.ArmoryOrders;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.WorkshopInventory;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -38,6 +42,39 @@ public class ArmoryGoal extends Goal {
     private long nextAttemptAt;
     private boolean done;
 
+    private boolean tracked() {
+        return this.resident.getProfession() == ProfessionType.WARRIOR;
+    }
+
+    private void clearReason() {
+        if (this.tracked()) {
+            WorkReasons.clear(this.resident);
+        }
+    }
+
+    private void pathReason() {
+        if (this.tracked()) {
+            WorkReasons.set(this.resident, WorkReasons.reason("path",
+                    Component.translatable("work.bmfstown.label.chest")));
+        }
+    }
+
+    private void missingReason(String targetId) {
+        if (!this.tracked()) {
+            return;
+        }
+        Component name = Component.literal(targetId);
+        if (targetId != null && !targetId.isBlank()) {
+            ResourceLocation id = ResourceLocation.tryParse(targetId);
+            var item = id == null ? net.minecraft.world.item.Items.AIR
+                    : BuiltInRegistries.ITEM.getOptional(id).orElse(net.minecraft.world.item.Items.AIR);
+            if (item != net.minecraft.world.item.Items.AIR) {
+                name = new ItemStack(item).getHoverName();
+            }
+        }
+        WorkReasons.set(this.resident, WorkReasons.reason("missing", name));
+    }
+
     public ArmoryGoal(Resident resident) {
         this.resident = resident;
         this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
@@ -49,7 +86,11 @@ public class ArmoryGoal extends Goal {
             return false;
         }
         long now = level.getGameTime();
-        if (now < this.nextAttemptAt || !canAct(level)) {
+        if (now < this.nextAttemptAt) {
+            return false;
+        }
+        if (!canAct(level)) {
+            this.clearReason();
             return false;
         }
         Town town = this.resident.boundTown();
@@ -61,15 +102,21 @@ public class ArmoryGoal extends Goal {
         orders.pruneResident(this.resident);
         ArmoryOrders.Setup setup = orders.get(town.id(), this.resident.getUUID());
         if (setup == null || setup.targets().isEmpty()) {
+            this.clearReason();
             return false;
         }
         List<ArmoryOrders.Slot> pending = pendingSlots(this.resident, setup);
         if (pending.isEmpty()) {
+            this.clearReason();
             return false;
         }
         ArmoryOrders.Stock stock = orders.scanStock(level, town);
+        String firstPendingTarget = "";
         for (ArmoryOrders.Slot slot : pending) {
             String target = setup.target(slot);
+            if (firstPendingTarget.isEmpty() && !target.isEmpty()) {
+                firstPendingTarget = target;
+            }
             if (target.isEmpty() || stock.count(target) <= 0) {
                 continue;
             }
@@ -80,6 +127,9 @@ public class ArmoryGoal extends Goal {
                 this.done = false;
                 return true;
             }
+        }
+        if (!firstPendingTarget.isEmpty()) {
+            this.missingReason(firstPendingTarget);
         }
         this.nextAttemptAt = now + MISSING_RETRY;
         return false;
@@ -121,6 +171,7 @@ public class ArmoryGoal extends Goal {
     public void start() {
         this.done = false;
         this.workstation.reset();
+        this.clearReason();
     }
 
     @Override
@@ -158,10 +209,12 @@ public class ArmoryGoal extends Goal {
             return;
         }
         if (nav == NavOps.Nav.STUCK) {
+            this.pathReason();
             this.finish(now + MISSING_RETRY);
             return;
         }
         if (!NavOps.canInteract(this.resident, this.chestPos, REACH)) {
+            this.pathReason();
             this.finish(now + STOP_RETRY);
             return;
         }
@@ -174,25 +227,34 @@ public class ArmoryGoal extends Goal {
         orders.pruneResident(this.resident);
         ArmoryOrders.Setup setup = orders.get(town.id(), this.resident.getUUID());
         if (setup == null) {
+            this.clearReason();
             this.finish(now + STOP_RETRY);
             return;
         }
         String target = setup.target(this.activeSlot);
         if (target.isEmpty()) {
+            this.clearReason();
             this.finish(now + STOP_RETRY);
             return;
         }
         ItemStack current = this.resident.getItemBySlot(this.activeSlot.equipmentSlot());
         String currentId = current.isEmpty() ? "" : ArmoryOrders.itemId(current.getItem());
         if (currentId.equals(target) || ArmoryOrders.preventsArmorChange(current)) {
+            this.clearReason();
             this.finish(now + SWAP_COOLDOWN);
             return;
         }
         if (trySwapAt(level, town, this.resident, this.activeSlot, target, this.chestPos)) {
+            this.clearReason();
             this.resident.containerFxOpenThenClose(level, this.chestPos, 10);
             this.resident.onEquipChanged();
             this.finish(now + SWAP_COOLDOWN);
         } else {
+            if (!current.isEmpty() && this.tracked()) {
+                WorkReasons.set(this.resident, WorkReasons.reason("storage"));
+            } else {
+                this.missingReason(target);
+            }
             this.finish(now + MISSING_RETRY);
         }
     }

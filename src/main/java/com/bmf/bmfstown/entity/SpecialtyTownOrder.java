@@ -5,6 +5,7 @@ import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownProduction;
 import com.bmf.bmfstown.town.WorkshopInventory;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
@@ -37,6 +38,7 @@ final class SpecialtyTownOrder {
         var data = TownProduction.get(level);
         order = data.assigned(town.id(), resident.getUUID());
         if (order != null && TownProduction.professionFor(order.product()) != profession) {
+            data.report(order, "profession", WorkReasons.reason("profession"));
             order = null;
             return false;
         }
@@ -87,6 +89,18 @@ final class SpecialtyTownOrder {
     void report(ServerLevel level, String status) {
         if (active()) {
             TownProduction.get(level).report(order, status);
+        }
+    }
+
+    void report(ServerLevel level, String status, Component reason) {
+        if (active()) {
+            TownProduction.get(level).report(order, status, reason);
+        }
+    }
+
+    void clearReport(ServerLevel level) {
+        if (active()) {
+            TownProduction.get(level).clearReport(order);
         }
     }
 

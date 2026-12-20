@@ -7,6 +7,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -65,6 +66,8 @@ public final class TownProduction extends SavedData {
         private boolean cancelled;
         private boolean stockCovered;
         private String blocked = "";
+        @Nullable
+        private Component blockedReason;
 
         private Order(UUID id, String product, int target, boolean automatic) {
             this.id = id;
@@ -82,6 +85,9 @@ public final class TownProduction extends SavedData {
         public int reserved(UUID worker) {
             Claim claim = claims.get(worker);
             return claim == null ? 0 : claim.amount();
+        }
+        public Component blockedReason() {
+            return blockedReason == null ? Component.empty() : blockedReason;
         }
     }
 
@@ -211,6 +217,7 @@ public final class TownProduction extends SavedData {
             if (amount > 0) {
                 order.claims.put(worker, new Claim(workerName, amount, 0));
                 order.blocked = "";
+                order.blockedReason = null;
                 setDirty();
                 return order;
             }
@@ -219,7 +226,17 @@ public final class TownProduction extends SavedData {
     }
 
     public void report(Order order, String state) {
-        order.blocked = state;
+        report(order, state, null);
+    }
+
+    public void report(Order order, String state, @Nullable Component reason) {
+        order.blocked = state == null ? "" : state;
+        order.blockedReason = reason;
+    }
+
+    public void clearReport(Order order) {
+        order.blocked = "";
+        order.blockedReason = null;
     }
 
     public void release(UUID town, Order order, UUID worker) {
@@ -236,6 +253,7 @@ public final class TownProduction extends SavedData {
             order.claims.put(worker, new Claim(claim.name(), Math.max(0, claim.amount() - count),
                     Math.max(0, claim.staged() - count)));
             order.blocked = "";
+            order.blockedReason = null;
             setDirty();
         }
     }
@@ -254,6 +272,8 @@ public final class TownProduction extends SavedData {
             return false;
         }
         order.cancelled = true;
+        order.blocked = "";
+        order.blockedReason = null;
         trim(queue(town));
         setDirty();
         return true;
@@ -349,6 +369,10 @@ public final class TownProduction extends SavedData {
         }
         active.target = revisedTarget;
         active.stockCovered = needed == 0;
+        if (active.stockCovered) {
+            active.blocked = "";
+            active.blockedReason = null;
+        }
         int allowance = Math.max(0, needed - active.claims.values().stream().mapToInt(Claim::staged).sum());
         for (var entry : active.claims.entrySet()) {
             Claim claim = entry.getValue();

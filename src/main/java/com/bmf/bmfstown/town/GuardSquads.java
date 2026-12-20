@@ -29,6 +29,9 @@ public final class GuardSquads {
     private final Map<UUID,Squad> membership=new HashMap<>();
     private final Map<UUID,Order> pending=new HashMap<>();
     private long revision;
+    private long lastHandover = Long.MIN_VALUE;
+    public long lastHandover() { return lastHandover; }
+    public void markHandover(long boundary) { lastHandover=boundary; }
 
     public static boolean action(String action) { return ACTIONS.contains(action); }
     public long revision() { return revision; }
@@ -169,11 +172,11 @@ public final class GuardSquads {
         var cards=new ListTag();roster.values().stream().sorted(Comparator.comparing(c -> c.getString("Name")))
             .forEach(cards::add);root.put("Warriors",cards);
     }
-    CompoundTag save(){var tag=new CompoundTag();tag.putLong("Revision",revision);tag.put("Rows",rows());
+    CompoundTag save(){var tag=new CompoundTag();tag.putLong("Revision",revision);tag.putLong("LastHandover",lastHandover);tag.put("Rows",rows());
         var orders=new ListTag();pending.forEach((id,o)->{var row=new CompoundTag();row.putUUID("Id",id);row.putString("Mode",o.mode.name());
             if(o.follow!=null)row.putUUID("Follow",o.follow);if(o.post!=null)row.putLong("Post",o.post.asLong());orders.add(row);});tag.put("Pending",orders);return tag;}
     void read(CompoundTag tag){
-        revision=tag.getLong("Revision");squads.clear();membership.clear();pending.clear();
+        revision=tag.getLong("Revision");lastHandover=tag.contains("LastHandover",Tag.TAG_LONG)?tag.getLong("LastHandover"):Long.MIN_VALUE;squads.clear();membership.clear();pending.clear();
         for(Tag item:tag.getList("Rows",Tag.TAG_COMPOUND)){var row=(CompoundTag)item;if(!row.hasUUID("Id"))continue;
             var s=new Squad(row.getUUID("Id"),row.getString("Name"),row.getBoolean("Night"));if(squads.putIfAbsent(s.id,s)!=null)continue;
             if(row.hasUUID("Plan"))s.plan=row.getUUID("Plan");

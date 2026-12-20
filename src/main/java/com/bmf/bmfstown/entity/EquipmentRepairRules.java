@@ -169,6 +169,36 @@ public final class EquipmentRepairRules {
         return Math.max(1, max / 4);
     }
 
+    private static final java.util.Map<net.minecraft.world.item.Item, ItemStack> REPAIR_MATERIAL_CACHE =
+            new java.util.HashMap<>();
+
+    /**
+     * Representative plain material accepted by this item's repair rule. Used only for
+     * diagnostic hints when a repair is blocked for missing stock; never consumed here.
+     */
+    @Nullable
+    public static ItemStack missingRepairMaterial(ItemStack target) {
+        if (target == null || target.isEmpty() || !target.isDamageableItem()) {
+            return ItemStack.EMPTY;
+        }
+        return REPAIR_MATERIAL_CACHE.computeIfAbsent(target.getItem(), item -> {
+            for (net.minecraft.world.item.Item candidateItem : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
+                if (candidateItem == item) {
+                    continue;
+                }
+                ItemStack candidate = new ItemStack(candidateItem);
+                if (candidate.isEmpty() || candidate.isDamageableItem()) {
+                    continue;
+                }
+                if (!target.getItem().isValidRepairItem(target, candidate)) {
+                    continue;
+                }
+                return candidate;
+            }
+            return ItemStack.EMPTY;
+        });
+    }
+
     public static ItemStack stackAt(Resident resident, SlotRef ref) {
         if (ref.equipment() != null) {
             return resident.getItemBySlot(ref.equipment());

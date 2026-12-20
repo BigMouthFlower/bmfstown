@@ -118,7 +118,8 @@ public final class BookCreditsTests {
         nonmember.setCustomName(Component.literal("后来者"));
         writer.setCustomName(Component.literal("抄写时的名字"));
         writer.setWorkMode(WorkMode.COPY, null, null);
-        writer.getInventory().setItem(0, original);
+        shelf.setItem(0, original.copy());
+        h.assertTrue(com.bmf.bmfstown.book.ScholarPlans.select(writer, original), "选取馆藏底本");
         writer.getInventory().setItem(1, new ItemStack(Items.BOOK));
         writer.getInventory().setItem(2, new ItemStack(Items.INK_SAC));
         goal.stop();

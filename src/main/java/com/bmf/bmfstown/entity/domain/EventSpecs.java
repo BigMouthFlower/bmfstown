@@ -35,6 +35,8 @@ public final class EventSpecs {
         MasonReactions.declare(registry);
         VisitReactions.declare(registry);
         com.bmf.bmfstown.entity.SmithRepairReactions.declare(registry);
+        com.bmf.bmfstown.workmanship.WorkReactions.declare(registry);
+        com.bmf.bmfstown.entity.RescueReactions.declare(registry);
         TABLE = registry.freeze();
     }
 

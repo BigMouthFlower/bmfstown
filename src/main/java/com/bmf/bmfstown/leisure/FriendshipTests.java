@@ -417,6 +417,50 @@ public final class FriendshipTests {
         h.succeed();
     }
 
+    @GameTest(template = TEMPLATE, batch = "sharedActionAccounting")
+    public static void jointCreditAndFamiliarityStayIndependent(GameTestHelper h) {
+        var level = h.getLevel();
+        long saved = level.getDayTime();
+        var faces = FamiliarFaces.get(level);
+        long day = Math.max(com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level),
+                faces.save(new CompoundTag(), level.registryAccess()).getLong("Day"));
+        try {
+            level.setDayTime(day * 24000L + 6000L);
+            var a = resident(h, 1, 1);
+            var b = resident(h, 2, 1);
+            sameTown(a, b);
+            var f = Friendships.get(level);
+            UUID x = a.getUUID(), y = b.getUUID(), town = a.getIdentity().townId();
+            var pair = Friendships.Pair.of(x, y);
+            h.assertTrue(!f.jointActivity(level, a, b, day, Friendships.JointActivity.TEACHING)
+                            && !f.hasMet(x, y) && faces.recentDays(pair, town, day) == 1,
+                    "A completed lesson is familiar, not an invented conversation or first friendship");
+            f.recordReply(level, b, a, day, null, null, null);
+            h.assertTrue(f.bond(x, y).depth() == 1 && faces.recentDays(pair, town, day) == 1,
+                    "An already familiar pair can gain conversation credit");
+            level.setDayTime((day + 1) * 24000L + 6000L);
+            h.assertTrue(f.jointActivity(level, a, b, day + 1, Friendships.JointActivity.SPARRING)
+                            && f.bond(x, y).depth() == 1.5 && f.days(x, y) == 1
+                            && faces.recentDays(pair, town, day + 1) == 2,
+                    "The bout gives today's familiarity and half a point, not a conversation day");
+            f.jointActivity(level, b, a, day + 1, Friendships.JointActivity.TEACHING);
+            FamiliarFaces.afterSharedAction(level, b, a);
+            h.assertTrue(f.bond(x, y).depth() == 1.5 && faces.recentDays(pair, town, day + 1) == 2,
+                    "Reversed work/teaching cannot double-count either daily ledger");
+            f.recordReply(level, a, b, day + 1, null, null, null);
+            h.assertTrue(f.bond(x, y).depth() == 2.5 && f.days(x,y) == 2
+                            && faces.recentDays(pair, town, day + 1) == 2 && !f.areFriends(x, y),
+                    "The friendship ledger still allows a full conversation point after the half-point");
+            var outsider = resident(h, 1, 2);
+            outsider.getIdentity().setTownId(UUID.randomUUID());
+            FamiliarFaces.afterSharedAction(level, a, outsider);
+            h.assertTrue(!faces.knowsSomeone(outsider.getUUID()), "Different towns do not acquire a shared trace");
+        } finally {
+            level.setDayTime(saved);
+        }
+        h.succeed();
+    }
+
     @GameTest(template = TEMPLATE)
     public static void pointsCannotReplaceConversationOrJointDays(GameTestHelper h) {
         var level = h.getLevel();

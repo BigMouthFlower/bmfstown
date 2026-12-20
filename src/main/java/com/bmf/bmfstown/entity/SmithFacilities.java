@@ -41,6 +41,24 @@ public final class SmithFacilities {
             &&!occupied(l,p,r)&&!NavOps.blocked(r,p))
             .min(Comparator.comparingDouble((BlockPos p)->r.blockPosition().distSqr(p)).thenComparingLong(BlockPos::asLong)).orElse(null);
     }
+    static net.minecraft.network.chat.Component unavailable(ServerLevel level, Resident smith, Station station) {
+        var town = smith.boundTown();
+        var name = switch (station) {
+            case ANVIL, COOL -> Blocks.ANVIL.getName();
+            case TABLE -> Blocks.SMITHING_TABLE.getName();
+            case FURNACE -> Blocks.BLAST_FURNACE.getName();
+            case CAULDRON -> Blocks.WATER_CAULDRON.getName();
+        };
+        String reason = "station";
+        if (town != null) for (long key : candidates(level, town, station)) {
+            BlockPos pos = BlockPos.of(key);
+            if (!town.contains(pos) || !matches(level, pos, station)) continue;
+            if (NavOps.blocked(smith, pos)) return WorkReasons.reason("path", name);
+            if (occupied(level, pos, smith)) reason = "busy";
+        }
+        return WorkReasons.reason(reason, name);
+    }
+
     public static String missing(Resident r,String action){
         if(r==null||!(r.level() instanceof ServerLevel l)||r.boundTown()==null)return "gui.bmfstown.smith.no_workshop";
         for(Station s:SmithWork.steps(SmithWork.op(action)))if(candidates(l,r.boundTown(),s).stream().map(BlockPos::of).noneMatch(p->r.boundTown().contains(p)&&matches(l,p,s)))

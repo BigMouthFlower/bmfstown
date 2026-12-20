@@ -94,9 +94,10 @@ public final class ScholarWorkBreakTests {
             if(mode==WorkMode.COPY) {
                 var original=new ItemStack(ModItems.FINISHED_BOOK.get());
                 original.set(key,BookContent.startWriting(r.getIdentity().townId(),"Source",new BookDraft.Idle(754),12).withProgressAdded(12));
-                bag.setItem(2,original);
+                ((ChiseledBookShelfBlockEntity) level.getBlockEntity(h.absolutePos(SHELF))).setItem(0, original);
+                h.assertTrue(com.bmf.bmfstown.book.ScholarPlans.select(r, original), "Choose library original");
             }
-            var originalSource=bag.getItem(2).copy();
+            var originalSource=((ChiseledBookShelfBlockEntity)level.getBlockEntity(h.absolutePos(SHELF))).getItem(0).copy();
             var goal=new ScholarGoal(r);
             h.assertTrue(goal.canUse(),"Scholar should be able to begin with real supplies and lectern");
             goal.start();
@@ -153,12 +154,64 @@ public final class ScholarWorkBreakTests {
                     "Publication lost the original manuscript or authors");
             h.assertTrue(bag.countItem(Items.BOOK)==1 && bag.countItem(Items.INK_SAC)==1 && r.getLedger().get(ResidentLedger.Keys.BOOKS_WRITTEN)==1,
                     "Resume consumed spare supplies or counted publication twice");
-            if(mode==WorkMode.COPY)h.assertTrue(ItemStack.matches(originalSource,bag.getItem(2)),"Copy consumed or altered source book");
+            if(mode==WorkMode.COPY)h.assertTrue(ItemStack.matches(originalSource,com.bmf.bmfstown.book.ScholarPlans.source(r)),"Copy consumed or altered source book");
         });
     }
 
     @GameTest(template=ROOM)
     public static void originalBreakResumeAndShelveOnce(GameTestHelper h){bookCycle(h,WorkMode.WRITE,true);}
+
+    @GameTest(template=ROOM)
+    public static void finiteCopiesUseShelfAndReturnExactlyOnce(GameTestHelper h) {
+        atWork(h, () -> {
+            var level = h.getLevel();
+            var r = scholar(h, WorkMode.WRITE);
+            var town = r.boundTown();
+            var shelf = (ChiseledBookShelfBlockEntity)level.getBlockEntity(h.absolutePos(SHELF));
+            var key = ModDataComponents.BOOK_CONTENT.get();
+            var original = new ItemStack(ModItems.FINISHED_BOOK.get());
+            original.set(key, BookContent.startWriting(town.id(), "Writer", new BookDraft.Idle(234), 1).withProgressAdded(1));
+            shelf.setItem(0, original.copy());
+            var p = net.neoforged.neoforge.common.util.FakePlayerFactory.get(level,
+                    new com.mojang.authlib.GameProfile(UUID.randomUUID(), "CopyPlan"));
+            town.addMember(p.getUUID(), "CopyPlan");
+            var rows = com.bmf.bmfstown.book.BindingOrders.view(p, town, null).getList("Books", 10);
+            var request = new CompoundTag();
+            request.putString("Action", "copy");
+            request.putString("Key", rows.getCompound(0).getString("Key"));
+            request.putInt("Count", 2);
+            h.assertTrue(com.bmf.bmfstown.book.ScholarPlans.submit(p, town, null, request, new CompoundTag()).equals("ok"), "order accepted");
+            com.bmf.bmfstown.town.TownProduction.get(level).reportBookkeeper(town.id(), level.getGameTime());
+            var bag = r.getInventory();
+            bag.setItem(0, new ItemStack(Items.BOOK, 3));
+            bag.setItem(1, new ItemStack(Items.INK_SAC, 3));
+            var goal = new ScholarGoal(r);
+            h.assertTrue(goal.canUse(), "eligible for finite copy plan");
+            goal.start();
+            for (int n = 0; n < 2; n++) {
+                for (int i = 0; i < 50 && r.getCopyingBook().isEmpty(); i++) goal.tick();
+                var wip = r.getCopyingBook();
+                var book = wip.get(key);
+                h.assertTrue(book != null && book.draft().equals(original.get(key).draft()), "correct manuscript " + n);
+                // Shorten only the waiting time. Publication, shelving and order settlement run normally.
+                wip.set(key, book.withProgressAdded(book.target() - 1));
+                for (int i = 0; i < 60 && !r.getCopyingBook().isEmpty(); i++) goal.tick();
+                h.assertTrue(r.getCopyingBook().isEmpty(), "copy published " + n);
+            }
+            goal.stop();
+            int originals = 0, copies = 0;
+            for (int i = 0; i < shelf.getContainerSize(); i++) {
+                var item = shelf.getItem(i);
+                if (ItemStack.matches(original, item)) originals++;
+                if (Boolean.TRUE.equals(item.get(ModDataComponents.BOOK_COPIED.get()))) copies++;
+            }
+            h.assertTrue(originals == 1 && copies == 2, "expected one original and two copies, got " + originals + "/" + copies);
+            h.assertTrue(bag.countItem(Items.BOOK) == 1 && bag.countItem(Items.INK_SAC) == 1,
+                    "two copies must use exactly two sets of supplies");
+            h.assertFalse(com.bmf.bmfstown.book.ScholarPlans.copying(r), "returns to personal write mode");
+            h.assertFalse(com.bmf.bmfstown.book.ScholarPlans.hasJob(r), "order complete");
+        });
+    }
 
     @GameTest(template=ROOM)
     public static void copyBreakResumeAndPreserveSource(GameTestHelper h){bookCycle(h,WorkMode.COPY,true);}

@@ -27,8 +27,13 @@ public final class SmithEquipmentEvents{
    var slot=a.getEquipmentSlot(); e.addModifier(attr,new AttributeModifier(ResourceLocation.fromNamespaceAndPath("bmfstown",key+"_"+slot.getName()),amount,AttributeModifier.Operation.ADD_VALUE),EquipmentSlotGroup.bySlot(slot));}
  @SubscribeEvent public static void attributes(ItemAttributeModifierEvent e){
    var s=e.getItemStack();if(!(s.getItem() instanceof ArmorItem a))return;var slot=a.getEquipmentSlot();
-   if(SmithGear.has(s,"chain"))mod(e,a,Attributes.ARMOR,"chain",slot==EquipmentSlot.HEAD||slot==EquipmentSlot.FEET?.5:1);
+   double chain=chainArmor(s,slot); if(chain>0)mod(e,a,Attributes.ARMOR,"chain",chain);
    if(SmithGear.has(s,"quench"))mod(e,a,Attributes.ARMOR_TOUGHNESS,"quench",.5);
+ }
+ /** Armor points provided by a lining in the armor piece's actual equipment slot. */
+ public static double chainArmor(ItemStack stack, EquipmentSlot slot){
+   if(!(stack.getItem() instanceof ArmorItem piece)||piece.getEquipmentSlot()!=slot||!SmithGear.has(stack,"chain"))return 0;
+   return slot==EquipmentSlot.HEAD||slot==EquipmentSlot.FEET?.5:1;
  }
  @SubscribeEvent(priority=EventPriority.LOWEST) public static void hit(LivingDamageEvent.Pre e){
    if(e.getNewDamage()<=0 || !(e.getSource().getEntity() instanceof LivingEntity wielder))return;

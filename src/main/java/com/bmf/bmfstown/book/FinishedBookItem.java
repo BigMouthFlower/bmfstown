@@ -44,7 +44,7 @@ public class FinishedBookItem extends Item {
             return InteractionResultHolder.pass(stack);
         }
         if (level.isClientSide) {
-            com.bmf.bmfstown.client.BookViewOpener.open(readPages(stack));
+            com.bmf.bmfstown.client.BookViewOpener.open(readPages(stack), BookBinding.appearance(stack));
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }

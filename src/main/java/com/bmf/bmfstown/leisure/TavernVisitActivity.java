@@ -126,11 +126,14 @@ public class TavernVisitActivity implements LeisureActivity {
     private static final java.util.Map<Resident,TavernVisitActivity> pending = new java.util.WeakHashMap<>();
     private boolean vanillaFinished;
     private boolean vanillaConsumed;
+    private java.util.UUID servingWitness;
+    private java.lang.ref.WeakReference<ItemStack> servedCup;
     private TownZone enjoyedAt;
     public static void observeUseFinished(Resident resident, ItemStack original, ItemStack result) {
         var visit=pending.get(resident);
         if (visit!=null && resident.getUsedItemHand()==InteractionHand.MAIN_HAND
                 && ItemStack.isSameItemSameComponents(visit.drink,original)) {
+            if (visit.servedCup == null || visit.servedCup.get() != resident.getUseItem()) visit.servingWitness=null;
             visit.vanillaFinished=true;
             visit.vanillaConsumed=result.isEmpty() || !ItemStack.isSameItemSameComponents(original,result)
                     || result.getCount()<original.getCount();
@@ -696,6 +699,8 @@ public class TavernVisitActivity implements LeisureActivity {
      *  不可饮物品（BAC 纯展示瓶等）落旧即饮兜底。 */
     @Occurrence(value = "tavern.receive", topic = "tavern.drink")
     void receiveDrink(Resident resident, ServerLevel level, ItemStack stack) {
+        this.servingWitness = com.bmf.bmfstown.workmanship.WorkCredit.servedBy(resident,stack);
+        this.servedCup = new java.lang.ref.WeakReference<>(stack);
         this.drink = stack.copyWithCount(1);
         this.vanillaFinished=false;
         this.vanillaConsumed=false;
@@ -809,6 +814,7 @@ public class TavernVisitActivity implements LeisureActivity {
         boolean consumed=false;
         ItemStack hand = resident.getMainHandItem();
         if (!hand.isEmpty() && ItemStack.isSameItemSameComponents(hand, this.drink)) {
+            if (this.servedCup == null || this.servedCup.get() != hand) this.servingWitness=null;
             hand.shrink(1);
             consumed=true;
         } else {
@@ -816,6 +822,7 @@ public class TavernVisitActivity implements LeisureActivity {
             var inv = resident.getInventory();
             for (int i = 0; i < inv.getContainerSize(); i++) {
                 if (ItemStack.isSameItemSameComponents(inv.getItem(i), this.drink)) {
+                    this.servingWitness=null;
                     inv.getItem(i).shrink(1);
                     consumed=true;
                     break;
@@ -829,6 +836,9 @@ public class TavernVisitActivity implements LeisureActivity {
     /** 仅在收到原版完成信号，或即时路径实际消耗了一杯后结算；保留两条路径各自的药效和声音。 */
     @Occurrence(value = "tavern.drink", resumes = "tavern.receive", topic = "tavern.drink")
     private void completeDrink(Resident resident, ServerLevel level, DrinkPath path) {
+        com.bmf.bmfstown.workmanship.WorkCredit.batchUse(resident, com.bmf.bmfstown.entity.profile.ProfessionType.TAVERNKEEP, this.servingWitness);
+        this.servingWitness=null;
+        this.servedCup=null;
         enjoyedAt = conversationZone(level, resident);
         recordPreferences(resident, level);
         if (path == DrinkPath.VANILLA) {

@@ -92,21 +92,21 @@ public final class FamiliarFaces extends SavedData {
 
     @Occurrence(value = "life.reply.shared_day", resumes = "social.conversation", topic = "life.familiar")
     public static void afterReply(ServerLevel level, Resident a, Resident b, long day) {
+        afterSharedAction(level, a, b, day);
+    }
+
+    /** A real shared action records familiarity only, independent of friendship scoring. */
+    public static void afterSharedAction(ServerLevel level, Resident a, Resident b) {
+        afterSharedAction(level, a, b, TownCalendar.absoluteDay(level));
+    }
+
+    public static void afterSharedAction(ServerLevel level, Resident a, Resident b, long day) {
         if (a == null || b == null || !a.isAlive() || !b.isAlive() || a.isRemoved() || b.isRemoved()
                 || a.level() != level || b.level() != level || day != TownCalendar.absoluteDay(level)
                 || !Friendships.compatible(a, b)) return;
         // 接待镇只作为相遇地点，具名访客与 rank 读取相同的长期人物身份；不授予镇籍或随员资格。
         get(level).remember(Pair.of(Friendships.socialId(a), Friendships.socialId(b)),
                 Friendships.meetingTown(a), day);
-    }
-
-    /** A completed work handoff counts as one day of meeting, not as a fictitious dialogue. */
-    public static void afterRepair(ServerLevel level, Resident smith, Resident customer) {
-        if (smith == null || customer == null || smith == customer || !smith.isAlive() || !customer.isAlive()
-                || smith.isRemoved() || customer.isRemoved() || smith.level() != level || customer.level() != level
-                || !Friendships.compatible(smith, customer)) return;
-        get(level).remember(Pair.of(Friendships.socialId(smith), Friendships.socialId(customer)),
-                Friendships.meetingTown(smith), TownCalendar.absoluteDay(level));
     }
 
     boolean knowsSomeone(UUID id) {

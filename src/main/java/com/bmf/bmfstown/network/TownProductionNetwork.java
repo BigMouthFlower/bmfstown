@@ -40,6 +40,21 @@ public final class TownProductionNetwork {
 
     private TownProductionNetwork() {}
 
+    static Town bindingTown(ServerPlayer player, int handle) {
+        PlanningSession session = SESSIONS.get(player);
+        if (session == null || session.handle() != handle) return null;
+        if (handle < 0) {
+            var access = BookkeepingDesk.resolve(player, handle);
+            return access != null && session.bookkeeper().equals(access.clerkId())
+                    && session.town().equals(access.town().id()) ? access.town() : null;
+        }
+        if (!(player.serverLevel().getEntity(handle) instanceof Resident clerk)
+                || !clerk.isAlive() || clerk.getProfession() != ProfessionType.BOOKKEEPER) return null;
+        Town town = clerk.boundTown();
+        return town != null && town.id().equals(clerk.getIdentity().townId())
+                && session.allows(player, clerk, town) ? town : null;
+    }
+
     public record Request(int entity, String action, String key, int count, int minimum) implements CustomPacketPayload {
         public static final Type<Request> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "production_request"));
         static final StreamCodec<ByteBuf, Request> CODEC = StreamCodec.composite(
@@ -146,6 +161,13 @@ public final class TownProductionNetwork {
                 }
                 case "rule" -> validProduct
                         && plans.setRule(townId, message.key(), message.minimum(), message.count());
+                case "cancelBinding" -> {
+                    CompoundTag cancel = new CompoundTag();
+                    if (com.bmf.bmfstown.book.ScholarPlans.cancel(level, townId, message.key())) yield true;
+                    cancel.putString("Action", "cancel");
+                    cancel.putString("Key", message.key());
+                    yield "ok".equals(com.bmf.bmfstown.book.BindingOrders.act(player, town, null, cancel));
+                }
                 case "unrule" -> {
                     plans.removeRule(townId, message.key());
                     yield true;
@@ -170,6 +192,18 @@ public final class TownProductionNetwork {
                 data.put("Catalog", catalog);
             }
             ListTag entries = new ListTag();
+            var workforce = new java.util.HashSet<ProfessionType>();
+            for (Resident worker : level.getEntities(com.bmf.bmfstown.ModEntities.RESIDENT.get(),
+                    r -> r.isAlive() && townId.equals(r.getIdentity().townId()) && !r.getIdentity().isForeignVisitor())) {
+                var role = worker.getProfession();
+                if (role == ProfessionType.SCHOLAR) {
+                    var mode = worker.getWorkMode();
+                    if (mode == com.bmf.bmfstown.entity.WorkMode.WRITE || mode == com.bmf.bmfstown.entity.WorkMode.COPY)
+                        workforce.add(role);
+                } else if (worker.getJobState().takesTownOrders() && worker.getJobState().workerEnabled())
+                    workforce.add(role);
+            }
+            var shortages = new java.util.HashMap<String, String>();
             for (var entry : plans.entries(townId)) {
                 CompoundTag tag = new CompoundTag();
                 tag.putUUID("Id", entry.id());
@@ -178,6 +212,16 @@ public final class TownProductionNetwork {
                 tag.putInt("Delivered", entry.delivered());
                 tag.putInt("InFlight", entry.inFlight());
                 tag.putString("Status", entry.status());
+                var reason = com.bmf.bmfstown.entity.WorkReasons.order(level, townId, entry);
+                if ("waiting".equals(entry.status())) {
+                    var role = TownProduction.professionFor(entry.product());
+                    if (!workforce.contains(role)) reason = com.bmf.bmfstown.book.ScholarPlans.message("noWorker", role.displayName());
+                }
+                if (reason != null && !reason.getString().isBlank()) {
+                    String description = Component.Serializer.toJson(reason, level.registryAccess());
+                    tag.putString("Reason", description);
+                    if (entry.automatic()) shortages.put(entry.product(), description);
+                }
                 tag.putString("Worker", entry.worker());
                 tag.putBoolean("Automatic", entry.automatic());
                 entries.add(tag);
@@ -187,10 +231,23 @@ public final class TownProductionNetwork {
             for (var rule : plans.rules(townId)) {
                 CompoundTag tag = new CompoundTag();
                 tag.putString("Product", rule.product());
+                if (shortages.containsKey(rule.product())) tag.putString("Reason", shortages.get(rule.product()));
                 tag.putInt("Minimum", rule.minimum());
                 tag.putInt("Target", rule.target());
                 tag.putInt("Stock", plans.lastStock(townId, rule.product()));
                 rules.add(tag);
+            }
+            com.bmf.bmfstown.book.BindingOrders.appendPlan(level, town, entries, rules);
+            com.bmf.bmfstown.book.ScholarPlans.append(level, townId, entries, rules);
+            if (!workforce.contains(ProfessionType.SCHOLAR)) {
+                String missing = Component.Serializer.toJson(com.bmf.bmfstown.book.ScholarPlans.message("noWorker",
+                        ProfessionType.SCHOLAR.displayName()), level.registryAccess());
+                for (var list : java.util.List.of(entries, rules)) {
+                    for (int i = 0; i < list.size(); i++) {
+                        CompoundTag row = list.getCompound(i);
+                        if (row.hasUUID("Binding") && !row.getBoolean("Satisfied")) row.putString("Reason", missing);
+                    }
+                }
             }
             data.put("Rules", rules);
             player.connection.send(new Snapshot(message.entity(), message.action().equals("open"), data));

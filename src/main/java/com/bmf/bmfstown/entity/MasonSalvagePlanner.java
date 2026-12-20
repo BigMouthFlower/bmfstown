@@ -27,7 +27,9 @@ final class MasonSalvagePlanner {
 
     record Pick(int slot, ItemStack stack) {}
     record Pickup(BlockPos pos, List<Pick> picks) {}
-    record Round(Item output, int count, int inputCount) {}
+    record Round(Item output, int count, int inputCount, ItemStack carved) {
+        Round(Item output,int count,int inputCount){this(output,count,inputCount,ItemStack.EMPTY);}
+    }
     record Plan(List<Pickup> pickups, List<Round> rounds, @Nullable Rule rule, @Nullable String perk) {}
     private record Source(BlockPos pos, List<Pick> picks) {}
     private record Part(BlockPos pos, Pick pick) {}
@@ -39,6 +41,61 @@ final class MasonSalvagePlanner {
                 .filter(pos -> level.hasChunkAt(pos) && town.contains(pos)).toList();
     }
 
+    static @Nullable net.minecraft.network.chat.Component blockage(ServerLevel level, Resident resident, Town town) {
+        ItemStack shortStack = null;
+        for (BlockPos pos : loadedContainers(level, town)) {
+            if (NavOps.blocked(resident, pos)) {
+                continue;
+            }
+            Container chest = JobKit.containerAt(level, pos);
+            if (chest == null) {
+                continue;
+            }
+            for (int slot = 0; slot < chest.getContainerSize(); slot++) {
+                ItemStack stack = chest.getItem(slot);
+                if (stack.isEmpty() || com.bmf.bmfstown.sculpture.SculptureCraft.marked(stack)) {
+                    continue;
+                }
+                Rule rule = MasonRecycling.ruleOf(stack);
+                if (rule == null) {
+                    continue;
+                }
+                if (stack.getCount() < rule.batch()) {
+                    if (shortStack == null) {
+                        shortStack = stack.copyWithCount(1);
+                    }
+                    continue;
+                }
+                if (!MasonRecycling.canUse(level, resident, rule)) {
+                    String key = missingSpecialtyPerk(resident, rule);
+                    if (key != null) {
+                        return WorkReasons.reason("perk", net.minecraft.network.chat.Component.translatable(key));
+                    }
+                }
+            }
+        }
+        if (shortStack != null) {
+            return WorkReasons.reason("missing", shortStack.getHoverName());
+        }
+        return WorkReasons.reason("missing",
+                net.minecraft.network.chat.Component.translatable("work.bmfstown.label.salvage_material"));
+    }
+
+    static @Nullable String missingSpecialtyPerk(Resident resident, Rule rule) {
+        if (rule.specialty() == null) {
+            return null;
+        }
+        return switch (rule.specialty()) {
+            case COPPER -> resident.hasPerk(Perks.NODE_SM_MASTER, Perks.METALLURGY)
+                    ? null : "gui.bmfstown.resident.perk.msbname.1.0";
+            case QUARTZ, PRISMARINE -> resident.hasPerk(Perks.NODE_SM_MASTER, Perks.CRYSTALLOGRAPHY)
+                    ? null : "gui.bmfstown.resident.perk.msbname.1.1";
+            case GLASS -> resident.hasPerk(Perks.NODE_SM_MASTER, Perks.SILICATE_TECHNOLOGY)
+                    ? null : "gui.bmfstown.resident.perk.msbname.1.2";
+            default -> null;
+        };
+    }
+
     @Nullable
     static Plan plan(ServerLevel level, Resident resident, Town town, BlockPos post) {
         boolean batch = resident.hasPerk(Perks.NODE_SM_ADEPT, Perks.BATCH_PROCESSING);
@@ -47,6 +104,8 @@ final class MasonSalvagePlanner {
                 .filter(pos -> !NavOps.blocked(resident, pos))
                 .sorted(Comparator.comparingDouble((BlockPos pos) -> pos.distSqr(post))
                         .thenComparingLong(BlockPos::asLong)).toList();
+        // Explicit player work takes precedence without changing salvage ordering when there is no sketch.
+        Plan ordinaryCandidate = null;
         List<Source> leftovers = new ArrayList<>();
         BlockPos sample = null;
         int mixedSlots = 0;
@@ -58,6 +117,13 @@ final class MasonSalvagePlanner {
             List<Pick> nearby = new ArrayList<>();
             for (int slot = 0; slot < chest.getContainerSize(); slot++) {
                 ItemStack stack = chest.getItem(slot);
+                if (com.bmf.bmfstown.sculpture.SculptureCraft.marked(stack)) {
+                    ItemStack carved = com.bmf.bmfstown.sculpture.SculptureCraft.result(stack);
+                    if (!carved.isEmpty()) return new Plan(List.of(new Pickup(pos, List.of(new Pick(slot,stack.copyWithCount(1))))),
+                            List.of(new Round(carved.getItem(),1,1,carved)),null,null);
+                    continue;
+                }
+                if (ordinaryCandidate != null) continue;
                 if (sample == null && MasonMaterials.isNewSample(level, town, stack)) {
                     sample = pos;
                 }
@@ -66,7 +132,8 @@ final class MasonSalvagePlanner {
                     continue;
                 }
                 if (stack.getCount() >= rule.batch() && MasonRecycling.canUse(level, resident, rule)) {
-                    return ordinary(chest, pos, rule, batch);
+                    ordinaryCandidate = ordinary(chest, pos, rule, batch);
+                    if (ordinaryCandidate != null) continue;
                 }
                 if (mix && rule.specialty() == null && leftovers.size() < MIXED_BOX_LIMIT
                         && mixedSlots < MIXED_SLOT_LIMIT) {
@@ -78,6 +145,7 @@ final class MasonSalvagePlanner {
                 leftovers.add(new Source(pos, nearby));
             }
         }
+        if (ordinaryCandidate != null) return ordinaryCandidate;
         for (Source source : leftovers) {
             Plan local = mixed(List.of(source));
             if (local != null) {
@@ -100,7 +168,7 @@ final class MasonSalvagePlanner {
         int count = 0;
         for (int slot = 0; slot < chest.getContainerSize() && count < limit; slot++) {
             ItemStack stack = chest.getItem(slot);
-            if (stack.is(rule.input())) {
+            if (stack.is(rule.input()) && !com.bmf.bmfstown.sculpture.SculptureCraft.marked(stack)) {
                 int take = Math.min(limit - count, stack.getCount());
                 stock.add(new Pick(slot, stack.copyWithCount(take)));
                 count += take;

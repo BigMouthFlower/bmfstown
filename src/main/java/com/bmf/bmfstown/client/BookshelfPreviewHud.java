@@ -32,6 +32,7 @@ public final class BookshelfPreviewHud {
 
     private static Target target;
     private static Component title;
+    private static int appearance;
     private static int tick;
     private static int nextQueryTick;
     private static int nextRefreshTick;
@@ -81,11 +82,12 @@ public final class BookshelfPreviewHud {
         nextRefreshTick = tick + REFRESH_INTERVAL;
     }
 
-    public static void receive(BookshelfPreviewPackets.Name name) {
+    public static void receive(int id, Component text, int binding) {
         follow(pick(Minecraft.getInstance()));
-        if (!pending || target == null || name.id() != sequence || tick - sentTick >= EXPIRES_AFTER) return;
+        if (!pending || target == null || id != sequence || tick - sentTick >= EXPIRES_AFTER) return;
         pending = false;
-        title = name.text().getString().isBlank() ? null : name.text();
+        title = text.getString().isBlank() ? null : text;
+        appearance = binding;
         titleUntil = sentTick + EXPIRES_AFTER;
     }
 
@@ -97,12 +99,14 @@ public final class BookshelfPreviewHud {
         if (title == null || tick >= titleUntil) return;
 
         var gfx = event.getGuiGraphics();
-        int width = Math.min(300, gfx.guiWidth() - 32);
+        int width = Math.min(300, gfx.guiWidth() - (appearance == 0 ? 32 : 46));
         if (width < 40) return;
         var font = mc.font;
         var lines = font.getSplitter().splitLines(title, width, Style.EMPTY);
         int count = Math.min(2, lines.size());
         int top = gfx.guiHeight() / 2 - 13 - count * (font.lineHeight + 2);
+        var visible = new java.util.ArrayList<net.minecraft.util.FormattedCharSequence>(count);
+        int longest = 0;
         for (int i = 0; i < count; i++) {
             FormattedText text = lines.get(i);
             if (i == count - 1 && lines.size() > count) {
@@ -111,10 +115,17 @@ public final class BookshelfPreviewHud {
                         font.getSplitter().headByWidth(text, width - font.width(ellipsis), Style.EMPTY), ellipsis);
             }
             var line = Language.getInstance().getVisualOrder(text);
+            visible.add(line);
+            longest = Math.max(longest, font.width(line));
+        }
+        if (appearance != 0) BindingArt.label(gfx, (gfx.guiWidth()-longest)/2, top, longest,
+                count*(font.lineHeight+2)-2, appearance);
+        for (int i = 0; i < count; i++) {
+            var line = visible.get(i);
             int pixels = font.width(line);
             int x = (gfx.guiWidth() - pixels) / 2;
             int y = top + i * (font.lineHeight + 2);
-            gfx.fill(x - 4, y - 2, x + pixels + 4, y + font.lineHeight, 0xB0101010);
+            if (appearance == 0) gfx.fill(x - 4, y - 2, x + pixels + 4, y + font.lineHeight, 0xB0101010);
             gfx.drawString(font, line, x, y, 0xFFF8F8F8, true);
         }
     }

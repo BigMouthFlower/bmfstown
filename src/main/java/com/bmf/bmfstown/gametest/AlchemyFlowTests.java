@@ -180,7 +180,7 @@ public class AlchemyFlowTests {
         chest.setItem(slot++, new ItemStack(Items.FERMENTED_SPIDER_EYE));
         chest.setItem(slot, new ItemStack(Items.BLAZE_POWDER));
         chest.setChanged();
-        AlchemyScaffold.spawnAlchemist(s, helper,
+        var brewer = AlchemyScaffold.spawnAlchemist(s, helper,
                 "alch|minecraft:weakness|none", new BlockPos(4, 1, 5));
         helper.succeedWhen(() -> {
             if (AlchemyScaffold.countStamped(s, helper, Items.POTION,
@@ -188,6 +188,13 @@ public class AlchemyFlowTests {
                 throw new net.minecraft.gametest.framework.GameTestAssertException(
                         "等待水瓶直酿 4 瓶盖章虚弱药水");
             }
+            int credited = 0;
+            for (net.minecraft.world.Container stock : java.util.List.<net.minecraft.world.Container>of(chest, brewer.getInventory())) {
+                for (int slotIndex = 0; slotIndex < stock.getContainerSize(); slotIndex++) {
+                    if (brewer.getUUID().equals(com.bmf.bmfstown.workmanship.WorkCredit.maker(stock.getItem(slotIndex)))) credited++;
+                }
+            }
+            helper.assertTrue(credited == 4, "Each real brewed bottle and the fourth finished bottle retain the active maker");
         });
     }
 

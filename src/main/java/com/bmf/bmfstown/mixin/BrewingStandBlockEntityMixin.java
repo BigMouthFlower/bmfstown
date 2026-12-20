@@ -56,7 +56,20 @@ public abstract class BrewingStandBlockEntityMixin {
         if (level instanceof ServerLevel server && AlchemyGate.isLockedCombo(server, pos, bottle, reagent)) {
             return bottle;
         }
-        return original.call(brewing, reagent, bottle);
+        ItemStack result = original.call(brewing, reagent, bottle);
+        if (result != bottle && level instanceof ServerLevel server
+                && level.getBlockEntity(pos) instanceof BrewingStandBlockEntity stand)
+            return com.bmf.bmfstown.workmanship.WorkCredit.brewed(server,stand,reagent,bottle,result);
+        return result;
+    }
+
+    @Inject(method="saveAdditional", at=@At("TAIL"))
+    private void bmfstown$saveLabor(net.minecraft.nbt.CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries, CallbackInfo ci) {
+        com.bmf.bmfstown.workmanship.WorkCredit.saveBatch((BrewingStandBlockEntity)(Object)this,tag,registries);
+    }
+    @Inject(method="loadAdditional", at=@At("TAIL"))
+    private void bmfstown$loadLabor(net.minecraft.nbt.CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries, CallbackInfo ci) {
+        com.bmf.bmfstown.workmanship.WorkCredit.loadBatch((BrewingStandBlockEntity)(Object)this,tag,registries);
     }
 
     /** 起始酿造时间按效率缩放（原版常量 400）。 */

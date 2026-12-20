@@ -22,6 +22,38 @@ public final class WarriorEscortTests {
     private static final String ROOM = "fireworkstests.room13x6x11";
 
     @GameTest(template = ROOM)
+    public static void watchesMeetBeforeBoundaryAndNeverHoldDuty(GameTestHelper h) {
+        long absent=Long.MIN_VALUE;
+        for (long edge:new long[]{-12000,0,12000,24000,36000}) {
+            h.assertTrue(WarriorHandoverGoal.nextBoundary(edge-401)==absent,"too early");
+            h.assertTrue(WarriorHandoverGoal.nextBoundary(edge-400)==edge && WarriorHandoverGoal.nextBoundary(edge-1)==edge,"meeting window");
+            h.assertTrue(WarriorHandoverGoal.nextBoundary(edge)==absent && WarriorHandoverGoal.nextBoundary(edge+4000)==absent,"no catch-up ceremony");
+            h.assertTrue(WarriorDuty.onShift(true,edge)!=WarriorDuty.onShift(true,edge-1),"no extension of duty");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void watchUsesNearestPlazaAndSavesSpeechOnce(GameTestHelper h) {
+        var town=new com.bmf.bmfstown.town.Town(java.util.UUID.randomUUID(),"test","guard","minecraft:overworld",
+                new BlockPos(-11,63,-11),new BlockPos(11,75,11));
+        h.assertTrue(WarriorHandoverGoal.anchor(town).equals(new BlockPos(0,63,0)),"town fallback");
+        var mode=com.bmf.bmfstown.town.TownWandMode.PLAZA;
+        var far=new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(),"far",
+                new BlockPos(7,64,7),new BlockPos(9,68,9));
+        var near=new com.bmf.bmfstown.town.TownZone(java.util.UUID.randomUUID(),"near",
+                new BlockPos(-3,64,-3),new BlockPos(-1,68,-1));
+        town.addZone(mode,far); town.addZone(mode,near);
+        h.assertTrue(WarriorHandoverGoal.anchor(town).equals(new BlockPos(-2,64,-2)),"closest plaza regardless of insertion order");
+        var old=town.save();
+        old.getCompound("GuardSquads").remove("LastHandover");
+        h.assertTrue(com.bmf.bmfstown.town.Town.load(old).squads().lastHandover()==Long.MIN_VALUE,"old save must not suppress first meeting");
+        town.squads().markHandover(12000);
+        h.assertTrue(com.bmf.bmfstown.town.Town.load(town.save()).squads().lastHandover()==12000,"same boundary survives reload");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
     public static void escortHysteresisExactEdges(GameTestHelper h) {
         int start=Math.min(Config.WARRIOR_FOLLOW_START.get(),Config.WARRIOR_TELEPORT_DIST.get()-1);
         int stop=Math.min(start-1,Config.WARRIOR_FOLLOW_STOP.get());

@@ -516,11 +516,8 @@ public class ResidentMenu extends AbstractContainerMenu {
         if (id == BTN_TOGGLE_COPY) {
             if (this.resident.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR) {
                 var mode = this.resident.getWorkMode();
-                this.resident.setWorkMode(
-                        mode == com.bmf.bmfstown.entity.WorkMode.COPY
-                                ? com.bmf.bmfstown.entity.WorkMode.WRITE
-                                : com.bmf.bmfstown.entity.WorkMode.COPY,
-                        null, null);
+                if (mode == com.bmf.bmfstown.entity.WorkMode.COPY)
+                    this.resident.setWorkMode(com.bmf.bmfstown.entity.WorkMode.WRITE, null, null);
             }
             return true;
         }
@@ -734,6 +731,7 @@ public class ResidentMenu extends AbstractContainerMenu {
     /** 手册居民列表打开的面板：免距离关闭（用户定稿：远距离也保持打开）。 */
     private final boolean fromHandbook;
     private final Player viewer;
+    private String lastWorkReason;
     private EfficiencyPayload lastEfficiency;
     private EfficiencyPayload precedingEfficiency;
     private final com.bmf.bmfstown.entity.profile.EfficiencyRefresh efficiencyRefresh =
@@ -914,6 +912,20 @@ public class ResidentMenu extends AbstractContainerMenu {
     @Override
     public void broadcastChanges() {
         super.broadcastChanges();
+        if (resident != null && viewer instanceof net.minecraft.server.level.ServerPlayer player
+                && player.containerMenu == this && (lastWorkReason == null || player.tickCount % 10 == 0)) {
+            var reason = com.bmf.bmfstown.entity.WorkReasons.get(resident);
+            String json = net.minecraft.network.chat.Component.Serializer.toJson(reason, player.registryAccess());
+            if (!json.equals(lastWorkReason)) {
+                var update = new net.minecraft.nbt.CompoundTag();
+                update.putInt("Handle", resident.getId());
+                update.putInt("Container", containerId);
+                update.putString("WorkReason", json);
+                net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player,
+                        new com.bmf.bmfstown.network.BindingNetwork.View(update));
+                lastWorkReason = json;
+            }
+        }
         broadcastEfficiency(false);
     }
 

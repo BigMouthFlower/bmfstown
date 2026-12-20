@@ -4,6 +4,7 @@ import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.entity.profile.ResidentEfficiency;
 
 import com.bmf.bmfstown.book.BookContent;
+import com.bmf.bmfstown.book.ScholarPlans;
 import com.bmf.bmfstown.book.BookCredits;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.book.BookDrafting;
@@ -104,6 +105,7 @@ public class ScholarGoal extends Goal {
         ServerLevel level = serverLevel();
         if (level == null || !inWorkHours(level) || this.resident.getIdentity().townId() == null
                 || level.getGameTime() < this.retryWorkAt) return false;
+        ScholarPlans.prepare(level, resident);
         if (!activeWip().isEmpty()) {
             BookContent content = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
             if (content != null && content.isFinished()) return true;
@@ -115,8 +117,12 @@ public class ScholarGoal extends Goal {
         if (WorkBreaks.active(this.resident, level)) return false;
         boolean supplies = hasItem(resident.getInventory(), Items.BOOK)
                 && hasItem(resident.getInventory(), Items.INK_SAC);
-        if ((copying() && firstFinishedBookInBag().isEmpty())
-                || (!supplies && !claimSupplies(level))) {
+        if ((copying() && !ScholarPlans.hasSelection(resident))) {
+            WorkReasons.set(resident, ScholarPlans.message("select"));
+            this.retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+            return false;
+        }
+        if (!supplies && !claimSupplies(level)) {
             this.retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
             return false;
         }
@@ -151,7 +157,7 @@ public class ScholarGoal extends Goal {
 
     /** 是否处于抄书模式（写作/抄书的过程物、内容来源、速度修正都由此分叉）。 */
     private boolean copying() {
-        return this.resident.getWorkMode() == WorkMode.COPY;
+        return ScholarPlans.copying(this.resident);
     }
 
     /** 当前模式的 WIP（写书 = writingBook；抄书 = copyingBook）。 */
@@ -173,22 +179,29 @@ public class ScholarGoal extends Goal {
         }
     }
 
-    /**
-     * 背包里的第一本成书（抄书的底本）。<b>只扫背包容器</b>——写作/抄写
-     * 过程槽是独立字段、知识装备只记 id，都不在背包容器里，天然不会被
-     * 误选为底本（用户 16:30 特意叮嘱的判定边界）。
-     */
-    private ItemStack firstFinishedBookInBag() {
-        var bag = this.resident.getInventory();
-        for (int i = 0; i < bag.getContainerSize(); i++) {
-            ItemStack stack = bag.getItem(i);
-            if (stack.is(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get())
-                    && stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()) != null
-                    && stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()).isFinished()) {
-                return stack;
-            }
+    private ScholarPlans.Shelf pickup;
+    private long nextPlanCheck;
+
+    private boolean fetchSource(ServerLevel level) {
+        if (!ScholarPlans.needsSource(resident)) return true;
+        if (pickup == null) pickup = ScholarPlans.locate(level, resident);
+        if (pickup == null) {
+            WorkReasons.set(resident, ScholarPlans.message("unavailable"));
+            retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+            return false;
         }
-        return ItemStack.EMPTY;
+        var nav = workstation.approach(resident, pickup.pos(), OPEN_RANGE, Config.STROLL_SPEED.get());
+        if (nav == NavOps.Nav.MOVING) return false;
+        boolean arrived = nav == NavOps.Nav.ARRIVED && NavOps.canInteract(resident, pickup.pos(), OPEN_RANGE);
+        boolean taken = arrived && ScholarPlans.take(level, resident, pickup);
+        workstation.reset();
+        pickup = null;
+        if (!taken) {
+            WorkReasons.set(resident, arrived ? ScholarPlans.message("unavailable")
+                    : WorkReasons.reason("path", Blocks.CHISELED_BOOKSHELF.getName()));
+            retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+        } else WorkReasons.clear(resident);
+        return taken;
     }
 
     @Override
@@ -198,6 +211,7 @@ public class ScholarGoal extends Goal {
 
     @Override
     public void start() {
+        this.pickup = null;
         this.retryCooldown = 0;
         this.phase = Phase.GO_INPUT;
         this.resident.setScholarVisual(false);
@@ -257,6 +271,10 @@ public class ScholarGoal extends Goal {
 
     /** 去料箱：没认领（或失效）先在图书馆区里认领一个含书墨的容器。 */
     private void tickGoInput(ServerLevel level) {
+        if (level.getGameTime() >= nextPlanCheck) {
+            nextPlanCheck = level.getGameTime() + 40;
+            ScholarPlans.prepare(level, resident);
+        }
         // 断点续写：WIP 已含书墨（取料时合成过），不用再去料箱
         BookContent carried = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         if (carried != null && carried.isFinished()) {
@@ -265,7 +283,7 @@ public class ScholarGoal extends Goal {
         }
         if (!activeWip().isEmpty()
                 || (hasItem(resident.getInventory(), Items.BOOK) && hasItem(resident.getInventory(), Items.INK_SAC))) {
-            this.phase = Phase.GO_LECTERN;
+            if (fetchSource(level)) this.phase = Phase.GO_LECTERN;
             return;
         }
         if (!validInput(level)) {
@@ -277,6 +295,7 @@ public class ScholarGoal extends Goal {
         switch (this.workstation.approach(this.resident, this.inputPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                WorkReasons.set(resident, WorkReasons.reason("path", Blocks.CHEST.getName()));
                 this.retryCooldown = IDLE_RETRY_TICKS; // 料箱到不了：待机（箱已拉黑）
                 return;
             }
@@ -348,6 +367,7 @@ public class ScholarGoal extends Goal {
 
     /** 去讲台：没认领先认领；到位后开写（消耗随身书墨合成 WIP）。 */
     private void tickGoLectern(ServerLevel level) {
+        if (!fetchSource(level)) return;
         if (!validLectern(level)) {
             workstation.reset();
             if (!claimLectern(level)) {
@@ -359,6 +379,7 @@ public class ScholarGoal extends Goal {
         switch (this.workstation.work(this.resident, this.lecternPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                WorkReasons.set(resident, WorkReasons.reason("path", Blocks.LECTERN.getName()));
                 this.lecternPos = null;
                 this.retryCooldown = IDLE_RETRY_TICKS; // 台不可用，换台后仍续写同一份书稿
                 return;
@@ -377,9 +398,9 @@ public class ScholarGoal extends Goal {
             BookContent content;
             ItemStack stack = new ItemStack(com.bmf.bmfstown.ModItems.WRITING_BOOK.get());
             if (copying()) {
-                // ---- 抄书：以背包第一本成书为底本（不消费底本，不吃奖池，
+                // ---- 抄书：使用从书架借出的指定底本（不消费底本，不吃奖池，
                 //      不吃卡点——底本成书必然已解除，抄本直接带着通过标记） ----
-                ItemStack source = firstFinishedBookInBag();
+                ItemStack source = ScholarPlans.source(resident);
                 if (source.isEmpty()) {
                     this.retryCooldown = IDLE_RETRY_TICKS;
                     this.phase = Phase.GO_INPUT;
@@ -417,6 +438,7 @@ public class ScholarGoal extends Goal {
                 BookCredits.beginOriginal(stack, this.resident);
             }
             stack.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
+            WorkReasons.clear(resident);
             setActiveWip(stack);
             // The existing new-book opportunity belongs to a real new manuscript, not to Goal polling.
             WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get());
@@ -439,11 +461,14 @@ public class ScholarGoal extends Goal {
         }
         // ---- 50% 卡点（仅 perk 书）：传奇判定 + 自动跟随实践 ----
         if (content.isStuck() && !legendPresent(level, content)) {
+            if (content.draft() instanceof BookDraft.Perk perk)
+                WorkReasons.set(resident, ScholarPlans.message("practice", ProfessionType.byName(perk.professionId()).displayName()));
             sayStuckOnce(level);
             pickPracticeTarget(level, content);
             return false; // 本 Goal 让位给 ScholarFollowGoal
         }
 
+        WorkReasons.clear(resident);
         // ---- 在岗 tick 累计（效率乘数，小数桶积少成多）----
         com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.lecternPos);
         double tickEfficiency = ResidentEfficiency.scholarship(this.resident, content, copying());
@@ -557,8 +582,10 @@ public class ScholarGoal extends Goal {
     private boolean claimSupplies(ServerLevel level) {
         boolean carriedBook = hasItem(resident.getInventory(), Items.BOOK);
         boolean carriedInk = hasItem(resident.getInventory(), Items.INK_SAC);
+        boolean anyBook = carriedBook, anyInk = carriedInk, blocked = false;
         for (BlockPos pos : libraryContainers(level)) {
             if (NavOps.blocked(this.resident, pos)) {
+                blocked = true;
                 continue; // 寻路黑名单：放弃过的料箱 10 秒内不认领
             }
             Container c = containerAt(pos);
@@ -572,25 +599,34 @@ public class ScholarGoal extends Goal {
                 book |= st.is(Items.BOOK);
                 ink |= st.is(Items.INK_SAC);
             }
+            anyBook |= book;
+            anyInk |= ink;
             if (book && ink) {
                 this.inputPos = pos;
                 this.jobState().putLibraryInput(pos);
                 return true;
             }
         }
+        WorkReasons.set(resident, blocked ? WorkReasons.reason("path", Blocks.CHEST.getName())
+                : anyBook && anyInk ? ScholarPlans.message("together")
+                : WorkReasons.reason("missing", !anyBook && !anyInk ? ScholarPlans.message("both")
+                : new ItemStack(anyBook ? Items.INK_SAC : Items.BOOK).getHoverName()));
         return false;
     }
 
     /** Never share a lectern; a waiting scholar keeps the original manuscript. */
     private boolean claimLectern(ServerLevel level) {
         BlockPos first = null;
+        String reason = "station";
         for (BlockPos pos : libraryBlocks(level, Blocks.LECTERN)) {
-            if (NavOps.blocked(this.resident, pos)) continue;
+            if (NavOps.blocked(this.resident, pos)) { reason = "path"; continue; }
+            reason = "busy";
             if (!StandingClaims.inUse(level, pos, resident)) {
                 first = pos;
                 break;
             }
         }
+        if (first == null) WorkReasons.set(resident, WorkReasons.reason(reason, Blocks.LECTERN.getName()));
         this.lecternPos = first;
         jobState().putLibraryLectern(first);
         return first != null;
@@ -607,11 +643,13 @@ public class ScholarGoal extends Goal {
         if (finished.isEmpty()) return;
         content = finished.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         if (shelf == null || !insertShelf(level, shelf, finished)) {
-            JobKit.stowOrDrop(this.resident, finished);
+            ScholarPlans.returnBook(level, resident, finished);
         }
         setActiveWip(ItemStack.EMPTY);
         this.resident.setScholarVisual(false);
         settlePublication(content, level);
+        ScholarPlans.published(level, resident);
+        nextPlanCheck = 0;
         com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "rare_books", this.resident);
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.BOOKS_WRITTEN, 1);

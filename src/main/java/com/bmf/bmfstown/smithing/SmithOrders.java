@@ -86,7 +86,11 @@ public final class SmithOrders extends SavedData {
     static ListTag saveItems(ServerLevel l,List<ItemStack> list){var ls=new ListTag();for(var stack:list)if(!stack.isEmpty())ls.add(stack.save(l.registryAccess()));return ls;}
     public record Plan(int slot,String op,ItemStack item,List<Charge> charges,int ticks){}
     public record Charge(int slot,ItemStack stack){}
-    private static boolean repairMat(ItemStack target,ItemStack m){return !m.isEmpty()&&!m.is(target.getItem())&&!m.isDamageableItem()&&ArmoryOrders.slotFor(m)==null&&m.getComponentsPatch().isEmpty()&&target.getItem().isValidRepairItem(target,m);}
+    public static boolean repairMat(ItemStack target,ItemStack m){return !m.isEmpty()&&!m.is(target.getItem())&&!m.isDamageableItem()&&ArmoryOrders.slotFor(m)==null&&m.getComponentsPatch().isEmpty()&&target.getItem().isValidRepairItem(target,m);}
+    public static int repairCost(ItemStack workpiece,Resident smith) {
+        int per=SmithWork.repairAmount(workpiece,smith);
+        return (int)((workpiece.getDamageValue()+(long)per-1)/per);
+    }
     public static String quote(ServerPlayer p,Resident smith,int selected,String op,String label,List<Plan> plans){
         return quote(p,smith,selected,op,label,plans,new CompoundTag());
     }
@@ -111,7 +115,7 @@ public final class SmithOrders extends SavedData {
             if(repair&&(workpiece.isEmpty()||!workpiece.isDamaged()))continue;
             if(op.equals("rename")&&(label.isBlank()||label.length()>50||label.codePoints().anyMatch(Character::isISOControl)))return "name";
             if(!op.equals("rename")&&!repair&&!SmithOrderGear.supports(item,op))continue;
-            int per=Math.max(1,SmithWork.repairAmount(workpiece,smith));int need=repair?(int)((workpiece.getDamageValue()+(long)per-1)/per):SmithOrderGear.price(item,op);int requested=need;
+            int need=repair?repairCost(workpiece,smith):SmithOrderGear.price(item,op);int requested=need;
             var charges=new ArrayList<Charge>();for(int i=0;i<36&&need>0;i++){var m=remaining.get(i);if(i==slot||chosen.contains(i)||m.isEmpty()||!(repair?repairMat(workpiece,m):SmithOrderGear.isMaterial(item,op,m)))continue;int n=Math.min(need,m.getCount());charges.add(new Charge(i,m.copyWithCount(n)));m.shrink(n);need-=n;}
             if(need>0){shortage=true;var d=new CompoundTag();d.putString("For",workpiece.getHoverName().getString());var material=repair?repairHint(workpiece):SmithGear.material(item,op);d.putString("Material",material.isEmpty()?"":material.getDescriptionId());d.putInt("Required",requested);d.putInt("Have",requested-need);shortageText.add(d);continue;}
             plans.add(new Plan(slot,op,item.copy(),charges,SmithWork.orderTicks(smith,op,workpiece)));remaining.set(slot,ItemStack.EMPTY);

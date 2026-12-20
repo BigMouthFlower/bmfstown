@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -96,6 +97,35 @@ public class StonemasonGoal extends Goal {
 
     private final Resident resident;
     private final WorkstationApproach workstation = new WorkstationApproach();
+
+    private void clearReason() {
+        WorkReasons.clear(this.resident);
+    }
+
+    private void reasonPath(Component station) {
+        WorkReasons.set(this.resident, WorkReasons.reason("path", station));
+    }
+
+    private void reasonStation(Component station) {
+        WorkReasons.set(this.resident, WorkReasons.reason("station", station));
+    }
+
+    private static Component label(String key) {
+        return Component.translatable("work.bmfstown.label." + key);
+    }
+
+    private static Component perkName(String branch, String talent) {
+        String key = com.bmf.bmfstown.entity.profile.Perks.HOMOGENIZATION.equals(talent)
+                || com.bmf.bmfstown.entity.profile.Perks.BATCH_PROCESSING.equals(talent)
+                ? "gui.bmfstown.resident.perk.msbname.0."
+                        + (com.bmf.bmfstown.entity.profile.Perks.BATCH_PROCESSING.equals(talent) ? "1" : "0")
+                : switch (branch == null ? "" : branch) {
+                    case "metallurgy" -> "gui.bmfstown.resident.perk.msbname.1.0";
+                    case "crystallography" -> "gui.bmfstown.resident.perk.msbname.1.1";
+                    default -> "gui.bmfstown.resident.perk.msbname.1.2";
+                };
+        return Component.translatable(key);
+    }
 
     // ---- 岗位上下文 ----
     private BlockPos postPos;
@@ -205,13 +235,16 @@ public class StonemasonGoal extends Goal {
         }
         if (this.resident.getProfession() != ProfessionType.STONEMASON
                 || this.resident.isSleeping() || this.resident.isForaging()) {
+            this.clearReason();
             return false;
         }
         ServerLevel level = serverLevel();
         if (level == null || !inWorkHours(level)) {
+            this.clearReason();
             return false;
         }
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
+            this.clearReason();
             return false; // 周末不上班
         }
         // 城镇里没有登记容器 / 没有切石机：连扫描都省了（节流）
@@ -219,7 +252,13 @@ public class StonemasonGoal extends Goal {
         if (town == null) {
             return false;
         }
-        if (town.workshop().containers.isEmpty() || town.workshop().stations.isEmpty()) {
+        if (town.workshop().containers.isEmpty()) {
+            WorkReasons.set(this.resident, WorkReasons.reason("storage"));
+            this.nextScanAt = this.resident.tickCount + 60;
+            return false;
+        }
+        if (town.workshop().stations.isEmpty()) {
+            this.reasonStation(label("stonecutter"));
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
         }
@@ -232,6 +271,8 @@ public class StonemasonGoal extends Goal {
         }
         this.plan = hasCargo() ? null : MasonSalvagePlanner.plan(level, this.resident, town, this.postPos);
         if (!hasCargo() && this.plan == null) {
+            WorkReasons.set(this.resident,
+                    MasonSalvagePlanner.blockage(level, this.resident, town));
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
             releaseClaim();
@@ -240,9 +281,11 @@ public class StonemasonGoal extends Goal {
         if (!hasCargo() && WorkBreaks.defer(this.resident, level, Math.max(100, Config.SALVAGE_TICKS_PER_BATCH.get()))) {
             this.plan = null;
             releaseClaim();
+            this.clearReason(); // 摸鱼休息不是失败
             return false;
         }
         this.shortageIdle = false;
+        this.clearReason();
         return true;
     }
 
@@ -254,9 +297,14 @@ public class StonemasonGoal extends Goal {
         ServerLevel level = serverLevel();
         if (level == null || this.resident.isSleeping() || this.resident.isForaging()
                 || !inWorkHours(level)) {
+            if (level != null && (this.resident.isSleeping() || this.resident.isForaging()
+                    || !inWorkHours(level))) {
+                this.clearReason();
+            }
             return false;
         }
         if (this.resident.getProfession() != ProfessionType.STONEMASON) {
+            this.clearReason();
             return false;
         }
         if (this.shortageIdle) {
@@ -275,6 +323,7 @@ public class StonemasonGoal extends Goal {
     public void start() {
         this.running = true;
         this.retryCooldown = 0;
+        this.clearReason();
         this.phase = Phase.GO_POST;
         this.fetchTarget = null;
         this.storeTarget = null;
@@ -363,13 +412,17 @@ public class StonemasonGoal extends Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 到不了这台：拉黑并换一台
+                this.reasonPath(label("stonecutter"));
                 NavOps.blocked(this.resident, this.postPos);
                 releaseClaim();
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
             case MOVING -> {
             }
-            case ARRIVED -> this.phase = Phase.SCAN;
+            case ARRIVED -> {
+                this.clearReason();
+                this.phase = Phase.SCAN;
+            }
         }
     }
 
@@ -387,10 +440,12 @@ public class StonemasonGoal extends Goal {
             this.plan = MasonSalvagePlanner.plan(level, this.resident, town, this.postPos);
         }
         if (this.plan == null) {
+            WorkReasons.set(this.resident, MasonSalvagePlanner.blockage(level, this.resident, town));
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
             return;
         }
+        this.clearReason();
         beginPickup();
     }
 
@@ -402,12 +457,16 @@ public class StonemasonGoal extends Goal {
 
     private void tickFetchGo(ServerLevel level) {
         if (!planAllowed(level) || pickupContainer(level) == null) {
+            if (pickupContainer(level) == null) {
+                WorkReasons.set(this.resident, WorkReasons.reason("storage"));
+            }
             abandon(level);
             return;
         }
         switch (this.workstation.approach(this.resident, this.fetchTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.reasonPath(label("chest"));
                 NavOps.blocked(this.resident, this.fetchTarget);
                 abandon(level);
             }
@@ -450,6 +509,11 @@ public class StonemasonGoal extends Goal {
             return;
         }
         if (!take(chest, this.plan.pickups().get(this.pickupIndex))) {
+            ItemStack expected = this.plan.pickups().get(this.pickupIndex).picks().isEmpty()
+                    ? ItemStack.EMPTY
+                    : this.plan.pickups().get(this.pickupIndex).picks().getFirst().stack();
+            WorkReasons.set(this.resident, WorkReasons.reason("missing",
+                    expected.isEmpty() ? label("salvage_material") : expected.getHoverName()));
             abandon(level);
             return;
         }
@@ -500,8 +564,20 @@ public class StonemasonGoal extends Goal {
                 || this.resident.getIdentity().profession() != ProfessionType.STONEMASON) {
             return false;
         }
-        return (this.plan.perk() == null || this.resident.hasPerk(Perks.NODE_SM_ADEPT, this.plan.perk()))
-                && (this.plan.rule() == null || MasonRecycling.canUse(level, this.resident, this.plan.rule()));
+        if (this.plan.perk() != null
+                && !this.resident.hasPerk(Perks.NODE_SM_ADEPT, this.plan.perk())) {
+            WorkReasons.set(this.resident, WorkReasons.reason("perk",
+                    perkName(null, this.plan.perk())));
+            return false;
+        }
+        if (this.plan.rule() != null && !MasonRecycling.canUse(level, this.resident, this.plan.rule())) {
+            String key = MasonSalvagePlanner.missingSpecialtyPerk(this.resident, this.plan.rule());
+            if (key != null) {
+                WorkReasons.set(this.resident, WorkReasons.reason("perk", Component.translatable(key)));
+            }
+            return false;
+        }
+        return true;
     }
 
     private void abandon(ServerLevel level) {
@@ -546,6 +622,7 @@ public class StonemasonGoal extends Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 走不回岗位：把这批料退回箱子，避免揣着料卡死
+                this.reasonPath(label("stonecutter"));
                 abandon(level);
                 NavOps.blocked(this.resident, this.postPos);
                 releaseClaim();
@@ -568,6 +645,7 @@ public class StonemasonGoal extends Goal {
         NavOps.Nav atBench = this.workstation.work(this.resident, this.postPos, OPEN_RANGE, Config.STROLL_SPEED.get());
         if (atBench != NavOps.Nav.ARRIVED) {
             if (atBench == NavOps.Nav.STUCK) {
+                this.reasonPath(label("stonecutter"));
                 abandon(level);
                 releaseClaim();
                 this.retryCooldown = IDLE_RETRY_TICKS;
@@ -597,17 +675,19 @@ public class StonemasonGoal extends Goal {
             }
         }
         for (int left = round.count(); left > 0;) {
-            ItemStack stack = new ItemStack(round.output(), left);
+            ItemStack stack = round.carved().isEmpty() ? new ItemStack(round.output(), left) : round.carved().copyWithCount(left);
+            if (!round.carved().isEmpty()) com.bmf.bmfstown.sculpture.SculptureCraft.signCompletion(stack, this.resident.getUUID());
             stack.limitSize(stack.getMaxStackSize());
             this.pending.add(stack);
             left -= stack.getCount();
         }
         this.resident.addSkillXp(ProfessionType.STONEMASON.mainSkill(), round.count() * Config.SALVAGE_XP_PER_UNIT.get());
-        this.resident.getLedger().add(
+        if (round.carved().isEmpty()) this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.MATERIALS_SAVED, round.count());
         if (++this.roundIndex < this.plan.rounds().size()) {
             this.workTicksLeft = salvageTicks();
         } else {
+            this.clearReason();
             clearPlan();
             this.phase = Phase.SCAN;
         }
@@ -626,6 +706,7 @@ public class StonemasonGoal extends Goal {
                     c -> canAcceptPending(c));
             if (this.storeTarget == null) {
                 // 全满：通货留在身上，待机等玩家清箱（不丢不刷）
+                WorkReasons.set(this.resident, WorkReasons.reason("storage"));
                 this.retryCooldown = IDLE_RETRY_TICKS;
                 return;
             }
@@ -634,6 +715,7 @@ public class StonemasonGoal extends Goal {
         switch (this.workstation.approach(this.resident, this.storeTarget,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.reasonPath(label("chest"));
                 this.storeTarget = null;
                 this.retryCooldown = IDLE_RETRY_TICKS;
             }
@@ -683,6 +765,9 @@ public class StonemasonGoal extends Goal {
         this.storeTarget = null;
         // 存完回岗位，别越跑越远（石匠绑在切石机上）
         this.phase = this.pending.isEmpty() ? Phase.GO_POST : Phase.STORE_GO;
+        if (this.pending.isEmpty()) {
+            this.clearReason();
+        }
     }
 
     // ==========================================================
@@ -705,15 +790,21 @@ public class StonemasonGoal extends Goal {
         UUID self = this.resident.getUUID();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
+        boolean anyStonecutter = false;
+        boolean anyBlocked = false;
+        boolean anyTaken = false;
         for (Long p : town.workshop().stations) {
             BlockPos pos = BlockPos.of(p);
             if (!town.contains(pos) || !isStonecutter(level, pos)) {
                 continue; // 不是切石机（可能是工作台/已拆）：跳过
             }
+            anyStonecutter = true;
             if (NavOps.blocked(this.resident, pos)) {
+                anyBlocked = true;
                 continue; // 寻路黑名单：放弃过的台 10 秒内不认领
             }
             if (WorkshopClaims.isTaken(p, self)) {
+                anyTaken = true;
                 continue;
             }
             double d = pos.distSqr(this.resident.blockPosition());
@@ -723,6 +814,15 @@ public class StonemasonGoal extends Goal {
             }
         }
         if (best == null) {
+            if (!anyStonecutter) {
+                this.reasonStation(label("stonecutter"));
+            } else if (anyTaken && !anyBlocked) {
+                WorkReasons.set(this.resident, WorkReasons.reason("busy", label("stonecutter")));
+            } else if (anyBlocked) {
+                this.reasonPath(label("stonecutter"));
+            } else if (anyTaken) {
+                WorkReasons.set(this.resident, WorkReasons.reason("busy", label("stonecutter")));
+            }
             return false;
         }
         WorkshopClaims.put(best.asLong(), self);

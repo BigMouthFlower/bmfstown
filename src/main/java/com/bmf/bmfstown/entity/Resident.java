@@ -782,6 +782,7 @@ public class Resident extends PathfinderMob {
         // 只有玩家确实远离战场时才能抢占近战；普通随行仍让位给近战与盾牌。
         this.goalSelector.addGoal(2, new WarriorGoals.FollowPlayerGoal(this, true));
         this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this, false));
+        this.goalSelector.addGoal(4, new WarriorHandoverGoal(this));
         this.goalSelector.addGoal(4, new EquipmentRepairGoal(this));
         this.goalSelector.addGoal(4, new SmithOrderGoal(this));
         this.goalSelector.addGoal(4, new ArmoryGoal(this));
@@ -794,6 +795,7 @@ public class Resident extends PathfinderMob {
         this.goalSelector.addGoal(4, new BookkeeperGoal(this));
         // ---- 学者写书（v0.11：图书馆/讲台自动认领，见 ScholarGoal） ----
         // 跟随观察（途径 B）与写作互斥（两 Goal 各自 canUse 判 followResidentId）
+        this.goalSelector.addGoal(3, new BindingGoal(this));
         this.goalSelector.addGoal(4, new ScholarGoal(this));
         this.goalSelector.addGoal(4, new ScholarFollowGoal(this));
         // ---- 炼金术士真酿造（v0.12：酿造台岗位池自动认领，见 AlchemistGoal） ----
@@ -1347,7 +1349,7 @@ public class Resident extends PathfinderMob {
                 .map(net.minecraft.world.entity.ai.goal.WrappedGoal::getGoal)
                 .anyMatch(goal -> goal instanceof WorkerGoal || goal instanceof FireworksmanGoal
                         || goal instanceof StonemasonGoal || goal instanceof MasonDecorationGoal
-                        || goal instanceof ScholarGoal || goal instanceof ScholarFollowGoal
+                        || goal instanceof ScholarGoal || goal instanceof BindingGoal || goal instanceof ScholarFollowGoal
                         || goal instanceof AlchemistGoal || goal instanceof TavernkeepGoal
                         || goal instanceof EquipmentRepairGoal || goal instanceof SmithOrderGoal
                         || goal instanceof ReturnCargoGoal || goal instanceof ArmoryGoal);
@@ -1461,6 +1463,13 @@ public class Resident extends PathfinderMob {
      */
     public void setWorkMode(WorkMode mode, @Nullable UUID followPlayerId, @Nullable BlockPos post) {
         com.bmf.bmfstown.town.GuardSquads.dismissQueued(this);
+        if (mode != getWorkMode()) {
+            if (getWorkMode() == WorkMode.COPY)
+                com.bmf.bmfstown.book.ScholarPlans.stopPersonal(this);
+            else if (level() instanceof ServerLevel server && com.bmf.bmfstown.book.ScholarPlans.hasJob(this))
+                com.bmf.bmfstown.book.ScholarPlans.release(server, this);
+            WorkReasons.clear(this);
+        }
         this.setWorkModeRaw(mode);
         this.jobState.setWorkMode(mode);
         this.jobState.setFollowPlayerId(followPlayerId);
@@ -1675,6 +1684,7 @@ public class Resident extends PathfinderMob {
         this.townOrderCargo.forEach(this::spawnAtLocation);
         this.townOrderCargo.clear();
         if (this.level() instanceof ServerLevel level) {
+            com.bmf.bmfstown.book.ScholarPlans.release(level, this);
             releaseUnusedTownOrder(level);
         }
         // 学者的在写原稿和在抄稿件是两个独立物品槽。
@@ -1953,6 +1963,7 @@ public class Resident extends PathfinderMob {
     @Override
     public void addAdditionalSaveData(CompoundTag tag) {
         super.addAdditionalSaveData(tag);
+        tag.putBoolean("LibraryLoansTracked", true);
         // 边界情况：恰好存档时正在吃那一口。
         //
         // 此时主手和背包第 eatingSlot 格处于"对调"状态：
@@ -2086,6 +2097,16 @@ public class Resident extends PathfinderMob {
         if (tag.contains("ResidentInventory", Tag.TAG_COMPOUND)) {
             this.inventory.load(tag.getCompound("ResidentInventory"), this.registryAccess());
         }
+        // Pre-tracking readers kept the borrowed copy in their main hand. Never infer
+        // ownership from an unmarked ordinary book in the resident inventory.
+        if (!tag.getBoolean("LibraryLoansTracked") && !this.identity.isForeignVisitor()) {
+            ItemStack hand = getMainHandItem();
+            var content = hand.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+            if (content != null && content.isFinished() && content.townId().equals(this.identity.townId())
+                    && hand.is(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get())) {
+                com.bmf.bmfstown.book.LibraryReturns.markPendingReturn(hand);
+            }
+        }
         // 写作中的书与跟随目标
         if (tag.contains("WritingBook", Tag.TAG_COMPOUND)) {
             ItemStack.parse(this.registryAccess(), tag.getCompound("WritingBook"))
@@ -2199,10 +2220,11 @@ public class Resident extends PathfinderMob {
             containerFx(sl, this.pendingLidClose, false);
             this.pendingLidClose = null;
         }
-        // ---- 孤儿书清扫网（v0.12.1）：每 5 秒一次，任何路径漏还的书数秒内归架 ----
-        if (!this.identity.isForeignVisitor() && this.tickCount % 100 == 0
+        // ---- 孤儿书清扫网（v0.12.1）：每 5 秒错峰一次；只对带归还候选者扫架 ----
+        if (!this.identity.isForeignVisitor() && (this.tickCount + this.getId()) % 100 == 0
                 && this.level() instanceof ServerLevel sl && this.leisureGoal != null) {
-            com.bmf.bmfstown.leisure.LibraryReadActivity.sweepOrphanBook(
+            com.bmf.bmfstown.book.ScholarPlans.maintain(sl, this);
+            com.bmf.bmfstown.book.LibraryReturns.sweepOrphanBook(
                     this, sl, this.leisureGoal.isReadingNow());
         }
         super.customServerAiStep();

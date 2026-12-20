@@ -141,11 +141,12 @@ public class LibraryPracticeTests {
         return book;
     }
 
-    /** 还书清扫网：不在阅读状态的镇民，手里的书被送回登记书架。 */
+    /** 还书清扫网：不在阅读状态的镇民，待还标记的书被送回登记书架。 */
     @GameTest(template = "room9x4x9", timeoutTicks = 400)
     public static void sweepReturnsOrphanBook(GameTestHelper helper) {
         Scene sc = scene(helper, true);
         ItemStack book = contentBook(sc.resident().getIdentity().townId());
+        com.bmf.bmfstown.book.LibraryReturns.markPendingReturn(book);
         sc.resident().setItemInHand(InteractionHand.MAIN_HAND, book);
         LibraryReadActivity.sweepOrphanBook(sc.resident(), helper.getLevel(), false);
         if (!sc.resident().getMainHandItem().isEmpty()) {
@@ -294,8 +295,15 @@ public class LibraryPracticeTests {
         advanceToPublication(goal, scholar);
         var delivered = helper.getLevel().getEntitiesOfClass(ItemEntity.class, scholar.getBoundingBox().inflate(2),
                 item -> item.getItem().is(ModItems.FINISHED_BOOK.get()));
-        helper.assertTrue(delivered.size() == 1, "书架不可用且背包满时，应在学者脚边交付一本书");
-        assertFinishedTestBook(helper, delivered.getFirst().getItem());
+        helper.assertTrue(delivered.isEmpty() && com.bmf.bmfstown.book.LibraryReturns.isPendingReturn(scholar.getMainHandItem()),
+                "无书架且背包满时，空闲主手保管待还成书");
+        assertFinishedTestBook(helper, scholar.getMainHandItem());
+        helper.setBlock(SHELF_REL, Blocks.CHISELED_BOOKSHELF);
+        com.bmf.bmfstown.book.LibraryReturns.sweepOrphanBook(scholar, helper.getLevel(), false);
+        helper.assertTrue(scholar.getMainHandItem().isEmpty(), "恢复书架后补归档");
+        var shelf = (net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)
+                helper.getLevel().getBlockEntity(helper.absolutePos(SHELF_REL));
+        assertFinishedTestBook(helper, shelf.getItem(0));
         helper.assertTrue(scholar.getLedger().get(ResidentLedger.Keys.BOOKS_WRITTEN) == 1,
                 "兜底交付同样只结算一本");
         helper.succeed();

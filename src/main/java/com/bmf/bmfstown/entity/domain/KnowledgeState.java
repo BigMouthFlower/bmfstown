@@ -126,9 +126,9 @@ public class KnowledgeState {
 
     /** 读完一本闲书：学识 +1、总阅读数 +1、记入"读过"（活动结算点调用一次）。 */
     public void onIdleBookFinished(long seed) {
+        if (!this.readSeeds.add(seed)) return;
         this.literacy++;
         this.totalBooksRead++;
-        this.readSeeds.add(seed);
     }
 
     /**

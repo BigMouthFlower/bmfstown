@@ -14,6 +14,7 @@ import com.bmf.bmfstown.town.TownWandMode;
 import com.bmf.bmfstown.town.TownZone;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
@@ -144,6 +145,42 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private java.util.Map<String, String> lastPickReasons;
     /** 诊断日志去重（key→上次内容；内容变化才输出——链路全程可见且不刷屏）。 */
     private final java.util.Map<String, String> diagLog = new HashMap<>();
+    /** 当前展示中的原因是否来自缺料播报；缺料解除时只清这一种，避免误清寻路失败。 */
+    private boolean shortageReasonSet;
+
+    private void clearReason() {
+        WorkReasons.clear(this.resident);
+        this.shortageReasonSet = false;
+    }
+
+    private static Component label(String key) {
+        return Component.translatable("work.bmfstown.label." + key);
+    }
+
+    private void failPath(Component station) {
+        WorkReasons.set(this.resident, WorkReasons.reason("path", station));
+        this.shortageReasonSet = false;
+    }
+
+    private void failStation(Component station) {
+        WorkReasons.set(this.resident, WorkReasons.reason("station", station));
+        this.shortageReasonSet = false;
+    }
+
+    private void failStorage() {
+        WorkReasons.set(this.resident, WorkReasons.reason("storage"));
+        this.shortageReasonSet = false;
+    }
+
+    private void failMissing(Component material) {
+        WorkReasons.set(this.resident, WorkReasons.reason("missing", material));
+        this.shortageReasonSet = false;
+    }
+
+    private void failMissing(ItemStack material) {
+        this.failMissing(material == null || material.isEmpty()
+                ? label("tavern_drink") : material.getHoverName());
+    }
 
     /** 链路诊断：同一 key 的消息内容变化才落 INFO——排障看日志即可，不用猜。 */
     private void diag(String key, String msg) {
@@ -195,20 +232,25 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     @Override
     public boolean canUse() {
         if (this.resident.localDutyBlocked()) {
+            this.clearReason();
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         if (this.resident.getProfession() != ProfessionType.TAVERNKEEP
                 || this.resident.isSleeping() || this.resident.isForaging()) {
+            this.clearReason();
             return false;
         }
         ServerLevel level = serverLevel();
         if (level == null || !inWorkHours(level)) {
+            this.clearReason();
             return false;
         }
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
+            this.clearReason();
             return false; // 周末不营业，进闲暇池
         }
         if (boundTown() == null || tavernZones().isEmpty()) {
+            this.failStation(label("tavern"));
             return false; // 没酒馆区 = 这人就是个闲人
         }
         if (TavernOrders.bellPending(this.resident)) return true;
@@ -223,22 +265,28 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     @Override
     public boolean canContinueToUse() {
         if (this.resident.localDutyBlocked()) {
+            this.clearReason();
             return false; // 城外回城期间挂起（2026-11-19 #91b）
         }
         ServerLevel level = serverLevel();
         if (level == null || this.resident.isSleeping() || this.resident.isForaging()
                 || !inWorkHours(level)
                 || this.resident.getProfession() != ProfessionType.TAVERNKEEP) {
+            this.clearReason();
             return false;
         }
-        return boundTown() != null && !tavernZones().isEmpty()
-                && (this.phase != Phase.SCAN || readyToResume(level));
+        if (boundTown() == null || tavernZones().isEmpty()) {
+            this.failStation(label("tavern"));
+            return false;
+        }
+        return this.phase != Phase.SCAN || readyToResume(level);
     }
 
     @Override
     public void stop() {
         WorkIcon.TAVERN.set(resident, false);
         WorkIcon.MUSIC.set(resident, false);
+        this.clearReason();
         this.workstation.reset();
         // 被掐断（出工作窗/睡觉/开饭）不占着货：手上的货（含主手展示品）当场
         // 回窖——与客人"还杯铁律"同源（#65），也杜绝"货卡在停用 Goal 里"的竞态
@@ -362,6 +410,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
         // 1) 有人点单：上酒服务最高优先
         if (tryServe(level)) {
+            this.clearReason();
             return;
         }
         if (!due) {
@@ -371,21 +420,25 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         }
         // 2) 有桶成品酒：排空入窖（发酵中桶不动，见 tryDrawStock）
         if (tryDrawStock(level)) {
+            this.clearReason();
             return;
         }
         // 2.5) 有桶出料槽积了成品（肉干/泡菜等物品产物，#85 阶段二）：收货入窖。
         //      必须排在酿造之前——滞留产物的桶绝不投新料（BAC 完成分支
         //      insertItem(5,...) 塞不进会丢产物）
         if (tryTakeFood(level)) {
+            this.clearReason();
             return;
         }
         // 3) 有空桶+有料：开酿一轮
         if (tryBrew(level)) {
+            this.clearReason();
             return;
         }
         // 3.5) DJ 通道（netmusic 联动）：酒保点歌——氛围事件，排正事后面；
         //      正在放的歌绝不打断（机器在放时本方法直接让路）
         if (tryDj(level)) {
+            this.clearReason();
             return;
         }
         // 4) 没活干：盘点播报（缺口全靠玩家/农业补，一律点名）。
@@ -455,10 +508,14 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         BlockPos stock = findDrinkStock(level);
         BlockPos keg = stock == null ? findKeg(level, KegState.DRAWABLE) : null;
         if (stock == null && keg == null) {
+            if (TavernOrders.hasOrderNear(level, anchors)) {
+                this.failMissing(label("tavern_drink"));
+            }
             return false;
         }
         // 现场接也要空杯（#81/#83：杯型跟所接饮品走）；没杯不领单，客人超时自取兜底
         if (stock == null && findEmptyCupStock(level, cupForKeg(level, keg)) == null) {
+            this.failMissing(new ItemStack(cupForKeg(level, keg)));
             return false;
         }
         Entity p = TavernOrders.claim(level, anchors);
@@ -521,6 +578,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("cellar"));
                 backToScan(); // 窖到不了：放弃本单，容器拉黑 10 秒
                 return;
             }
@@ -583,6 +641,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 客人卡进到不了的地方：本次服务作废，货回窖
+                this.failPath(this.patron != null ? this.patron.getName() : label("tavern"));
                 returnCargoToCellar(level);
                 backToScan();
                 return;
@@ -605,6 +664,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                     && TavernOrders.isClaimed(le)) {
                 // 客人还在等单：正常交付，酒从酒保主手换到客人主手
                 le.setItemInHand(InteractionHand.MAIN_HAND, this.carried);
+                com.bmf.bmfstown.workmanship.WorkCredit.served(this.resident, le, this.carried);
                 this.carried = ItemStack.EMPTY;
                 this.resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                 TavernOrders.close(le);
@@ -627,6 +687,9 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             returnCargoToCellar(level);
         }
         this.patron = null;
+        if (served) {
+            this.clearReason();
+        }
         backToScan();
         // Also works without brewing integrations. An awaiting customer takes priority.
         if (served && cargo().isEmpty() && !TavernOrders.hasOrderNear(level, zoneAnchors())) {
@@ -740,6 +803,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         int kegServings = (int) (f.droplets() / KegAccess.TANKARD_DROPLETS);
         int cups = countCup(level, cup);
         if (cups <= 0) {
+            this.failMissing(new ItemStack(cup));
             diag("接瓶", BuiltInRegistries.ITEM.getKey(bottled).getPath()
                     + " 待排空但全区没空杯（客人喝完还杯后自然恢复）");
             return false; // 没空杯接不了（#81/#83）：客人喝完还杯回窖后自然恢复
@@ -749,6 +813,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         this.kind = Kind.DRAW_STOCK;
         this.cellarPos = findEmptyCupStock(level, cup); // 空杯从酒窖取
         if (this.cellarPos == null) {
+            this.failPath(label("cellar"));
             diag("接瓶", BuiltInRegistries.ITEM.getKey(bottled).getPath()
                     + " 待排空但找不到能收空杯的容器");
             return false;
@@ -881,11 +946,17 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private boolean tryBrew(ServerLevel level) {
         List<KegRecipes.FermentRecipe> recipes = KegRecipes.all(level);
         if (recipes.isEmpty()) {
+            this.failStation(label("keg"));
             return false; // BAC 不在：酿造循环整体停用
         }
         List<KegAt> kegs = scanKegs(level);
         BlockPos cellar = findStock(level);
         if (cellar == null) {
+            this.failStorage();
+            return false;
+        }
+        if (kegs.isEmpty() && tavernMenu() != null) {
+            this.failStation(label("keg"));
             return false;
         }
         Container cellarC = cellarView(level); // 聚合视图：跨容器计数/取货（#99）
@@ -1118,6 +1189,9 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                     KegAccess.countItem(cc, new ItemStack(Items.GLASS_BOTTLE)),
                     stationRegistered);
             if (!wp.feasible()) {
+                this.failMissing(stationRegistered
+                        ? new ItemStack(Items.GLASS_BOTTLE)
+                        : new ItemStack(Items.WATER_BUCKET));
                 return false;
             }
             int sourceCount = wp.buckets() + wp.waterBottles() + wp.emptyToFill();
@@ -1411,6 +1485,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("cellar"));
                 backToScan();
                 return;
             }
@@ -1461,6 +1536,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             ItemStack template = baseWanted.get(i);
             ItemStack taken = KegAccess.takeOne(stock, template);
             if (taken.isEmpty()) {
+                this.failMissing(template);
                 diag("取料", "基液 " + BuiltInRegistries.ITEM.getKey(
                         template.getItem()).getPath() + " 第 " + (i + 1)
                         + "/" + baseWanted.size() + " 份取空——排产时够、取时被拿走，货回窖重排");
@@ -1473,6 +1549,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         for (KegRecipes.KegIng ing : this.brewPlan.extraIngredients()) {
             ItemStack taken = KegAccess.takeIf(stock, ing::matches);
             if (taken.isEmpty()) {
+                this.failMissing(ing.rep());
                 diag("取料", "配料 " + BuiltInRegistries.ITEM.getKey(
                         ing.rep().getItem()).getPath() + " 取空——货回窖重排");
                 returnCargoToCellar(level);
@@ -1502,6 +1579,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("cellar"));
                 backToScan();
                 return;
             }
@@ -1526,6 +1604,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             ItemStack taken = KegAccess.takeOne(stock,
                     new ItemStack(cupForKeg(level, this.kegPos)));
             if (taken.isEmpty()) {
+                this.failMissing(new ItemStack(cupForKeg(level, this.kegPos)));
                 returnCargoToCellar(level); // 空杯不够了：手上的放回去
                 backToScan();
                 return;
@@ -1545,6 +1624,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("cellar"));
                 backToScan();
                 return;
             }
@@ -1567,6 +1647,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         ItemStack taken = KegAccess.takeOne(stock,
                 new ItemStack(cupForKeg(level, this.kegPos)));
         if (taken.isEmpty()) {
+            this.failMissing(new ItemStack(cupForKeg(level, this.kegPos)));
             backToScan(); // 空杯被拿走：客人超时自取兜底
             return;
         }
@@ -1592,6 +1673,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.work(this.resident, this.kegPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("keg"));
                 returnCargoToCellar(level);
                 backToScan();
                 return;
@@ -1613,6 +1695,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                         && drawn < Math.max(1, this.drawRemaining)) {
                     ItemStack empty = takeEmptyBottle(cup);
                     if (empty.isEmpty()) {
+                        this.failMissing(new ItemStack(cup));
                         break; // 空杯用完：能接多少接多少
                     }
                     ItemStack bottle = KegAccess.drawOne(level, this.kegPos, empty);
@@ -1635,6 +1718,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             case SERVE_KEG -> {
                 ItemStack empty = takeEmptyBottle(cupForKeg(level, this.kegPos));
                 if (empty.isEmpty()) {
+                    this.failMissing(new ItemStack(cupForKeg(level, this.kegPos)));
                     returnCargoToCellar(level);
                     backToScan(); // 空杯没了：客人超时自取兜底
                 } else {
@@ -1707,6 +1791,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
                 // 投料途中桶被围死：手上货回窖（已倒进桶的基液归续桶自愈）
+                this.failPath(label("keg"));
                 returnCargoToCellar(level);
                 backToScan();
                 return;
@@ -1795,6 +1880,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 sources, this.brewPlan.extraIngredients().size(),
                 String.format("%.1f", labor / 20.0D));
         this.phase = Phase.STORE;
+        this.clearReason();
         this.cellarPos = findStock(level);
         if (!cargo().isEmpty()) {
             carryVisible(cargo().remove(0)); // 端着余料走
@@ -1809,10 +1895,12 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private void tickStore(ServerLevel level) {
         BlockPos store = this.cellarPos != null ? this.cellarPos : findStock(level);
         if (cargo().isEmpty() && this.carried.isEmpty()) {
+            this.clearReason();
             backToScan();
             return;
         }
         if (store == null) {
+            this.failStorage();
             // 窖没了：揣着（ addItem 兜底），绝不吞货
             reclaimCarried();
             for (ItemStack st : cargo()) {
@@ -1825,6 +1913,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approach(this.resident, store,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("cellar"));
                 // 窖到不了：货留在货列（持久化），绝不清不丢——下轮孤儿回收重试
                 backToScan();
                 return;
@@ -1859,6 +1948,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             JobKit.stowOrDrop(this.resident, st);
         }
         cargo().clear();
+        this.clearReason();
         backToScan();
     }
 
@@ -2019,6 +2109,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approach(this.resident, this.cellarPos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("cellar"));
                 djAbort(level); // 窖到不了：周期作废，盘回窖
                 return;
             }
@@ -2080,6 +2171,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.work(this.resident, this.djMachinePos,
                 OPEN_RANGE, Config.STROLL_SPEED.get())) {
             case STUCK -> {
+                this.failPath(label("jukebox"));
                 djAbort(level); // 唱片机到不了：拉黑，周期作废
                 return;
             }
@@ -2104,7 +2196,10 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private void tickMusicAct(ServerLevel level) {
         NavOps.Nav position = workstation.work(resident, djMachinePos, OPEN_RANGE, Config.STROLL_SPEED.get());
         if (position != NavOps.Nav.ARRIVED) {
-            if (position == NavOps.Nav.STUCK) djAbort(level);
+            if (position == NavOps.Nav.STUCK) {
+                this.failPath(label("jukebox"));
+                djAbort(level);
+            }
             return;
         }
         if (this.lidTimer > 0) {
@@ -3187,6 +3282,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (this.waterTarget == null) {
             this.waterTarget = waterStationAt(level);
             if (this.waterTarget == null) {
+                this.failPath(label("water_station"));
                 returnCargoToCellar(level); // 站被拆了/全部到不了：空瓶回窖，下轮重算
                 backToScan();
                 return;
@@ -3195,6 +3291,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         switch (this.workstation.approachWater(this.resident, this.waterTarget,
                 4.0D, Config.STROLL_SPEED.get(), 3)) {
             case STUCK -> {
+                this.failPath(label("water_station"));
                 this.waterTarget = null;
                 returnCargoToCellar(level);
                 backToScan();
@@ -3315,27 +3412,40 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private void notifyShortage(ServerLevel level, Stock stock) {
         int target = Math.max(1, Config.TAVERN_STOCK_TARGET.get());
         List<String> missing = new ArrayList<>();
+        ItemStack firstMissing = null;
         // 奶/蜜维护过菜单门（2026-11-18 实测）：蛋酒不在菜单就不该喊缺奶——
         // 基液需求跟着闭包走，菜单没这道菜，原料就不维护。
         java.util.Set<Item> wanted = menuClosure(level, tavernMenu());
         if (closureUsesSource(level, wanted, Items.MILK_BUCKET)
                 && stock.milk() < target) {
             missing.add(JobKit.label(new ItemStack(Items.MILK_BUCKET), target - stock.milk()));
+            if (firstMissing == null) firstMissing = new ItemStack(Items.MILK_BUCKET);
         }
         if (closureUsesSource(level, wanted, Items.HONEY_BOTTLE)
                 && stock.honey() < target) {
             missing.add(JobKit.label(new ItemStack(Items.HONEY_BOTTLE), target - stock.honey()));
+            if (firstMissing == null) firstMissing = new ItemStack(Items.HONEY_BOTTLE);
         }
         if (stock.nausea() < target) {
             missing.add(JobKit.label(NAUSEA_SAMPLE, target - stock.nausea()));
+            if (firstMissing == null) firstMissing = NAUSEA_SAMPLE;
         }
         if (this.lastBrewMissing != null) {
             for (ItemStack st : this.lastBrewMissing) {
+                if (firstMissing == null) firstMissing = st;
                 missing.add(JobKit.label(st, 1));
             }
         }
         if (missing.isEmpty()) {
+            if (this.shortageReasonSet) {
+                this.clearReason();
+            }
             return;
+        }
+        if (firstMissing != null) {
+            WorkReasons.set(this.resident,
+                    WorkReasons.reason("missing", firstMissing.getHoverName()));
+            this.shortageReasonSet = true;
         }
         JobKit.shortage(level, this.resident, net.minecraft.network.chat.Component
                 .translatable("msg.bmfstown.tavern.shortage",

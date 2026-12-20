@@ -207,31 +207,6 @@ public class LibraryReadActivity implements LeisureActivity {
         return skill >= 0 ? skill : idleSlot(shelf, resident);
     }
 
-    /** 离 from 最近的、有空位的书架（还书用）。 */
-    private BlockPos nearestShelfWithSpace(ServerLevel level, Resident resident, BlockPos from) {
-        BlockPos best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (BlockPos pos : libraryShelves(level, resident)) {
-            var shelf = (ChiseledBookShelfBlockEntity) level.getBlockEntity(pos);
-            boolean hasSpace = false;
-            for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
-                if (shelf.getItem(slot).isEmpty()) {
-                    hasSpace = true;
-                    break;
-                }
-            }
-            if (!hasSpace) {
-                continue;
-            }
-            double d = from.distSqr(pos);
-            if (d < bestDist) {
-                bestDist = d;
-                best = pos;
-            }
-        }
-        return best;
-    }
-
     // ------------------------------------------------------------
     //  生命周期
     // ------------------------------------------------------------
@@ -406,21 +381,33 @@ public class LibraryReadActivity implements LeisureActivity {
         // 此刻正要取新书：手中若有残留必是上次中断的孤儿 → readingNow=false
         sweepOrphanBook(resident, level, false);
         ItemStack expected = shelf.getItem(slot).copy();
-        this.heldBook = shelf.removeItem(slot, 1);
-        if (heldBook.isEmpty()) return false;
-        if (!ItemStack.isSameItemSameComponents(expected, heldBook)
+        ItemStack taken = shelf.removeItem(slot, 1);
+        if (taken.isEmpty()) return false;
+        if (!ItemStack.isSameItemSameComponents(expected, taken)
                 || !ReadingPlaces.atSource(origin, resident, level)) origin = null;
-        borrowed = heldBook.copy();
+        // ---- 主手占用检查（决策 #49）：主手不空说明导演/行为正持有物品，
+        //      本行为不抢手——直接放弃本次取书，书原样回架，什么都不挪动 ----
+        if (!resident.getMainHandItem().isEmpty()) {
+            shelf.setItem(slot, taken); // 放回（原版 setItem 校验标签+updateState）
+            if (shelf.getItem(slot).isEmpty()) {
+                // 原版异常拒绝时也不能丢书：按待还标记后转随身/脚边兜底。
+                com.bmf.bmfstown.book.LibraryReturns.markPendingReturn(taken);
+                com.bmf.bmfstown.book.LibraryReturns.stowOrDrop(resident, taken);
+            }
+            return false;
+        }
+        if (!com.bmf.bmfstown.book.LibraryReturns.isEligibleBook(taken)) {
+            // 绝非可借阅图书（含学者写作中的书稿）：不借出、不标记、不误收。
+            shelf.setItem(slot, taken);
+            return false;
+        }
+        // 入架前先标记为待还：之后正常读完、段到/中断和读档遗留都能识别为图书馆书。
+        com.bmf.bmfstown.book.LibraryReturns.markPendingReturn(taken);
+        this.heldBook = taken;
+        this.borrowed = taken.copy();
         var content = this.heldBook.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         this.skillBookId = content == null ? null : content.draft().bookId();
         this.skillBook = this.skillBookId != null;
-        // ---- 主手占用检查（决策 #49）：主手不空说明导演/行为正持有物品，
-        //      本行为不抢手——直接放弃本次取书，书回架，什么都不挪动 ----
-        if (!resident.getMainHandItem().isEmpty()) {
-            shelf.setItem(slot, this.heldBook); // 放回（原版 setItem 校验标签+updateState）
-            this.heldBook = ItemStack.EMPTY;
-            return false;
-        }
         resident.setItemInHand(InteractionHand.MAIN_HAND, this.heldBook);
         resident.getNavigation().stop();
         this.readTicksLeft = Config.LEISURE_IDLE_BOOK_READ.get();
@@ -513,8 +500,8 @@ public class LibraryReadActivity implements LeisureActivity {
 
     /**
      * 收尾一条直线（结算已由调用方完成，这里只管还书）：
-     * 清主手 → 把书放进<b>离他最近的书架空位</b>（就地入架，不寻路）→
-     * 全满 → 书进背包（用户定稿的兜底）。主手之后放什么，交 HandDirector。
+     * 把带待还标记的书放进<b>离他最近的书架空位</b>（就地入架，不寻路）→
+     * 全满 → 书进背包；背包也满则留主手等待补还。主手之后放什么，交 HandDirector。
      */
     private boolean finishReading(Resident resident, ServerLevel level) {
         phase = Phase.DONE;
@@ -524,25 +511,22 @@ public class LibraryReadActivity implements LeisureActivity {
             return false;
         }
         ItemStack book = heldBook;
-        resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        String bookItem = book.getItem().toString();
+        // 从书架借出的书已带待还标记；这里兜底确保只按图书馆书归还。
+        com.bmf.bmfstown.book.LibraryReturns.markPendingReturn(book);
         // 2. 最近的书架空位就地入架（原版 setItem 校验 bookshelf_books + updateState）
-        boolean placed = false;
-        BlockPos target = nearestShelfWithSpace(level, resident, resident.blockPosition());
-        if (target != null && level.getBlockEntity(target)
-                instanceof ChiseledBookShelfBlockEntity shelf) {
-            for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
-                if (shelf.getItem(slot).isEmpty()) {
-                    shelf.setItem(slot, book);
-                    placed = !shelf.getItem(slot).isEmpty();
-                    break;
-                }
+        if (com.bmf.bmfstown.book.LibraryReturns.tryShelve(level, resident, book)) {
+            if (book.isEmpty()) {
+                resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
             }
-        }
-        // 3. 全满：留身上（用户定稿的兜底）——打日志以便与孤儿书区分
-        if (!placed) {
-            resident.getInventory().addItem(book);
+        } else if (com.bmf.bmfstown.book.LibraryReturns.moveHandBookToBag(resident, book)) {
+            // 架满：带待还标记进背包，孤书清扫网在有位时补还
             com.bmf.bmfstown.BmfTown.LOGGER.info("[BmfTown][休闲] {} 所在位置书架全满，一本 {} 暂留身上",
-                    resident.getName().getString(), book.getItem().toString());
+                    resident.getName().getString(), bookItem);
+        } else {
+            // 架满且背包也满：带标记留在主手，下次清扫/补还，绝不丢
+            com.bmf.bmfstown.BmfTown.LOGGER.info("[BmfTown][休闲] {} 书架与背包全满，一本 {} 暂留主手",
+                    resident.getName().getString(), bookItem);
         }
         this.heldBook = ItemStack.EMPTY;
         return false; // 活动结束
@@ -607,75 +591,12 @@ public class LibraryReadActivity implements LeisureActivity {
     }
 
     /**
-     * 孤儿书清扫（v0.12.1 根治"书留在手里"）：任何路径漏掉还书
-     * （抢占时序/区块卸载/未知中断），这道网都会在数秒内把书送回书架
-     * （架满进背包）。{@code readingNow} = 该镇民当前正在阅读——是则跳过
-     * （阅读中的书本来就该在手里）。由 Resident.customServerAiStep 周期调用。
+     * 孤儿书清扫（v0.12.1）：统一委托 {@link com.bmf.bmfstown.book.LibraryReturns}。
+     * 只回收带待还标记的书和旧档有可靠证据的同镇恐怖手记；{@code readingNow}
+     * 时跳过主手（阅读中的书本来就该在手里），背包候选仍可补还。
      */
     public static void sweepOrphanBook(Resident resident, ServerLevel level, boolean readingNow) {
-        if (readingNow) {
-            return;
-        }
-        ItemStack orphan = resident.getMainHandItem();
-        if (orphan.isEmpty()
-                || orphan.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()) == null) {
-            return;
-        }
-        boolean shelved = false;
-        BlockPos orphanTarget = nearestShelfStatic(level, resident);
-        if (orphanTarget != null && level.getBlockEntity(orphanTarget)
-                instanceof ChiseledBookShelfBlockEntity orphanShelf) {
-            for (int os = 0; os < orphanShelf.getContainerSize(); os++) {
-                if (orphanShelf.getItem(os).isEmpty()) {
-                    orphanShelf.setItem(os, orphan);
-                    shelved = !orphanShelf.getItem(os).isEmpty();
-                    break;
-                }
-            }
-        }
-        if (!shelved) {
-            resident.getInventory().addItem(orphan);
-        }
-        resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-        com.bmf.bmfstown.BmfTown.LOGGER.info("[BmfTown][休闲] {} 回收了手中滞留的书（清扫网）",
-                resident.getName().getString());
-    }
-
-    /** 静态版最近有空位书架（清扫网用）：扫该镇民所属城镇工坊区的雕纹书架。 */
-    private static BlockPos nearestShelfStatic(ServerLevel level, Resident resident) {
-        BlockPos best = null;
-        double bestDist = Double.MAX_VALUE;
-        var townId = resident.getIdentity().townId();
-        if (townId == null) {
-            return null;
-        }
-        var town = com.bmf.bmfstown.town.TownSaveData.get(level).findTown(townId.toString());
-        if (town == null) {
-            return null;
-        }
-        for (com.bmf.bmfstown.town.TownZone zone : town.zones(com.bmf.bmfstown.town.TownWandMode.WORK)) {
-            for (BlockPos pos : com.bmf.bmfstown.town.TownZone.iterate(zone)) {
-                if (!level.hasChunkAt(pos) || !(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) {
-                    continue;
-                }
-                boolean hasSpace = false;
-                for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
-                    if (shelf.getItem(slot).isEmpty()) {
-                        hasSpace = true;
-                        break;
-                    }
-                }
-                if (!hasSpace) {
-                    continue;
-                }
-                double d = resident.blockPosition().distSqr(pos);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = pos.immutable();
-                }
-            }
-        }
-        return best;
+        com.bmf.bmfstown.book.LibraryReturns.sweepOrphanBook(resident, level, readingNow);
     }
 
     /** 是否正处于阅读中（书在手里）——孤儿清扫的守卫用。 */

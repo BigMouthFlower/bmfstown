@@ -27,6 +27,10 @@ sourceSets.main.resources {
 }
 
 repositories {
+    exclusiveContent {
+        forRepository { maven { url = uri('https://api.modrinth.com/maven') } }
+        filter { includeModule('maven.modrinth', 'jei') }
+    }
     // Mainland-China mirror first, official sources as fallback
     maven { url = uri('https://maven.aliyun.com/repository/public') }
     mavenCentral()
@@ -155,12 +159,19 @@ configurations {
 }
 
 dependencies {
-    // Example optional mod dependency with JEI
-    // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
-    // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"
-    // compileOnly "mezz.jei:jei-${mc_version}-neoforge-api:${jei_version}"
-    // We add the full version to localRuntime, not runtimeOnly, so that we do not publish a dependency on it
-    // localRuntime "mezz.jei:jei-${mc_version}-neoforge:${jei_version}"
+    // JEI is optional at runtime. Reuse the pinned shared JAR on Windows for offline development.
+    def jeiLocalJar = providers.environmentVariable('BMF_JEI_JAR').map { file(it) }.orNull
+    if (jeiLocalJar == null && System.getProperty('os.name', '').startsWith('Windows')) {
+        def sharedJei = new File(projectDir.toPath().root.toFile(),
+            'bmf-workspaces/shared/dependencies/jei-1.21.1-neoforge-19.76.1.484/jei-1.21.1-neoforge-19.76.1.484.jar')
+        if (sharedJei.isFile()) jeiLocalJar = sharedJei
+    }
+    if (jeiLocalJar != null) {
+        if (!jeiLocalJar.isFile()) throw new GradleException("BMF_JEI_JAR does not point to a file: ${jeiLocalJar}")
+        compileOnly files(jeiLocalJar)
+    } else {
+        compileOnly('maven.modrinth:jei:Eynzc0hl') { transitive = false }
+    }
 
     // Example mod dependency using a mod jar from ./libs with a flat dir repository
     // This maps to ./libs/coolmod-${mc_version}-${coolmod_version}.jar
