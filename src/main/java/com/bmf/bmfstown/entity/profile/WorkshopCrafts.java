@@ -103,6 +103,21 @@ public final class WorkshopCrafts {
      * 反查目录：遍历全部工作台配方，产物在白名单里的收入目录。
      * 同产物多条配方取第一条；无材料配方（异常数据）跳过。
      */
+    private static boolean equipmentRecipe(CraftingRecipe recipe, ItemStack result) {
+        if (recipe.isSpecial() || result.getCount()!=1 || !result.isDamageableItem()
+                || !result.getComponentsPatch().isEmpty()
+                || com.bmf.bmfstown.town.ArmoryOrders.slotFor(result)==null) return false;
+        // Workers consume ordinary ingredients, not container returns or custom smithing recipes.
+        if (!(recipe instanceof net.minecraft.world.item.crafting.ShapedRecipe
+                || recipe instanceof net.minecraft.world.item.crafting.ShapelessRecipe)) return false;
+        for (Ingredient ingredient:recipe.getIngredients()) {
+            if (ingredient.isEmpty()) continue;
+            for (ItemStack stack:ingredient.getItems())
+                if (stack.hasCraftingRemainingItem() || stack.isDamageableItem()) return false;
+        }
+        return true;
+    }
+
     public static List<WorkshopCraft> catalog(RecipeManager recipes, RegistryAccess access) {
         List<WorkshopCraft> cached = cache;
         if (cached != null) {
@@ -112,7 +127,8 @@ public final class WorkshopCrafts {
         for (RecipeHolder<CraftingRecipe> holder : recipes.getAllRecipesFor(RecipeType.CRAFTING)) {
             CraftingRecipe recipe = holder.value();
             ItemStack result = recipe.getResultItem(access);
-            if (result.isEmpty() || !LINES.containsKey(result.getItem())) {
+            // Equipment is available to town orders only. Keep personal redstone specialties separate.
+            if (result.isEmpty() || !LINES.containsKey(result.getItem()) && !equipmentRecipe(recipe, result)) {
                 continue;
             }
             // 非空材料槽按实例归并计数（原版 shaped 配方同材料共享实例）

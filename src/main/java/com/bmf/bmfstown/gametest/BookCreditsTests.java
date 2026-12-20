@@ -91,6 +91,8 @@ public final class BookCreditsTests {
                 "索引重载后只含两个同名同镇人，不含本人、移除者和别镇人");
 
         writer.getIdentity().setProfession(ProfessionType.SCHOLAR);
+        // Isolate the writing/lectern assertions from elective breaks.
+        writer.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS, 50);
         writer.setWorkMode(WorkMode.WRITE, null, null);
         writer.getInventory().setItem(0, new ItemStack(Items.BOOK));
         writer.getInventory().setItem(1, new ItemStack(Items.INK_SAC));

@@ -78,7 +78,7 @@ final class HandbookTownSelection extends Screen {
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
         if (!UiNavigation.inventoryMouse(minecraft, button)) return super.mouseClicked(mx, my, button);
-        UiNavigation.back(minecraft, null);
+        onClose();
         return true;
     }
 
@@ -90,7 +90,7 @@ final class HandbookTownSelection extends Screen {
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            UiNavigation.back(minecraft, null); // Finish reading; do not select or reopen a parent.
+            onClose();
             return true;
         }
         if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {

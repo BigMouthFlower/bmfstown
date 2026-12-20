@@ -19,6 +19,24 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
  */
 @GameTestHolder(BmfTown.MOD_ID)
 public class NavOpsTests {
+    @GameTest(template = "room11x4x11")
+    public static void raisedPathBesideFence(GameTestHelper h) {
+        for(int x=1;x<=9;x++) for(int z=1;z<=9;z++)
+            h.setBlock(new BlockPos(x,0,z),Blocks.STONE);
+        h.setBlock(new BlockPos(4,1,5), Blocks.BRICKS);
+        h.setBlock(new BlockPos(5,1,5), Blocks.OAK_FENCE);
+        Resident r = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(4,2,5));
+        r.setOnGround(true);
+        var route=r.getNavigation().createPath(h.absolutePos(new BlockPos(7,1,5)),0);
+        h.assertTrue(route!=null && route.canReach(),"open detour");
+        var fence=h.absolutePos(new BlockPos(5,1,5));
+        for(int i=0;i<route.getNodeCount();i++){
+            var node=route.getNodePos(i);
+            h.assertTrue(node.getX()!=fence.getX() || node.getZ()!=fence.getZ(),"path steps onto fence");
+        }
+        h.succeed();
+    }
+
 
     @GameTest(template = "room11x4x11", timeoutTicks = 300)
     public static void navOpsStuckGivesUpAndBlacklists(GameTestHelper helper) {

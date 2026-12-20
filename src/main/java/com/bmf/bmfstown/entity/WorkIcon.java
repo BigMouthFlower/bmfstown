@@ -2,7 +2,8 @@ package com.bmf.bmfstown.entity;
 
 /** Server-selected work in progress, not an occupation badge. Writing retains the dedicated scholar flag. */
 public enum WorkIcon {
-    CRAFT(1), FIREWORKS(2), BREW(3), MASONRY(4), FIND(5), TAVERN(6), PATROL(7), MUSIC(8);
+    CRAFT(1), FIREWORKS(2), BREW(3), MASONRY(4), FIND(5), TAVERN(6), PATROL(7), MUSIC(8),
+    SMITH_REPAIR(9), SMITH_HEAT(10), SMITH_HAMMER(11), SMITH_TEMPER(12), SMITH_QUENCH(13), SMITH_LAMINATE(14), SMITH_ASSEMBLE(15), SMITH_DISMANTLE(16), SMITH_WAIT(17);
 
     private final int id;
     private static final WorkIcon[] BY_ID = values();

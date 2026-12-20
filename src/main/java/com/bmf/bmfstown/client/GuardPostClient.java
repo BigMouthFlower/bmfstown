@@ -47,10 +47,15 @@ public final class GuardPostClient {
     private static boolean picking = false;
     /** 要布置站岗的镇民实体 id（确认包回传给服务端用）。 */
     private static int residentId = -1;
+    private static java.util.function.Consumer<BlockPos> squadPick;
+    private static Runnable squadCancel;
+    static void squad(java.util.function.Consumer<BlockPos> done,Runnable cancel){
+        startPick(-1); squadPick=done; squadCancel=cancel;
+    }
 
     /** 进入选取状态（镇民面板工作页的"站岗"按钮调用）。 */
     public static void startPick(int entityId) {
-        picking = true;
+        squadPick=null; squadCancel=null; picking = true;
         residentId = entityId;
         Minecraft.getInstance().player.displayClientMessage(Component.translatable(
                 "msg.bmfstown.work.guard_pick"), true);
@@ -76,7 +81,7 @@ public final class GuardPostClient {
         HitResult hit = mc.hitResult;
         if (hit instanceof BlockHitResult blockHit && hit.getType() == HitResult.Type.BLOCK) {
             BlockPos pos = blockHit.getBlockPos();
-            ModNetworking.sendToServer(new ModNetworking.WorkGuardPostPayload(residentId, pos));
+            if(squadPick!=null){var cb=squadPick;squadPick=null;squadCancel=null; cb.accept(pos);}else ModNetworking.sendToServer(new ModNetworking.WorkGuardPostPayload(residentId, pos));
             picking = false;
         }
         // 没指着方块：保持预览态，等玩家指到方块再确认
@@ -91,6 +96,7 @@ public final class GuardPostClient {
         boolean shift = event.getKey() == GLFW.GLFW_KEY_LEFT_SHIFT
                 || event.getKey() == GLFW.GLFW_KEY_RIGHT_SHIFT;
         if (shift && event.getAction() == GLFW.GLFW_PRESS) {
+            if(squadCancel!=null){var cb=squadCancel;squadPick=null;squadCancel=null;cb.run();}
             picking = false;
             Minecraft mc = Minecraft.getInstance();
             if (mc.player != null) {
@@ -105,6 +111,11 @@ public final class GuardPostClient {
     // ==========================================================
 
     /** 红色填充/线框的透明度（0-255）。 */
+    @SubscribeEvent
+    public static void disconnect(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event){
+        picking=false; squadPick=null; squadCancel=null; residentId=-1;
+    }
+
     private static final int FILL_ALPHA = 80;
     private static final int LINE_ALPHA = 230;
 

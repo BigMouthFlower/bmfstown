@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /** 新手指南：沿用城镇手册的书页样式，左侧分类、右侧条目或详情。 */
-public class GuideScreen extends Screen implements ResidentReturn.Source {
+public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavigation.LocalCloseControl, UiNavigation.ExitChain {
     private static final int INK = UiTheme.PAPER.ink();
     private static final int FAINT = UiTheme.PAPER.muted();
     private static final int SEPIA = 0xff744025;
@@ -127,13 +127,13 @@ public class GuideScreen extends Screen implements ResidentReturn.Source {
     }
 
     private void closeControl() {
-        button(right + col - 14, top, 14, 16, "×", Mark.DANGER, this::closeScreen)
+        button(right + col - 14, top, 14, 16, "×", Mark.DANGER, this::exitToGame)
                 .setTooltip(Tooltip.create(Component.translatable("gui.done")));
     }
 
     private void closeScreen() {
         if (previous != null) {
-            exitToGame();
+            requestReturn();
             return;
         }
         GuideClient.screenClosed();
@@ -141,11 +141,13 @@ public class GuideScreen extends Screen implements ResidentReturn.Source {
         else UiNavigation.back(minecraft, null);
     }
 
-    /** 镇民来源的 ×、Esc、背包键与超时退出：立即回游戏并作废在途票据，迟到应答不能重开。 */
+    /** 整链退出或会话失效：作废在途票据，迟到应答不能重开。逐层返回不走这里。 */
+    @Override public void exitAll() { exitToGame(); }
+
     private void exitToGame() {
         GuideClient.screenClosed();
         if (previous != null) ResidentReturn.abandon(this);
-        UiNavigation.back(minecraft, null);
+        if (parent != null) UiNavigation.closeAll(parent); else UiNavigation.back(minecraft, null);
     }
 
     /** 详情返回：按原页签权限请求服务端重开镇民容器；等待期间不接受重复申请。 */
@@ -679,7 +681,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) {
-            closeScreen();
+            onClose();
             return true;
         }
         return super.mouseClicked(mx, my, button);
@@ -692,7 +694,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source {
             return true;
         }
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            closeScreen();
+            onClose();
             return true;
         }
         boolean detailOpen = openEntry != null || openCollectionEntry != null;
@@ -719,8 +721,8 @@ public class GuideScreen extends Screen implements ResidentReturn.Source {
 
     @Override
     public void onClose() {
-        if (previous != null) {
-            exitToGame();
+        if (previous != null && directOpen) {
+            requestReturn();
             return;
         }
         if (openCollectionEntry != null) {

@@ -51,6 +51,7 @@ public final class ResidentSnapshot {
                 && mood == other.mood
                 && profession == other.profession
                 && Objects.equals(townId, other.townId)
+                && Objects.equals(townName, other.townName)
                 && Objects.equals(foreignOrigin, other.foreignOrigin)
                 && Objects.equals(homePos, other.homePos)
                 && Objects.equals(housingZoneId, other.housingZoneId)
@@ -81,7 +82,7 @@ public final class ResidentSnapshot {
 
     @Override
     public int hashCode() {
-        return Objects.hash(hunger, mood, profession, townId, foreignOrigin, homePos, housingZoneId, housingAssignedAt,
+        return Objects.hash(hunger, mood, profession, townId, townName, foreignOrigin, homePos, housingZoneId, housingAssignedAt,
                 skills, perks, preferenceViews, hobbyFood, likedProfession, likedBlocks,
                 likedAnimal, likedColor, likesMusic, dislikedWeather, dislikedMob,
                 Arrays.hashCode(axes), equippedBookId, learnedBooks, learnProgress,
@@ -96,6 +97,7 @@ public final class ResidentSnapshot {
     // ---- Identity ----
     private final ProfessionType profession;
     private final UUID townId;
+    private final String townName;
     private final String foreignOrigin;
     private final BlockPos homePos;
     private final UUID housingZoneId;
@@ -169,7 +171,7 @@ public final class ResidentSnapshot {
             String equippedBookId, List<String> learnedBooks, Map<String, Long> learnProgress,
             int writingPercent, int copyingPercent,
             int literacy, int totalBooksRead, int ageYears, int daysInTown, String foreignOrigin,
-            boolean takesTownOrders, List<PreferenceView> preferenceViews) {
+            boolean takesTownOrders, List<PreferenceView> preferenceViews, String townName) {
         this.preferenceViews = preferenceViews == null ? null : preferenceViews.stream()
                 .filter(view -> !com.bmf.bmfstown.preference.SocialPreferences.isRetiredAppreciation(view.id()))
                 .toList();
@@ -177,6 +179,7 @@ public final class ResidentSnapshot {
         this.mood = mood;
         this.profession = profession;
         this.townId = townId;
+        this.townName = townName;
         this.foreignOrigin = foreignOrigin;
         this.homePos = homePos;
         this.housingZoneId = housingZoneId;
@@ -264,6 +267,15 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood, List<PreferenceView> preferenceViews, boolean hideLegacyPreferences) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent,
+                ageYears, daysInTown, foreignOrigin, takesTownOrders, effectiveMood,
+                preferenceViews, hideLegacyPreferences, null);
+    }
+
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
+            int effectiveMood, List<PreferenceView> preferenceViews, boolean hideLegacyPreferences, String townName) {
         return new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -281,7 +293,7 @@ public final class ResidentSnapshot {
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
-                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews);
+                knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews, townName);
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -292,7 +304,7 @@ public final class ResidentSnapshot {
                 Hobbies.Food.SWEET, ProfessionType.NONE,
                 List.of(), null, null, false, null, null,
                 neutralAxes(),
-                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null);
+                "", List.of(), Map.of(), -1, -1, 0, 0, -1, -1, null, false, null, null);
     }
 
     /** 全中性轴数组（兜底展示用）。 */
@@ -321,6 +333,8 @@ public final class ResidentSnapshot {
     public ProfessionType profession() {
         return this.profession;
     }
+
+    public String townName() { return this.townName; }
 
     public UUID townId() {
         return this.townId;
@@ -492,6 +506,7 @@ public final class ResidentSnapshot {
         tag.putString("Profession", this.profession.getSerializedName());
         if (this.townId != null) {
             tag.putUUID("TownId", this.townId);
+            if (this.townName != null) tag.putString("TownName", this.townName);
         }
         if (this.foreignOrigin != null) {
             tag.putString("ForeignOrigin", this.foreignOrigin);
@@ -702,7 +717,8 @@ public final class ResidentSnapshot {
                 tag.contains("AgeYears") ? tag.getInt("AgeYears") : -1,
                 tag.contains("DaysInTown") ? tag.getInt("DaysInTown") : -1,
                 tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null,
-                tag.getBoolean("TownOrders"), PreferenceView.read(tag));
+                tag.getBoolean("TownOrders"), PreferenceView.read(tag),
+                tag.contains("TownName", Tag.TAG_STRING) ? tag.getString("TownName") : null);
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

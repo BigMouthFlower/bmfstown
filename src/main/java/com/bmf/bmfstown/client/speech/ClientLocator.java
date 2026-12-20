@@ -36,6 +36,7 @@ public final class ClientLocator {
     private static Page page;
     private static Line localSpeech;
     private static String speechDimension;
+    private static long speechUntil;
     private static int tick, deadline, requestedPage;
     private static boolean queryInitial;
     private static Component notice;
@@ -93,6 +94,7 @@ public final class ClientLocator {
         selected = target.id();
         entry = target;
         localSpeech = null;
+        speechUntil = 0;
         deadline = tick + 35;
         notice = null;
         queryInitial = true;
@@ -102,6 +104,7 @@ public final class ClientLocator {
         entry = null;
         localSpeech = null;
         speechDimension = null;
+        speechUntil = 0;
         selected = LocatorPackets.NONE;
         notice = null;
     }
@@ -132,7 +135,12 @@ public final class ClientLocator {
         var mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return;
         if (key != null) while (key.consumeClick()) if (mc.screen == null) open();
-        if (localSpeech != null && live() == null) unavailable();
+        if (localSpeech != null) {
+            var speaker = live();
+            if (speaker == null) unavailable();
+            else if (mc.level.getGameTime() >= speechUntil
+                    || mc.player.distanceToSqr(speaker) <= 9.0 && mc.player.hasLineOfSight(speaker)) cancel();
+        }
         if (entry != null && tick > deadline) unavailable();
         boolean needsDirectory = mc.screen instanceof LocatorScreen || entry != null;
         if (needsDirectory && supported() && (queryInitial || tick % (entry == null ? 20 : 10) == 0)) {
@@ -142,18 +150,29 @@ public final class ClientLocator {
     }
 
     static boolean canTrack(Line line) {
+        if (line == null) return false;
+        if (isTrackingSpeech(line)) return true;
         var level = Minecraft.getInstance().level;
         if (level == null || line.entityId() < 0) return false;
         return matches(level.getEntity(line.entityId()), line.speakerUuid());
     }
 
+    public static boolean isTrackingSpeech(Line line) {
+        return localSpeech != null && localSpeech.equals(line);
+    }
+
     static void chooseSpeech(Line line) {
         var mc = Minecraft.getInstance();
         if (!canTrack(line)) return;
+        if (isTrackingSpeech(line)) {
+            cancel();
+            return;
+        }
         cancel();
         selected = line.speakerUuid();
         localSpeech = line;
         speechDimension = mc.level.dimension().location().toString();
+        speechUntil = mc.level.getGameTime() + 600;
     }
 
     static boolean matches(Entity entity, UUID expected) {

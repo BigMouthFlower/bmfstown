@@ -47,7 +47,7 @@ public final class LifeStories {
         towns.put(town, new Meals(day, level.getGameTime(), dishes));
     }
 
-    enum Kind { BOOK, STUDY, BUILD, DRINK, FIRE, WATCH, MEAL, WORK, SPAR }
+    enum Kind { BOOK, STUDY, BUILD, DRINK, FIRE, WATCH, MEAL, WORK, SPAR, REPAIR }
 
     /** 用餐已真正结束；只谈食物的种类，不声称喜欢、饱腹或得到奖励。 */
     @Occurrence(value = "life.meal", resumes = "nutrition.fed", topic = "life.experience")
@@ -67,6 +67,16 @@ public final class LifeStories {
         witnessed(level, resident, Kind.WORK, job.getSerializedName());
     }
 
+    /** Only called after the repaired stack has been committed to its owner. */
+    public static void repaired(ServerLevel level, Resident resident, ItemStack stack, boolean smith) {
+        if (stack.isEmpty() || !local(level, resident)) return;
+        var at = context(level, resident);
+        var fact = memory(resident).latest(at, Kind.REPAIR.name());
+        if (fact != null && fact.day() == at.day()) return;
+        witnessed(level, resident, Kind.REPAIR, (smith ? "smith/" : "customer/")
+                + BuiltInRegistries.ITEM.getKey(stack.getItem()));
+    }
+
     public static void observedBuilding(ServerLevel level, Resident observer, ResourceLocation block) {
         if (block != null && BuiltInRegistries.BLOCK.containsKey(block)) {
             witnessed(level, observer, Kind.BUILD, block.toString());
@@ -74,7 +84,7 @@ public final class LifeStories {
     }
 
     static void witnessed(ServerLevel level, Resident owner, Kind kind) {
-        if (kind != Kind.BUILD && kind != Kind.MEAL && kind != Kind.WORK) witnessed(level, owner, kind, "");
+        if (kind != Kind.BUILD && kind != Kind.MEAL && kind != Kind.WORK && kind != Kind.REPAIR) witnessed(level, owner, kind, "");
     }
 
     private static void witnessed(ServerLevel level, Resident owner, Kind kind, String detail) {
@@ -157,7 +167,7 @@ public final class LifeStories {
             if (kind == Kind.MEAL && !mealAvailable(level, at.town(), fact.detail())) continue;
             long priority = switch (kind) {
                 case BUILD, STUDY, WATCH, SPAR -> 2L;
-                case BOOK, WORK, FIRE -> 1L;
+                case BOOK, WORK, FIRE, REPAIR -> 1L;
                 case DRINK, MEAL -> 0L;
             };
             if (kind.name().equals(previous)) priority -= 4;
@@ -198,6 +208,12 @@ public final class LifeStories {
             if (revisit) return Response.statement(text("answer", laterVariant()));
             if (kind == Kind.BOOK) return new Response(text("ask", alt), alt ? null : text("answer", false));
             if (!(listener.level() instanceof ServerLevel level)) return null;
+            if (kind == Kind.REPAIR) {
+                Resident original = level.getEntity(source) instanceof Resident r ? r : null;
+                boolean close = FamiliarFaces.rank(level, listener, original) >= 3;
+                if (close) return Response.statement(text("friend", alt));
+                return new Response(text("ask", alt), text("answer", alt));
+            }
             var at = context(level, listener);
             var topics = memory(listener);
             var own = topics.latest(at, kind.name());
@@ -275,6 +291,15 @@ public final class LifeStories {
                 ProfessionType job = ProfessionType.byName(detail);
                 return job.isReal() && job.getSerializedName().equals(detail)
                         ? Component.translatable(key, Component.translatable(job.displayName())) : null;
+            }
+            if (kind == Kind.REPAIR) {
+                int sep = detail.indexOf('/');
+                if (sep < 0) return null;
+                String role = detail.substring(0, sep);
+                ResourceLocation id = ResourceLocation.tryParse(detail.substring(sep + 1));
+                if ((!role.equals("smith") && !role.equals("customer")) || id == null
+                        || !BuiltInRegistries.ITEM.containsKey(id)) return null;
+                return Component.translatable(key + "." + role, BuiltInRegistries.ITEM.get(id).getDescription());
             }
             if (kind == Kind.MEAL) {
                 ResourceLocation food = ResourceLocation.tryParse(detail);

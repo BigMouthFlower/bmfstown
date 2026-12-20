@@ -38,6 +38,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     int topPos() { return topPos; }
     int imageHeight() { return imageHeight; }
     float panelScale() { return panelScale; }
+    boolean armorEyesVisible() { return page == PAGE_INFO && !active().modal(); }
     int originMode() { return originMode; }
     ResidentPicker picker() { return picker; }
     Slot hoveredSlot() { return hoveredSlot; }
@@ -109,6 +110,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
                 this.picker = previous.picker;
             }
             case INSPECT -> picker = (ResidentPicker) source;
+            case SQUAD -> squadDesk = (GuardDesk) source;
             case STALE -> {
                 rejectOpen = true;
                 interrupted = source;
@@ -120,6 +122,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     private final int originMode;
     private ResidentPicker picker;
+    private GuardDesk squadDesk;
     private boolean rejectOpen;
     private Screen interrupted;
     private boolean requestedTowns;
@@ -133,9 +136,11 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
 
     @Override
     public void onClose() {
+        if (active().back()) return;
         super.onClose();
         if (minecraft == null || minecraft.player == null || minecraft.level == null) return;
         if (picker != null) minecraft.setScreen(picker);
+        else if (squadDesk != null) minecraft.setScreen(squadDesk);
         else if (originMode == 1) TownHandbookClient.returnFromResident();
     }
 
@@ -150,14 +155,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     @Override
     public boolean keyPressed(int key, int scan, int modifiers) {
         boolean escape = key == GLFW.GLFW_KEY_ESCAPE;
-        boolean closeAll = !escape && UiNavigation.inventoryKey(minecraft, key, scan);
-
-        // Closing the entire panel is distinct from backing out of a single overlay.
-        if (closeAll) {
-            super.onClose();
+        if (escape || UiNavigation.inventoryKey(minecraft, key, scan)) {
+            onClose();
             return true;
         }
-        if (escape && active().back()) return true;
         if (!escape && active().modal()) return true;
         if (!escape && storyPanel() == null && menu.getCarried().isEmpty()
                 && (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT)) {
@@ -586,7 +587,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (refreshWorkGeometry()) return true;
         if (UiNavigation.inventoryMouse(minecraft, button)) {
-            super.onClose();
+            onClose();
             return true;
         }
         mouseX = panelX(mouseX);

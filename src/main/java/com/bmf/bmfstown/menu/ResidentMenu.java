@@ -154,7 +154,8 @@ public class ResidentMenu extends AbstractContainerMenu {
     public static final int DATA_WEAPONPREF = 4;
     /** 数据槽总数。客户端和服务端必须一致，否则索引会错位。
      *  （工人状态行改走实体同步通道 DATA_WORKER_STATUS——数据槽实测不可靠。） */
-    public static final int DATA_COUNT = 5;
+    public static final int DATA_ARMOR_APPEARANCE = 5;
+    public static final int DATA_COUNT = 6;
 
     // ==========================================================
     //  菜单按钮（归属城镇，v0.5）
@@ -350,6 +351,7 @@ public class ResidentMenu extends AbstractContainerMenu {
      * SWORD → AXE → MACE → NONE 循环一档，与学者模式切换同一交互范式）。
      */
     public static final int BTN_WEAPON_PREF = 602;
+    public static final int BTN_FREE_PATROL = 603;
 
     /**
      * 按钮编号基准：分配职业 = 700 + {@code ProfessionType.values()} 下标。
@@ -444,6 +446,11 @@ public class ResidentMenu extends AbstractContainerMenu {
 
         // ---- 工作页按钮（600/700+）：必须放在住宅(400+)判断之前，
         // 否则会被 `id >= BTN_HOUSING_BASE` 分支吞掉 ----
+        if (id == BTN_FREE_PATROL) {
+            if (!this.resident.isWarrior() || oldTownId == null || data.findTown(oldTownId) == null) return false;
+            this.resident.setWorkMode(com.bmf.bmfstown.entity.WorkMode.NONE, null, null);
+            return true;
+        }
         if (id == BTN_FOLLOW) {
             if (!this.resident.isWarrior()) {
                 player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
@@ -763,8 +770,8 @@ public class ResidentMenu extends AbstractContainerMenu {
         this.viewer = playerInventory.player;
         this.fromHandbook = fromHandbook;
         this.resident = resident;
-        this.equipmentContainer = new EquipmentContainer(resident);
-        this.residentData = new ContainerData() {
+        this.equipmentContainer = resident == null ? null : new EquipmentContainer(resident);
+        this.residentData = viewer.level().isClientSide ? new SimpleContainerData(DATA_COUNT) : new ContainerData() {
             @Override
             public int get(int index) {
                 // 每 tick 都会被 broadcastChanges 轮询，必须读"当前值"
@@ -774,6 +781,7 @@ public class ResidentMenu extends AbstractContainerMenu {
                     case DATA_MOOD -> resident.getMood();
                     case DATA_WORKMODE -> resident.getWorkMode().ordinal();
                     case DATA_WEAPONPREF -> resident.getJobState().weaponPref().ordinal();
+                    case DATA_ARMOR_APPEARANCE -> com.bmf.bmfstown.entity.ArmorVisibility.mask(resident) | (viewer instanceof net.minecraft.server.level.ServerPlayer p && canSetArmorAppearance(p) ? 16 : 0);
                     default -> 0;
                 };
             }
@@ -938,6 +946,16 @@ public class ResidentMenu extends AbstractContainerMenu {
     //  查询
     // ==========================================================
 
+    /** Server-bound live menu authority, independent of render distance. */
+    public boolean canSetArmorAppearance(net.minecraft.server.level.ServerPlayer player) {
+        if (resident == null || !canReadLedger(player, resident) || readOnlyGuest()) return false;
+        var id = resident.getIdentity().townId();
+        if (id == null) return false;
+        var town = com.bmf.bmfstown.town.TownSaveData.get(player.serverLevel()).findTown(id);
+        return town != null && town.isMember(player.getUUID());
+    }
+
+    public int armorAppearanceData() { return residentData.get(DATA_ARMOR_APPEARANCE); }
     @Nullable
     public Resident getResident() {
         return this.resident;
@@ -1086,10 +1104,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         }
         // Vanilla falls back to MAINHAND for ordinary items as well.
         if (stack.getEquipmentSlot() == EquipmentSlot.MAINHAND
-                || stack.is(ItemTags.SWORDS) || stack.is(ItemTags.AXES)
-                || stack.canPerformAction(ItemAbilities.SWORD_DIG) || stack.canPerformAction(ItemAbilities.AXE_DIG)
-                || stack.canPerformAction(ItemAbilities.TRIDENT_THROW)
-                || stack.getItem() instanceof ProjectileWeaponItem || stack.is(Items.MACE)) {
+                || com.bmf.bmfstown.town.ArmoryOrders.isManagedWeapon(stack)) {
             return EquipmentSlot.MAINHAND;
         }
         return null;

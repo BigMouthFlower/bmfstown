@@ -47,8 +47,7 @@ public final class EquipmentRepairRules {
     public static final int SMITHING_XP_PER_SUCCESS = 10;
     /** Idle planning scans are throttled to this interval. */
     public static final int SCAN_INTERVAL_TICKS = 20;
-    /** A rendezvous that makes no completion in this time is abandoned. */
-    public static final int SESSION_TIMEOUT_TICKS = 600;
+
 
     private static final EquipmentSlot[] EQUIPMENT_SLOTS = {
             EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
@@ -94,7 +93,7 @@ public final class EquipmentRepairRules {
     }
 
     public enum OfferKind {
-        NONE, MATERIAL, SPARE
+        NONE, MATERIAL
     }
 
     /** A resident slot that holds the original item stack. */
@@ -127,7 +126,7 @@ public final class EquipmentRepairRules {
         static final Offer NONE = new Offer(OfferKind.NONE, List.of(), -1);
     }
 
-    public record Transaction(Outcome outcome, int newDamage, int consumed, boolean spare) {
+    public record Transaction(Outcome outcome, int newDamage, int consumed) {
         public boolean success() {
             return this.outcome == Outcome.SUCCESS;
         }
@@ -155,13 +154,13 @@ public final class EquipmentRepairRules {
         return out;
     }
 
-    /** Loss must reach at least a quarter of max durability before auto-repair. */
+    /** Auto-repair starts at or below one quarter of maximum durability remaining. */
     public static boolean isAutoRepairCandidate(ItemStack stack) {
         if (stack.isEmpty() || !stack.isDamageableItem() || !stack.isDamaged()) {
             return false;
         }
         int perMaterial = materialRepairAmount(stack);
-        return perMaterial > 0 && stack.getDamageValue() >= perMaterial;
+        return perMaterial > 0 && 4L * (stack.getMaxDamage() - stack.getDamageValue()) <= stack.getMaxDamage();
     }
 
     /** One vanilla repair material restores at most 1/4 of max durability. */
@@ -206,17 +205,17 @@ public final class EquipmentRepairRules {
     // ==========================================================
 
     /**
-     * Finds the material/spare offer for the target stack from adjacent chests.
-     * Material repair takes priority (vanilla); each material removes up to
-     * maxDamage / 4 damage. If no suitable material exists, one same-item
-     * unnamed, unenchanted, otherwise ordinary spare is merged with vanilla's
-     * durability formula.
+     * Only ordinary eligible raw materials are consumed; finished gear is never a spare.
      */
     public static Offer findOffer(List<ChestRef> chests, ItemStack target) {
+        return findOffer(chests,target,null);
+    }
+
+    private static Offer findOffer(List<ChestRef> chests, ItemStack target, Resident smith) {
         if (target.isEmpty() || !target.isDamageableItem() || !target.isDamaged()) {
             return Offer.NONE;
         }
-        int per = materialRepairAmount(target);
+        int per = SmithWork.repairAmount(target,smith);
         if (per <= 0) {
             return Offer.NONE;
         }
@@ -228,7 +227,7 @@ public final class EquipmentRepairRules {
             Container container = chest.container();
             for (int slot = 0; slot < container.getContainerSize() && remaining > 0; slot++) {
                 ItemStack stock = container.getItem(slot);
-                if (stock.isEmpty() || !isPlainOrdinary(stock)) {
+                if (stock.isEmpty() || stock.is(target.getItem()) || ArmoryOrders.slotFor(stock) != null || stock.isDamageableItem() || !isPlainOrdinary(stock)) {
                     continue;
                 }
                 if (!target.getItem().isValidRepairItem(target, stock.copyWithCount(1))) {
@@ -250,25 +249,6 @@ public final class EquipmentRepairRules {
             return new Offer(OfferKind.MATERIAL, List.copyOf(takes), remaining);
         }
 
-        // Vanilla same-item combine branch (for bows and other items without a repair material).
-        for (ChestRef chest : chests) {
-            Container container = chest.container();
-            for (int slot = 0; slot < container.getContainerSize(); slot++) {
-                ItemStack spare = container.getItem(slot);
-                if (spare.isEmpty() || !spare.is(target.getItem()) || !isPlainOrdinary(spare)) {
-                    continue;
-                }
-                int max = target.getMaxDamage();
-                int remainingTarget = max - target.getDamageValue();
-                int remainingSpare = spare.getMaxDamage() - spare.getDamageValue();
-                int total = remainingTarget + remainingSpare + max * 12 / 100;
-                int newDamage = Math.max(0, max - total);
-                if (newDamage < target.getDamageValue()) {
-                    return new Offer(OfferKind.SPARE,
-                            List.of(new MaterialTake(container, slot, 1)), newDamage);
-                }
-            }
-        }
         return Offer.NONE;
     }
 
@@ -402,16 +382,17 @@ public final class EquipmentRepairRules {
     // ==========================================================
 
     /** Do not interrupt combat, escape, sleep, eating or temporary borrowed items. */
-    public static boolean safeToParticipate(Resident resident) {
+    public static boolean safeToParticipate(Resident resident) { return safe(resident,false); }
+    static boolean safe(Resident resident,boolean peacefulRider) {
         if (!(resident.level() instanceof ServerLevel level) || level.isClientSide()) {
             return false;
         }
-        if (!resident.isAlive() || resident.isRemoved() || resident.isDeadOrDying()
+        if (WarriorDuty.errandsBlocked(resident) || !resident.isAlive() || resident.isRemoved() || resident.isDeadOrDying()
                 || resident.localDutyBlocked()) {
             return false;
         }
         if (resident.isSleeping() || resident.isSleepRoutineActive() || resident.isForaging()
-                || resident.isPassenger() || resident.isUsingItem()) {
+                || resident.isPassenger()&&!peacefulRider || resident.isUsingItem()) {
             return false;
         }
         if (resident.isUnderThreat() || resident.getTarget() != null
@@ -458,7 +439,7 @@ public final class EquipmentRepairRules {
                     || smith.getIdentity().isForeignVisitor()) {
                 continue;
             }
-            if (!safeToParticipate(smith)) {
+            if (!safeToParticipate(smith) || SmithOrderGoal.busy(smith)) {
                 continue;
             }
             if (EquipmentRepairCoordinator.byBlacksmith(level, smith.getUUID()) != null
@@ -517,7 +498,7 @@ public final class EquipmentRepairRules {
 
         List<BlockPos> candidates = new ArrayList<>();
         for (BlockPos anvil : anvils) {
-            if (!EquipmentRepairCoordinator.anvilBusy(level, anvil)) {
+            if (!EquipmentRepairCoordinator.anvilBusy(level, anvil) && !WorkshopClaims.isTaken(level,anvil.asLong(),customer.getUUID())) {
                 candidates.add(anvil);
             }
         }
@@ -554,8 +535,11 @@ public final class EquipmentRepairRules {
     }
 
     public static boolean planStillUsable(ServerLevel level, Town town, Resident customer, CustomerPlan plan) {
+        return planStillUsable(level,town,customer,plan,false);
+    }
+    static boolean planStillUsable(ServerLevel level, Town town, Resident customer, CustomerPlan plan,boolean peacefulRider) {
         if (!ArmoryOrders.repairEnabled(level, town.id(), customer.getUUID())
-                || !safeToParticipate(customer)
+                || !safe(customer,peacefulRider)
                 || !stillMatches(customer, plan.slot(), plan.expected())
                 || !isValidAnvil(level, town, plan.anvilPos())) {
             return false;
@@ -566,6 +550,7 @@ public final class EquipmentRepairRules {
                 || !town.id().equals(smith.getIdentity().townId())
                 || !safeToParticipate(smith)
                 || EquipmentRepairCoordinator.byBlacksmith(level, smith.getUUID()) != null
+                || SmithOrderGoal.busy(smith) || WorkshopClaims.isTaken(level,plan.anvilPos().asLong(),smith.getUUID())
                 || NavOps.blocked(smith, plan.anvilPos())) {
             return false;
         }
@@ -577,7 +562,7 @@ public final class EquipmentRepairRules {
         if (!(resident.level() instanceof ServerLevel level) || level.isClientSide()) {
             return Status.UNKNOWN;
         }
-        if (!resident.isAlive() || resident.isRemoved() || resident.isDeadOrDying()) {
+        if (WarriorDuty.errandsBlocked(resident) || !resident.isAlive() || resident.isRemoved() || resident.isDeadOrDying()) {
             return Status.DISABLED;
         }
         Town town = resident.boundTown();
@@ -608,30 +593,30 @@ public final class EquipmentRepairRules {
                                              Resident customer, Resident blacksmith,
                                              SlotRef slot, ItemStack expected) {
         if (customer == blacksmith || customer.getUUID().equals(blacksmith.getUUID())) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (!(level.getEntity(customer.getUUID()) == customer)
                 || !(level.getEntity(blacksmith.getUUID()) == blacksmith)) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (!safeToParticipate(customer) || !safeToParticipate(blacksmith)) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (customer.getProfession() == ProfessionType.BLACKSMITH
                 || blacksmith.getProfession() != ProfessionType.BLACKSMITH) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (customer.getIdentity().isForeignVisitor() || blacksmith.getIdentity().isForeignVisitor()
                 || !townId.equals(customer.getIdentity().townId())
                 || !townId.equals(blacksmith.getIdentity().townId())) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         Town town = TownSaveData.get(level).findTown(townId.toString());
         if (town == null || !town.dimension().equals(level.dimension().location().toString())) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (!ArmoryOrders.repairEnabled(level, townId, customer.getUUID())) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         return applyRepairAtAnvil(level, town, customer, blacksmith, anvilPos, slot, expected);
     }
@@ -645,31 +630,32 @@ public final class EquipmentRepairRules {
                                           Resident blacksmith, BlockPos anvilPos,
                                           SlotRef slot, ItemStack expected) {
         if (!safeToParticipate(customer) || !safeToParticipate(blacksmith)) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (!stillMatches(customer, slot, expected)) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         if (!isValidAnvil(level, town, anvilPos)
                 || !NavOps.canInteract(customer, anvilPos, INTERACT_RANGE)
                 || !NavOps.canInteract(blacksmith, anvilPos, INTERACT_RANGE)) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         ItemStack target = stackAt(customer, slot);
         if (target.isEmpty() || !isAutoRepairCandidate(target)) {
-            return new Transaction(Outcome.INVALID, -1, 0, false);
+            return new Transaction(Outcome.INVALID, -1, 0);
         }
         List<ChestRef> chests = adjacentRegisteredContainers(level, town, anvilPos);
-        Offer offer = findOffer(chests, target);
+        Offer offer = findOffer(chests, target,blacksmith);
         if (offer.kind() == OfferKind.NONE) {
-            return new Transaction(Outcome.NO_MATERIALS, target.getDamageValue(), 0, false);
+            return new Transaction(Outcome.NO_MATERIALS, target.getDamageValue(), 0);
         }
         if (!applyOffer(offer, target)) {
-            return new Transaction(Outcome.INVALID, target.getDamageValue(), 0, false);
+            return new Transaction(Outcome.INVALID, target.getDamageValue(), 0);
         }
         int consumed = offer.takes().stream().mapToInt(MaterialTake::amount).sum();
         blacksmith.addSkillXp(SkillType.SMITHING, SMITHING_XP_PER_SUCCESS);
-        return new Transaction(Outcome.SUCCESS, offer.newDamage(), consumed,
-                offer.kind() == OfferKind.SPARE);
+        SmithWork.repaired(blacksmith);
+        SmithRepairSocial.completed(level,blacksmith,customer,target);
+        return new Transaction(Outcome.SUCCESS, offer.newDamage(), consumed);
     }
 }

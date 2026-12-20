@@ -48,6 +48,37 @@ public final class EquipmentRepairTests {
     }
 
     @GameTest(template = ROOM, timeoutTicks = 100)
+    public static void vanillaRepairMaterialRegistrySurvey(GameTestHelper helper) {
+        var registry=net.minecraft.core.registries.BuiltInRegistries.ITEM;
+        var inputs=registry.stream().filter(item->registry.getKey(item).getNamespace().equals("minecraft"))
+                .map(ItemStack::new).filter(stack->!stack.isEmpty() && !stack.isDamageableItem() && ArmoryOrders.slotFor(stack)==null).toList();
+        var missing=new java.util.TreeSet<String>();
+        for(var item:registry){
+            var k=registry.getKey(item);
+            if(!k.getNamespace().equals("minecraft"))continue;
+            ItemStack target=new ItemStack(item);
+            if(target.isDamageableItem() && ArmoryOrders.slotFor(target)!=null
+                    && inputs.stream().noneMatch(stock->item.isValidRepairItem(target,stock)))missing.add(k.toString());
+        }
+        com.mojang.logging.LogUtils.getLogger().info("BMF vanilla armory items with no raw repair material: {}",missing);
+        helper.assertTrue(missing.contains("minecraft:bow") && missing.contains("minecraft:crossbow"),
+                "No unapproved repair recipe for bows or crossbows");
+        helper.succeed();
+    }
+    @GameTest(template = ROOM, timeoutTicks = 100)
+    public static void thresholdUsesRemainingDurabilityWithoutRoundingUp(GameTestHelper helper) {
+        for(int maximum: new int[] {100,101,102,103}) {
+            ItemStack stack=new ItemStack(Items.IRON_SWORD);
+            stack.set(DataComponents.MAX_DAMAGE,maximum);
+            for(int remaining: new int[] {24,25,26}){
+                stack.setDamageValue(maximum-remaining);
+                helper.assertTrue(EquipmentRepairRules.isAutoRepairCandidate(stack)==(remaining*4<=maximum),
+                        "repair boundary: remaining="+remaining+" / "+maximum);
+            }
+        }
+        helper.succeed();
+    }
+    @GameTest(template = ROOM, timeoutTicks = 100)
     public static void materialRepairConsumesQuarterPerMaterialAndPreservesOriginal(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Town town = prepareTown(helper);
@@ -61,9 +92,9 @@ public final class EquipmentRepairTests {
                 .getOrThrow(Enchantments.SHARPNESS);
         sword.enchant(sharpness, 2);
         int per = EquipmentRepairRules.materialRepairAmount(sword);
-        sword.setDamageValue(per + 20); // needs two materials
+        sword.setDamageValue(sword.getMaxDamage() - per); // iron sword needs four materials
         customer.setItemSlot(EquipmentSlot.MAINHAND, sword);
-        chest.setItem(0, new ItemStack(Items.IRON_INGOT, 3));
+        chest.setItem(0, new ItemStack(Items.IRON_INGOT, 5));
         chest.setChanged();
 
         EquipmentRepairRules.Transaction tx = EquipmentRepairRules.applyRepairAtAnvil(
@@ -72,7 +103,7 @@ public final class EquipmentRepairTests {
         if (!tx.success()) {
             throw new GameTestAssertException("适用材料应真实成功，实际 " + tx.outcome());
         }
-        helper.assertTrue(tx.consumed() == 2 && tx.newDamage() == 0,
+        helper.assertTrue(tx.consumed() == 4 && tx.newDamage() == 0,
                 "每材料最多恢复 1/4 最大耐久，应耗两件并修满");
         helper.assertTrue(customer.getItemBySlot(EquipmentSlot.MAINHAND) == sword
                         && sword.getDamageValue() == 0,
@@ -101,7 +132,7 @@ public final class EquipmentRepairTests {
 
         ItemStack sword = new ItemStack(Items.IRON_SWORD);
         int per = EquipmentRepairRules.materialRepairAmount(sword);
-        sword.setDamageValue(per + 30);
+        sword.setDamageValue(sword.getMaxDamage() - per);
         customer.setItemSlot(EquipmentSlot.MAINHAND, sword);
         chest.setItem(0, new ItemStack(Items.IRON_INGOT, 1));
         chest.setChanged();
@@ -109,12 +140,12 @@ public final class EquipmentRepairTests {
         EquipmentRepairRules.Transaction tx = EquipmentRepairRules.applyRepairAtAnvil(
                 level, town, customer, smith, helper.absolutePos(ANVIL),
                 EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), sword.copy());
-        helper.assertTrue(tx.success() && sword.getDamageValue() == 30 && chest.isEmpty(),
+        helper.assertTrue(tx.success() && sword.getDamageValue() == sword.getMaxDamage() - 2 * per && chest.isEmpty(),
                 "单个材料只能恢复 1/4 最大耐久，不足部分不能被凭空补满");
 
         // Just below the quarter threshold must stay untouched.
         ItemStack shortSword = new ItemStack(Items.IRON_SWORD);
-        shortSword.setDamageValue(per - 1);
+        shortSword.setDamageValue(shortSword.getMaxDamage() - per - 1);
         customer.setItemSlot(EquipmentSlot.MAINHAND, shortSword);
         chest.setItem(0, new ItemStack(Items.IRON_INGOT, 5));
         chest.setChanged();
@@ -125,11 +156,11 @@ public final class EquipmentRepairTests {
                 level, town, customer, smith, helper.absolutePos(ANVIL),
                 EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), shortSword.copy());
         helper.assertTrue(rejected.outcome() == EquipmentRepairRules.Outcome.INVALID
-                        && shortSword.getDamageValue() == per - 1
+                        && shortSword.getDamageValue() == shortSword.getMaxDamage() - per - 1
                         && chest.getItem(0).getCount() == 5,
                 "未达门槛不得消耗材料或改物品");
 
-        shortSword.setDamageValue(per);
+        shortSword.setDamageValue(shortSword.getMaxDamage() - per);
         helper.assertTrue(EquipmentRepairRules.isAutoRepairCandidate(shortSword),
                 "损耗达到 1/4 时应触发自动送修");
         EquipmentRepairRules.Transaction atThreshold = EquipmentRepairRules.applyRepairAtAnvil(
@@ -141,7 +172,7 @@ public final class EquipmentRepairTests {
     }
 
     @GameTest(template = ROOM, timeoutTicks = 100)
-    public static void sameItemSpareMergesVanillaDurabilityWithoutEatingValuables(GameTestHelper helper) {
+    public static void finishedEquipmentNeverUsedAsMaterial(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Town town = prepareTown(helper);
         Resident customer = spawnResident(helper, CUSTOMER, town, ProfessionType.NONE);
@@ -170,36 +201,10 @@ public final class EquipmentRepairTests {
         EquipmentRepairRules.Transaction tx = EquipmentRepairRules.applyRepairAtAnvil(
                 level, town, customer, smith, helper.absolutePos(ANVIL),
                 EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), bow.copy());
-        int expected = Math.max(0, 384 - ((384 - 380) + (384 - 300) + 384 * 12 / 100));
-        helper.assertTrue(tx.success() && tx.spare() && tx.consumed() == 1,
-                "弓应消耗同款普通备件按原版合并耐久");
-        helper.assertTrue(bow.getDamageValue() == expected,
-                "合并耐久应按原版 12% 加成公式，期望 " + expected + " 实际 " + bow.getDamageValue());
-        helper.assertTrue(chest.getItem(0).is(Items.BOW) && chest.getItem(0).getCount() == 1
-                        && chest.getItem(1).is(Items.BOW) && chest.getItem(1).getCount() == 1
-                        && chest.getItem(2).isEmpty(),
-                "未命名/附魔贵重备件不能被误吃，只扣普通件");
-        helper.assertTrue("Heirloom Bow".equals(bow.getHoverName().getString())
-                        && bow.getEnchantments().getLevel(unbreaking) == 1,
-                "备件合并也要保留原堆名称和附魔");
-
-        // Only valuable spares: no repair, no consumption, no XP.
-        int xpBefore = smith.getGrowth().skillXp(SkillType.SMITHING);
-        ItemStack bow2 = new ItemStack(Items.BOW);
-        bow2.setDamageValue(200);
-        customer.setItemSlot(EquipmentSlot.MAINHAND, bow2);
-        chest.setItem(0, named);
-        chest.setItem(1, enchanted);
-        chest.setItem(2, ItemStack.EMPTY);
-        chest.setChanged();
-        EquipmentRepairRules.Transaction rejected = EquipmentRepairRules.applyRepairAtAnvil(
-                level, town, customer, smith, helper.absolutePos(ANVIL),
-                EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), bow2.copy());
-        helper.assertTrue(rejected.outcome() == EquipmentRepairRules.Outcome.NO_MATERIALS
-                        && bow2.getDamageValue() == 200
-                        && chest.getItem(0).is(Items.BOW) && chest.getItem(1).is(Items.BOW)
-                        && smith.getGrowth().skillXp(SkillType.SMITHING) == xpBefore,
-                "只有贵重同款件时不得维修或消耗");
+        helper.assertTrue(tx.outcome() == EquipmentRepairRules.Outcome.NO_MATERIALS && tx.consumed() == 0
+                        && bow.getDamageValue() == 380 && chest.getItem(0) == named && chest.getItem(1) == enchanted
+                        && chest.getItem(2) == spare && smith.getGrowth().skillXp(SkillType.SMITHING) == 0,
+                "No finished bow may be consumed, including ordinary damaged bows");
         helper.succeed();
     }
 
@@ -210,7 +215,7 @@ public final class EquipmentRepairTests {
         BlockPos anvilAbs = helper.absolutePos(ANVIL);
         Resident customer = spawnResident(helper, CUSTOMER, town, ProfessionType.NONE);
         ItemStack sword = new ItemStack(Items.IRON_SWORD);
-        sword.setDamageValue(EquipmentRepairRules.materialRepairAmount(sword));
+        sword.setDamageValue(sword.getMaxDamage() - EquipmentRepairRules.materialRepairAmount(sword));
         customer.setItemSlot(EquipmentSlot.MAINHAND, sword);
 
         EquipmentRepairRules.PlanResult noSmith = EquipmentRepairRules.planCustomer(level, town, customer);
@@ -298,7 +303,7 @@ public final class EquipmentRepairTests {
         helper.succeed();
     }
 
-    @GameTest(template = ROOM, timeoutTicks = 100)
+    @GameTest(template = ROOM, timeoutTicks = 600)
     public static void authorizedGoalWalksAdjacentPairThroughRealRepair(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Town town = prepareTown(helper);
@@ -309,16 +314,19 @@ public final class EquipmentRepairTests {
         ItemStack sword = new ItemStack(Items.IRON_SWORD);
         sword.set(DataComponents.CUSTOM_NAME, Component.literal("Worn Blade"));
         int per = EquipmentRepairRules.materialRepairAmount(sword);
-        sword.setDamageValue(per);
+        sword.setDamageValue(sword.getMaxDamage() - per);
         customer.setItemSlot(EquipmentSlot.MAINHAND, sword);
         ChestBlockEntity chest = chest(helper, CHEST);
-        chest.setItem(0, new ItemStack(Items.IRON_INGOT, 2));
+        chest.setItem(0, new ItemStack(Items.IRON_INGOT, 5));
         chest.setChanged();
 
+        long startTick=level.getGameTime();
+        int workTicks=SmithWork.ticks(SmithWork.Op.REPAIR,sword,smith);
         helper.succeedWhen(() -> {
             if (sword.getDamageValue() != 0) {
                 throw new GameTestAssertException("等待真实送修完成");
             }
+            helper.assertTrue(level.getGameTime()-startTick>=workTicks-1,"Repair skipped active working time");
             helper.assertTrue(chest.getItem(0).getCount() == 1,
                     "真实维修消耗恰好一份适用材料");
             helper.assertTrue("Worn Blade".equals(sword.getHoverName().getString()),
@@ -341,7 +349,7 @@ public final class EquipmentRepairTests {
         Resident smith = spawnResident(helper, SMITH, town, ProfessionType.BLACKSMITH);
         ArmoryOrders.get(level).setRepair(town.id(), customer.getUUID(), true);
         ItemStack sword = new ItemStack(Items.IRON_SWORD);
-        sword.setDamageValue(EquipmentRepairRules.materialRepairAmount(sword));
+        sword.setDamageValue(sword.getMaxDamage() - EquipmentRepairRules.materialRepairAmount(sword));
         customer.setItemSlot(EquipmentSlot.MAINHAND, sword);
         ChestBlockEntity chest = chest(helper, CHEST);
         chest.setItem(0, new ItemStack(Items.IRON_INGOT, 2));
@@ -360,14 +368,14 @@ public final class EquipmentRepairTests {
         ItemStack oldExpected = customer.getItemBySlot(EquipmentSlot.MAINHAND).copy();
         ItemStack replacement = new ItemStack(Items.IRON_SWORD);
         replacement.set(DataComponents.CUSTOM_NAME, Component.literal("Swap"));
-        replacement.setDamageValue(EquipmentRepairRules.materialRepairAmount(replacement));
+        replacement.setDamageValue(replacement.getMaxDamage() - 1);
         customer.setItemSlot(EquipmentSlot.MAINHAND, replacement);
         EquipmentRepairRules.Transaction swapped = EquipmentRepairRules.completeRepair(
                 level, town.id(), anvilAbs, customer, smith,
                 EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), oldExpected);
         helper.assertTrue(swapped.outcome() == EquipmentRepairRules.Outcome.INVALID
                         && customer.getItemBySlot(EquipmentSlot.MAINHAND) == replacement
-                        && replacement.getDamageValue() == EquipmentRepairRules.materialRepairAmount(replacement)
+                        && replacement.getDamageValue() == replacement.getMaxDamage() - 1
                         && chest.getItem(0).getCount() == 2,
                 "换装后到场终检必须拒绝且不吞不耗");
 
@@ -422,6 +430,27 @@ public final class EquipmentRepairTests {
                 EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), expected);
         helper.assertTrue(second != null, "释放后预约应可重新建立");
         EquipmentRepairCoordinator.release(level, second);
+        helper.succeed();
+    }
+
+    @GameTest(template=ROOM,timeoutTicks=40)
+    public static void playerWorkAndNativeRepairCannotClaimSameAnvil(GameTestHelper helper) {
+        var l=helper.getLevel();var t=prepareTown(helper);var p=helper.absolutePos(ANVIL);
+        var smith=spawnResident(helper,SMITH,t,ProfessionType.BLACKSMITH);var other=spawnResident(helper,CUSTOMER,t,ProfessionType.BLACKSMITH);
+        var id=UUID.randomUUID();var slot=EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.CHEST);var gear=new ItemStack(Items.IRON_CHESTPLATE);
+        var nether=l.getServer().getLevel(net.minecraft.world.level.Level.NETHER);
+        helper.assertTrue(nether!=null && nether!=l,"requires genuine second dimension");
+        WorkshopClaims.put(l,p.asLong(),other.getUUID());
+        try {
+            helper.assertTrue(!WorkshopClaims.isTaken(nether,p.asLong(),smith.getUUID()),"unrelated dimension must not share claim");
+            helper.assertTrue(EquipmentRepairCoordinator.create(l,t.id(),p,id,smith.getUUID(),slot,gear)==null,"player work must block native claim");
+        } finally {WorkshopClaims.release(l,p.asLong(),other.getUUID());}
+        var active=EquipmentRepairCoordinator.create(l,t.id(),p,id,smith.getUUID(),slot,gear);
+        helper.assertTrue(active!=null,"released anvil must be reusable");
+        try {
+            helper.assertTrue(SmithFacilities.occupied(l,p,other),"native work must block independent player commission");
+            helper.assertTrue(!SmithFacilities.occupied(l,p,smith),"native smith retains own anvil for heat");
+        } finally {EquipmentRepairCoordinator.release(l,active);}
         helper.succeed();
     }
 

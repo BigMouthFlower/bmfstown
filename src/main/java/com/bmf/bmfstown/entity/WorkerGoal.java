@@ -150,11 +150,6 @@ public class WorkerGoal extends Goal {
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
             return false; // 周末（周六日）不上班，进闲暇池
         }
-        // 专注轴摸鱼（v0.14）：每工作段 roll 一次，命中 → 开一个短窗口不上工
-        //（镇民落回漫步/闲暇池，窗口 = 正常闲暇 ×1/3，见 Resident.startGoofOff）
-        if (tryGoofOff(level)) {
-            return false;
-        }
         JobState job = this.resident.getJobState();
         if (!this.resident.townOrderCargo().isEmpty() || job.takesTownOrders()) {
             if (!this.resident.townOrderCargo().isEmpty() && job.townOrderTown() != null) {
@@ -192,6 +187,8 @@ public class WorkerGoal extends Goal {
             }
             this.shortageIdle = false;
         }
+        if (this.craftRemaining <= 0 && !this.hasPersonalOutput(level, job.orderItem())
+                && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) return false;
         if (!claimPost(level)) {
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
@@ -776,6 +773,8 @@ public class WorkerGoal extends Goal {
                 && !data.hasBookkeeper(town.id(), level.getGameTime())) {
             return false;
         }
+        boolean fresh = data.assigned(town.id(), this.resident.getUUID()) == null;
+        if (fresh && WorkBreaks.active(this.resident, level)) return false;
         this.townOrder = data.claim(town.id(), this.resident.getUUID(), this.resident.getName().getString(), order -> {
             if (TownProduction.professionFor(order.product()) != ProfessionType.WORKER) {
                 return 0;
@@ -794,6 +793,10 @@ public class WorkerGoal extends Goal {
             return false;
         }
         job.setTownOrder(town.id(), this.townOrder.id());
+        if (fresh && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) {
+            releaseTownOrder(level);
+            return false;
+        }
         if (!this.townOrder.open()) {
             releaseTownOrder(level);
             return false;
@@ -930,37 +933,14 @@ public class WorkerGoal extends Goal {
         return start <= end ? (t >= start && t < end) : (t >= start || t < end);
     }
 
-    /** 摸鱼判定游标：每工作段（约一件成品的耗时）判一次，防 canUse 每 tick 重摇。 */
-    private long nextGoofRollAt = 0;
 
-    /**
-     * 专注轴摸鱼判定（v0.14）：仅轴值 &lt;40 有概率，每工作段判一次，
-     * 命中开 400~800t 短窗口（正常闲暇段 1200~2400 的 1/3）。
-     * 窗口期间本 Goal 直接拒用，镇民落回漫步/闲暇池（LeisureGoal 的 windowOpen
-     * 对摸鱼窗口放行）。返回 true = 窗口已开（本 tick 拒绝开工）。
-     */
-    private boolean tryGoofOff(ServerLevel level) {
-        long now = level.getGameTime();
-        if (now < this.nextGoofRollAt) {
-            return false; // 本段还没到重判点
-        }
-        this.nextGoofRollAt = now + Config.CRAFT_TICKS_PER_ITEM.get();
-        double chance = com.bmf.bmfstown.entity.profile.PersonalityFormulas.goofChance(
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        if (chance <= 0) {
-            return false; // 专注轴中位以上永不摸鱼
-        }
-        if (level.getRandom().nextDouble() < chance) {
-            int session = Config.AXIS_GOOF_SESSION_MIN.get()
-                    + level.getRandom().nextInt(Math.max(1,
-                            Config.AXIS_GOOF_SESSION_MAX.get() - Config.AXIS_GOOF_SESSION_MIN.get() + 1));
-            this.resident.startGoofOff(level.getGameTime() + session);
-            return true;
-        }
-        return false;
-    }
 
     /** 订单解析：产物注册名 → 真实配方目录条目。 */
+    private boolean hasPersonalOutput(ServerLevel level, String key) {
+        var order = findOrder(level, key);
+        return order != null && countMatching(this.resident.getInventory(), Ingredient.of(order.result())) > 0;
+    }
+
     private WorkshopCraft findOrder(ServerLevel level, String orderItem) {
         for (WorkshopCraft c : WorkshopCrafts.catalog(
                 level.getServer().getRecipeManager(), level.registryAccess())) {

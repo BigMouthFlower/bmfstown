@@ -353,7 +353,7 @@ public class GravePickScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
+        if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
         if (button != 0) {
             return super.mouseClicked(mouseX, mouseY, button);
         }

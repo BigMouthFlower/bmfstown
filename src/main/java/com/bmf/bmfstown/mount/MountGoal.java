@@ -79,6 +79,7 @@ public final class MountGoal extends Goal {
     }
 
     public void beginStroll() {
+        if (owner.isWarrior() && !com.bmf.bmfstown.entity.WarriorDuty.active(owner)) return;
         if (!KnightDogs.knight(owner) || !(owner.level() instanceof ServerLevel level)
                 || TownShelters.active(level, owner.boundTown()) || owner.isUnderThreat() || owner.isSleepRoutineActive()
                 || owner.isForaging() || owner.getRandom().nextInt(5) != 0) return;
@@ -94,12 +95,15 @@ public final class MountGoal extends Goal {
     public void tickMounted() {
         if (!(owner.level() instanceof ServerLevel level)) return;
         LivingEntity target = owner.getTarget();
+        if(target==null&&com.bmf.bmfstown.entity.EquipmentRepairGoal.reserveBeforeDismount(owner)){
+            strolling=null;chargeTarget=null;return;
+        }
         boolean battle = target != null && target.isAlive() && !owner.isSleepRoutineActive() && !owner.isInWall();
         // Vanilla Mob.getNavigation() already delegates to the controlled vehicle. Follow and
         // melee keep a single authoritative path; do not start a rival path from this tick.
         if (owner.getVehicle() instanceof Wolf dog && dog == KnightDogs.mount(owner)) {
             if (owner.getControlledVehicle() != dog || !routeSafe(owner, dog, level)
-                    || !battle && (strolling != dog || owner.isInWall() || owner.isSleepRoutineActive()
+                    || !battle && (strolling != dog || owner.isWarrior() && !com.bmf.bmfstown.entity.WarriorDuty.active(owner) || owner.isInWall() || owner.isSleepRoutineActive()
                     || TownShelters.active(level, owner.boundTown()))) {
                 dog.getNavigation().stop();
                 owner.stopRiding();
@@ -124,7 +128,7 @@ public final class MountGoal extends Goal {
                 horse.getNavigation().stop();
                 owner.stopRiding();
                 next = level.getGameTime() + 80;
-                if (!battle && horse.isAlive() && horse.getLeashData() == null
+                if (!battle && owner.getWorkMode() != com.bmf.bmfstown.entity.WorkMode.FOLLOW && horse.isAlive() && horse.getLeashData() == null
                         && bond.validRider(owner) && bond.stable(level) != null) horse.setLeashedTo(owner, true);
             }
         }
@@ -175,6 +179,8 @@ public final class MountGoal extends Goal {
         lastMountTarget = foe;
         next = level.getGameTime() + 10;
         returning = foe == null;
+        if (returning && (owner.getWorkMode() == com.bmf.bmfstown.entity.WorkMode.FOLLOW
+                || owner.level() instanceof ServerLevel active && com.bmf.bmfstown.entity.EquipmentRepairCoordinator.byCustomer(active,owner.getUUID())!=null)) return false;
         if (KnightDogs.knight(owner)) {
             if (returning) return false;
             mount = KnightDogs.mount(owner);
@@ -200,6 +206,8 @@ public final class MountGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
+        if (returning && (owner.getWorkMode() == com.bmf.bmfstown.entity.WorkMode.FOLLOW
+                || owner.level() instanceof ServerLevel active && com.bmf.bmfstown.entity.EquipmentRepairCoordinator.byCustomer(active,owner.getUUID())!=null)) return false;
         if (mount == null || !mount.isAlive() || mount.isRemoved() || mount.isVehicle()
                 || mount.level() != owner.level() || owner.isPassenger() || owner.isSleepRoutineActive()
                 || mount.getLeashData() != null && mount.getLeashHolder() != owner || owner.isOnFire()
@@ -242,8 +250,19 @@ public final class MountGoal extends Goal {
             if (holding) {
                 if (owner.distanceToSqr(horse) > 25) owner.getNavigation().stop();
                 if (owner.tickCount % 10 == 0) {
-                    if (owner.distanceToSqr(horse) <= 25 && !NavOps.hazardousColumn(level, home))
-                        owner.getNavigation().moveTo(home.getX()+.5, home.getY(), home.getZ()+.5, 0, Speeds.normal());
+                    var nav = owner.getNavigation();
+                    if (owner.distanceToSqr(horse) <= 25 && nav.isDone() && !NavOps.hazardousColumn(level, home)) {
+                        var route = nav.createPath(home, 0);
+                        if (route == null || !route.canReach()) {
+                            var alternatives = new java.util.HashSet<net.minecraft.core.BlockPos>();
+                            for (var pos : net.minecraft.core.BlockPos.betweenClosed(home.offset(-3,-1,-3), home.offset(3,1,3)))
+                                if (zone.contains(pos) && level.hasChunkAt(pos) && !NavOps.hazardousColumn(level, pos)
+                                        && nav.isStableDestination(pos)) alternatives.add(pos.immutable());
+                            route = alternatives.isEmpty() ? null : nav.createPath(alternatives, 0);
+                        }
+                        if (route != null && route.canReach()) nav.moveTo(route, Speeds.normal());
+                        else { deadline = 0; return; }
+                    }
                     StableLeadGoal.guide(horse, owner, zone, home);
                 }
                 return;

@@ -34,7 +34,7 @@ final class ResidentWorkPage extends ResidentPage {
             int lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), imageWidth - 24).size();
             return workListBottom() + 32 + 12 * lines;
         }
-        if (job == ProfessionType.BOOKKEEPER || job == ProfessionType.BLACKSMITH) return skillTop() + 37;
+        if (job == ProfessionType.BOOKKEEPER) return skillTop() + 37;
         if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) return productionStatusY() + 15;
         return perks.perkAreaBottom() + 6;
     }
@@ -42,7 +42,8 @@ final class ResidentWorkPage extends ResidentPage {
     // The tavernkeeper and blacksmith have a skill but no manual job actions.
     int skillTop() {
         var job = currentProfession();
-        return job == ProfessionType.TAVERNKEEP || job == ProfessionType.BLACKSMITH
+        if (job == ProfessionType.BLACKSMITH) return workButtonsTop() + WORK_BTN_H + 5;
+        return job == ProfessionType.TAVERNKEEP
                 ? workListBottom() + 5 : ResidentMenu.STATS_Y;
     }
 
@@ -194,6 +195,7 @@ final class ResidentWorkPage extends ResidentPage {
         return workListBottom() + 4;
     }
 
+
     /** 当前武器偏好档位（数据槽实时值；越界兜底 NONE——面板刚开时
      * 数据包可能还没到，SimpleContainerData 初值是 0，恰好是 SWORD 的
      * ordinal，会造成"一瞬显示成剑"，故用范围校验兜住负值即可）。
@@ -265,6 +267,7 @@ final class ResidentWorkPage extends ResidentPage {
         this.workScroll = Mth.clamp(this.workScroll, 0, Math.max(0, professions.size() - VISIBLE_PROF_ROWS));
         var current = currentProfession();
         if (orders.open()) orders.validate(current);
+        if (current == ProfessionType.BLACKSMITH) drawWorkButton(gfx, x + 5, imageWidth - 10, y + workButtonsTop(), false, mouseX, mouseY);
         for (int v = 0; v < VISIBLE_PROF_ROWS; v++) {
             int i = this.workScroll + v;
             if (i >= professions.size()) {
@@ -318,7 +321,11 @@ final class ResidentWorkPage extends ResidentPage {
                 drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, followY, townOrders, mouseX, mouseY);
                 if (townOrders) INVENTORY.button(gfx, bx, guardY, bw, WORK_BTN_H, false, false);
                 else drawWorkButton(gfx, bx, orderButtonWidth(false), guardY, false, mouseX, mouseY);
-            } else {
+            } else if(current == ProfessionType.WARRIOR){
+                int half=(bw-WORK_BTN_GAP)/2;
+                drawWorkButton(gfx,bx,half,followY,workMode==0,mouseX,mouseY);
+                drawWorkButton(gfx,bx+half+WORK_BTN_GAP,half,followY,workMode==1,mouseX,mouseY);
+            } else if (current != ProfessionType.BOOKKEEPER) {
                 drawWorkButton(gfx, bx, bw, followY, workMode == 1, mouseX, mouseY);
             }
             if (current == ProfessionType.WARRIOR) {
@@ -329,8 +336,10 @@ final class ResidentWorkPage extends ResidentPage {
                 drawWorkButton(gfx, bx + halfW + WORK_BTN_GAP, halfW, guardY, false, mouseX, mouseY);
             } else if (current == ProfessionType.BOOKKEEPER) {
                 int half = (bw - WORK_BTN_GAP) / 2;
-                drawWorkButton(gfx, bx, half, guardY, workMode == 2, mouseX, mouseY);
-                drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, guardY, false, mouseX, mouseY);
+                for (int row : new int[]{followY, guardY}) {
+                    drawWorkButton(gfx, bx, half, row, false, mouseX, mouseY);
+                    drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, row, false, mouseX, mouseY);
+                }
             }
         }
 
@@ -372,12 +381,13 @@ final class ResidentWorkPage extends ResidentPage {
             int rowY = workRowTop() + v * ROW_H + 3;
             boolean cur = current != null && professions.get(i) == current;
             String label = I18n.get(professions.get(i).displayName());
-            if (cur) gfx.drawString(font, "✔", 9, rowY, CHARCOAL.accent(), false);
+            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, 8, rowY - 1, cur);
             host.drawFittedInfoText(gfx, label, 20, rowY, scrollbarX() - host.leftPos() - 23,
                     cur ? CHARCOAL.title() : CHARCOAL.ink());
         }
 
         // ---- 按钮文字（水平居中）——仅当前职业有工作控件时渲染 ----
+        if (current == ProfessionType.BLACKSMITH) drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.smith_order.title"), 5, imageWidth - 10, workButtonsTop() + 3, INVENTORY.ink());
         if (!workControlsVisible()) {
             if (current == ProfessionType.NONE) {
                 int available = imageWidth - 24;
@@ -447,7 +457,9 @@ final class ResidentWorkPage extends ResidentPage {
                     ? "gui.bmfstown.resident.work.guard_btn_on"
                     : "gui.bmfstown.resident.work.guard_btn_short");
             // 已开启的模式用深底亮字，与可切换的浅色按钮区分。
-            drawCenteredInPanel(gfx, followLabel, 5, bw, followY + 3, optionInk(workMode == 1));
+            int modeW=(bw-WORK_BTN_GAP)/2;
+            drawCenteredInPanel(gfx,I18n.get("gui.bmfstown.guards.patrol"),5,modeW,followY+3,optionInk(workMode==0));
+            drawCenteredInPanel(gfx,I18n.get("gui.bmfstown.guards.follow"),5+modeW+WORK_BTN_GAP,modeW,followY+3,optionInk(workMode==1));
             // 站岗(左半) + 武器偏好(右半) 并排（2026-11-16 用户拍板，见背景层注释）
             int halfW = (bw - WORK_BTN_GAP) / 2;
             drawCenteredInPanel(gfx, guardLabel, 5, halfW, guardY + 3, optionInk(workMode == 2));
@@ -477,13 +489,14 @@ final class ResidentWorkPage extends ResidentPage {
                                 weaponPrefLabel())), mouseX, mouseY);
             }
         } else if (current == ProfessionType.BOOKKEEPER) {
-            // 簿记员：查询物资按钮（统计+寻物都从这里进）
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_btn"),
-                    5, bw, followY + 3, INVENTORY.ink());
             int half = (bw - WORK_BTN_GAP) / 2;
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_btn"),
+                    5, half, followY + 3, INVENTORY.ink());
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.production.title"),
-                    5, half, guardY + 3, INVENTORY.ink());
+                    5 + half + WORK_BTN_GAP, half, followY + 3, INVENTORY.ink());
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.armory_btn"),
+                    5, half, guardY + 3, INVENTORY.ink());
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.guards.manage"),
                     5 + half + WORK_BTN_GAP, half, guardY + 3, INVENTORY.ink());
         } else if (current == ProfessionType.WORKER) {
             // 工人：开工开关（全宽，v0.12 工坊区自动认领后无"设置工坊"）；
@@ -676,6 +689,7 @@ final class ResidentWorkPage extends ResidentPage {
         int listW = this.imageWidth - 10;
 
         var clickedProf = currentProfession();
+        if (clickedProf == ProfessionType.BLACKSMITH && menu.getResident() != null && mouseX >= listX && mouseX < listX + listW && mouseY >= host.topPos() + workButtonsTop() && mouseY < host.topPos() + workButtonsTop() + WORK_BTN_H) { SmithOrderScreen.openResident(menu.getResident().getId()); return true; }
 
         int rowTop = host.topPos() + workRowTop();
         int rel = Mth.floor(mouseY - rowTop);
@@ -716,24 +730,15 @@ final class ResidentWorkPage extends ResidentPage {
         //      否则 perk 区点击会被这里吞掉（v0.8.1 踩过：工人 perk 点不动）。
         if (workControlsVisible() && mouseX >= listX && mouseX < listX + listW
                 && clickedProf == ProfessionType.BOOKKEEPER) {
-            // 簿记员：查询物资按钮带（吞掉本带即可，perk 区放行）
-            if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
-                Resident r = this.menu.getResident();
-                if (r != null) {
-                    BookkeeperSearchScreen.request(r.getId());
-                }
-                return true;
-            }
-            if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
-                Resident r = this.menu.getResident();
-                if (r != null) {
-                    int half = (listW - WORK_BTN_GAP) / 2;
-                    if (mouseX >= listX + half + WORK_BTN_GAP) {
-                        ArmoryScreen.open(r.getId());
-                    } else {
-                        TownProductionScreen.open(r.getId());
-                    }
-                }
+            int half = (listW - WORK_BTN_GAP) / 2;
+            boolean right = mouseX >= listX + half + WORK_BTN_GAP;
+            boolean first = mouseY >= followY && mouseY < followY + WORK_BTN_H;
+            boolean second = mouseY >= guardY && mouseY < guardY + WORK_BTN_H;
+            if ((first || second) && (right || mouseX < listX + half)) {
+                Resident r = menu.getResident();
+                int service = first ? (right ? BookkeepingDeskScreen.PRODUCTION : BookkeepingDeskScreen.STOCK)
+                        : (right ? BookkeepingDeskScreen.SQUADS : BookkeepingDeskScreen.ARMORY);
+                if (r != null) BookkeepingDeskScreen.fromResident(r.getId(), service);
                 return true;
             }
             // 按钮带以外放行
@@ -789,7 +794,8 @@ final class ResidentWorkPage extends ResidentPage {
                 // 走自定义包（与站岗同链路），菜单按钮协议留作兜底
                 Resident r = this.menu.getResident();
                 if (r != null) {
-                    ModNetworking.sendToServer(new ModNetworking.WorkFollowPayload(r.getId()));
+                    if(mouseX < listX+(listW-WORK_BTN_GAP)/2) host.clickMenu(ResidentMenu.BTN_FREE_PATROL);
+                    else ModNetworking.sendToServer(new ModNetworking.WorkFollowPayload(r.getId()));
                 }
                 return true;
             }

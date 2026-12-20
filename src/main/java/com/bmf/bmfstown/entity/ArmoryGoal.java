@@ -205,6 +205,9 @@ public class ArmoryGoal extends Goal {
     }
 
     private boolean canAct(ServerLevel level) {
+        if (WarriorDuty.errandsBlocked(this.resident)
+                || EquipmentRepairCoordinator.customerBusy(level,this.resident.getUUID())
+                || EquipmentRepairCoordinator.blacksmithBusy(level,this.resident.getUUID())) return false;
         if (!this.resident.isAlive() || this.resident.isRemoved() || this.resident.isDeadOrDying()
                 || this.resident.isNoAi() || this.resident.localDutyBlocked()) {
             return false;
@@ -301,7 +304,7 @@ public class ArmoryGoal extends Goal {
                 || targetItemId.isBlank() || level.isClientSide() || resident.level() != level) {
             return false;
         }
-        if (!resident.isAlive() || resident.isRemoved()
+        if (WarriorDuty.errandsBlocked(resident) || !resident.isAlive() || resident.isRemoved()
                 || resident.getIdentity().isForeignVisitor()
                 || !town.id().equals(resident.getIdentity().townId())
                 || !town.dimension().equals(level.dimension().location().toString())
@@ -365,6 +368,7 @@ public class ArmoryGoal extends Goal {
                 }
             }
             if (destination < 0 && sourceBefore.getCount() <= 1
+                    && current.getCount() <= Math.min(container.getMaxStackSize(current), current.getMaxStackSize())
                     && container.canPlaceItem(sourceSlot, current)) {
                 destination = sourceSlot;
             }
@@ -380,16 +384,17 @@ public class ArmoryGoal extends Goal {
         boolean destinationChanged = false;
         boolean residentChanged = false;
         try {
+            sourceChanged = true;
             ItemStack removed = container.removeItem(sourceSlot, 1);
-            if (removed.isEmpty() || !ArmoryOrders.itemId(removed.getItem()).equals(targetItemId)) {
-                restore(container, sourceSlot, sourceBefore);
-                if (destination >= 0 && destination != sourceSlot) {
-                    restore(container, destination, destinationBefore);
-                }
-                container.setChanged();
+            ItemStack remainder = container.getItem(sourceSlot);
+            int left = sourceBefore.getCount() - 1;
+            if (removed.getCount() != 1 || !ItemStack.isSameItemSameComponents(removed, sourceBefore)
+                    || (left == 0 ? !remainder.isEmpty() : remainder.getCount() != left
+                    || !ItemStack.isSameItemSameComponents(remainder, sourceBefore))) {
+                rollback(container, resident, equipmentSlot, sourceSlot, sourceBefore,
+                        destination, destinationBefore, currentBefore, sourceChanged, false, false);
                 return false;
             }
-            sourceChanged = true;
             if (needStore) {
                 if (!placeInto(container, destination, currentBefore)) {
                     rollback(container, resident, equipmentSlot, sourceSlot, sourceBefore,
@@ -454,45 +459,18 @@ public class ArmoryGoal extends Goal {
     }
 
     private static boolean canAccept(Container container, int slot, ItemStack stack) {
-        if (stack.isEmpty()) {
-            return false;
-        }
+        if (stack.isEmpty() || !container.canPlaceItem(slot, stack.copy())) return false;
         ItemStack existing = container.getItem(slot);
-        if (existing.isEmpty()) {
-            return container.canPlaceItem(slot, stack.copy());
-        }
-        if (!ItemStack.isSameItemSameComponents(existing, stack)) {
-            return false;
-        }
-        int limit = Math.min(container.getMaxStackSize(stack), stack.getMaxStackSize());
-        return existing.getCount() < limit && container.canPlaceItem(slot, stack.copy());
+        int space = Math.min(container.getMaxStackSize(stack), stack.getMaxStackSize()) - existing.getCount();
+        return space >= stack.getCount() && (existing.isEmpty() || ItemStack.isSameItemSameComponents(existing, stack));
     }
 
     private static boolean placeInto(Container container, int slot, ItemStack stack) {
-        if (slot < 0 || slot >= container.getContainerSize()) {
-            return false;
-        }
-        ItemStack existing = container.getItem(slot);
-        if (existing.isEmpty()) {
-            if (!container.canPlaceItem(slot, stack.copy())) {
-                return false;
-            }
-            container.setItem(slot, stack.copy());
-            ItemStack placed = container.getItem(slot);
-            return !placed.isEmpty()
-                    && ItemStack.isSameItemSameComponents(placed, stack)
-                    && placed.getCount() == stack.getCount();
-        }
-        if (!ItemStack.isSameItemSameComponents(existing, stack)) {
-            return false;
-        }
-        int limit = Math.min(container.getMaxStackSize(stack), stack.getMaxStackSize());
-        int room = limit - existing.getCount();
-        if (room <= 0 || !container.canPlaceItem(slot, stack.copy())) {
-            return false;
-        }
-        int offered = Math.min(room, stack.getCount());
-        existing.grow(offered);
-        return true;
+        if (slot < 0 || slot >= container.getContainerSize() || !canAccept(container, slot, stack)) return false;
+        int total = container.getItem(slot).getCount() + stack.getCount();
+        ItemStack combined = stack.copyWithCount(total);
+        container.setItem(slot, combined);
+        ItemStack placed = container.getItem(slot);
+        return placed.getCount() == total && ItemStack.isSameItemSameComponents(placed, stack);
     }
 }

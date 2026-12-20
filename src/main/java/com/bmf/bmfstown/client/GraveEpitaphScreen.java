@@ -202,7 +202,7 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
-        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
+        if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
         if (button == 0 && story != null) {
             story.click(x, y);
             return true;
@@ -252,6 +252,7 @@ public class GraveEpitaphScreen extends Screen {
 
     @Override
     public void onClose() {
+        if (story != null) { story = null; return; }
         UiNavigation.back(minecraft, null);
     }
 

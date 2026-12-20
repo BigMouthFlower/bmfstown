@@ -707,7 +707,7 @@ public class Resident extends PathfinderMob {
      */
     @Override
     protected PathNavigation createNavigation(net.minecraft.world.level.Level level) {
-        GroundPathNavigation navigation = new GroundPathNavigation(this, level);
+        GroundPathNavigation navigation = new ResidentGroundNavigation(this, level);
         navigation.setCanOpenDoors(true);
         return navigation;
     }
@@ -763,8 +763,9 @@ public class Resident extends PathfinderMob {
         this.goalSelector.addGoal(2, new WarriorGoals.FollowPlayerGoal(this, true));
         this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this, false));
         this.goalSelector.addGoal(4, new EquipmentRepairGoal(this));
+        this.goalSelector.addGoal(4, new SmithOrderGoal(this));
         this.goalSelector.addGoal(4, new ArmoryGoal(this));
-        this.goalSelector.addGoal(4, new WarriorGoals.GuardPostGoal(this));
+        this.goalSelector.addGoal(5, new WarriorGoals.GuardPostGoal(this));
         // ---- 工人工作（只在职业=工人且白天激活，见 WorkerGoal） ----
         // 与战士工作 Goal 靠职业天然互斥（一个镇民只有一个职业）
         this.workerGoal = new WorkerGoal(this);
@@ -863,6 +864,9 @@ public class Resident extends PathfinderMob {
         // 写作/抄写进度百分比（学者工作页进度条；快照 equals 去重——没变化不发包）
         int writingPercent = wipPercent(this.writingBook);
         int copyingPercent = wipPercent(this.copyingBook);
+        // Visitors can read the public name without access to the town handbook.
+        Town homeTown = this.identity.townId() == null ? null
+                : com.bmf.bmfstown.town.TownSaveData.get((ServerLevel) this.level()).findTown(this.identity.townId());
         this.entityData.set(DATA_ARCHIVE, ResidentSnapshot.of(
                 this.identity, this.growth, this.prefs, this.status, this.knowledge,
                 writingPercent, copyingPercent,
@@ -879,7 +883,8 @@ public class Resident extends PathfinderMob {
                                 .absoluteDay((net.minecraft.server.level.ServerLevel) this.level()),
                         this.identity.arrivalDay()),
                 com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), displayPreferences((ServerLevel) this.level()),
-                com.bmf.bmfstown.preference.PreferenceMasquerade.applies(this)));
+                com.bmf.bmfstown.preference.PreferenceMasquerade.applies(this),
+                homeTown == null ? null : homeTown.name()));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -921,7 +926,7 @@ public class Resident extends PathfinderMob {
                 || isForaging() || getBookkeeperFindTarget() != null
                 || !watching && (!getMainHandItem().isEmpty() || !getOffhandItem().isEmpty())
                 // WRITE / COPY describe a standing assignment, not current work: off-duty scholars can read.
-                || localDutyBlocked() || getWorkMode() == WorkMode.FOLLOW || getWorkMode() == WorkMode.GUARD_POST
+                || localDutyBlocked() || WarriorDuty.active(this)
                 || !watching && leisureGoal != null && leisureGoal.hasQueuedLeisure()
                 || !watching && !com.bmf.bmfstown.social.DialogEngine.isMouthFree(this, level.getGameTime())
                 || isShelterHazardEscaping() || hazardEscape != null && hazardEscape.canUse()) return true;
@@ -933,6 +938,9 @@ public class Resident extends PathfinderMob {
         }
         return false;
     }
+
+    void beginGuardStroll() { this.mountGoal.beginStroll(); }
+    void endGuardStroll() { this.mountGoal.endStroll(); }
 
     public int lifeGestureAim() { return this.entityData.get(DATA_LIFE_AIM); }
     public long lifeGestureUntil() { return this.entityData.get(DATA_LIFE_UNTIL); }
@@ -1311,19 +1319,21 @@ public class Resident extends PathfinderMob {
         return com.bmf.bmfstown.entity.profile.PersonalityAxis.NEUTRAL;
     }
 
-    // ---- 摸鱼状态（专注轴负值触发，WorkerGoal/FireworksmanGoal 写入） ----
-
-    /** 摸鱼截止 gameTime（-1 = 不在摸鱼）。不落档：重启丢了最多多干一段活，无碍。 */
-    private long goofOffUntil = -1;
-
-    /** 当前是否在摸鱼窗口内（摸鱼=按概率开小差，走正常闲暇/漫步行为，窗口短于正常闲暇）。 */
-    public boolean isGoofingOff(net.minecraft.server.level.ServerLevel level) {
-        return this.goofOffUntil >= 0 && level.getGameTime() < this.goofOffUntil;
+    /** A currently executing work goal owns movement and excludes new leisure reservations. */
+    public boolean hasLeisureBlockingWork() {
+        return goalSelector.getAvailableGoals().stream().filter(net.minecraft.world.entity.ai.goal.WrappedGoal::isRunning)
+                .map(net.minecraft.world.entity.ai.goal.WrappedGoal::getGoal)
+                .anyMatch(goal -> goal instanceof WorkerGoal || goal instanceof FireworksmanGoal
+                        || goal instanceof StonemasonGoal || goal instanceof MasonDecorationGoal
+                        || goal instanceof ScholarGoal || goal instanceof ScholarFollowGoal
+                        || goal instanceof AlchemistGoal || goal instanceof TavernkeepGoal
+                        || goal instanceof EquipmentRepairGoal || goal instanceof SmithOrderGoal
+                        || goal instanceof ReturnCargoGoal || goal instanceof ArmoryGoal);
     }
 
-    /** 开一个摸鱼窗口（到 gameTime 为止不工作）。 */
-    public void startGoofOff(long untilGameTime) {
-        this.goofOffUntil = untilGameTime;
+    /** Existing leisure selection reads the shared work-break state. */
+    public boolean isGoofingOff(net.minecraft.server.level.ServerLevel level) {
+        return WorkBreaks.active(this, level);
     }
 
     // ---- 晨夜轴：作息窗口 ----
@@ -1341,6 +1351,10 @@ public class Resident extends PathfinderMob {
 
     /** 本居民的睡眠窗口（睡眠窗口边界 + 晨夜轴偏移）。 */
     public int[] sleepWindow() {
+        if (WarriorDuty.local(this)) {
+            boolean night = com.bmf.bmfstown.town.GuardSquads.night(this);
+            return new int[]{WarriorDuty.sleepStart(night), WarriorDuty.sleepEnd(night)};
+        }
         int shift = this.chronoShift();
         return new int[]{com.bmf.bmfstown.config.Config.SLEEP_START_TIME.get() + shift,
                 com.bmf.bmfstown.config.Config.SLEEP_END_TIME.get() + shift};
@@ -1377,6 +1391,7 @@ public class Resident extends PathfinderMob {
 
     /** 服务端接受正式改职后更新索引；岗位、专长同步和客户端反馈仍由调用端处理。 */
     public void changeProfession(ProfessionType type) {
+        if (this.identity.profession() != type) WorkBreaks.cancel(this);
         this.identity.setProfession(type);
         com.bmf.bmfstown.town.TownResidentDirectory.observe(this);
     }
@@ -1423,6 +1438,7 @@ public class Resident extends PathfinderMob {
      * @param post           GUARD_POST 模式的岗哨方块；其他模式传 null
      */
     public void setWorkMode(WorkMode mode, @Nullable UUID followPlayerId, @Nullable BlockPos post) {
+        com.bmf.bmfstown.town.GuardSquads.dismissQueued(this);
         this.setWorkModeRaw(mode);
         this.jobState.setWorkMode(mode);
         this.jobState.setFollowPlayerId(followPlayerId);
@@ -1732,7 +1748,8 @@ public class Resident extends PathfinderMob {
             return false;
         }
         return this.interactingPlayer.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu
-                && menu.getResident() == this;
+                && menu.getResident() == this
+                || com.bmf.bmfstown.network.SmithOrderNetwork.holding(this.interactingPlayer,this);
     }
 
     /**
@@ -1751,7 +1768,8 @@ public class Resident extends PathfinderMob {
 
     /** 释放交互权（面板关闭回调调用；只认占用者本人，防误清）。 */
     public void releaseInteraction(Player player) {
-        if (this.interactingPlayer == player) {
+        if (this.interactingPlayer == player &&
+                !com.bmf.bmfstown.network.SmithOrderNetwork.holding(this.interactingPlayer,this)) {
             this.interactingPlayer = null;
         }
     }
@@ -2144,7 +2162,7 @@ public class Resident extends PathfinderMob {
     @Override
     protected void customServerAiStep() {
         if (this.level() instanceof ServerLevel level) {
-            long unobserved = this.status.beginSimulationStep(level);
+            long unobserved = this.status.beginSimulationStep(this, level);
             if (this.hungerZeroSince != Long.MIN_VALUE && unobserved > 0) {
                 // 宽限期只跨过实际模拟过的时间；回拨沿用原有的清零保护。
                 this.hungerZeroSince = this.hungerZeroSince > level.getDayTime() - unobserved
@@ -2268,7 +2286,10 @@ public class Resident extends PathfinderMob {
 
         // ---- 5. 觅食（就餐区箱子补给；睡着/回家路上/跟随玩家时不觅食）----
         // 簿记员带路差事进行中同样跳过：起来后寻路任务优先，别半路跑去吃饭
-        if (!this.identity.isForeignVisitor() && this.sleepState == SleepState.AWAKE
+        boolean emergencyDuty = WarriorDuty.mobilized(this);
+        boolean interruptMeals = emergencyDuty || isWarrior() && (getTarget() != null || getWorkMode() == WorkMode.FOLLOW);
+        if (interruptMeals && isForaging()) cancelForaging();
+        if (!interruptMeals && !this.identity.isForeignVisitor() && this.sleepState == SleepState.AWAKE
                 && this.getWorkMode() != WorkMode.FOLLOW && this.getBookkeeperFindTarget() == null
                 && !this.leisureGoal.isPerformingTavernSong()) {
             if (!escaping && !sheltering) this.tickForaging();
@@ -2301,7 +2322,8 @@ public class Resident extends PathfinderMob {
         //      学者的写书/抄书模式必须睡觉（v0.10.3 修复：曾沿用
         //      "仅 NONE 才睡"的旧门，学者一进工作模式就永久不睡）----
         WorkMode sleepGate = this.getWorkMode();
-        if (!this.identity.isForeignVisitor() && sleepGate != WorkMode.FOLLOW && sleepGate != WorkMode.GUARD_POST
+        if ((emergencyDuty || sleepGate == WorkMode.FOLLOW) && (isSleeping() || isSleepRoutineActive())) wakeUpForErrand();
+        if (!emergencyDuty && !this.identity.isForeignVisitor() && sleepGate != WorkMode.FOLLOW
                 && !this.leisureGoal.isPerformingTavernSong()) {
             if (!escaping && (!sheltering || this.isSleeping())) this.tickSleep();
         }
@@ -2358,6 +2380,8 @@ public class Resident extends PathfinderMob {
             LOGGER.debug("[BmfTown] {} 的城镇 {} 已不存在，自动解除归属",
                     this.getName().getString(), townId);
             // 住宅区属于某个城镇，城镇没了住宅绑定也就失效了，一并清掉
+            if (this.level() instanceof ServerLevel homeLevel)
+                com.bmf.bmfstown.town.GuardSquads.forget(homeLevel, this.identity.townId(), this.getUUID());
             this.identity.clearOwnership();
             com.bmf.bmfstown.town.TownResidentDirectory.observe(this);
             com.bmf.bmfstown.book.SecondAuthors.observe(this);
@@ -3740,7 +3764,7 @@ public class Resident extends PathfinderMob {
                 this.syncClient();
             }
             // 睡眠结算登记（v0.8.1）：记录"今晚睡过了"，防止每日结算扣"没睡好"
-            this.status.noteSlept(level);
+            this.status.noteSlept(this, level);
             LOGGER.debug("[BmfTown][睡眠] {} 上床睡觉 {}",
                     this.getName().getString(), bed.toShortString());
         } else {
@@ -3943,7 +3967,7 @@ public class Resident extends PathfinderMob {
         public boolean canUse() {
             // 睡着了不溜达：漫步一开跑就会把躺好的镇民拽下床
             if (this.mob instanceof Resident resident) {
-                if (resident.sleepState == SleepState.SLEEPING || resident.getLeisureGoal().hasQueuedLeisure()) {
+                if (resident.isSleepRoutineActive() || resident.isForaging() || WarriorDuty.active(resident) || resident.getLeisureGoal().hasQueuedLeisure()) {
                     return false;
                 }
                 // 城外回城期间不溜达：漫步会跟回城路径抢导航（2026-11-19 #91b）
@@ -3951,7 +3975,7 @@ public class Resident extends PathfinderMob {
                     return false;
                 }
                 // 工作中（跟随/站岗）不溜达——巡逻和跟着玩家就是他的"漫步"
-                if (resident.getWorkMode() != WorkMode.NONE) {
+                if (resident.getWorkMode() != WorkMode.NONE && !(resident.getWorkMode() == WorkMode.GUARD_POST && !WarriorDuty.active(resident))) {
                     return false;
                 }
             }
@@ -3960,7 +3984,7 @@ public class Resident extends PathfinderMob {
 
         @Override
         public boolean canContinueToUse() {
-            return (!(this.mob instanceof Resident resident) || !resident.getLeisureGoal().hasQueuedLeisure())
+            return (!(this.mob instanceof Resident resident) || (!resident.isSleepRoutineActive() && !resident.isForaging() && !WarriorDuty.active(resident) && !resident.getLeisureGoal().hasQueuedLeisure()))
                     && super.canContinueToUse();
         }
 
@@ -4068,7 +4092,7 @@ public class Resident extends PathfinderMob {
         int y = Mth.clamp(this.blockPosition().getY(),
                 min.getY(), max.getY());
         BlockPos target = new BlockPos(x, y, z);
-        return NavOps.hazardousColumn(this.level(), target) ? null : Vec3.atBottomCenterOf(target);
+        return !this.level().hasChunkAt(target) || NavOps.hazardousColumn(this.level(), target) ? null : Vec3.atBottomCenterOf(target);
     }
 
     /**

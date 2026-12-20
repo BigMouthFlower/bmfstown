@@ -91,6 +91,10 @@ public final class ResidentReturn {
         return false;
     }
 
+    static void inspect(GuardDesk desk, Resident target) {
+        request(desk, target.level(), target.getId(), target.getUUID(), 1);
+    }
+
     static void inspect(ResidentPicker picker, int entity, int mode) {
         Minecraft game = Minecraft.getInstance();
         if (game.level != null && game.level.getEntity(entity) instanceof Resident target) {
@@ -116,7 +120,7 @@ public final class ResidentReturn {
     }
 
     /** NeoForge builds the new screen before replacing Minecraft.screen. */
-    enum Claim { NONE, RETURN, INSPECT, STALE }
+    enum Claim { NONE, RETURN, INSPECT, SQUAD, STALE }
 
     static Claim take(Resident resident, int mode) {
         Pending ticket = pending;
@@ -139,6 +143,7 @@ public final class ResidentReturn {
         Screen owner = ticket.source.get();
         if (owner == null || owner != game.screen || resident == null
                 || !resident.getUUID().equals(ticket.identity)) return Claim.STALE;
+        if (owner instanceof GuardDesk && mode == 1) return Claim.SQUAD;
         if (!(owner instanceof Source source)) return Claim.STALE;
         ResidentReturn back = source.residentReturn();
         if (back != null && back.entity == ticket.entity && back.identity.equals(ticket.identity)

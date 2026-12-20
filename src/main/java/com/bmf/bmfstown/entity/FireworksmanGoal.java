@@ -156,10 +156,6 @@ public class FireworksmanGoal extends Goal {
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
             return false; // 周末不上班，进闲暇池
         }
-        // 专注轴摸鱼（v0.14）：与 WorkerGoal 同款机制（每段一判，短窗口不工作）
-        if (tryGoofOff(level)) {
-            return false;
-        }
         JobState job = this.resident.getJobState();
         if (job.takesTownOrders() || this.townOrder.hasCargo()) {
             return canUseTownOrder(level);
@@ -186,6 +182,8 @@ public class FireworksmanGoal extends Goal {
             }
             this.shortageIdle = false;
         }
+        if (this.rocketRemaining <= 0 && this.starsToCraft.isEmpty() && this.currentStar == null
+                && countInInventory(Items.FIREWORK_ROCKET) == 0 && WorkBreaks.defer(this.resident, level, Config.FIREWORK_TICKS_PER_ITEM.get())) return false;
         if (!claimPost(level)) {
             this.nextScanAt = this.resident.tickCount + 60;
             return false;
@@ -200,6 +198,8 @@ public class FireworksmanGoal extends Goal {
         this.nextScanAt = this.resident.tickCount + 60;
         this.townId = this.resident.boundTown().id();
         var production = com.bmf.bmfstown.town.TownProduction.get(level);
+        boolean fresh = !this.townOrder.hasCargo() && production.assigned(this.townId, this.resident.getUUID()) == null;
+        if (fresh && WorkBreaks.active(this.resident, level)) return false;
         if (!this.townOrder.claim(level, candidate -> {
             this.order = FireworksCatalog.parse(candidate.product());
             int sets = setsSupportedBy(level, validContainers(level));
@@ -211,6 +211,10 @@ public class FireworksmanGoal extends Goal {
             return false;
         }
         this.shortageIdle = false;
+        if (fresh && WorkBreaks.defer(this.resident, level, Config.FIREWORK_TICKS_PER_ITEM.get())) {
+            this.townOrder.release(level);
+            return false;
+        }
         if (this.townOrder.hasCargo() || claimPost(level)) {
             return true;
         }
@@ -1224,30 +1228,7 @@ public class FireworksmanGoal extends Goal {
         return start <= end ? (t >= start && t < end) : (t >= start || t < end);
     }
 
-    /** 摸鱼判定游标：每工作段判一次，防 canUse 每 tick 重摇。 */
-    private long nextGoofRollAt = 0;
 
-    /** 专注轴摸鱼（v0.14）：机制与 WorkerGoal.tryGoofOff 完全一致（400~800t 短窗口）。 */
-    private boolean tryGoofOff(ServerLevel level) {
-        long now = level.getGameTime();
-        if (now < this.nextGoofRollAt) {
-            return false;
-        }
-        this.nextGoofRollAt = now + Config.FIREWORK_TICKS_PER_ITEM.get();
-        double chance = com.bmf.bmfstown.entity.profile.PersonalityFormulas.goofChance(
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        if (chance <= 0) {
-            return false;
-        }
-        if (level.getRandom().nextDouble() < chance) {
-            int session = Config.AXIS_GOOF_SESSION_MIN.get()
-                    + level.getRandom().nextInt(Math.max(1,
-                            Config.AXIS_GOOF_SESSION_MAX.get() - Config.AXIS_GOOF_SESSION_MIN.get() + 1));
-            this.resident.startGoofOff(level.getGameTime() + session);
-            return true;
-        }
-        return false;
-    }
 
     private int craftTicks() {
         return ResidentEfficiency.timed(Config.FIREWORK_TICKS_PER_ITEM.get(), ResidentEfficiency.work(this.resident, ProfessionType.FIREWORKSMAN));

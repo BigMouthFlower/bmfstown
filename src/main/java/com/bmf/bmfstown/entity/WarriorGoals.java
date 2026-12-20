@@ -369,8 +369,10 @@ public final class WarriorGoals {
             // 罢工检查（v0.7）：见 FollowPlayerGoal.canUse 的注释
             // 自主觅食已持有进食路线：巡逻让行，吃完自动回到原岗；索敌/自卫不由本 Goal 决定。
             return !this.resident.onStrike() && !this.resident.isForaging()
-                    && this.resident.getWorkMode() == WorkMode.GUARD_POST
-                    && this.resident.getGuardPost() != null;
+                    && WarriorDuty.active(this.resident)
+                    && !this.resident.isSleepRoutineActive() && !this.resident.localDutyBlocked()
+                    && (this.resident.getWorkMode() == WorkMode.GUARD_POST && this.resident.getGuardPost() != null
+                    || this.resident.getWorkMode() == WorkMode.NONE && this.resident.boundTown() != null);
         }
 
         @Override
@@ -386,6 +388,7 @@ public final class WarriorGoals {
         @Override
         public void stop() {
             WorkIcon.PATROL.set(resident, false);
+            this.resident.endGuardStroll();
             this.resident.getNavigation().stop();
         }
 
@@ -396,6 +399,31 @@ public final class WarriorGoals {
 
         @Override
         public void tick() {
+            if (WarriorDuty.mobilized(resident) && resident.level() instanceof ServerLevel level) {
+                dutyIcon(resident,true);
+                if (--wanderTimer <= 0) {
+                    wanderTimer = 20 + resident.getRandom().nextInt(10);
+                    var towards = HostileEncounters.rallyPosition(level,resident.boundTown(),resident);
+                    if (towards != null) resident.getNavigation().moveTo(towards.getX()+.5, towards.getY(),
+                            towards.getZ()+.5, com.bmf.bmfstown.config.Speeds.normal());
+                }
+                return;
+            }
+            if (this.resident.getWorkMode() == WorkMode.NONE) {
+                dutyIcon(resident, true);
+                if (--wanderTimer <= 0) {
+                    wanderTimer = 60 + resident.getRandom().nextInt(120);
+                    var town = resident.boundTown();
+                    if (town != null && resident.getNavigation().isDone()) {
+                        Vec3 dest = resident.randomTownPos(town);
+                        if (dest != null) {
+                            resident.beginGuardStroll();
+                            resident.getNavigation().moveTo(dest.x, dest.y, dest.z, com.bmf.bmfstown.config.Speeds.normal());
+                        }
+                    }
+                }
+                return;
+            }
             BlockPos post = this.resident.getGuardPost();
             dutyIcon(resident, post != null);
             if (post == null) {
@@ -488,9 +516,12 @@ public final class WarriorGoals {
             var town = resident.boundTown();
             boolean raidDefense = resident.isWarrior() && town != null
                     && resident.level() instanceof ServerLevel level && HostileEncounters.inBattle(level, town);
-            boolean offDuty = mode == WorkMode.NONE;
-            if (offDuty && !raidDefense) return false;
-            BlockPos post = offDuty ? resident.blockPosition() : anchor(resident);
+            boolean free = mode == WorkMode.NONE;
+            boolean offDuty = mode != WorkMode.FOLLOW && !WarriorDuty.scheduled(resident);
+            raidDefense = raidDefense && town.containsEntity(resident.blockPosition());
+            if (!WarriorDuty.local(resident) || offDuty && !raidDefense) return false;
+            boolean rally = raidDefense && mode != WorkMode.FOLLOW;
+            BlockPos post = free || offDuty || rally ? resident.blockPosition() : anchor(resident);
             if (post == null) {
                 return false; // 跟随玩家下线时会短暂出现，属正常
             }
@@ -534,7 +565,7 @@ public final class WarriorGoals {
                 }
                 return false;
             }
-            raidAnchor = offDuty ? post.immutable() : null;
+            raidAnchor = free || offDuty || rally ? post.immutable() : null;
             this.mob.setTarget(best);
             return true;
         }
@@ -561,10 +592,11 @@ public final class WarriorGoals {
             WorkMode mode = resident.getWorkMode();
             var town = resident.boundTown();
             boolean raidTarget = HostileEncounters.managedActor(target);
+            if (!raidTarget && mode != WorkMode.FOLLOW && !WarriorDuty.scheduled(resident)) return false;
             if (raidTarget && (town == null || !HostileEncounters.targetsTown(target, town.id()))) return false;
             BlockPos post;
-            if (mode == WorkMode.NONE) {
-                if (!raidTarget || raidAnchor == null) return false;
+            if (raidAnchor != null || mode == WorkMode.NONE) {
+                if (raidAnchor == null || !raidTarget && !WarriorDuty.scheduled(resident)) return false;
                 post = raidAnchor;
             } else {
                 post = anchor(resident);

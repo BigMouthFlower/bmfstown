@@ -170,7 +170,7 @@ final class ResidentTownPage extends ResidentPage {
             int rowY = rowsTop() + 3 + visible * ROW_H;
             boolean selected = row.isCurrent(current);
             int color = row.full() ? (selected ? CHARCOAL.muted() : CHARCOAL.disabled()) : CHARCOAL.ink();
-            if (selected) gfx.drawString(font, "✔", 11, rowY, CHARCOAL.accent(), false);
+            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, 9, rowY - 1, selected);
             String suffix = row.full() ? I18n.get("gui.bmfstown.resident.housing.full") : "";
             host.drawFittedInfoText(gfx, row.label() + suffix, 21, rowY, imageWidth - 34, color);
         }

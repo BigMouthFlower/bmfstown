@@ -31,6 +31,32 @@ public final class KnightDogTests {
     }
 
     @GameTest(template = CompanionTests.ROOM)
+    public static void onlyReadyMilitaryRepairLetsPeacefulRiderDismount(GameTestHelper h) {
+        var l=h.getLevel();var rider=owner(h);var dog=KnightDogs.mount(rider);var id=java.util.UUID.randomUUID();
+        var town=new com.bmf.bmfstown.town.Town(id,"Repair rider","test",l.dimension().location().toString(),h.absolutePos(new BlockPos(0,0,0)),h.absolutePos(new BlockPos(12,5,10)));
+        com.bmf.bmfstown.town.TownSaveData.get(l).add(town);rider.getIdentity().setTownId(id);rider.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);rider.syncClient();
+        var smith=h.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(),new BlockPos(6,1,4));smith.setNoAi(true);smith.getIdentity().setTownId(id);smith.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.BLACKSMITH);smith.syncClient();
+        var anvil=new BlockPos(5,1,4);h.setBlock(anvil,Blocks.ANVIL);h.setBlock(anvil.south(),Blocks.CHEST);
+        var pos=h.absolutePos(anvil.south());town.workshop().containers.add(pos.asLong());
+        var chest=(net.minecraft.world.level.block.entity.ChestBlockEntity)l.getBlockEntity(pos);
+        var armor=new ItemStack(Items.IRON_CHESTPLATE);armor.setDamageValue(180);rider.setItemSlot(EquipmentSlot.CHEST,armor);
+        com.bmf.bmfstown.town.ArmoryOrders.get(l).setRepair(id,rider.getUUID(),true);
+        h.assertTrue(rider.startRiding(dog),"real bonded wolf must accept rider");
+        rider.tickCount=Math.floorMod(-rider.getId(),com.bmf.bmfstown.entity.EquipmentRepairRules.SCAN_INTERVAL_TICKS);
+        h.assertTrue(!com.bmf.bmfstown.entity.EquipmentRepairGoal.reserveBeforeDismount(rider)&&rider.getVehicle()==dog,"no stock must not disturb cavalry");
+        chest.setItem(0,new ItemStack(Items.IRON_INGOT,4));chest.setChanged();
+        rider.setWorkMode(com.bmf.bmfstown.entity.WorkMode.FOLLOW,java.util.UUID.randomUUID(),null);
+        h.assertTrue(!com.bmf.bmfstown.entity.EquipmentRepairGoal.reserveBeforeDismount(rider)&&rider.isPassenger(),"follow must not dismount");
+        rider.setWorkMode(com.bmf.bmfstown.entity.WorkMode.NONE,null,null);rider.setTarget(smith);
+        h.assertTrue(!com.bmf.bmfstown.entity.EquipmentRepairGoal.reserveBeforeDismount(rider)&&rider.isPassenger(),"combat must not dismount");
+        rider.setTarget(null);
+        h.assertTrue(com.bmf.bmfstown.entity.EquipmentRepairGoal.reserveBeforeDismount(rider)&&!rider.isPassenger(),"stocked peaceful order should secure appointment and dismount");
+        var reserved=com.bmf.bmfstown.entity.EquipmentRepairCoordinator.byCustomer(l,rider.getUUID());
+        h.assertTrue(reserved!=null && reserved.hasBlacksmith(smith.getUUID()) && KnightDogs.mount(rider)==dog && chest.getItem(0).getCount()==4 && armor.getDamageValue()==180,"bond and property unchanged until real work");
+        com.bmf.bmfstown.entity.EquipmentRepairCoordinator.release(l,reserved);h.succeed();
+    }
+
+    @GameTest(template = CompanionTests.ROOM)
     public static void companionApproachesWithinBoardingDistance(GameTestHelper h) {
         var r = owner(h);
         var dog = KnightDogs.mount(r);

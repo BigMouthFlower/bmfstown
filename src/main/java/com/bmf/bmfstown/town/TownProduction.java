@@ -129,6 +129,18 @@ public final class TownProduction extends SavedData {
     }
 
     @Nullable
+    /** Count undelivered units once, including reserved and staged cargo. */
+    public void subtractOpenOrders(UUID town, Map<String,Integer> demand) {
+        var q=towns.get(town);
+        if(q!=null) for(Order order:q.orders) if(order.open())
+            demand.computeIfPresent(order.product,(k,n)->Math.max(0,n-order.remaining()));
+    }
+
+    public int freeOrderSlots(UUID town) {
+        var q=towns.get(town);
+        return q==null ? MAX_ACTIVE : MAX_ACTIVE-(int)q.orders.stream().filter(Order::open).count();
+    }
+
     public Order add(UUID town, String product, int count, boolean automatic) {
         if (count < 1 || count > MAX_COUNT || product.isBlank()) {
             return null;

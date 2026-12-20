@@ -214,9 +214,6 @@ public class StonemasonGoal extends Goal {
         if (!com.bmf.bmfstown.calendar.TownCalendar.get(level).isWorkday(level)) {
             return false; // 周末不上班
         }
-        if (tryGoofOff(level)) {
-            return false;
-        }
         // 城镇里没有登记容器 / 没有切石机：连扫描都省了（节流）
         Town town = this.resident.boundTown();
         if (town == null) {
@@ -237,6 +234,11 @@ public class StonemasonGoal extends Goal {
         if (!hasCargo() && this.plan == null) {
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
+            releaseClaim();
+            return false;
+        }
+        if (!hasCargo() && WorkBreaks.defer(this.resident, level, Math.max(100, Config.SALVAGE_TICKS_PER_BATCH.get()))) {
+            this.plan = null;
             releaseClaim();
             return false;
         }
@@ -933,27 +935,5 @@ public class StonemasonGoal extends Goal {
         return start <= end ? (t >= start && t < end) : (t >= start || t < end);
     }
 
-    /** 摸鱼判定游标（与工人同口径，每工作段判一次）。 */
-    private long nextGoofRollAt = 0;
 
-    private boolean tryGoofOff(ServerLevel level) {
-        long now = level.getGameTime();
-        if (now < this.nextGoofRollAt) {
-            return false;
-        }
-        this.nextGoofRollAt = now + Math.max(100, Config.SALVAGE_TICKS_PER_BATCH.get());
-        double chance = com.bmf.bmfstown.entity.profile.PersonalityFormulas.goofChance(
-                this.resident.axisValue(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS));
-        if (chance <= 0) {
-            return false;
-        }
-        if (level.getRandom().nextDouble() < chance) {
-            int session = Config.AXIS_GOOF_SESSION_MIN.get()
-                    + level.getRandom().nextInt(Math.max(1,
-                            Config.AXIS_GOOF_SESSION_MAX.get() - Config.AXIS_GOOF_SESSION_MIN.get() + 1));
-            this.resident.startGoofOff(level.getGameTime() + session);
-            return true;
-        }
-        return false;
-    }
 }

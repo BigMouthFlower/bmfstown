@@ -149,6 +149,16 @@ public final class Perks {
         return copy;
     }
 
+    public static final String NODE_BS_ADEPT = "blacksmith.adept";
+    public static final String NODE_BS_MASTER = "blacksmith.master";
+    public static final String NODE_BS_LEGEND = "blacksmith.legend";
+    private static final String[] BLACKSMITH_NODES = {NODE_BS_ADEPT, NODE_BS_MASTER, NODE_BS_LEGEND};
+    private static final String[][] BLACKSMITH_BRANCHES = {
+            {"precision_molds", "hot_work"},
+            {"temper", "quench"},
+            {"composites", "mechanisms"},
+    };
+
     private static String[] nodeIds(ProfessionType profession) {
         return switch (profession) {
             case WORKER -> WORKER_NODE_IDS;
@@ -156,7 +166,7 @@ public final class Perks {
             case ALCHEMIST -> ALCHEMIST_NODE_IDS;
             case FIREWORKSMAN -> FIREWORKSMAN_NODE_IDS;
             case STONEMASON -> STONEMASON_NODES;
-            case BLACKSMITH -> NO_NODES;
+            case BLACKSMITH -> BLACKSMITH_NODES;
             case null, default -> WARRIOR_NODE_IDS;
         };
     }
@@ -168,7 +178,7 @@ public final class Perks {
             case ALCHEMIST -> ALCHEMIST_BRANCH_IDS;
             case FIREWORKSMAN -> FIREWORKSMAN_BRANCH_IDS;
             case STONEMASON -> STONEMASON_BRANCHES;
-            case BLACKSMITH -> NO_BRANCHES;
+            case BLACKSMITH -> BLACKSMITH_BRANCHES;
             case null, default -> WARRIOR_BRANCH_IDS;
         };
     }
@@ -205,6 +215,9 @@ public final class Perks {
         }
         if (node.startsWith("fireworksman.")) {
             return ProfessionType.FIREWORKSMAN;
+        }
+        if (node.startsWith("blacksmith.")) {
+            return ProfessionType.BLACKSMITH;
         }
         if (node.startsWith("stonemason.")) {
             return ProfessionType.STONEMASON;

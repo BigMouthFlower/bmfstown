@@ -13,7 +13,7 @@ import java.util.Map;
  * 指南收藏图鉴的稳定目录：职业、特性、知识书、配方（含炼金秘传）。
  *
  * <p>只放稳定 ID、分组与语言键，不读取运行时世界数据，也不发送同步。
- * 职业条目沿用已存在的新手指南条目文本（工人与铁匠没有单独指南条目，使用收藏专用文本）；
+ * 职业条目沿用已存在的新手指南条目文本（工人没有单独指南条目，使用收藏专用文本）；
  * 特性名称沿用 {@code trait.bmfstown.*}，知识书与炼金秘传名称沿用登记表现有键。
  * 未发现的条目只在客户端渲染为问号，不会出现在服务端同步的已发现表中。
  */
@@ -170,12 +170,13 @@ public final class GuideCollection {
         };
     }
 
-    /** 职业对应的已有新手指南条目 ID；工人与铁匠暂无单独指南条目，返回 null。 */
+    /** 职业对应的已有新手指南条目 ID；工人暂无单独指南条目，返回 null。 */
     public static String professionGuideEntry(ProfessionType profession) {
         if (profession == null) return null;
         return switch (profession) {
             case WARRIOR -> "warrior";
             case BOOKKEEPER -> "bookkeeper";
+            case BLACKSMITH -> "smith_workshop";
             case SCHOLAR -> "scholar";
             case ALCHEMIST -> "alchemist";
             case FIREWORKSMAN -> "fireworks";

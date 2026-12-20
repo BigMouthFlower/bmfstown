@@ -500,7 +500,7 @@ public final class Status {
      * 绝对生日与寿命不动；下次实际的个人日界才再判断寿终。连续模拟时跳夜
      * 仍按原逻辑执行。返回漏掉的日照刻，用于保留暂停前已经走过的挨饿宽限。
      */
-    public long beginSimulationStep(ServerLevel level) {
+    public long beginSimulationStep(Resident resident, ServerLevel level) {
         long tick = level.getGameTime();
         long previousTick = lastSimulationTick;
         long previousTime = lastSimulationTime;
@@ -522,7 +522,9 @@ public final class Status {
         long skippedDays = legacy ? 0L : now / 24000L - previousTime / 24000L;
         if (legacy || skippedDays > 0L) {
             // 只移动结算游标，不能伪造 lastSleptNightK 或 lastFedDay。
-            lastChargedNightK = (int) Math.floorDiv(now, 24000L) - 1;
+            lastChargedNightK = com.bmf.bmfstown.entity.WarriorDuty.local(resident)
+                    ? com.bmf.bmfstown.entity.WarriorDuty.period(now, resident.sleepWindow()[1])
+                    : (int) Math.floorDiv(now, 24000L) - 1;
             if (lastFedDay >= 0) {
                 int elapsed = Math.max(0, currentDay(level) - lastFedDay);
                 pausedFoodDays = legacy ? elapsed
@@ -679,8 +681,9 @@ public final class Status {
 
     /** 躺下睡觉的瞬间登记（Resident.lieDown 调用，不落当天心情账）。 */
     @Occurrence(value="sleep.rested", topic="sleep.night")
-    public void noteSlept(ServerLevel level) {
-        this.lastSleptNightK = nightIndex(level.getDayTime());
+    public void noteSlept(Resident resident, ServerLevel level) {
+        this.lastSleptNightK = com.bmf.bmfstown.entity.WarriorDuty.local(resident)
+                ? com.bmf.bmfstown.entity.WarriorDuty.period(level.getDayTime(),resident.sleepWindow()[0]) : nightIndex(level.getDayTime());
     }
 
     /**
@@ -697,6 +700,12 @@ public final class Status {
         int kNow = nightIndex(now);
         boolean daytime = Math.floorMod(now, 24000L) < 12000L;
         int kLastComplete = daytime ? kNow : kNow - 1;
+        boolean warrior = com.bmf.bmfstown.entity.WarriorDuty.local(resident);
+        if (warrior) {
+            int[] window = resident.sleepWindow();
+            kNow = com.bmf.bmfstown.entity.WarriorDuty.period(now,window[0]);
+            kLastComplete = com.bmf.bmfstown.entity.WarriorDuty.period(now,window[1]);
+        }
 
         // 回拨保护（v0.9.3）：/time set 往回拨后夜序号游标会停在"未来"，
         // missed 恒为负 → 缺觉结算永久卡死（实测同挨饿）。重置到当前：
@@ -715,7 +724,7 @@ public final class Status {
             return;
         }
 
-        if (resident.getJobState().workMode() != WorkMode.NONE) {
+        if (warrior ? resident.getJobState().workMode() == WorkMode.FOLLOW : resident.getJobState().workMode() != WorkMode.NONE) {
             this.lastChargedNightK = kLastComplete;
             return;
         }

@@ -427,8 +427,8 @@ final class FireworkOrderEditor {
             int bx = px + 4 + b * (modW + 2);
             boolean hov = mx >= bx && mx < bx + modW && my >= modY && my < modY + 13;
             ResidentWorkPage.drawOption(gfx, bx, modY, modW, 13, hov, modVals[b]);
-            drawChipText(gfx, (modVals[b] ? "✔ " : "") + modLabels[b],
-                    bx, modY + 3, modW, ResidentWorkPage.optionInk(modVals[b]));
+            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, bx + 2, modY + 1, modVals[b]);
+            drawChipText(gfx, modLabels[b], bx + 13, modY + 3, modW - 13, ResidentWorkPage.optionInk(modVals[b]));
         }
         // ---- 按钮行：确认加星 / 取消 ----
         int btnY = py + 125;

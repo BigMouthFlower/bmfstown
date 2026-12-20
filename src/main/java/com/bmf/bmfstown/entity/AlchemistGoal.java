@@ -203,6 +203,9 @@ public class AlchemistGoal extends Goal {
         if (!townMode && this.townOrder.active()) {
             finishTownOrder(level, true);
         }
+        boolean freshTownBatch = townMode && !this.townOrder.active() && !this.townOrder.hasCargo()
+                && job.townBrewStand() == null && cargo().isEmpty();
+        if (freshTownBatch && WorkBreaks.active(this.resident, level)) return false;
         if (townMode) {
             this.nextScanAt = this.resident.tickCount + 60;
             if (!this.townOrder.claim(level, candidate -> {
@@ -211,6 +214,10 @@ public class AlchemistGoal extends Goal {
                 }
                 return AlchemyCatalog.canOrder(level, this.resident.getIdentity().townId(), candidate.product()) ? 4 : 0;
             })) {
+                return false;
+            }
+            if (freshTownBatch && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) {
+                this.townOrder.release(level);
                 return false;
             }
             this.townId = this.resident.getIdentity().townId();
@@ -268,6 +275,7 @@ public class AlchemistGoal extends Goal {
             job.setTownBrewStand(this.standPos);
             return true;
         }
+        if (WorkBreaks.active(this.resident, level) && cargo().isEmpty()) return false;
         // 续作优先：已认领的台还活着且认领权在自己手里 → 原台接着用；
         // 只有没台/台被拆/认领已被别人接管才重新认领（防"换台双份原料"）
         if (this.standPos != null && isBrewingStand(level, this.standPos)) {
@@ -315,7 +323,8 @@ public class AlchemistGoal extends Goal {
             return !this.townBatchDone && this.townOrder.canContinue() && townAlive(level)
                     && (this.townOrder.hasCargo() || this.standPos != null && isBrewingStand(level, this.standPos));
         }
-        return !job.takesTownOrders() && job.workerEnabled() && job.orderItem().startsWith("alch|")
+        return !WorkBreaks.active(this.resident, level) && !job.takesTownOrders()
+                && job.workerEnabled() && job.orderItem().startsWith("alch|")
                 && townAlive(level)
                 && (this.standPos == null || isBrewingStand(level, this.standPos));
     }
@@ -1434,8 +1443,23 @@ public class AlchemistGoal extends Goal {
         }
         movePotionsTo(output);
         this.storeTarget = null;
+        // A box may have room for only part of the delivery. Finish it before another batch.
+        var bag = this.resident.getInventory();
+        for (int i = 0; i < bag.getContainerSize(); ++i) {
+            if (bag.getItem(i).getItem() instanceof net.minecraft.world.item.PotionItem) {
+                this.phase = Phase.STORE_GO;
+                return;
+            }
+        }
         this.stepIndex = 0;
         this.phase = Phase.FETCH_GO; // 下一批
+        var stand = standAt(level);
+        if (cargo().isEmpty() && stand != null && stand.getItem(0).isEmpty()
+                && stand.getItem(1).isEmpty() && stand.getItem(2).isEmpty() && stand.getItem(3).isEmpty()
+                && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) {
+            releaseClaim();
+            this.resident.getNavigation().stop();
+        }
     }
 
     // ==========================================================

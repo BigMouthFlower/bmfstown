@@ -201,6 +201,12 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
 // Include the output of "generateModMetadata" as an input directory for the build
 // this works with both building through Gradle and the IDE.
 sourceSets.main.resources.srcDir generateModMetadata
+
+// Repository authoring notes are not Minecraft resources (uppercase filenames).
+tasks.named("processResources", ProcessResources) {
+    exclude("data/bmfstown/names/README.md", "data/bmfstown/skins/README.md",
+            "data/bmfstown/titles/README.md", "assets/bmfstown/textures/entity/resident_skins/README.md")
+}
 // To avoid having to run "generateModMetadata" manually, make it run on every project reload
 neoForge.ideSyncTask generateModMetadata
 

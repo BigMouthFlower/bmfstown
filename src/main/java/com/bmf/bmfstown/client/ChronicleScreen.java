@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 直接回到世界。
  */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
-public class ChronicleScreen extends Screen {
+public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseControl {
     private static final UiTheme THEME = UiTheme.PAPER;
 
     // ---- 页签（与服务端允许的 kind 一一对应） ----
@@ -741,7 +741,7 @@ public class ChronicleScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
+        if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
         if (button != 0) {
             return super.mouseClicked(mouseX, mouseY, button);
         }
@@ -755,7 +755,7 @@ public class ChronicleScreen extends Screen {
             return true;
         }
         if (closeRect.contains(mouseX, mouseY)) {
-            onClose();
+            UiNavigation.closeAll(this);
             return true;
         }
         for (TabRect tab : tabs) {
@@ -846,7 +846,7 @@ public class ChronicleScreen extends Screen {
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         int step = Math.max(1, listBottom - listTop - 12);

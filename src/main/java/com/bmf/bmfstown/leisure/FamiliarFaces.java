@@ -100,6 +100,15 @@ public final class FamiliarFaces extends SavedData {
                 Friendships.meetingTown(a), day);
     }
 
+    /** A completed work handoff counts as one day of meeting, not as a fictitious dialogue. */
+    public static void afterRepair(ServerLevel level, Resident smith, Resident customer) {
+        if (smith == null || customer == null || smith == customer || !smith.isAlive() || !customer.isAlive()
+                || smith.isRemoved() || customer.isRemoved() || smith.level() != level || customer.level() != level
+                || !Friendships.compatible(smith, customer)) return;
+        get(level).remember(Pair.of(Friendships.socialId(smith), Friendships.socialId(customer)),
+                Friendships.meetingTown(smith), TownCalendar.absoluteDay(level));
+    }
+
     boolean knowsSomeone(UUID id) {
         return counts.containsKey(id);
     }

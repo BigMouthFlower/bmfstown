@@ -88,6 +88,8 @@ public final class SecretBookTests {
         var writer = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(3, 1, 4));
         writer.getIdentity().setTownId(origin);
         writer.getIdentity().setProfession(ProfessionType.SCHOLAR);
+        // Isolate the writing/lectern assertions from elective breaks.
+        writer.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS, 50);
         writer.setWorkMode(WorkMode.WRITE, null, null);
         writer.syncClient();
         var local = NauseaSecretLedger.get(level).testOnlyUseLocalRolls(origin, 100, 0, 1);

@@ -119,7 +119,7 @@ public final class BlacksmithTests {
     }
 
     @GameTest(template = ROOM)
-    public static void blacksmithIsDefaultOpenWithoutFabricatedPerksOrBooks(GameTestHelper h) {
+    public static void blacksmithIsDefaultOpenWithItsOwnPerksAndNoNewBooks(GameTestHelper h) {
         var level = h.getLevel();
         UUID town = UUID.randomUUID();
         h.assertTrue(JobUnlocks.selectable(level, null, null).contains(ProfessionType.BLACKSMITH)
@@ -134,13 +134,24 @@ public final class BlacksmithTests {
         h.assertTrue(UnlockRegistry.all().stream().noneMatch(d -> d.id().equals("unlock.job.blacksmith")),
                 "铁匠不应登记手动解锁门槛");
 
-        h.assertTrue(Perks.nodesFor(ProfessionType.BLACKSMITH).length == 0
-                && Perks.branchesFor(ProfessionType.BLACKSMITH).length == 0,
-                "铁匠暂不设天赋节点与分支");
+        var smithNodes = Perks.nodesFor(ProfessionType.BLACKSMITH);
+        var smithBranches = Perks.branchesFor(ProfessionType.BLACKSMITH);
+        h.assertTrue(smithNodes.length == 3 && smithBranches.length == 3
+                && java.util.Arrays.stream(smithBranches).allMatch(row -> row.length == 2),
+                "Blacksmith has three two-choice perk tiers");
         Identity identity = new Identity();
         identity.setProfession(ProfessionType.BLACKSMITH);
         Growth growth = new Growth();
         growth.setSkillXp(SkillType.SMITHING, SkillTiers.floorXp(SkillTiers.MAX_TIER));
+        for (int i = 0; i < smithNodes.length; i++) {
+            for (String branch : smithBranches[i]) {
+                h.assertTrue(Perks.canChoose(identity, growth, null, smithNodes[i], branch),
+                        "Legendary smith can choose: " + branch);
+            }
+        }
+        Growth novice = new Growth();
+        h.assertTrue(!Perks.canChoose(identity, novice, null, smithNodes[0], smithBranches[0][0]),
+                "Novice smith has not unlocked the first tier");
         String warriorNode = Perks.nodesFor(ProfessionType.WARRIOR)[0];
         String warriorBranch = Perks.branchesFor(ProfessionType.WARRIOR)[0][0];
         h.assertTrue(!Perks.canChoose(identity, growth, null, warriorNode, warriorBranch),

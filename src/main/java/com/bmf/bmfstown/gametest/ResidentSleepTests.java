@@ -52,6 +52,45 @@ public class ResidentSleepTests {
         level.setDayTime(previousTime);
     }
 
+    private static final String GUARD_DAY = "resident_guard_shift_day";
+    private static long beforeDay;
+    @BeforeBatch(batch=GUARD_DAY)
+    public static void dayForNightShift(ServerLevel level) {
+        beforeDay=level.getDayTime();
+        level.setDayTime(Math.floorDiv(beforeDay,24000L)*24000L+4000L);
+    }
+    @AfterBatch(batch=GUARD_DAY)
+    public static void afterNightShift(ServerLevel level) {
+        for(UUID id:TOWNS) TownSaveData.get(level).remove(id.toString(),null);
+        TOWNS.clear();
+        level.setDayTime(beforeDay);
+    }
+
+    @GameTest(template=ROOM,batch=GUARD_DAY,timeoutTicks=600)
+    public static void nightGuardFindsBedDuringDayAndRecordsMatchingPeriod(GameTestHelper h) {
+        Town town=room(h); TownZone home=housing(h,town,1,8); BlockPos head=bed(h,4);
+        var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(4,1,4));
+        r.getIdentity().setTownId(town.id()); r.getIdentity().setHousing(home.id(),1L);
+        r.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);
+        r.getStatus().setHunger(20); r.getInventory().setItem(0,new ItemStack(Items.BREAD,8));
+        r.setWorkMode(com.bmf.bmfstown.entity.WorkMode.GUARD_POST,null,r.blockPosition());
+        var saved=town.save(); var row=new net.minecraft.nbt.CompoundTag();
+        row.putUUID("Id",UUID.randomUUID()); row.putString("Name","Night watch"); row.putBoolean("Night",true);
+        var members=new net.minecraft.nbt.ListTag(); var member=new net.minecraft.nbt.CompoundTag();member.putUUID("Id",r.getUUID());members.add(member);
+        row.put("Members",members); var rows=new net.minecraft.nbt.ListTag();rows.add(row);
+        saved.getCompound("GuardSquads").put("Rows",rows);
+        TownSaveData.get(h.getLevel()).remove(town.id().toString(),null);
+        TownSaveData.get(h.getLevel()).add(Town.load(saved));
+        r.syncClient();
+        h.assertTrue(r.isNightForMe(h.getLevel()),"Daytime should be the night crew's rest interval");
+        h.startSequence().thenWaitUntil(()->requireSleeping(r,head)).thenExecuteAfter(8,()->{
+            int expected=com.bmf.bmfstown.entity.WarriorDuty.period(h.getLevel().getDayTime(),2000);
+            h.assertTrue(r.getStatus().save().getInt("LastSleptNightK")==expected,"Daytime rest charged to wrong day");
+            r.setWorkMode(com.bmf.bmfstown.entity.WorkMode.FOLLOW,UUID.randomUUID(),null);
+            h.assertFalse(r.isSleeping(),"Follow mode should release the bed");
+        }).thenExecuteAfter(80,()->h.assertFalse(r.isSleeping()||r.isSleepRoutineActive(),"Following must not return to bed")).thenSucceed();
+    }
+
     private static Town room(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         for (int x = 0; x <= 12; x++) {

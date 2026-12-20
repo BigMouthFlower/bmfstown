@@ -68,8 +68,9 @@ public class ScholarGoal extends Goal {
     private BlockPos shelfPos;
     private int lidTimer;
     private int retryCooldown;
+    private long retryWorkAt;
     /** 写作效率小数桶（效率 <1 时积少成多）。 */
-    private double fraction;
+    private static final String WRITING_FRACTION = "bmfstown:scholar_writing_fraction";
     private long lastStuckSay = Long.MIN_VALUE;
 
     public ScholarGoal(Resident resident) {
@@ -101,8 +102,29 @@ public class ScholarGoal extends Goal {
             return false; // 周末（周六日）不写书，进闲暇池
         }
         ServerLevel level = serverLevel();
-        return level != null && inWorkHours(level)
-                && this.resident.getIdentity().townId() != null;
+        if (level == null || !inWorkHours(level) || this.resident.getIdentity().townId() == null
+                || level.getGameTime() < this.retryWorkAt) return false;
+        if (!activeWip().isEmpty()) {
+            BookContent content = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+            if (content != null && content.isFinished()) return true;
+            if (WorkBreaks.active(this.resident, level)) return false;
+            if (validLectern(level) || claimLectern(level)) return true;
+            this.retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+            return false;
+        }
+        if (WorkBreaks.active(this.resident, level)) return false;
+        boolean supplies = hasItem(resident.getInventory(), Items.BOOK)
+                && hasItem(resident.getInventory(), Items.INK_SAC);
+        if ((copying() && firstFinishedBookInBag().isEmpty())
+                || (!supplies && !claimSupplies(level))) {
+            this.retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+            return false;
+        }
+        if (supplies && !validLectern(level) && !claimLectern(level)) {
+            this.retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -115,8 +137,9 @@ public class ScholarGoal extends Goal {
         if (mode != WorkMode.WRITE && mode != WorkMode.COPY) {
             return false;
         }
-        return level != null && !this.resident.isSleeping() && !this.resident.isForaging()
-                && inWorkHours(level)
+        return level != null && level.getGameTime() >= this.retryWorkAt
+                && !this.resident.isSleeping() && !this.resident.isForaging()
+                && inWorkHours(level) && !pausedByWorkBreak(level)
                 && this.resident.getFollowResidentId() == null
                 && this.resident.getProfession()
                 == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR;
@@ -134,6 +157,12 @@ public class ScholarGoal extends Goal {
     /** 当前模式的 WIP（写书 = writingBook；抄书 = copyingBook）。 */
     private ItemStack activeWip() {
         return copying() ? this.resident.getCopyingBook() : this.resident.getWritingBook();
+    }
+
+    private boolean pausedByWorkBreak(ServerLevel level) {
+        if (!WorkBreaks.active(this.resident, level)) return false;
+        var content = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+        return content == null || !content.isFinished();
     }
 
     private void setActiveWip(ItemStack stack) {
@@ -159,7 +188,7 @@ public class ScholarGoal extends Goal {
                 return stack;
             }
         }
-        return null;
+        return ItemStack.EMPTY;
     }
 
     @Override
@@ -195,6 +224,10 @@ public class ScholarGoal extends Goal {
         if (level == null) {
             return;
         }
+        if (pausedByWorkBreak(level)) {
+            this.resident.setScholarVisual(false);
+            return;
+        }
         boolean writing = false;
         switch (this.phase) {
             case GO_INPUT -> tickGoInput(level);
@@ -225,6 +258,11 @@ public class ScholarGoal extends Goal {
     /** 去料箱：没认领（或失效）先在图书馆区里认领一个含书墨的容器。 */
     private void tickGoInput(ServerLevel level) {
         // 断点续写：WIP 已含书墨（取料时合成过），不用再去料箱
+        BookContent carried = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+        if (carried != null && carried.isFinished()) {
+            this.phase = Phase.STORE_GO;
+            return;
+        }
         if (!activeWip().isEmpty()
                 || (hasItem(resident.getInventory(), Items.BOOK) && hasItem(resident.getInventory(), Items.INK_SAC))) {
             this.phase = Phase.GO_LECTERN;
@@ -232,8 +270,8 @@ public class ScholarGoal extends Goal {
         }
         if (!validInput(level)) {
             if (!claimSupplies(level)) {
-                this.retryCooldown = IDLE_RETRY_TICKS;
-                return; // 馆里没有书墨：待机等补料
+                this.retryWorkAt = level.getGameTime() + IDLE_RETRY_TICKS;
+                return; // 无料时让出移动目标，补货后重试
             }
         }
         switch (this.workstation.approach(this.resident, this.inputPos,
@@ -342,7 +380,7 @@ public class ScholarGoal extends Goal {
                 // ---- 抄书：以背包第一本成书为底本（不消费底本，不吃奖池，
                 //      不吃卡点——底本成书必然已解除，抄本直接带着通过标记） ----
                 ItemStack source = firstFinishedBookInBag();
-                if (source == null) {
+                if (source.isEmpty()) {
                     this.retryCooldown = IDLE_RETRY_TICKS;
                     this.phase = Phase.GO_INPUT;
                     return; // 背包里没有成书可抄：待机等放书
@@ -380,6 +418,8 @@ public class ScholarGoal extends Goal {
             }
             stack.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
             setActiveWip(stack);
+            // The existing new-book opportunity belongs to a real new manuscript, not to Goal polling.
+            WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get());
         }
         this.phase = Phase.WRITE;
     }
@@ -407,10 +447,14 @@ public class ScholarGoal extends Goal {
         // ---- 在岗 tick 累计（效率乘数，小数桶积少成多）----
         com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.lecternPos);
         double tickEfficiency = ResidentEfficiency.scholarship(this.resident, content, copying());
-        this.fraction += tickEfficiency;
-        long amount = (long) this.fraction;
+        // Sub-point work belongs to the scholar; a chunk reload must not discard it.
+        var persistent = this.resident.getPersistentData();
+        double credit = persistent.getDouble(WRITING_FRACTION) + tickEfficiency;
+        long amount = (long) credit;
+        double remainder = credit - amount;
+        if (remainder == 0.0D) persistent.remove(WRITING_FRACTION);
+        else persistent.putDouble(WRITING_FRACTION, remainder);
         if (amount > 0) {
-            this.fraction -= amount;
             BookCredits.contributed(stack, this.resident);
             content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()).withProgressAdded(amount);
             stack.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(), content);
@@ -420,6 +464,8 @@ public class ScholarGoal extends Goal {
             LOGGER.info("[BmfTown][学者] {} 写成一本，去书架入库",
                     this.resident.getName().getString());
             this.phase = Phase.STORE_GO;
+        } else if (tickEfficiency > 0 && WorkBreaks.afterScholarWorkTick(this.resident, level)) {
+            return false;
         }
         return this.phase == Phase.WRITE;
     }

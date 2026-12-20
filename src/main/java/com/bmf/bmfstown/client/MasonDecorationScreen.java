@@ -18,7 +18,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.RandomSource;
 
-public final class MasonDecorationScreen extends Screen implements ResidentReturn.Source {
+public final class MasonDecorationScreen extends Screen implements ResidentReturn.Source, UiNavigation.ExitChain {
     private static final int PANEL_WIDTH = 278;
     private static final int PREVIEW_HEIGHT = 216;
     private static final int TILE = 12;
@@ -117,6 +117,8 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
         else exit();
     }
 
+    @Override public void exitAll() { ResidentReturn.abandon(this); exit(); }
+
     private void exit() {
         if (!styles.isEmpty() && !consumed) {
             consumed = true;
@@ -128,7 +130,7 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) {
-            exit();
+            onClose();
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
@@ -137,7 +139,7 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
     @Override
     public boolean keyPressed(int key, int scan, int modifiers) {
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            exit();
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, modifiers);

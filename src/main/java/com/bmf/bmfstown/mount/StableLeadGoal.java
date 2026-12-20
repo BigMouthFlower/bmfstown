@@ -60,10 +60,18 @@ public final class StableLeadGoal extends Goal {
         // Reuse the path in the goal phase; don't do a fresh search on every leash update.
         var nav = horse.getNavigation();
         long now = horse.level().getGameTime();
-        if (now >= nextPath) {
+        if (now >= nextPath && (route == null || route.isDone())) {
             nextPath = now + 10;
             nav.stop();
             route = nav.createPath(goal, 0);
+            if (route == null || !route.canReach()) {
+                var entry = new java.util.HashSet<BlockPos>();
+                for (var p : BlockPos.betweenClosed(goal.offset(-3,-1,-3), goal.offset(3,1,3)))
+                    if (zone.contains(p) && horse.level().hasChunkAt(p) && nav.isStableDestination(p))
+                        entry.add(p.immutable());
+                route = entry.isEmpty() ? null : nav.createPath(entry, 0);
+                if (route != null && !route.canReach()) route = null;
+            }
         }
         if (route != null && !route.isDone()) nav.moveTo(route, Speeds.normal());
     }

@@ -83,6 +83,13 @@ public enum UiTheme {
     }
 
     /** Uses the same thumb geometry as pointer capture. Empty tracks remain visible. */
+    public static void checkBox(GuiGraphics g, int x, int y, boolean checked) {
+        INVENTORY.well(g, x, y, 10, 10);
+        if (!checked) return;
+        for (int i = 0; i < 3; i++) g.fill(x+1+i, y+4+i, x+3+i, y+6+i, 0xff377136);
+        for (int i = 0; i < 5; i++) g.fill(x+3+i, y+6-i, x+5+i, y+8-i, 0xff377136);
+    }
+
     public void scroll(GuiGraphics g, int x, int w, UiScroll bar) {
         if (w < 3 || bar.height() <= 0) return;
         int r = x + w, bottom = bar.top() + bar.height();

@@ -39,7 +39,9 @@ final class MasonDecorationGoal extends Goal {
             return false;
         }
         job = MasonDecorationJobs.get(level.getServer()).job(resident.getUUID());
-        return job != null && job.next(level) != null;
+        return job != null && job.next(level) != null
+                && (!WorkBreaks.onProductionShift(resident, level)
+                    || !WorkBreaks.defer(resident, level, Math.max(100, Config.SALVAGE_TICKS_PER_BATCH.get())));
     }
 
     @Override

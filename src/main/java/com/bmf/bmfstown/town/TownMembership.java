@@ -27,6 +27,7 @@ public final class TownMembership {
                 || TownSaveData.get(level).findTown(town.id()) != town) {
             return false;
         }
+        GuardSquads.forget(level, identity.townId(), resident.getUUID());
         identity.setTownId(town.id());
         identity.setHousing(null, 0L);
         Wanderers.onAdopted(resident, level);
@@ -55,6 +56,7 @@ public final class TownMembership {
         if (identity.isForeignVisitor() || identity.townId() == null) {
             return false;
         }
+        if (resident.level() instanceof ServerLevel level) GuardSquads.forget(level, identity.townId(),resident.getUUID());
         identity.clearOwnership();
         TownResidentDirectory.observe(resident);
         com.bmf.bmfstown.book.SecondAuthors.observe(resident);

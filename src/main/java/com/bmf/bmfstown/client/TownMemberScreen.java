@@ -10,7 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /** Roster UI; all mutations and confirmation tokens belong to the server. */
-public final class TownMemberScreen extends Screen {
+public final class TownMemberScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.ExitChain {
     final String town,mode;
     final JsonObject data;
     final Screen back;
@@ -43,6 +43,10 @@ public final class TownMemberScreen extends Screen {
         mc.setScreen(s);
     }
     String search="";
+    @Override public void exitAll(){
+        if(mode.equals("confirm"))send(town,"cancel",data.get("nonce").getAsString());
+        pendingScreen=null;pendingTown=null;minecraft.setScreen(null);
+    }
     @Override public void onClose(){if(mode.equals("confirm"))send(town,"cancel",data.get("nonce").getAsString());pendingScreen=null;pendingTown=null;minecraft.setScreen(back);}
     int w(){return Math.min(270,width-6);} int h(){return Math.min(188,height-4);}
     int ax(int off){return (width-w())/2+off*w()/270;} int ay(int off){return (height-h())/2+off*h()/188;}

@@ -244,6 +244,8 @@ public class WorkstationApproachTests {
         for (var r : java.util.List.of(a, b)) {
             r.getIdentity().setTownId(town.id());
             r.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+            // Isolate the writing/lectern assertions from elective breaks.
+            r.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS, 50);
             r.setWorkMode(WorkMode.WRITE, null, null);
             r.syncClient();
             var draft = new com.bmf.bmfstown.book.BookDraft.Perk("test_warrior", "warrior", 0, 30);

@@ -331,7 +331,7 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
             return true;
         }
         if (!searchBox.isFocused() && UiNavigation.inventoryKey(minecraft, keyCode, scanCode)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
@@ -349,7 +349,7 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (!searchBox.isFocused() && UiNavigation.inventoryMouse(minecraft, button)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         int idx = cell(mouseX, mouseY);
@@ -365,7 +365,7 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
 
     @Override
     public void onClose() {
-        if (desk != null) minecraft.setScreen(desk);
+        if (desk != null) desk.backFromService();
         else if (parent != null) parent.reopen(this);
         else UiNavigation.back(minecraft, null);
     }

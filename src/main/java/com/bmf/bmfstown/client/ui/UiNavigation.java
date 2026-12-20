@@ -7,8 +7,50 @@ import net.minecraft.client.gui.screens.Screen;
 public final class UiNavigation {
     private UiNavigation() {}
 
+    /** A screen that already draws and handles its own top-right close control. */
+    public interface LocalCloseControl {}
+
+    public interface ExitChain {
+        /** Close the whole navigation chain, asking before discarding an editable draft. */
+        void exitAll();
+    }
+
+    public static void closeAll(Screen screen) {
+        if (screen instanceof ExitChain chain) { chain.exitAll(); return; }
+        Minecraft game = Minecraft.getInstance();
+        if (game.player != null && game.player.containerMenu != game.player.inventoryMenu) {
+            game.player.closeContainer();
+        }
+        if (game.screen != null) game.setScreen(null);
+    }
+
+
     public static boolean inventoryKey(Minecraft game, int keyCode, int scanCode) {
-        return game != null && game.options.keyInventory.matches(keyCode, scanCode);
+        return game != null && !typing(game.screen) && game.options.keyInventory.matches(keyCode, scanCode);
+    }
+
+    public static boolean typing(Screen screen) {
+        if (screen == null) return false;
+        net.minecraft.client.gui.components.events.GuiEventListener focus = screen.getFocused();
+        while (focus != null) {
+            if (focus instanceof net.minecraft.client.gui.components.EditBox edit) return edit.visible && edit.isFocused();
+            if (!(focus instanceof net.minecraft.client.gui.components.events.ContainerEventHandler group)) break;
+            var next = group.getFocused();
+            if (next == focus) break;
+            focus = next;
+        }
+        return false;
+    }
+
+    /** A mod-owned confirmation. Navigation cancels it, never confirms. */
+    public static class Confirmation extends net.minecraft.client.gui.screens.ConfirmScreen {
+        private final it.unimi.dsi.fastutil.booleans.BooleanConsumer result;
+        public Confirmation(it.unimi.dsi.fastutil.booleans.BooleanConsumer callback,
+                            net.minecraft.network.chat.Component title, net.minecraft.network.chat.Component message) {
+            super(callback, title, message);
+            result = callback;
+        }
+        @Override public void onClose() { result.accept(false); }
     }
 
     public static void back(Minecraft game, Screen parent) {

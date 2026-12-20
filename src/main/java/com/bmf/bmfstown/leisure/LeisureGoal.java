@@ -3,7 +3,6 @@ package com.bmf.bmfstown.leisure;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
-import com.bmf.bmfstown.entity.WorkMode;
 import com.bmf.bmfstown.entity.profile.EverydayTemperament;
 import com.bmf.bmfstown.entity.profile.PersonalityAxis;
 import com.bmf.bmfstown.town.TownWandMode;
@@ -122,32 +121,7 @@ public class LeisureGoal extends Goal {
     //  窗口判定
     // ------------------------------------------------------------
 
-    /** 是否处于"该上班"状态（有职业且在工作时段的工作日；此时不休闲）。
-     *  v0.14：窗口边界带晨夜轴个人偏移（resident.workWindow()/scholarWorkWindow()）。 */
-    private boolean onDuty(ServerLevel level) {
-        if (!TownCalendar.get(level).isWorkday(level)) {
-            return false; // 周末：有职业者也休闲
-        }
-        return switch (this.resident.getProfession()) {
-            case WORKER -> inHours(level, this.resident.workWindow());
-            case TAVERNKEEP -> inHours(level, this.resident.workWindow());
-            case SCHOLAR -> (this.resident.getWorkMode() == WorkMode.WRITE
-                    || this.resident.getWorkMode() == WorkMode.COPY)
-                    && inHours(level, this.resident.scholarWorkWindow());
-            default -> false; // 无业/簿记员无班表；战士另由模式门排除
-        };
-    }
-
-    /** 窗口边界判定（支持跨午夜）。start/end 为已含晨夜轴偏移的边界。 */
-    private static boolean inHours(ServerLevel level, int[] window) {
-        int t = (int) Math.floorMod(level.getDayTime(), 24000L);
-        int start = window[0];
-        int end = window[1];
-        return start <= end ? (t >= start && t < end) : (t >= start || t < end);
-    }
-
-    /** 休闲窗口总门（不含冷却）：醒着、没在吃饭、没带路、不值班。
-     *  v0.14：摸鱼窗口（专注轴负值触发）放行——摸鱼=上班时间开小差。 */
+    /** Active jobs own navigation at higher priority. A vacant job does not suppress leisure. */
     private boolean windowOpen(ServerLevel level) {
         // 夜间（睡觉窗口，含晨夜轴偏移）绝不休闲——被叫醒的村民干等或自然游走，不去图书馆
         if (this.resident.isNightForMe(level)) {
@@ -158,14 +132,10 @@ public class LeisureGoal extends Goal {
                 || this.resident.getBookkeeperFindTarget() != null) {
             return false;
         }
-        WorkMode mode = this.resident.getWorkMode();
-        if (mode == WorkMode.FOLLOW || mode == WorkMode.GUARD_POST) {
+        if (com.bmf.bmfstown.entity.WarriorDuty.active(this.resident)) {
             return false; // 战士工作中：守夜/守岗
         }
-        if (this.resident.isGoofingOff(level)) {
-            return true; // 摸鱼：上班时间的小差窗口（WorkerGoal/FireworksmanGoal 触发）
-        }
-        return !onDuty(level);
+        return !this.resident.hasLeisureBlockingWork();
     }
 
     // ------------------------------------------------------------
@@ -174,6 +144,7 @@ public class LeisureGoal extends Goal {
 
     @Override
     public boolean canUse() {
+        if (com.bmf.bmfstown.entity.WarriorDuty.active(this.resident)) return false;
         // 城外回城期间挂起（2026-11-19 #91b）：散步等活动会跟回城抢导航
         if (this.resident.getIdentity().isForeignVisitor() || this.resident.jobSuspended()) {
             return false;
@@ -248,6 +219,9 @@ public class LeisureGoal extends Goal {
 
     @Override
     public boolean canContinueToUse() {
+        if (startedOnWorkBreak && (!(this.resident.level() instanceof ServerLevel level)
+                || !this.resident.isGoofingOff(level))) return false;
+        if (com.bmf.bmfstown.entity.WarriorDuty.active(this.resident)) return false;
         if (this.current instanceof TavernVisitActivity && isPerformingTavernSong()) {
             return true;
         }
@@ -268,6 +242,11 @@ public class LeisureGoal extends Goal {
     }
 
     /** 是否正在阅读（书在手里）——孤儿书清扫网的守卫。 */
+    /** A periodic empty-workplace probe should not restart a real leisure activity. */
+    public boolean isInLeisureActivity() {
+        return this.current != null;
+    }
+
     public boolean isReadingNow() {
         return this.current instanceof LibraryReadActivity a && a.isReading();
     }
@@ -567,13 +546,17 @@ public class LeisureGoal extends Goal {
         return true;
     }
 
+    private boolean startedOnWorkBreak;
+
     @Override
     public void start() {
-        // start 由 canUse 的 pick 选好活动后进入
+        startedOnWorkBreak = this.resident.level() instanceof ServerLevel level
+                && this.resident.isGoofingOff(level);
     }
 
     @Override
     public void stop() {
+        startedOnWorkBreak = false;
         clearSharedVisit();
         if (this.current != null) {
             ServerLevel level = this.resident.level() instanceof ServerLevel sl ? sl : null;

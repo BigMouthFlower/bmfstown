@@ -38,6 +38,101 @@ public final class ArmoryTests {
     private ArmoryTests() {}
 
     @GameTest(template = ROOM, batch = "armory")
+    public static void stackableWornGearMustReturnInFull(GameTestHelper h) {
+        var level = h.getLevel();
+        var setup = AlchemyScaffold.prepareTown(h, new BlockPos(1, 1, 1), new BlockPos(11, 1, 9), 0);
+        var town = setup.town();
+        var chest = setup.chest(h);
+        var guard = resident(h, town, new BlockPos(3, 1, 8), ProfessionType.WARRIOR);
+        var old = new ItemStack(Items.CARVED_PUMPKIN, 5);
+        old.set(DataComponents.CUSTOM_NAME, Component.literal("Harvest"));
+        guard.setItemSlot(EquipmentSlot.HEAD, old.copy());
+        for (int i = 0; i < chest.getContainerSize(); i++) chest.setItem(i, new ItemStack(Items.COBBLESTONE, 64));
+        chest.setItem(0, new ItemStack(Items.SKELETON_SKULL, 2)); // source will not become vacant
+        chest.setItem(1, old.copyWithCount(63));
+        h.assertTrue(!ArmoryGoal.trySwap(level, town, guard, ArmoryOrders.Slot.HEAD, "minecraft:skeleton_skull")
+                        && guard.getItemBySlot(EquipmentSlot.HEAD).getCount() == 5
+                        && chest.getItem(0).getCount() == 2 && chest.getItem(1).getCount() == 63,
+                "one free space cannot absorb five worn items; no partial return or stock withdrawal");
+        chest.setItem(1, old.copyWithCount(59));
+        h.assertTrue(ArmoryGoal.trySwap(level, town, guard, ArmoryOrders.Slot.HEAD, "minecraft:skeleton_skull")
+                        && guard.getItemBySlot(EquipmentSlot.HEAD).is(Items.SKELETON_SKULL)
+                        && guard.getItemBySlot(EquipmentSlot.HEAD).getCount() == 1
+                        && chest.getItem(0).getCount() == 1 && chest.getItem(1).getCount() == 64
+                        && ItemStack.isSameItemSameComponents(old, chest.getItem(1)),
+                "with room for all five, exact count and name are preserved");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "armory")
+    public static void registryPickableGearMatchesHumanoidEquipment(GameTestHelper h) {
+        h.assertTrue(ArmoryOrders.validTarget(ArmoryOrders.Slot.CHEST, "minecraft:elytra")
+                        && ArmoryOrders.validTarget(ArmoryOrders.Slot.HEAD, "minecraft:carved_pumpkin")
+                        && ArmoryOrders.validTarget(ArmoryOrders.Slot.WEAPON, "minecraft:trident")
+                        && ArmoryOrders.validTarget(ArmoryOrders.Slot.SHIELD, "minecraft:shield"),
+                "registered humanoid equipment is not limited to ArmorItem subclasses");
+        h.assertTrue(ArmoryOrders.slotFor(new ItemStack(Items.DIAMOND_HORSE_ARMOR)) == null
+                        && ArmoryOrders.slotFor(new ItemStack(Items.DIRT)) == null
+                        && !ArmoryOrders.validTarget(ArmoryOrders.Slot.HEAD, "minecraft:elytra"),
+                "animal armor, ordinary blocks and mismatched slots are not resident battle gear");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "armory")
+    public static void tenGuardsTwoSwordsNoArmorKeepTheirOriginals(GameTestHelper h) {
+        ServerLevel level=h.getLevel();
+        var fixture=AlchemyScaffold.prepareTown(h,new BlockPos(1,1,1), new BlockPos(11,1,9),0);
+        Town town=fixture.town(); var chest=fixture.chest(h);
+        var guards=new java.util.ArrayList<Resident>();
+        for(int i=0;i<10;i++){
+            Resident who=resident(h,town,new BlockPos(3,1,8),ProfessionType.WARRIOR);
+            who.setItemSlot(EquipmentSlot.MAINHAND,new ItemStack(Items.IRON_SWORD));
+            who.setItemSlot(EquipmentSlot.CHEST,new ItemStack(Items.IRON_CHESTPLATE));
+            who.setItemSlot(EquipmentSlot.OFFHAND,new ItemStack(Items.SHIELD));
+            guards.add(who);
+        }
+        var orders=ArmoryOrders.get(level);
+        var plan=orders.saveProfile(town.id(),null,0,"Watch",Map.of(ArmoryOrders.Slot.WEAPON,"minecraft:diamond_sword",
+                ArmoryOrders.Slot.CHEST,"minecraft:diamond_chestplate",ArmoryOrders.Slot.SHIELD,"minecraft:shield"));
+        h.assertTrue(orders.applyProfile(town.id(),plan.id(),guards.stream().map(Resident::getUUID).toList()),"assign all");
+        chest.setItem(0,new ItemStack(Items.DIAMOND_SWORD));chest.setItem(1,new ItemStack(Items.DIAMOND_SWORD));
+        int changed=0;
+        for(Resident who:guards){
+            var targets=orders.targets(town.id(),who.getUUID());
+            if(ArmoryGoal.trySwap(level,town,who,ArmoryOrders.Slot.WEAPON,targets.get(ArmoryOrders.Slot.WEAPON)))changed++;
+            h.assertTrue(!ArmoryGoal.trySwap(level,town,who,ArmoryOrders.Slot.CHEST,targets.get(ArmoryOrders.Slot.CHEST))
+                && who.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE) && who.getOffhandItem().is(Items.SHIELD),"no stock never strips");
+        }
+        h.assertTrue(changed==2 && count(chest,Items.IRON_SWORD)==2
+            && guards.stream().filter(who->who.getMainHandItem().is(Items.IRON_SWORD)).count()==8,"two swords, eight still armed");
+        chest.setItem(8,new ItemStack(Items.DIAMOND_SWORD));
+        h.assertTrue(ArmoryGoal.trySwap(level,town,guards.get(9),ArmoryOrders.Slot.WEAPON,"minecraft:diamond_sword")
+            && count(chest,Items.IRON_SWORD)==3,"restock advances an unfulfilled slot once");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "armory")
+    public static void namedProfileStaysLinkedThroughReloadAndRejectsStaleUpdate(GameTestHelper h) {
+        ArmoryOrders orders=new ArmoryOrders();
+        UUID town=UUID.randomUUID(), a=UUID.randomUUID(), b=UUID.randomUUID();
+        var iron=Map.of(ArmoryOrders.Slot.WEAPON,"minecraft:iron_sword");
+        var diamond=Map.of(ArmoryOrders.Slot.WEAPON,"minecraft:diamond_sword");
+        var first=orders.saveProfile(town,null,0,"Patrol",iron);
+        h.assertTrue(first!=null && orders.applyProfile(town,first.id(),Set.of(a,b)),"two enrolled members");
+        var copy=orders.saveProfile(town,null,0,"Reserve",diamond);
+        h.assertTrue(copy!=null && !first.id().equals(copy.id()) && orders.targets(town,a).equals(iron),"copy independent");
+        orders=ArmoryOrders.load(orders.save(new CompoundTag(),h.getLevel().registryAccess()),h.getLevel().registryAccess());
+        h.assertTrue(orders.setTargets(town,a,iron) && orders.profileOf(town,a)==null,"personal explicit choice detaches");
+        var update=orders.saveProfile(town,first.id(),first.revision(),"Night watch",diamond);
+        h.assertTrue(update!=null && orders.targets(town,b).equals(diamond) && orders.targets(town,a).equals(iron),"edit linked only");
+        h.assertTrue(orders.saveProfile(town,first.id(),first.revision(),"stale",iron)==null
+                && !orders.deleteProfile(town,first.id(),first.revision()),"stale requests leave authoritative plan intact");
+        h.assertTrue(orders.usage(town,first.id())==1 && orders.deleteProfile(town,first.id(),update.revision())
+                && orders.targets(town,b).isEmpty() && orders.profiles(town).containsKey(copy.id()),"delete only linked future targets");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "armory")
     public static void persistentOrdersAreScopedByTownAndResidentAndClearKeepsEquipment(GameTestHelper h) {
         ServerLevel level = h.getLevel();
         var setup = AlchemyScaffold.prepareTown(h, new BlockPos(1, 1, 1), new BlockPos(11, 1, 9), 0);

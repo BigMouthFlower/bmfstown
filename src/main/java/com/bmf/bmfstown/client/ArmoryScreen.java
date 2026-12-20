@@ -29,9 +29,9 @@ import java.util.UUID;
 import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 
 /** Bookkeeper's batch town equipment configuration and repair switch screen. */
-public final class ArmoryScreen extends Screen implements ResidentReturn.Source {
+public final class ArmoryScreen extends Screen implements ResidentReturn.Source, UiNavigation.ExitChain {
     private static final int ROW_H = 44;
-    private static final int SLOT_H = 26;
+    private int slotHeight(){return Math.min(26,Math.max(16,(footerY()-listY()-12)/6));}
     private static final String[] SLOT_KEYS = {"weapon", "shield", "head", "chest", "legs", "feet"};
     private static final int HEADING = 0xff363636;
     private static final int TEXT = INVENTORY.ink();
@@ -43,13 +43,17 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
     private static int openingEntity = Integer.MIN_VALUE;
     private static String openingToken = "";
 
+    CompoundTag state(){return snapshot;}
+    Set<UUID> selection(){return Set.copyOf(selected);}
     private final int entity;
     private final ResidentReturn returnPoint;
+    private BookkeepingDeskScreen deskParent;
     private CompoundTag snapshot = new CompoundTag();
     private final Set<UUID> selected = new LinkedHashSet<>();
     private final Map<UUID, Map<String, String>> drafts = new LinkedHashMap<>();
     private final Map<String, List<Option>> options = new LinkedHashMap<>();
     private boolean dirty;
+    private boolean discardConfirmed;
     private String pendingSave = "";
     private UUID pendingRepair;
     private String feedback = "";
@@ -67,16 +71,20 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         this.applySnapshot(packet.data(), false);
     }
 
-    public static void open(int entity) {
+    private static boolean openingSquads;
+    public static void openSquads(int entity) { open(entity, true); }
+    public static void open(int entity) { open(entity, false); }
+    private static void open(int entity, boolean squads) {
         Minecraft game = Minecraft.getInstance();
         Screen source = game.screen;
         if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) {
             return;
         }
-        if (!(source instanceof ResidentScreen resident)
-                || resident.getMenu() != game.player.containerMenu) {
+        if (entity<0 ? (!(source instanceof BookkeepingDeskScreen) || game.player.containerMenu!=game.player.inventoryMenu)
+                : (!(source instanceof ResidentScreen resident) || resident.getMenu()!=game.player.containerMenu)) {
             return;
         }
+        openingSquads = squads;
         opener = new WeakReference<>(source);
         openingEntity = entity;
         openingToken = UUID.randomUUID().toString();
@@ -99,21 +107,46 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
                 if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) {
                     return;
                 }
-                if (source instanceof ResidentScreen resident
+                if(source instanceof BookkeepingDeskScreen desk && packet.entity()<0){
+                    var screen=new ArmoryScreen(packet,null);screen.deskParent=desk;
+                    game.setScreen(openingSquads ? new GuardDesk(screen, true) : screen);
+                }else if (source instanceof ResidentScreen resident
                         && game.player.containerMenu == resident.getMenu()) {
                     ResidentReturn origin = resident.returnPoint();
                     game.player.closeContainer();
-                    game.setScreen(new ArmoryScreen(packet, origin));
+                    var screen = new ArmoryScreen(packet, origin);
+                    game.setScreen(openingSquads ? new GuardDesk(screen, true) : screen);
                 }
             }
             return;
         }
-        if (game.screen instanceof ArmoryScreen screen && screen.entity == packet.entity()) {
+        // An in-flight repair can finish while the player configures another slot or
+        // considers discarding edits. Follow only these live screens' actual parents;
+        // don't retain a global armory reference or restore a screen the player left.
+        Screen receiver = game.screen;
+        while (true) {
+            if (receiver instanceof ArmoryPicker picker) receiver = picker.parentScreen();
+            else if (receiver instanceof DraftConfirmation confirmation) receiver = confirmation.armory;
+            else break;
+        }
+        if (receiver instanceof GuardDesk desk && desk.host.entity == packet.entity()) {
+            if (receiver == game.screen || !packet.data().getBoolean("SessionEnded")) desk.receive(packet.data());
+        } else if (receiver instanceof ArmoryScreen screen && screen.entity == packet.entity()) {
             screen.receiveSnapshot(packet.data());
         }
     }
 
-    private void receiveSnapshot(CompoundTag data) {
+    private static final class DraftConfirmation extends UiNavigation.Confirmation {
+        private final ArmoryScreen armory;
+
+        DraftConfirmation(ArmoryScreen armory, it.unimi.dsi.fastutil.booleans.BooleanConsumer result) {
+            super(result, Component.translatable("gui.bmfstown.guards.confirm"),
+                    Component.translatable("gui.bmfstown.guards.confirm_hint"));
+            this.armory = armory;
+        }
+    }
+
+    void receiveSnapshot(CompoundTag data) {
         String reply = data.getString("Reply");
         String error = data.getString("Error");
         boolean errorText = data.getBoolean("Rejected") || !error.isEmpty();
@@ -218,15 +251,6 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         return rows;
     }
 
-    private List<String> slotOptions(String slotKey) {
-        List<String> out = new ArrayList<>();
-        out.add("");
-        for (Option option : options.getOrDefault(slotKey, List.of())) {
-            out.add(option.id());
-        }
-        return out;
-    }
-
     private BatchValue batchValue(String slotKey) {
         if (selected.isEmpty()) {
             return new BatchValue("", false, true);
@@ -243,7 +267,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         return new BatchValue(common == null ? "" : common, false, false);
     }
 
-    private static ItemStack itemStack(String id) {
+    static ItemStack itemStack(String id) {
         if (id == null || id.isEmpty()) {
             return ItemStack.EMPTY;
         }
@@ -279,7 +303,19 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         return type == null ? id : I18n.get(type.displayName());
     }
 
+    private static boolean loaded(CompoundTag row) {
+        return !row.contains("Loaded") || row.getBoolean("Loaded");
+    }
+
+    private static String residentName(CompoundTag row) {
+        String name = row.getString("Name");
+        return name.isBlank() && row.hasUUID("Id") ? row.getUUID("Id").toString() : name;
+    }
+
     private String summaryLine(CompoundTag row) {
+        if (!loaded(row)) {
+            return I18n.get("gui.bmfstown.armory.current_unknown");
+        }
         StringBuilder line = new StringBuilder();
         ListTag missing = row.getList("Missing", Tag.TAG_STRING);
         if (!missing.isEmpty()) {
@@ -288,6 +324,15 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
                 names.add(itemName(entry.getAsString()));
             }
             line.append(I18n.get("gui.bmfstown.armory.missing", String.join(", ", names)));
+        }
+        for (Tag raw : row.getList("Slots", Tag.TAG_COMPOUND)) {
+            if ("unknown_stock".equals(((CompoundTag) raw).getString("State"))) {
+                if (!line.isEmpty()) {
+                    line.append(" · ");
+                }
+                line.append(I18n.get("gui.bmfstown.armory.slot_state.unknown_stock"));
+                break;
+            }
         }
         if (row.getBoolean("Repair")) {
             if (!line.isEmpty()) {
@@ -338,8 +383,8 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
 
     private int slotAt(double mouseX, double mouseY) {
         for (int i = 0; i < SLOT_KEYS.length; i++) {
-            int y = listY() + i * SLOT_H;
-            if (inRect(mouseX, mouseY, rightX(), y, rightW(), SLOT_H - 2)) {
+            int y = listY() + i * slotHeight();
+            if (inRect(mouseX, mouseY, rightX(), y, rightW(), slotHeight() - 2)) {
                 return i;
             }
         }
@@ -356,7 +401,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         }
     }
 
-    private void send(String action, CompoundTag data) {
+    void send(String action, CompoundTag data) {
         ModNetworking.sendToServer(new ArmoryNetwork.Request(this.entity, action, data));
     }
 
@@ -371,23 +416,11 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         feedbackError = false;
     }
 
-    private void cycleSlot(String slotKey, int direction) {
-        if (selected.isEmpty() || !pendingSave.isEmpty()) {
-            return;
-        }
-        List<String> choices = slotOptions(slotKey);
-        BatchValue current = batchValue(slotKey);
-        int index = current.mixed() ? -1 : choices.indexOf(current.common());
-        int next = index < 0
-                ? (direction > 0 ? 0 : choices.size() - 1)
-                : Math.floorMod(index + direction, choices.size());
-        String chosen = choices.get(next);
-        for (UUID id : selected) {
-            drafts.computeIfAbsent(id, ignored -> new LinkedHashMap<>()).put(slotKey, chosen);
-        }
-        dirty = true;
-        feedback = "";
-        feedbackError = false;
+    void pick(Screen parent,String slot,String initial,java.util.function.Consumer<String> accept){
+        var counts = new LinkedHashMap<String, Integer>();
+        for (Option option : options.getOrDefault(slot, List.of())) counts.put(option.id(), option.count());
+        boolean stockComplete = !snapshot.contains("StockComplete") || snapshot.getBoolean("StockComplete");
+        minecraft.setScreen(new ArmoryPicker(parent, slot, counts, stockComplete, initial, accept));
     }
 
     private void toggleRepair(CompoundTag row) {
@@ -481,7 +514,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         if (button == 0) {
@@ -492,6 +525,20 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
             int ly = listY();
             int fy = footerY();
             int half = (lw - 2) / 2;
+            if (inRect(mouseX, mouseY, lx+58, fy, lw-58, 16)) {
+                if (!pendingSave.isEmpty() || pendingRepair != null) return true;
+                if (dirty) {
+                    minecraft.setScreen(new DraftConfirmation(this, yes -> {
+                        minecraft.setScreen(this);
+                        if (yes) {
+                            dirty = false;
+                            applySnapshot(snapshot, false);
+                            minecraft.setScreen(new GuardDesk(this, false));
+                        }
+                    }));
+                } else minecraft.setScreen(new GuardDesk(this, false));
+                return true;
+            }
             if (inRect(mouseX, mouseY, left() + 8, fy, 55, 16)) {
                 onClose();
                 return true;
@@ -537,16 +584,9 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
             }
             int slot = slotAt(mouseX, mouseY);
             if (slot >= 0) {
-                int y = ly + slot * SLOT_H;
-                int leftArrow = rx + rw - 27;
-                int rightArrow = rx + rw - 13;
-                if (inRect(mouseX, mouseY, leftArrow, y + 5, 12, 14)) {
-                    cycleSlot(SLOT_KEYS[slot], -1);
-                } else if (inRect(mouseX, mouseY, rightArrow, y + 5, 12, 14)) {
-                    cycleSlot(SLOT_KEYS[slot], 1);
-                } else {
-                    cycleSlot(SLOT_KEYS[slot], 1);
-                }
+                if(!selected.isEmpty() && pendingSave.isEmpty()) pick(this,SLOT_KEYS[slot],batchValue(SLOT_KEYS[slot]).common(),chosen->{
+                    for(UUID id:selected) drafts.get(id).put(SLOT_KEYS[slot],chosen); dirty=true;
+                });
                 return true;
             }
             int clearW = Math.max(62, rw / 2 - 2);
@@ -568,7 +608,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
         if (UiNavigation.inventoryKey(minecraft, key, scanCode)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         return super.keyPressed(key, scanCode, modifiers);
@@ -625,11 +665,8 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
             boolean hover = inRect(mouseX, mouseY, lx, y, lw, ROW_H - 2);
             boolean sel = selected.contains(id);
             INVENTORY.row(gfx, lx, y, lw, ROW_H - 2, hover, sel);
-            INVENTORY.well(gfx, lx + 4, y + 4, 10, 10);
-            if (sel) {
-                gfx.drawString(font, "✔", lx + 4, y + 2, HEADING, false);
-            }
-            gfx.drawString(font, font.plainSubstrByWidth(row.getString("Name"),
+            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, lx + 4, y + 4, sel);
+            gfx.drawString(font, font.plainSubstrByWidth(residentName(row),
                             Math.max(8, repairX - (lx + 18) - 2)),
                     lx + 18, y + 2, sel ? HEADING : TEXT, false);
             boolean repairOn = row.getBoolean("Repair");
@@ -641,16 +678,23 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
                     repairOn ? GREEN : TEXT);
             int configured = row.getInt("Configured");
             int matched = row.getInt("Matched");
-            String progress = configured > 0
-                    ? I18n.get("gui.bmfstown.armory.progress", matched, configured)
+            boolean live = loaded(row);
+            String progress = !live ? I18n.get("gui.bmfstown.guards.unloaded")
+                    : configured > 0 ? I18n.get("gui.bmfstown.armory.progress", matched, configured)
                     : I18n.get("gui.bmfstown.armory.not_configured");
             gfx.drawString(font, font.plainSubstrByWidth(progress, lw - 22), lx + 18, y + 14,
-                    configured > 0 && matched >= configured ? GREEN : TEXT, false);
+                    !live ? MUTED : configured > 0 && matched >= configured ? GREEN : TEXT, false);
             String line3 = summaryLine(row);
             if (!line3.isEmpty()) {
                 boolean missing = !row.getList("Missing", Tag.TAG_STRING).isEmpty();
                 gfx.drawString(font, font.plainSubstrByWidth(line3, lw - 22), lx + 18, y + 25,
                         missing ? AMBER : MUTED, false);
+            }
+            if(live && row.getBoolean("Warrior") && !row.getString("DutyState").isBlank()){
+                String shift=I18n.get("gui.bmfstown.guards."+(row.getBoolean("Night")?"night":"day"));
+                String phase=I18n.get("gui.bmfstown.guards."+row.getString("DutyState"));
+                drawFitted(gfx,shift+" · "+phase+" · "+namedRef(row,"Squad","Squads","independent"),
+                        lx+18,y+33,lw-22,MUTED);
             }
             if (hover) {
                 hoverRow = row;
@@ -673,9 +717,9 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         int hoverSlot = slotAt(mouseX, mouseY);
         for (int s = 0; s < SLOT_KEYS.length; s++) {
             String key = SLOT_KEYS[s];
-            int y = ly + s * SLOT_H;
-            boolean rowHover = inRect(mouseX, mouseY, rx, y, rw, SLOT_H - 2);
-            INVENTORY.row(gfx, rx, y, rw, SLOT_H - 2, rowHover && !selected.isEmpty(), false);
+            int y = ly + s * slotHeight();
+            boolean rowHover = inRect(mouseX, mouseY, rx, y, rw, slotHeight() - 2);
+            INVENTORY.row(gfx, rx, y, rw, slotHeight() - 2, rowHover && !selected.isEmpty(), false);
             gfx.drawString(font, I18n.get("gui.bmfstown.armory.slot." + key), rx + 4, y + 7, TEXT, false);
             int iconX = rx + 6 + labelW;
             INVENTORY.well(gfx, iconX, y + 3, 18, 18);
@@ -698,18 +742,8 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
                     gfx.renderItem(icon, iconX + 1, y + 4);
                 }
             }
-            int leftArrow = rx + rw - 27;
-            int rightArrow = rx + rw - 13;
-            int nameX = iconX + 20;
-            int nameW = Math.max(8, leftArrow - nameX - 2);
-            drawFitted(gfx, display, nameX, y + 7, nameW, color);
-            boolean enabled = !selected.isEmpty() && pendingSave.isEmpty();
-            INVENTORY.button(gfx, leftArrow, y + 5, 12, 14,
-                    inRect(mouseX, mouseY, leftArrow, y + 5, 12, 14), enabled);
-            INVENTORY.button(gfx, rightArrow, y + 5, 12, 14,
-                    inRect(mouseX, mouseY, rightArrow, y + 5, 12, 14), enabled);
-            drawCentered(gfx, "‹", leftArrow, 12, y + 7, enabled ? TEXT : INVENTORY.disabled());
-            drawCentered(gfx, "›", rightArrow, 12, y + 7, enabled ? TEXT : INVENTORY.disabled());
+            int nameX=iconX+20;
+            drawFitted(gfx,display,nameX,y+7,Math.max(0,rx+rw-nameX-2),color);
         }
 
         if (!feedback.isEmpty()) {
@@ -720,6 +754,8 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         int saveW = rw - clearW - 4;
         int clearX = rx;
         int saveX = rx + rw - saveW;
+        INVENTORY.button(gfx,lx+58,fy,lw-58,16,inRect(mouseX,mouseY,lx+58,fy,lw-58,16),true);
+        drawCentered(gfx,I18n.get("gui.bmfstown.guards.profiles"),lx+58,lw-58,fy+4,TEXT);
         boolean backHover = inRect(mouseX, mouseY, left() + 8, fy, 55, 16);
         INVENTORY.button(gfx, left() + 8, fy, 55, 16, backHover, true);
         drawCentered(gfx, I18n.get("gui.bmfstown.armory.back"), left() + 8, 55, fy + 4, TEXT);
@@ -748,10 +784,42 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         }
     }
 
+    private String namedRef(CompoundTag r,String key,String table,String fallback){
+        if(r.hasUUID(key))for(Tag t:snapshot.getList(table,Tag.TAG_COMPOUND)){
+            CompoundTag entry=(CompoundTag)t;if(entry.hasUUID("Id")&&entry.getUUID("Id").equals(r.getUUID(key)))return entry.getString("Name");
+        }
+        return I18n.get("gui.bmfstown.guards."+fallback);
+    }
+
     private void renderResidentTooltip(GuiGraphics gfx, CompoundTag row, int mouseX, int mouseY) {
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.literal(row.getString("Name") + " · "
-                + professionName(row.getString("Profession"))));
+        String professionId = row.getString("Profession");
+        String profession = professionId.isBlank() ? "" : professionName(professionId);
+        lines.add(Component.literal(residentName(row) + (profession.isBlank() ? "" : " · " + profession)));
+        if (!loaded(row)) {
+            lines.add(Component.translatable("gui.bmfstown.guards.unloaded"));
+            lines.add(Component.translatable("gui.bmfstown.armory.current_unknown"));
+            CompoundTag targets = row.getCompound("Targets");
+            for (String slot : SLOT_KEYS) {
+                String target = targets.getString(slot);
+                if (!target.isEmpty()) {
+                    lines.add(Component.literal(I18n.get("gui.bmfstown.armory.slot." + slot) + ": " + itemName(target)));
+                }
+            }
+            lines.add(Component.translatable(row.getBoolean("Repair") ? "gui.bmfstown.armory.repair_short_on"
+                    : "gui.bmfstown.armory.repair_short_off"));
+            gfx.renderComponentTooltip(font, lines, mouseX, mouseY);
+            return;
+        }
+        if(row.getBoolean("Warrior")){
+            String unit=namedRef(row,"Squad","Squads","independent"), plan=namedRef(row,"Profile","Profiles","unassigned");
+            String key=row.getString("Mode"), phase=row.getString("DutyState");
+            String duty=phase.equals("follow")?"follow":phase;
+            String day=I18n.get("gui.bmfstown.guards."+(row.getBoolean("Night")?"night":"day"));
+            lines.add(Component.literal(unit+" · "+day));
+            if(!key.isEmpty())lines.add(Component.literal(I18n.get("gui.bmfstown.guards."+key)+(duty.isEmpty()?"":" · "+I18n.get("gui.bmfstown.guards."+duty))));
+            lines.add(Component.literal(I18n.get("gui.bmfstown.guards.profiles")+": "+plan));
+        }
         int configured = row.getInt("Configured");
         int matched = row.getInt("Matched");
         lines.add(Component.literal(configured > 0
@@ -760,12 +828,10 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
         for (Tag raw : row.getList("Slots", Tag.TAG_COMPOUND)) {
             CompoundTag slotTag = (CompoundTag) raw;
             String target = slotTag.getString("Target");
-            if (target.isEmpty()) {
-                continue;
-            }
+            if (target.isEmpty() && slotTag.getString("Current").isEmpty()) continue;
             String key = "gui.bmfstown.armory.slot." + slotTag.getString("Slot");
             String state = I18n.get("gui.bmfstown.armory.slot_state." + slotTag.getString("State"));
-            lines.add(Component.literal(I18n.get(key) + ": " + itemName(target) + " · " + state));
+            lines.add(Component.literal(I18n.get(key) + ": " + (slotTag.getString("Current").isEmpty()?"—":itemName(slotTag.getString("Current"))) + " → " + (target.isEmpty()?"—":itemName(target)) + " · " + state));
         }
         String repair = repairStatus(row);
         if (!repair.isEmpty()) {
@@ -776,11 +842,32 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source 
 
     @Override
     public void onClose() {
-        if (returnPoint != null) {
+        if (dirty && !discardConfirmed) {
+            minecraft.setScreen(new DraftConfirmation(this, yes -> {
+                minecraft.setScreen(this);
+                if (yes) { discardConfirmed = true; onClose(); }
+            }));
+            return;
+        }
+        if(deskParent!=null){
+            deskParent.backFromService();
+        }else if (returnPoint != null) {
             returnPoint.reopen(this);
         } else {
             super.onClose();
         }
+    }
+
+    @Override public void exitAll() {
+        if (dirty && !discardConfirmed) {
+            minecraft.setScreen(new DraftConfirmation(this, yes -> {
+                minecraft.setScreen(this);
+                if (yes) { discardConfirmed = true; exitAll(); }
+            }));
+            return;
+        }
+        ResidentReturn.abandon(this);
+        minecraft.setScreen(null);
     }
 
     @Override

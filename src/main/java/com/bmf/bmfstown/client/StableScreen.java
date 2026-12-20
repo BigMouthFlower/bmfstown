@@ -38,6 +38,9 @@ public final class StableScreen extends Screen {
         mc.setScreen(new StableScreen(page));
     }
 
+    @Override public void onClose() {
+        if (page.offset() >= 0) act(Action.BACK); else super.onClose();
+    }
     @Override public boolean isPauseScreen() { return false; }
     private static Component text(String name, Object... values) {
         return Component.translatable("stable.bmfstown." + name, values);

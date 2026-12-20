@@ -146,7 +146,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) {
-            minecraft.setScreen(null);
+            onClose();
             return true;
         }
         if (button == 0) {
@@ -182,7 +182,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             return true;
         }
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            minecraft.setScreen(null);
+            onClose();
             return true;
         }
         if (key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN

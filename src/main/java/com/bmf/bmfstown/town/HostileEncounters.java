@@ -70,6 +70,12 @@ public final class HostileEncounters {
     private static final int ENGAGEMENT_RANGE = 80;
     private HostileEncounters() {}
 
+    public static boolean inPreparation(ServerLevel level,Town town) {
+        if(town==null||!ForeignWorld.hostilityEnabled())return false;
+        var ticket=HostileEncountersData.get(level).tickets.get(town.id());
+        return ticket!=null&&ticket.phase==Phase.WARNING;
+    }
+
     public static boolean inBattle(ServerLevel level, Town town) {
         if (town == null) return false;
         var ticket = HostileEncountersData.get(level).tickets.get(town.id());
@@ -96,6 +102,21 @@ public final class HostileEncounters {
         var town = TownSaveData.get(level).findTown(townId);
         return town != null && t.route.town().equals(townId) && ForeignWorld.hostilityEnabled()
                 && engaged(level, town, t);
+    }
+
+    /** March toward a loaded combatant; the normal combat selector still owns acquisition and range. */
+    public static BlockPos rallyPosition(ServerLevel level, Town town, Resident defender) {
+        if (!inBattle(level, town) || !town.containsEntity(defender.blockPosition())) return null;
+        var t = HostileEncountersData.get(level).tickets.get(town.id());
+        LivingEntity closest = null;
+        double best = Double.POSITIVE_INFINITY;
+        for (var entry : t.actors.entrySet()) {
+            if (entry.getValue().role() == Role.ENVOY || !(level.getEntity(entry.getKey()) instanceof Mob mob)
+                    || !mob.isAlive() || ticket(level, mob) != t) continue;
+            double distance = defender.distanceToSqr(mob);
+            if (distance < best) { best = distance; closest = mob; }
+        }
+        return closest == null ? null : closest.blockPosition();
     }
 
     private static boolean site(ServerLevel level, Town town) {

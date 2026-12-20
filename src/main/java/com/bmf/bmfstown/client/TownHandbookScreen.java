@@ -25,7 +25,7 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /** One spread per town. All hit targets are real widgets, laid out along with the ink. */
-public class TownHandbookScreen extends Screen {
+public class TownHandbookScreen extends Screen implements UiNavigation.LocalCloseControl {
     private static final int INK = UiTheme.PAPER.ink();
     private static final int FAINT = UiTheme.PAPER.muted();
     private static final int RED = 0xff922f1d;
@@ -208,7 +208,7 @@ public class TownHandbookScreen extends Screen {
     }
 
     private void closeControl() {
-        button(right + col - 14, top, 14, 16, "×", Mark.DANGER, this::onClose)
+        button(right + col - 14, top, 14, 16, "×", Mark.DANGER, () -> UiNavigation.closeAll(this))
                 .setTooltip(Tooltip.create(Component.translatable("gui.done")));
     }
 
@@ -435,6 +435,8 @@ public class TownHandbookScreen extends Screen {
             text(right, body + 6, col, tr("founder", t.owner()), FAINT);
             text(right, body + 23, col, tr("dimension", dimensionName(t.dimension())), FAINT);
         }
+        button(right, body + 47, col, 17, I18n.get("block.bmfstown.bookkeeping_desk"), Mark.CHAPTER,
+                () -> BookkeepingDeskScreen.fromHandbook(t.id()));
         button(right, foot, col - 22, 16, tr("members"), Mark.CHAPTER,
                 () -> TownMemberScreen.open(t.id().toString()));
     }
@@ -868,7 +870,7 @@ public class TownHandbookScreen extends Screen {
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
         if (prompt == Prompt.NONE && UiNavigation.inventoryMouse(minecraft, button)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         if (button == 0) for (Track track : tracks) {
@@ -933,7 +935,7 @@ public class TownHandbookScreen extends Screen {
         }
         if (prompt == Prompt.NONE) {
             if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-                UiNavigation.back(minecraft, null);
+                onClose();
                 return true;
             }
             if (!editingSession && (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT)) {

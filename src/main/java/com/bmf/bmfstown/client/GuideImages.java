@@ -35,6 +35,8 @@ final class GuideImages {
         IMAGES.put("reading.png", new int[]{1200, 720});
         IMAGES.put("relationship.png", new int[]{1200, 720});
         IMAGES.put("scholar.png", new int[]{1200, 720});
+        IMAGES.put("smith-armor.png", new int[]{1260, 588});
+        IMAGES.put("smith-commission.png", new int[]{913, 205});
         IMAGES.put("sparring.png", new int[]{785, 531});
         IMAGES.put("tavern.png", new int[]{1120, 630});
         IMAGES.put("tavernkeep.png", new int[]{1200, 720});

@@ -51,6 +51,72 @@ public final class BookkeepingDeskTests {
     }
 
     @GameTest(template = ROOM, batch = "townProduction")
+    public static void handbookAndResidentValidateTheirOwnEntry(GameTestHelper h){
+        var town=town(h);
+        var viewer=viewer(h);
+        var other=viewer(h);
+        var book=new ItemStack(com.bmf.bmfstown.ModItems.TOWN_HANDBOOK.get());
+        var hand=net.minecraft.world.InteractionHand.OFF_HAND;
+        var key=town.id().toString();
+        try {
+            var clerk=clerk(h,town,11);
+            com.bmf.bmfstown.town.TownResidentDirectory.observe(clerk);
+            town.addMember(viewer.getUUID(),"member");
+            town.addMember(UUID.randomUUID(),"remaining");
+            h.assertTrue(BookkeepingDesk.handbookView(viewer,key)==null,"handbook must actually be held");
+            other.setItemInHand(hand,book.copy());
+            h.assertTrue(BookkeepingDesk.handbookView(other,key)==null,"a book alone does not authorize a nonmember");
+            viewer.setItemInHand(hand,book);
+            var viaBook=BookkeepingDesk.handbookView(viewer,key);
+            h.assertTrue(viaBook!=null && BookkeepingDesk.resolve(viewer,viaBook.handle()).clerkId().equals(clerk.getUUID()),"member can use handbook from afar");
+            h.assertTrue(BookkeepingDesk.residentView(viewer,clerk.getId())==null,"a resident id alone is not an entry ticket");
+            viewer.containerMenu=new com.bmf.bmfstown.menu.ResidentMenu(5,viewer.getInventory(),clerk,true);
+            var viaResident=BookkeepingDesk.residentView(viewer,clerk.getId());
+            h.assertTrue(viaResident!=null && BookkeepingDesk.resolve(viewer,viaResident.handle()).town().id().equals(town.id()),
+                    "real remote resident container can hand off its town service");
+            viewer.containerMenu=viewer.inventoryMenu;
+            viewer.setPos(viewer.position().add(50,0,0));
+            h.assertTrue(BookkeepingDesk.resolve(viewer,viaResident.handle())!=null,"neither the person nor original anchor is a range leash");
+            clerk.getIdentity().setProfession(ProfessionType.WORKER);
+            h.assertTrue(BookkeepingDesk.resolve(viewer,viaResident.handle())==null,"live profession change is authoritative before UI sync");
+        } finally {viewer.containerMenu=viewer.inventoryMenu; TownSaveData.get(h.getLevel()).remove(town.id().toString(),null);}
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "townProduction")
+    public static void deskWorksWithIndexedUnloadedBookkeeper(GameTestHelper h) {
+        var town=town(h);
+        var player=viewer(h);
+        var clerk=clerk(h,town,11);
+        var id=clerk.getUUID();
+        var pos=h.absolutePos(DESK);
+        try {
+            var before=BookkeepingDesk.begin(player,pos);
+            h.assertTrue(before!=null,"desk session established with a real resident");
+            // Exercise the real removal lifecycle event without loading or unloading the GameTest structure itself.
+            clerk.remove(net.minecraft.world.entity.Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            h.assertTrue(h.getLevel().getEntity(id)==null,"index-only precondition");
+            var continued=BookkeepingDesk.resolve(player,before.handle());
+            h.assertTrue(continued!=null && continued.clerk()==null && continued.clerkId().equals(id),
+                    "an existing session survives clerk unload");
+            var reopened=BookkeepingDesk.begin(player,pos);
+            h.assertTrue(reopened!=null && reopened.handle()!=before.handle(),"a fresh desk session can use the registry");
+            var token=new net.minecraft.nbt.CompoundTag();
+            token.putString("Token",UUID.randomUUID().toString());
+            var open=ArmoryNetwork.process(player,new ArmoryNetwork.Request(reopened.handle(),"open",token));
+            h.assertTrue(!open.getBoolean("Rejected") && open.getUUID("TownId").equals(town.id()),
+                    "armory opened for the authoritative town without an entity");
+            var read=ArmoryNetwork.process(player,new ArmoryNetwork.Request(reopened.handle(),"read",new net.minecraft.nbt.CompoundTag()));
+            h.assertTrue(!read.getBoolean("Rejected") && read.contains("Squads"),"squad and armory share the scoped session");
+            town.addMember(UUID.randomUUID(),"remaining");
+            h.assertTrue(BookkeepingDesk.resolve(player,reopened.handle())==null,"membership still checked after unload");
+            h.assertTrue(ArmoryNetwork.process(player,new ArmoryNetwork.Request(reopened.handle(),"read",token)).getBoolean("Rejected"),
+                    "revoked membership is rejected on subsequent reads");
+        } finally { TownSaveData.get(h.getLevel()).remove(town.id().toString(),null); }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "townProduction")
     public static void deskRequiresLiveTownStaffAndOriginalSession(GameTestHelper h) {
         var town = town(h);
         var a = viewer(h);

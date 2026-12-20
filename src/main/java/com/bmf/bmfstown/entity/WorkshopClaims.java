@@ -42,6 +42,19 @@ public final class WorkshopClaims {
         }
     }
 
+    // Coordinate alone is not unique across dimensions or concurrent server instances.
+    private static final Map<net.minecraft.server.level.ServerLevel,Map<Long,Claim>> FORGE_CLAIMS=new java.util.WeakHashMap<>();
+    static boolean isTaken(net.minecraft.server.level.ServerLevel level,long key,UUID self) {
+        var claims=FORGE_CLAIMS.get(level); if(claims==null)return false;var c=claims.get(key);
+        if(c!=null&&System.currentTimeMillis()-c.at()>=STALE_MS){claims.remove(key);return false;}
+        return c!=null&&!c.holder().equals(self);
+    }
+    static void put(net.minecraft.server.level.ServerLevel level,long key,UUID self){
+        FORGE_CLAIMS.computeIfAbsent(level,k->new HashMap<>()).put(key,new Claim(self,System.currentTimeMillis()));
+    }
+    static void release(net.minecraft.server.level.ServerLevel level,long key,UUID self){
+        var claims=FORGE_CLAIMS.get(level);if(claims!=null){var c=claims.get(key);if(c!=null&&c.holder().equals(self))claims.remove(key);}
+    }
     private WorkshopClaims() {
     }
 }

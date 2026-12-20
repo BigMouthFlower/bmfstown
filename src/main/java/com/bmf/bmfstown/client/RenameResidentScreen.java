@@ -71,7 +71,7 @@ public final class RenameResidentScreen extends Screen implements ResidentReturn
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (!nameBox.isFocused() && UiNavigation.inventoryMouse(minecraft, button)) {
-            minecraft.setScreen(null);
+            onClose();
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
@@ -90,7 +90,7 @@ public final class RenameResidentScreen extends Screen implements ResidentReturn
             return true;
         }
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            minecraft.setScreen(null);
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, modifiers);

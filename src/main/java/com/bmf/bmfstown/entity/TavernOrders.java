@@ -56,6 +56,10 @@ public final class TavernOrders {
     }
 
     /** 酒保消费铃（每 tick 一次）：返回 true = 有人点单叫你，立刻回 SCAN 受理。 */
+    public static boolean bellPending(Entity keeper) {
+        return BELL.contains(keeper.getUUID());
+    }
+
     public static boolean takeBell(Entity keeper) {
         return BELL.remove(keeper.getUUID());
     }

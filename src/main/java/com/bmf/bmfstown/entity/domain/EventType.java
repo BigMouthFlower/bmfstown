@@ -119,7 +119,11 @@ public enum EventType implements SpeakTrigger {
     LIFE_FOLLOW_UP,
     /** A witnessed negative reaction led to completed in-person company. */
     COMFORTED,
-    DYLAR_RECOVERED;
+    DYLAR_RECOVERED,
+    SMITH_REPAIR_RECEIVED,
+    SMITH_REPAIR_COMPLETED,
+    SMITH_HANDOFF,
+    SMITH_HANDOFF_GROUND;
 
 
     @Override

@@ -23,9 +23,12 @@
     "FireworkRocketEntityMixin",
     "FireworkRocketEntityAccessor",
     "StonecutterMenuMixin",
-    "StonecutterResultSlotMixin"
+    "StonecutterResultSlotMixin",
+    "SmithStackMixin",
+    "SmithLivingMixin",
+    "SmithOrbMixin"
   ],
-  "client": ["GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin"],
+  "client": ["GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin"],
   "injectors": {
     "defaultRequire": 1
   }

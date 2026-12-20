@@ -61,6 +61,11 @@ public final class BmfTownClient {
      * 用 {@code @EventBusSubscriber(value = Dist.CLIENT)} 保证专用服务器不加载。
      */
     @SubscribeEvent
+    public static void smithParts(net.neoforged.neoforge.client.event.RegisterItemDecorationsEvent event) {
+        com.bmf.bmfstown.client.SmithAppearance.register(event);
+    }
+
+    @SubscribeEvent
     public static void onRegisterScreens(final RegisterMenuScreensEvent event) {
         event.register(ModMenus.RESIDENT.get(), ResidentScreen::new);
     }

@@ -70,10 +70,19 @@ public final class TownCensusManager {
         request(level, town, bookkeeper, player, token, bookkeeper.getId());
     }
 
-    public static void request(ServerLevel level, Town town, Resident bookkeeper, ServerPlayer player, int token, int handle) {
+    private static void request(ServerLevel level, Town town, Resident bookkeeper, ServerPlayer player, int token, int handle) {
+        enqueue(level, town, player, new Request(bookkeeper.getId(), bookkeeper.getUUID(), token, handle));
+    }
+
+    /** Schedule a census from a verified desk view, without retaining a loaded entity reference. */
+    public static void request(ServerLevel level, Town town, UUID clerkId, ServerPlayer player, int token, int handle) {
+        if (handle < 0) enqueue(level, town, player, new Request(0, clerkId, token, handle));
+    }
+
+    private static void enqueue(ServerLevel level, Town town, ServerPlayer player, Request request) {
         var jobs = JOBS.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
         var job = jobs.computeIfAbsent(town.id(), ignored -> new CensusJob(town));
-        job.viewers.put(player.getUUID(), new Request(bookkeeper.getId(), bookkeeper.getUUID(), token, handle));
+        job.viewers.put(player.getUUID(), request);
     }
 
     public static void tick(ServerLevel level) {
@@ -97,16 +106,22 @@ public final class TownCensusManager {
         Census census = new Census(Map.copyOf(job.totals), job.unchecked);
         job.viewers.forEach((id, request) -> {
             ServerPlayer player = level.getServer().getPlayerList().getPlayer(id);
-            if (player == null || player.serverLevel() != level
-                    || !(level.getEntity(request.entityId()) instanceof Resident resident)
-                    || !resident.getUUID().equals(request.residentId()) || !resident.isAlive()
-                    || resident.getProfession() != ProfessionType.BOOKKEEPER
-                    || !town.id().equals(resident.getIdentity().townId()) || (request.handle() < 0
-                    ? !com.bmf.bmfstown.network.BookkeepingDesk.mayReceive(player, request.handle(), resident, town)
-                    : player.distanceToSqr(resident) > 64)) {
+            if (player == null || player.serverLevel() != level) return;
+            if (request.handle() < 0) {
+                var access = com.bmf.bmfstown.network.BookkeepingDesk.resolve(player, request.handle());
+                if (access != null && town.id().equals(access.town().id()) && request.residentId().equals(access.clerkId())) {
+                    ModNetworking.playCensusSync(player, access.tier(), town, census, request.token(), request.handle());
+                }
                 return;
             }
-            ModNetworking.playCensusSync(player, resident, town, census, request.token(), request.handle());
+            if (!(level.getEntity(request.entityId()) instanceof Resident resident)
+                    || !resident.getUUID().equals(request.residentId()) || !resident.isAlive()
+                    || resident.getProfession() != ProfessionType.BOOKKEEPER
+                    || !town.id().equals(resident.getIdentity().townId()) || player.distanceToSqr(resident) > 64) {
+                return;
+            }
+            ModNetworking.playCensusSync(player, resident.getGrowth().skillTier(
+                    com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING), town, census, request.token(), request.handle());
         });
     }
 

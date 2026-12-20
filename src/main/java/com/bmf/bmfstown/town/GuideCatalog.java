@@ -63,6 +63,12 @@ public final class GuideCatalog {
             entry("thoughts", "personality", Tier.ADVANCED, "thoughts", "thoughts"),
             entry("knowledge", "personality", Tier.BASIC, "knowledge", "knowledge"),
 
+            entry("warrior_squads", "work", Tier.BASIC, null, null),
+            entry("equipment_plans", "work", Tier.BASIC, null, null),
+            entry("smith_workshop", "work", Tier.BASIC, null, null),
+            entry("smith_orders", "work", Tier.BASIC, "smith-commission", null),
+            entry("smith_equipment", "work", Tier.BASIC, "smith-armor", null),
+            entry("armor_visibility", "work", Tier.BASIC, null, null),
             entry("professions", "work", Tier.BASIC, "profile", "work"),
             entry("orders", "work", Tier.BASIC, "production", "work"),
             entry("workshop", "work", Tier.BASIC, "workshop", "work"),
@@ -73,7 +79,7 @@ public final class GuideCatalog {
             entry("alchemist", "work", Tier.ADVANCED, "alchemist", "work"),
             entry("fireworks", "work", Tier.ADVANCED, "fireworks", "work"),
             entry("tavernkeep", "work", Tier.ADVANCED, "tavernkeep", "work"),
-            entry("warrior", "work", Tier.ADVANCED, "warrior", "work"),
+            entry("warrior", "work", Tier.ADVANCED, null, "work"),
 
             entry("friendship", "social", Tier.BASIC, "relationship", "stats"),
             entry("conversation", "social", Tier.BASIC, "bubbles", "thoughts"),

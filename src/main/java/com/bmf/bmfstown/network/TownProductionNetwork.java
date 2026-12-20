@@ -74,13 +74,12 @@ public final class TownProductionNetwork {
             boolean toggling = message.action().equals("toggle");
             boolean desk = message.entity() < 0;
             BookkeepingDesk.Access access = desk ? BookkeepingDesk.resolve(player, message.entity()) : null;
-            Resident resident = desk ? (access == null ? null : access.clerk())
-                    : player.serverLevel().getEntity(message.entity()) instanceof Resident r ? r : null;
-            if (resident == null || !resident.isAlive() || (desk && toggling)) {
+            Resident resident = desk ? null : player.serverLevel().getEntity(message.entity()) instanceof Resident r ? r : null;
+            if (desk ? access == null || toggling : resident == null || !resident.isAlive()) {
                 reject(player, message, "unavailable");
                 return;
             }
-            Town town = resident.boundTown();
+            Town town = desk ? access.town() : resident.boundTown();
             if (town == null || (!desk && (opening || toggling) && player.distanceToSqr(resident) > 64)) {
                 reject(player, message, "unavailable");
                 return;
@@ -97,16 +96,20 @@ public final class TownProductionNetwork {
                 }
                 return;
             }
-            if (resident.getProfession() != ProfessionType.BOOKKEEPER) {
+            // Common desk/handbook/NPC handles are revalidated by the originating authority above.
+            // The legacy entity route still requires its own open planning view.
+            if (!desk && resident.getIdentity().profession() != ProfessionType.BOOKKEEPER) {
                 reject(player, message, "unavailable");
                 return;
             }
             if (opening) {
-                SESSIONS.put(player, new PlanningSession(resident.getUUID(), town.id(),
-                        desk ? access.pos() : player.blockPosition(), message.entity()));
+                SESSIONS.put(player, new PlanningSession(desk ? access.clerkId() : resident.getUUID(),
+                        town.id(), player.blockPosition(), message.entity()));
             } else {
                 PlanningSession session = SESSIONS.get(player);
-                if (session == null || session.handle() != message.entity() || !session.allows(player, resident, town)) {
+                if (session == null || session.handle() != message.entity() || (desk
+                        ? !session.bookkeeper().equals(access.clerkId()) || !session.town().equals(town.id())
+                        : !session.allows(player, resident, town))) {
                     reject(player, message, "unavailable");
                     return;
                 }
@@ -114,9 +117,10 @@ public final class TownProductionNetwork {
             var level = player.serverLevel();
             var plans = TownProduction.get(level);
             UUID townId = town.id();
-            plans.reportBookkeeper(townId, level.getGameTime());
+            // A remote configuration change is not an AI work heartbeat for an unloaded resident.
+            if (!desk) plans.reportBookkeeper(townId, level.getGameTime());
             List<String> products = switch (message.action()) {
-                case "open", "add", "rule" -> WorkshopCrafts.catalog(level.getServer().getRecipeManager(), level.registryAccess()).stream()
+                case "open", "add", "rule", "supplyPreview", "supply" -> WorkshopCrafts.catalog(level.getServer().getRecipeManager(), level.registryAccess()).stream()
                     .map(craft -> WorkshopCrafts.keyOf(craft.result())).distinct().toList();
                 default -> List.of();
             };
@@ -131,6 +135,8 @@ public final class TownProductionNetwork {
             };
             boolean applied = switch (message.action()) {
                 case "open", "read" -> true;
+                case "supplyPreview", "supply" -> ArmorySupply.process(level,town,plans,products,
+                        message.action().equals("supply"),message.key(),data);
                 case "add" -> {
                     var order = validProduct ? plans.add(townId, message.key(), message.count(), false) : null;
                     if (order != null) {

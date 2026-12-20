@@ -159,7 +159,7 @@ public final class WorkshopRegisterEvents {
             Town.WorkshopRegister register, BlockPos pos, BlockState state,
             @Nullable Direction face) {
         // 容器优先：箱子也能被含水——含水箱子按容器登记，不当水源站
-        if (player.serverLevel().getBlockEntity(pos) instanceof Container) {
+        if (player.serverLevel().getBlockEntity(pos) instanceof Container || state.is(net.minecraft.tags.BlockTags.ANVIL) || state.is(Blocks.SMITHING_TABLE)) {
             return false;
         }
         BlockPos target = null;
@@ -205,7 +205,7 @@ public final class WorkshopRegisterEvents {
      */
     private static boolean toggleStation(ServerPlayer player,
             Town.WorkshopRegister register, BlockPos pos, BlockState state) {
-        if (state.is(Blocks.CRAFTING_TABLE)) {
+        if (state.is(Blocks.CRAFTING_TABLE) || state.is(Blocks.BLAST_FURNACE) || state.is(Blocks.SMITHING_TABLE) || state.is(net.minecraft.tags.BlockTags.ANVIL)) {
             if (register.stations.remove(pos.asLong())) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.register.station_off", pos.toShortString()), true);

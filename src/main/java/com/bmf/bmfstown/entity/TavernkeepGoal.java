@@ -157,6 +157,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private int drawRemaining;
     /** 扫描节流游标。 */
     private long nextScanAt;
+    private long idleUntil;
     private int retryCooldown;
     /** 开盖停顿游标（#68：酒窖取放走 containerFx 表演，节奏对齐工人）。 */
     private int lidTimer;
@@ -210,7 +211,13 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         if (boundTown() == null || tavernZones().isEmpty()) {
             return false; // 没酒馆区 = 这人就是个闲人
         }
-        return true;
+        if (TavernOrders.bellPending(this.resident)) return true;
+        if (!readyToResume(level)) return false;
+        return this.idleUntil == 0 || !this.resident.getLeisureGoal().isInLeisureActivity();
+    }
+
+    private boolean readyToResume(ServerLevel level) {
+        return !WorkBreaks.active(this.resident, level) && level.getGameTime() >= this.idleUntil;
     }
 
     @Override
@@ -224,7 +231,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 || this.resident.getProfession() != ProfessionType.TAVERNKEEP) {
             return false;
         }
-        return boundTown() != null && !tavernZones().isEmpty();
+        return boundTown() != null && !tavernZones().isEmpty()
+                && (this.phase != Phase.SCAN || readyToResume(level));
     }
 
     @Override
@@ -281,6 +289,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         // SCAN 相位当 tick 受理；手头有活（取料/投桶/送酒）时干完这轮再受理
         // ——货在路上硬掐会吞货，returnCargoToCellar 兜底留给 stop()
         if (TavernOrders.takeBell(this.resident)) {
+            this.idleUntil = 0;
             this.retryCooldown = 0;
             if (this.phase != Phase.SCAN) {
                 return;
@@ -356,6 +365,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             return;
         }
         if (!due) {
+            // A call that cannot be fulfilled must not keep the work goal running.
+            this.idleUntil = level.getGameTime() + SCAN_PERIOD;
             return; // 非扫描轮只为点单服务
         }
         // 2) 有桶成品酒：排空入窖（发酵中桶不动，见 tryDrawStock）
@@ -382,17 +393,9 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         //    配方缺料"就是在这里播出去的，清空会导致酿造缺口永远不播（实测前自查发现）。
         Stock stock = cellarScan(level);
         notifyShortage(level, stock);
-        // 5) 上班报到（#66 实测：原实现开工后就在醒来原地站桩到天黑——
-        //    主城里一动不动看着像没上班）：没事干就走回酒馆区站岗。
-        //    NavOps 统一口径（#90）：岗位到不了就放弃站回原地，拉黑期内不撞墙。
-        if (!inTavernZone()) {
-            BlockPos post = nearestPost();
-            if (post != null) {
-                NavOps.approach(this.resident, post, 2.0D,
-                        Config.STROLL_SPEED.get());
-            }
-        }
-        this.retryCooldown = REST_TICKS;
+        // Empty tavern: keep the normal business scan, but leave movement available between scans.
+        this.idleUntil = level.getGameTime() + SCAN_PERIOD;
+        this.resident.getNavigation().stop();
     }
 
     /** 酒保是否已站在某个酒馆区内。 */
@@ -590,6 +593,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             case ARRIVED -> {
             }
         }
+        boolean served = false;
         if (this.patron instanceof LivingEntity le) {
             ItemStack pHand = le.getMainHandItem();
             if (pHand == this.carried) {
@@ -604,6 +608,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 this.carried = ItemStack.EMPTY;
                 this.resident.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
                 TavernOrders.close(le);
+                served = true;
                 // 上酒经验（#112 修订用户拍板 +10）：酒到客人手才算服务完成；
                 // 自我闭环分支（酒保自己就是客人）不算
                 int xp = Config.TAVERN_XP_PER_SERVE.get();
@@ -623,6 +628,10 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
         }
         this.patron = null;
         backToScan();
+        // Also works without brewing integrations. An awaiting customer takes priority.
+        if (served && cargo().isEmpty() && !TavernOrders.hasOrderNear(level, zoneAnchors())) {
+            WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get());
+        }
     }
 
     // ------------------------------------------------------------
@@ -918,6 +927,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 plan = p;
             }
         }
+        final boolean freshBatch = keg == null;
         // ② 空桶新批次：菜单闭包 + 温度门（#85 阶段二）+ 原料预留（#85 阶段一）。
         //    lastBrewMissing 优先保留 ① 记下的续桶缺口（半成品差额更精准可达成）。
         if (keg == null) {
@@ -1116,6 +1126,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                     plan.assumedDroplets(), plan.assumedLoaded());
             this.waterPlan = wp;
         }
+        if (freshBatch && cargo().isEmpty() && this.carried.isEmpty()
+                && WorkBreaks.defer(this.resident, level, Config.CRAFT_TICKS_PER_ITEM.get())) return false;
         this.recipe = plan.recipe();
         this.brewPlan = plan;
         this.brewStartedAtGameTime = level.getGameTime(); // 耗时起算（接单即开工）

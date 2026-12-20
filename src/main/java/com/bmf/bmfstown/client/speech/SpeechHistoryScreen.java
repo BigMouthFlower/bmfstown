@@ -233,10 +233,10 @@ public final class SpeechHistoryScreen extends Screen {
                     Math.max(1, right - left - 14), INK);
         } else {
             g.enableScissor(left + 1, contentTop() + 1, right - 1, bottom - 1);
+            Row hovered = trackableRow(mouseX, mouseY);
             for (int i = 0; i < visible() && first + i < rows.size(); i++) {
                 Row row = rows.get(first + i);
-                boolean hover = mouseY >= contentTop() + 5 + i * STEP && mouseY < contentTop() + 5 + (i + 1) * STEP
-                        && trackableRow(mouseX, mouseY) == row;
+                boolean hover = hovered == row;
                 if (hover) UiStyle.row(g, left + 4, contentTop() + 3 + i * STEP, right - left - 12, STEP, true, false);
                 g.drawString(font, row.text, left + 6 + row.indent, contentTop() + 5 + i * STEP, row.color, false);
             }
@@ -248,8 +248,8 @@ public final class SpeechHistoryScreen extends Screen {
                 g.fill(right - 6, y, right - 2, y + thumb, 0xff805637);
             }
             g.disableScissor();
-            if (trackableRow(mouseX, mouseY) != null)
-                g.renderTooltip(font, ClientLocator.tr("speech_hint"), mouseX, mouseY);
+            if (hovered != null)
+                g.renderTooltip(font, ClientLocator.tr(ClientLocator.isTrackingSpeech(hovered.source.line()) ? "speech_stop" : "speech_hint"), mouseX, mouseY);
         }
     }
 
@@ -282,7 +282,7 @@ public final class SpeechHistoryScreen extends Screen {
     @Override
     public boolean keyPressed(int key, int scan, int modifiers) {
         if (minecraft.player != null && UiNavigation.inventoryKey(minecraft, key, scan)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         switch (key) {

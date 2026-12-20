@@ -93,7 +93,7 @@ public final class SleepWakeHandler {
                 continue;
             }
             // 中性（24000）与夜猫子（>24000）都不算"起得比你早"
-            if (resident.sleepWindow()[1] >= 24_000) {
+            if (WarriorDuty.local(resident) && (resident.isSleeping() || com.bmf.bmfstown.town.GuardSquads.night(resident)) || resident.sleepWindow()[1] >= 24_000) {
                 continue;
             }
             double dist = resident.distanceToSqr(player);

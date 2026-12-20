@@ -41,7 +41,8 @@ public final class EquipmentRepairCoordinator {
         private final UUID customerId;
         private final UUID blacksmithId;
         private final EquipmentRepairRules.SlotRef slot;
-        private final ItemStack expected;
+        private ItemStack expected;
+        void expectRepaired(ItemStack item) { expected=item.copy(); }
         private final long createdAt;
         private long lastCustomerSeen;
         private long lastBlacksmithSeen;
@@ -237,7 +238,8 @@ public final class EquipmentRepairCoordinator {
         if (state.byCustomer.containsKey(customerId)
                 || state.byBlacksmith.containsKey(blacksmithId)
                 || state.byCustomer.containsKey(blacksmithId)
-                || state.byAnvil.containsKey(anvilPos.asLong())) {
+                || state.byAnvil.containsKey(anvilPos.asLong())
+                || WorkshopClaims.isTaken(level,anvilPos.asLong(),blacksmithId)) {
             return null;
         }
         Session session = new Session(townId, anvilPos, customerId, blacksmithId, slot, expected, now);

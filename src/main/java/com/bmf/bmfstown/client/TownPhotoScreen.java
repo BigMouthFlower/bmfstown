@@ -165,7 +165,7 @@ public final class TownPhotoScreen extends Screen {
         if (key == GLFW.GLFW_KEY_ESCAPE) {
             onClose();
         } else if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            minecraft.setScreen(null);
+            onClose();
         } else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
             if (!enterHeld) {
                 enterHeld = true;
@@ -189,8 +189,8 @@ public final class TownPhotoScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
-        if (minecraft.options.keyInventory.matchesMouse(button)) {
-            minecraft.setScreen(null);
+        if (UiNavigation.inventoryMouse(minecraft, button)) {
+            onClose();
             return true;
         }
         if (draft != null) return super.mouseClicked(x, y, button);

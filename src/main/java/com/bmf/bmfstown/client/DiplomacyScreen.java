@@ -274,7 +274,7 @@ public final class DiplomacyScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
-        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
+        if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
         if (super.mouseClicked(x, y, button)) return true;
         int index = hit(x, y);
         if (button != 0 || index < 0) return false;
@@ -319,7 +319,7 @@ public final class DiplomacyScreen extends Screen {
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, modifiers);

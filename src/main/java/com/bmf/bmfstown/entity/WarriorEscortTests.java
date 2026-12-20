@@ -34,6 +34,50 @@ public final class WarriorEscortTests {
         h.succeed();
     }
 
+    @GameTest(template = ROOM)
+    public static void shiftsPartitionDayAndSleepLedger(GameTestHelper h) {
+        for (boolean night : new boolean[]{false,true}) {
+            int duty=0,sleep=0,free=0;
+            int start=WarriorDuty.sleepStart(night),end=WarriorDuty.sleepEnd(night);
+            for (int t=0;t<24000;t++) {
+                boolean work=WarriorDuty.onShift(night,t), bed=t>=start && t<end;
+                if (work && bed || work==WarriorDuty.onShift(!night,t)) { h.fail("Shift overlap: "+t); return; }
+                if(work) duty++; else if(bed) sleep++; else free++;
+            }
+            h.assertTrue(duty==12000 && sleep==8000 && free==4000,"Wrong daily budget");
+            for (int day=-1;day<=3;day++) {
+                long begins=24000L*day+start;
+                h.assertTrue(WarriorDuty.period(begins,start)==day && WarriorDuty.period(begins+7999,end)==day-1
+                        && WarriorDuty.period(begins+8000,end)==day,"Wrong settled sleep window");
+            }
+        }
+        h.succeed();
+    }
+
+    @GameTest(template=ROOM)
+    public static void guardMissedSleepNotForgivenByPostOrRepeatedOnReload(GameTestHelper h) {
+        Resident r=warrior(h,2,3);
+        r.getIdentity().setTownId(java.util.UUID.randomUUID());
+        r.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);
+        r.setWorkMode(WorkMode.GUARD_POST,null,r.blockPosition());r.syncClient();
+        var level=h.getLevel(); long now=level.getDayTime();
+        int lastComplete=WarriorDuty.period(now,WarriorDuty.sleepEnd(false));
+        for (var mode: new WorkMode[]{WorkMode.GUARD_POST,WorkMode.FOLLOW}) {
+            r.setWorkMode(mode, mode==WorkMode.FOLLOW ? java.util.UUID.randomUUID() : null,
+                    mode==WorkMode.GUARD_POST?r.blockPosition():null);
+            var status=r.getStatus();var before=status.save();
+            before.putInt("LastSleptNightK",lastComplete-1);before.putInt("SleepChargedNightK",lastComplete-1);
+            before.putInt("LastSettledDay",Integer.MIN_VALUE);before.remove("EventCounters");
+            status.loadFrom(before);status.tickDaily(r,level);
+            var result=status.save(); int expected=mode==WorkMode.FOLLOW?0:1;
+            h.assertTrue(result.getCompound("EventCounters").getInt("NO_SLEEP")==expected,"Missing sleep: post vs escort exemption");
+            status.loadFrom(result);status.tickDaily(r,level);
+            h.assertTrue(status.save().getCompound("EventCounters").getInt("NO_SLEEP")==expected
+                    && status.save().getInt("SleepChargedNightK")==lastComplete,"Reload double charged a closed window");
+        }
+        h.succeed();
+    }
+
     private static Resident warrior(GameTestHelper h, int x, int z) {
         Resident r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(x,1,z));
         r.setNoAi(true);

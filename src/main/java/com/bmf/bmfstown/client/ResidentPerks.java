@@ -94,6 +94,9 @@ final class ResidentPerks {
         if (prof == ProfessionType.STONEMASON) {
             return "gui.bmfstown.resident.perk.msb";
         }
+        if (prof == ProfessionType.BLACKSMITH) {
+            return "gui.bmfstown.resident.perk.bsb";
+        }
         return "gui.bmfstown.resident.perk.b";
     }
 
@@ -177,8 +180,7 @@ final class ResidentPerks {
     private boolean perkTreeVisible() {
         var current = currentProfession();
         return page.workControlsVisible()
-                && current != ProfessionType.BOOKKEEPER
-                && current != ProfessionType.BLACKSMITH;
+                && current != ProfessionType.BOOKKEEPER;
     }
 
     private int grab = -1;

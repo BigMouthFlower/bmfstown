@@ -119,6 +119,12 @@ public class TavernMenuScreen extends Screen {
         return items;
     }
 
+    @Override public void onClose() {
+        if (confirmClear) refresh();
+        else if (picking) pick(false);
+        else super.onClose();
+    }
+
     private void pick(boolean value) {
         picking = value;
         confirmClear = false;
@@ -205,9 +211,7 @@ public class TavernMenuScreen extends Screen {
     public boolean keyPressed(int key, int scan, int modifiers) {
         boolean inventory = UiNavigation.inventoryKey(minecraft, key, scan);
         if (key == GLFW.GLFW_KEY_ESCAPE || inventory) {
-            if (confirmClear) refresh();
-            else if (picking && !inventory) pick(false);
-            else onClose();
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, modifiers);

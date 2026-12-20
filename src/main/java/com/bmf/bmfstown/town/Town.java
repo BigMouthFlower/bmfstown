@@ -55,6 +55,9 @@ public class Town {
                 && now - this.tavernRecordStoppedAt < restTicks;
     }
 
+    private final GuardSquads squads = new GuardSquads();
+    public GuardSquads squads() { return squads; }
+
     private final UUID id;
     private String name;
     /** 创建者名字仅用于展示；授权按 ownerId、成员名单和具体业务规则判断。 */
@@ -564,6 +567,7 @@ public class Town {
 
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
+        tag.put("GuardSquads", squads.save());
         if (this.lastTavernSongDay != Long.MIN_VALUE) {
             tag.putLong("LastTavernSongDay", this.lastTavernSongDay);
         }
@@ -747,6 +751,7 @@ public class Town {
                 }
             }
         }
+        town.squads.read(tag.getCompound("GuardSquads"));
         return town;
     }
 }

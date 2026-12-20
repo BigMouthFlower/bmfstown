@@ -18,6 +18,27 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public final class TownProductionSessionTests {
     @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
+    public static void ordinaryEquipmentShortages(GameTestHelper h) {
+        var level=h.getLevel();
+        var catalog=com.bmf.bmfstown.entity.profile.WorkshopCrafts.catalog(level.getServer().getRecipeManager(),level.registryAccess())
+                .stream().map(c -> com.bmf.bmfstown.entity.profile.WorkshopCrafts.keyOf(c.result())).collect(java.util.stream.Collectors.toSet());
+        String key="minecraft:iron_chestplate";
+        h.assertTrue(catalog.contains(key) && !catalog.contains("minecraft:netherite_chestplate"),"ordinary crafting only");
+        var plans=new com.bmf.bmfstown.town.TownProduction();
+        var id=UUID.randomUUID();
+        plans.add(id,key,1,false);
+        var stock=new com.bmf.bmfstown.town.ArmoryOrders.Stock(java.util.Map.of(key,1));
+        var demand=java.util.Map.of(key,4);
+        var out=new net.minecraft.nbt.CompoundTag();
+        ArmorySupply.reconcile(plans,id,demand,stock,catalog,false,false,"",out);
+        String token=out.getString("SupplyToken");
+        h.assertTrue(!ArmorySupply.reconcile(plans,id,demand,stock,catalog,true,true,token,out),"missing stock");
+        h.assertTrue(ArmorySupply.reconcile(plans,id,demand,stock,catalog,false,true,token,out)&&out.getInt("Added")==2,"net shortage");
+        h.assertTrue(!ArmorySupply.reconcile(plans,id,demand,stock,catalog,false,true,token,out),"duplicate order");
+        h.succeed();
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
     public static void bookkeeperWalkingAwayDoesNotInterruptSaving(GameTestHelper helper) {
         var level = helper.getLevel();
         BlockPos start = helper.absolutePos(new BlockPos(1, 1, 1));

@@ -2463,11 +2463,9 @@ public final class ModNetworking {
      * 服务端把城镇物资统计发给玩家（打开选择界面）。
      * 精度按簿记员段位：生疏/入门=有无；熟练/老练=数量级；专家+=精确。
      */
-    public static void playCensusSync(ServerPlayer player,
-            com.bmf.bmfstown.entity.Resident resident,
+    public static void playCensusSync(ServerPlayer player, int bkTier,
             com.bmf.bmfstown.town.Town town,
             com.bmf.bmfstown.town.TownCensusManager.Census census, int token, int handle) {
-        int bkTier = resident.getGrowth().skillTier(com.bmf.bmfstown.entity.profile.SkillType.BOOKKEEPING);
         int precision = bkTier < 2 ? 0 : bkTier < 4 ? 1 : 2;
         java.util.List<CensusEntryPayload> entries = new java.util.ArrayList<>();
         for (var e : census.totals().entrySet()) {
@@ -3696,6 +3694,8 @@ public final class ModNetworking {
         TownMemberPackets.register(registrar);
         LocatorPackets.register(registrar);
         BookshelfPreviewPackets.register(registrar);
+        SmithOrderNetwork.register(registrar);
+        SmithMaskPayload.register(registrar);
         registrar.playToServer(WandModePayload.TYPE, WandModePayload.STREAM_CODEC,
                 ModNetworking::handleWandMode);
         registrar.playToServer(WandPointPayload.TYPE, WandPointPayload.STREAM_CODEC,

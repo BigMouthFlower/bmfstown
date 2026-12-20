@@ -161,13 +161,7 @@ final class ResidentProfilePage extends ResidentPage {
         } else if (townId == null) {
             townText = I18n.get("gui.bmfstown.resident.town.free");
         } else {
-            String found = null;
-            for (TownHandbookClient.TownView t : TownHandbookClient.towns()) {
-                if (t.id().equals(townId)) {
-                    found = t.name();
-                    break;
-                }
-            }
+            String found = p.townName();
             townText = found != null
                     ? I18n.get("gui.bmfstown.resident.town.bound", found)
                     : I18n.get("gui.bmfstown.resident.town.syncing");

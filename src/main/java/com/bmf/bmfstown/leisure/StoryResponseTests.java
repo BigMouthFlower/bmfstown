@@ -167,6 +167,7 @@ public final class StoryResponseTests {
                     LifeStories.worked(level, a);
                 }
                 case BUILD -> LifeStories.observedBuilding(level, a, ResourceLocation.parse("minecraft:granite"));
+                case REPAIR -> LifeStories.repaired(level, a, Items.IRON_CHESTPLATE.getDefaultInstance(), true);
                 case MEAL -> {
                     LifeStories.ate(level, a, Items.APPLE.getDefaultInstance());
                     LifeStories.ate(level, b, Items.APPLE.getDefaultInstance());

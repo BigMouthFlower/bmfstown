@@ -36,6 +36,93 @@ public final class ArmoryNetworkTests {
 
     private ArmoryNetworkTests() {}
 
+    @GameTest(template=ROOM,batch="armory")
+    public static void unloadedTownRosterSupportsTargetsProfilesAndRepair(GameTestHelper h){
+        var level=h.getLevel();
+        var fixture=AlchemyScaffold.prepareTown(h,new BlockPos(1,1,1),new BlockPos(11,1,9),0);
+        var town=fixture.town();
+        var manager=player(h,new BlockPos(4,1,6));
+        town.addMember(manager.getUUID(),"Manager");
+        var hand=net.minecraft.world.InteractionHand.OFF_HAND;
+        manager.setItemInHand(hand,new ItemStack(com.bmf.bmfstown.ModItems.TOWN_HANDBOOK.get()));
+        var clerk=resident(h,town,new BlockPos(4,1,8),ProfessionType.BOOKKEEPER);
+        var worker=resident(h,town,new BlockPos(5,1,8),ProfessionType.WORKER);
+        var warrior=resident(h,town,new BlockPos(6,1,8),ProfessionType.WARRIOR);
+        for(var resident:java.util.List.of(clerk,worker,warrior)){
+            com.bmf.bmfstown.town.TownResidentDirectory.observe(resident);
+            resident.remove(net.minecraft.world.entity.Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            h.assertTrue(level.getEntity(resident.getUUID())==null,"fixture must only have a persisted resident identity");
+        }
+        var unloadedBox=h.absolutePos(BlockPos.ZERO).offset(4096,0,4096);
+        town.workshop().containers.add(unloadedBox.asLong());
+        var session=BookkeepingDesk.handbookView(manager,town.id().toString());
+        h.assertTrue(session!=null,"opened an authorized handbook without a live clerk");
+        java.util.function.BiFunction<String,CompoundTag,CompoundTag> send=(action,tag)->
+                ArmoryNetwork.process(manager,new ArmoryNetwork.Request(session.handle(),action,tag));
+        var open=new CompoundTag();open.putString("Token",TOKEN);
+        var snapshot=send.apply("open",open);
+        h.assertTrue(!snapshot.getBoolean("Rejected")&&!snapshot.getBoolean("StockComplete")&&!level.hasChunkAt(unloadedBox),
+                "does not load a depot or misrepresent partial inventory");
+        var rows=snapshot.getList("Residents",Tag.TAG_COMPOUND);
+        var offline=rowFor(rows,warrior.getUUID());
+        h.assertTrue(offline!=null && !offline.getBoolean("Loaded") && offline.getBoolean("Warrior")
+                && !offline.contains("Slots") && !offline.contains("RepairStatus"),"known occupant, unknown physical state");
+        h.assertTrue(rowFor(rows,worker.getUUID())!=null,"armory also preserves management for ordinary offline residents");
+
+        var repair=new CompoundTag();repair.putUUID("Resident",warrior.getUUID());repair.putBoolean("Enabled",true);
+        h.assertTrue(!send.apply("repair",repair).getBoolean("Rejected"),"can change a persistent repair preference remotely");
+        repair.putUUID("Resident",UUID.randomUUID());
+        h.assertTrue(send.apply("repair",repair).getBoolean("Rejected"),"a UUID not in the town is not an actionable resident");
+        var targets=new CompoundTag();targets.putString("chest","minecraft:diamond_chestplate");
+        var row=new CompoundTag();row.putUUID("Id",worker.getUUID());row.put("Targets",targets);
+        var selected=new ListTag();selected.add(row);
+        var body=new CompoundTag();body.put("Residents",selected);
+        h.assertTrue(!send.apply("save",body).getBoolean("Rejected"),"can save a future target for an offline resident");
+        var profile=new CompoundTag();profile.putString("Name","Remote Fixture");profile.put("Targets",targets.copy());
+        var created=send.apply("profileCreate",profile);
+        h.assertTrue(!created.getBoolean("Rejected"),"can define a plan without loaded inventory");
+        var plan=created.getList("Profiles",Tag.TAG_COMPOUND).getCompound(0);
+        body.putUUID("Profile",plan.getUUID("Id"));body.putLong("Revision",plan.getLong("Revision"));
+        h.assertTrue(!send.apply("profileApply",body).getBoolean("Rejected"),"can apply a saved plan to an offline resident");
+        var orders=ArmoryOrders.get(level);
+        h.assertTrue(orders.get(town.id(),warrior.getUUID()).repair()
+                && "minecraft:diamond_chestplate".equals(orders.get(town.id(),worker.getUUID()).target(ArmoryOrders.Slot.CHEST)),
+                "requested changes are durable configuration, not fabricated equipment");
+        h.assertTrue(!send.apply("clear",body).getBoolean("Rejected"),"can clear an offline target");
+        var remaining=orders.get(town.id(),worker.getUUID());
+        h.assertTrue(remaining==null || remaining.target(ArmoryOrders.Slot.CHEST).isEmpty(),"offline target was cleared");
+        TownSaveData.get(level).remove(town.id().toString(),null);
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM,batch = "armory")
+    public static void profileApplicationRejectsAChangedSquadPreview(GameTestHelper h) {
+        var level=h.getLevel(); var fixture=AlchemyScaffold.prepareTown(h,new BlockPos(1,1,1),new BlockPos(11,1,9),0);
+        var town=fixture.town(); var desk=resident(h,town,new BlockPos(4,1,8),ProfessionType.BOOKKEEPER);
+        var manager=player(h,new BlockPos(4,1,6)); town.addMember(manager.getUUID(),"Manager");
+        java.util.function.BiFunction<String,CompoundTag,CompoundTag> send=(action,tag)->
+                ArmoryNetwork.process(manager,new ArmoryNetwork.Request(desk.getId(),action,tag));
+        var open=new CompoundTag();open.putString("Token",TOKEN);
+        var snapshot=send.apply("open",open);
+        var create=new CompoundTag();create.putString("Name","Watch"); create.putLong("SquadRevision",snapshot.getLong("SquadRevision"));
+        var first=send.apply("squad_create",create);
+        h.assertTrue(!first.getBoolean("Rejected"),"created squad through open bookkeeper session");
+        var squad=first.getList("Squads",Tag.TAG_COMPOUND).getCompound(0).getUUID("Id");
+        var rename=new CompoundTag();rename.putUUID("Squad",squad);rename.putString("Name","Night");
+        rename.putLong("SquadRevision",first.getLong("SquadRevision"));
+        var after=send.apply("squad_rename",rename);
+        h.assertTrue(!after.getBoolean("Rejected"),"squad changed after preview");
+        var plan=ArmoryOrders.get(level).saveProfile(town.id(),null,0,"Kit",java.util.Map.of());
+        var order=new CompoundTag();order.putUUID("Profile",plan.id());order.putLong("Revision",plan.revision());
+        order.putUUID("Squad",squad);order.putLong("SquadRevision",first.getLong("SquadRevision"));
+        h.assertTrue(send.apply("profileApply",order).getBoolean("Rejected") && town.squads().plan(squad)==null,
+                "stale squad version rejected without state mutation");
+        order.putLong("SquadRevision",after.getLong("SquadRevision"));
+        h.assertTrue(!send.apply("profileApply",order).getBoolean("Rejected") && plan.id().equals(town.squads().plan(squad)),
+                "refreshed preview applies plan");
+        h.succeed();
+    }
+
     @GameTest(template = ROOM, batch = "armory")
     public static void openSnapshotProjectsTownSourcesAndRepairStatus(GameTestHelper h) {
         ServerLevel level = h.getLevel();
@@ -202,13 +289,15 @@ public final class ArmoryNetworkTests {
                 new ArmoryNetwork.Request(bookkeeper.getId(), "open", open)).getBoolean("Rejected"),
                 "打开成功");
 
-        // Forged target not present in registered stock.
+        // A target is a desired type, not a physical reservation. An unregistered chest remains untouched.
         CompoundTag reply = save(player, bookkeeper, target.getUUID(), "weapon", "minecraft:netherite_sword");
-        h.assertTrue(reply.getBoolean("Rejected") && "invalid".equals(reply.getString("Error")),
-                "登记箱没有的物品类型不能成为目标");
-        // Present only in an unregistered chest.
-        reply = save(player, bookkeeper, target.getUUID(), "head", "minecraft:diamond_boots");
-        h.assertTrue(reply.getBoolean("Rejected"), "未登记箱中的物品类型不能成为目标");
+        h.assertTrue(!reply.getBoolean("Rejected"), "a legal type can be selected before town owns it");
+        reply = save(player, bookkeeper, target.getUUID(), "feet", "minecraft:diamond_boots");
+        h.assertTrue(!reply.getBoolean("Rejected") && privateChest.getItem(0).is(Items.DIAMOND_BOOTS)
+                        && target.getItemBySlot(EquipmentSlot.FEET).isEmpty(),
+                "choosing a type does not touch an unregistered chest or create equipment");
+        reply = save(player, bookkeeper, target.getUUID(), "feet", "bmfstown:no_such_equipment");
+        h.assertTrue(reply.getBoolean("Rejected"), "unknown item IDs remain invalid without an inventory gate");
         // Slot mismatch and unknown slot key.
         reply = save(player, bookkeeper, target.getUUID(), "head", "minecraft:diamond_sword");
         h.assertTrue(reply.getBoolean("Rejected"), "武器不能配置到头盔槽");
@@ -223,8 +312,8 @@ public final class ArmoryNetworkTests {
         unknownBody.put("Residents", unknownList);
         reply = ArmoryNetwork.process(player, new ArmoryNetwork.Request(bookkeeper.getId(), "save", unknownBody));
         h.assertTrue(reply.getBoolean("Rejected"), "未知槽位必须拒绝");
-        h.assertTrue(ArmoryOrders.get(level).get(town.id(), target.getUUID()) == null,
-                "所有非法保存均不得落盘");
+        h.assertTrue("minecraft:diamond_boots".equals(ArmoryOrders.get(level).targets(town.id(), target.getUUID()).get(ArmoryOrders.Slot.FEET)),
+                "invalid changes cannot replace a valid saved order");
 
         CompoundTag validTargets = new CompoundTag();
         validTargets.putString("weapon", "minecraft:diamond_sword");
@@ -291,6 +380,42 @@ public final class ArmoryNetworkTests {
         ArmoryNetwork.process(player, new ArmoryNetwork.Request(bookkeeper.getId(), "repair", repair));
         h.assertTrue(orders.get(town.id(), target.getUUID()) == null,
                 "空目标且关闭维修后不保留空记录");
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "armory")
+    public static void planCreateCopyEditAndApplyNeedNoRegisteredChest(GameTestHelper h) {
+        var level = h.getLevel();
+        var fixture = AlchemyScaffold.prepareTown(h, new BlockPos(1, 1, 1), new BlockPos(11, 1, 9), 0);
+        Town town = fixture.town();
+        town.workshop().containers.clear();
+        var clerk = resident(h, town, new BlockPos(4, 1, 8), ProfessionType.BOOKKEEPER);
+        var guard = resident(h, town, new BlockPos(5, 1, 8), ProfessionType.WARRIOR);
+        guard.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+        var manager = player(h, new BlockPos(4, 1, 6));
+        town.addMember(manager.getUUID(), "Manager");
+        java.util.function.BiFunction<String, CompoundTag, CompoundTag> send = (action, data) ->
+                ArmoryNetwork.process(manager, new ArmoryNetwork.Request(clerk.getId(), action, data));
+        var open = new CompoundTag(); open.putString("Token", TOKEN);
+        h.assertTrue(!send.apply("open", open).getBoolean("Rejected"), "open the desk");
+        var request = new CompoundTag(); request.putString("Name", "Future kit");
+        var targets = new CompoundTag(); targets.putString("chest", "minecraft:diamond_chestplate"); request.put("Targets", targets);
+        h.assertTrue(!send.apply("profileCreate", request).getBoolean("Rejected"), "save future kit with no registered containers");
+        var orders = ArmoryOrders.get(level);
+        var plan = orders.profiles(town.id()).values().iterator().next();
+        request.putUUID("Profile", plan.id()); request.putLong("Revision", plan.revision());
+        targets.putString("chest", "minecraft:netherite_chestplate");
+        h.assertTrue(!send.apply("profileUpdate", request).getBoolean("Rejected"), "edit to a different absent item");
+        request.putLong("Revision", orders.profiles(town.id()).get(plan.id()).revision());
+        request.putString("Name", "Spare kit");
+        h.assertTrue(!send.apply("profileCopy", request).getBoolean("Rejected") && orders.profiles(town.id()).size() == 2,
+                "save a distinct copy before stock arrives");
+        var row = new CompoundTag(); row.putUUID("Id", guard.getUUID()); var residents = new ListTag(); residents.add(row);
+        request.put("Residents", residents);
+        h.assertTrue(!send.apply("profileApply", request).getBoolean("Rejected")
+                        && "minecraft:netherite_chestplate".equals(orders.targets(town.id(), guard.getUUID()).get(ArmoryOrders.Slot.CHEST))
+                        && guard.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE),
+                "applying saves a target and leaves real armor intact");
         h.succeed();
     }
 

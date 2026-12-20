@@ -286,7 +286,7 @@ public final class CaravanScreen extends Screen {
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, modifiers);
@@ -302,7 +302,7 @@ public final class CaravanScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
-        if (UiNavigation.inventoryMouse(minecraft, button)) { UiNavigation.back(minecraft, null); return true; }
+        if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
         int left = (int)(mx / scale) - x;
         int top = (int)(my / scale);
         if (button == 0 && barter()) {

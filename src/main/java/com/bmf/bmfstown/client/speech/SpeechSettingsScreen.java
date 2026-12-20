@@ -97,7 +97,7 @@ public final class SpeechSettingsScreen extends Screen {
     public boolean keyPressed(int key, int scan, int modifiers) {
         // The mod config is also available from the title screen, without a world.
         if (minecraft.player != null && UiNavigation.inventoryKey(minecraft, key, scan)) {
-            UiNavigation.back(minecraft, null);
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, modifiers);

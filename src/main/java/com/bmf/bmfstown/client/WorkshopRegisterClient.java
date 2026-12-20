@@ -196,7 +196,7 @@ public final class WorkshopRegisterClient {
     private static float[] candidateKind(Minecraft mc, BlockPos pos) {
         BlockState state = mc.level.getBlockState(pos);
         // 岗位判定在前：酿造台本身是 Container，先判容器会把它染成容器黄
-        if (state.is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)
+        if (state.is(net.minecraft.tags.BlockTags.ANVIL) || state.is(net.minecraft.world.level.block.Blocks.BLAST_FURNACE) || state.is(net.minecraft.world.level.block.Blocks.SMITHING_TABLE) || state.is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)
                 || state.is(net.minecraft.world.level.block.Blocks.BREWING_STAND)
                 || state.is(net.minecraft.world.level.block.Blocks.STONECUTTER)) {
             return COLOR_STATION;
