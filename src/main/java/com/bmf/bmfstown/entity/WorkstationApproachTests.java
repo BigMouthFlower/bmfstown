@@ -126,6 +126,8 @@ public class WorkstationApproachTests {
         }
         h.setBlock(bench, Blocks.CRAFTING_TABLE);
         Resident worker = h.spawn(ModEntities.RESIDENT.get(), bench.west(3));
+        // This checks the path selected for one explicit operator, not the random idle Goal.
+        worker.setNoAi(true);
         var work = new WorkstationApproach();
         h.runAtTickTime(3, () -> {
             worker.setOnGround(true);
@@ -133,7 +135,7 @@ public class WorkstationApproachTests {
             h.assertTrue(work.work(worker, target, 3, Speeds.normal()) == NavOps.Nav.MOVING,
                     "The worker must first walk to the position");
             var path = worker.getNavigation().getPath();
-            h.assertTrue(path != null && stand.equals(path.getTarget()), "Expected the empty west operator tile");
+            h.assertTrue(path != null && stand.equals(path.getTarget()), "Expected west tile "+stand+", got "+(path==null?"no path":path.getTarget()));
             var end = path.getEndNode();
             h.assertTrue(end != null && stand.equals(end.asBlockPos()),
                     "A reachable operator tile must not accept the vanilla path ending one block short");

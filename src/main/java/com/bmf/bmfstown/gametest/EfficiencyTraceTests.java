@@ -209,11 +209,14 @@ public class EfficiencyTraceTests {
         fixture.getStatus().setMood(80);
         for (var axis : PersonalityAxis.values()) fixture.getStatus().setAxis(axis,50);
         for (var job : new ProfessionType[]{ProfessionType.WORKER,ProfessionType.STONEMASON,ProfessionType.FIREWORKSMAN,
-                ProfessionType.ALCHEMIST,ProfessionType.SCHOLAR}) {
+                ProfessionType.ALCHEMIST,ProfessionType.BLACKSMITH,ProfessionType.SCHOLAR}) {
             job(fixture,job);
             fixture.getGrowth().setSkillXp(job.mainSkill(),7500);
             double expected=EfficiencyMath.baseOf(7500)*(job == ProfessionType.SCHOLAR ? 1.5 : 1.25);
             var trace=check(h,fixture,expected);
+            if (job == ProfessionType.BLACKSMITH) h.assertTrue(
+                    com.bmf.bmfstown.entity.SmithWork.orderTicks(fixture,"gild",new ItemStack(Items.IRON_HELMET))
+                            == (int)Math.round(500/expected), "forge quote includes the same craft-speed source");
             h.assertTrue(has(trace,job==ProfessionType.SCHOLAR ? "write" : "craft"), "equipped speed source: "+job);
         }
         var c = new EfficiencyResult.Calculation(true);

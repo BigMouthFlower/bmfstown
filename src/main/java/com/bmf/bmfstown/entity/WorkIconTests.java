@@ -94,6 +94,32 @@ public final class WorkIconTests {
     }
 
     @GameTest(template = ROOM)
+    public static void smithOnlySignalsActualWorkAndReadsLegacyIds(GameTestHelper h) {
+        Resident smith = actor(h, ProfessionType.BLACKSMITH);
+        WorkIcon[] established = {WorkIcon.CRAFT, WorkIcon.FIREWORKS, WorkIcon.BREW, WorkIcon.MASONRY,
+                WorkIcon.FIND, WorkIcon.TAVERN, WorkIcon.PATROL, WorkIcon.MUSIC};
+        for (int n = 0; n < established.length; n++) {
+            smith.setWorkIconId(n + 1);
+            SmithWork.clearIcon(smith);
+            h.assertTrue(WorkIcon.fromId(smith.workIconId()) == established[n], "Other work signals must retain their stable IDs");
+        }
+        for (int n = 9; n <= 17; n++) {
+            smith.setWorkIconId(n);
+            h.assertTrue(WorkIcon.fromId(n) == (n == 17 ? null : WorkIcon.SMITH), "Legacy smith work/wait decoding: " + n);
+            SmithWork.clearIcon(smith);
+            h.assertTrue(smith.workIconId() == 0, "Legacy state was not withdrawn: " + n);
+        }
+        var station = h.absolutePos(new BlockPos(5, 1, 4));
+        for (var op : SmithWork.Op.values()) for (var step : SmithWork.steps(op)) {
+            SmithWork.present(h.getLevel(), smith, station, op, step, 1, net.minecraft.world.item.Items.IRON_HELMET.getDefaultInstance());
+            h.assertTrue(smith.workIconId() == 9, "Unexpected work signal for " + op + "/" + step);
+            SmithWork.clearIcon(smith);
+            h.assertTrue(smith.workIconId() == 0, "Stopped smith work should not show a bubble");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
     public static void actualGuideAndDuty(GameTestHelper h) {
         Resident r = actor(h, ProfessionType.BOOKKEEPER);
         var target = h.absolutePos(new BlockPos(6, 1, 4));

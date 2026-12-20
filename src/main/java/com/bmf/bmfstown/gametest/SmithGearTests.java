@@ -88,6 +88,21 @@ public final class SmithGearTests {
    h.assertTrue(!SmithGear.supports(new ItemStack(Items.TURTLE_HELMET),"lamp"),"native shell");
    h.succeed();
  }
+ @GameTest(template=ROOM) public static void lampSwitchFollowsItemAndRemountStartsLit(GameTestHelper h){
+   var reg=h.getLevel().registryAccess();var helmet=new ItemStack(Items.IRON_HELMET);
+   var lantern=new ItemStack(Items.LANTERN);lantern.set(DataComponents.CUSTOM_NAME,Component.literal("Spare lamp"));
+   h.assertTrue(!SmithGear.lampOn(helmet)&&!SmithGear.setLampOn(helmet,false),"a bare helmet does not respond");
+   h.assertTrue(SmithGear.install(helmet,"lamp",lantern,reg)&&SmithGear.lampOn(helmet),"old and new fittings without a switch field start lit");
+   h.assertTrue(SmithGear.setLampOn(helmet,false)&&!SmithGear.setLampOn(helmet,false),"setting OFF twice is idempotent");
+   var loaded=ItemStack.parseOptional(reg,(net.minecraft.nbt.CompoundTag)helmet.save(reg));
+   h.assertTrue(SmithGear.has(loaded,"lamp")&&!SmithGear.lampOn(loaded),"unlit fitting survives stack save and load");
+   h.assertTrue(SmithGear.setLampOn(loaded,true)&&SmithGear.lampOn(loaded)&&!SmithGear.lampOn(helmet),"copies have independent switches");
+   var part=SmithGear.detach(helmet,"lamp",reg);
+   h.assertTrue(ItemStack.isSameItemSameComponents(part,lantern)&&!SmithGear.lampOn(helmet),"detaching returns the original lantern");
+   h.assertTrue(SmithGear.install(helmet,"lamp",part,reg)&&SmithGear.lampOn(helmet),"an old off flag does not affect a new fitting");
+   var turtle=new ItemStack(Items.IRON_HELMET);SmithGear.install(turtle,"turtle",new ItemStack(Items.TURTLE_HELMET),reg);
+   h.assertTrue(!SmithGear.setLampOn(turtle,true)&&SmithGear.has(turtle,"turtle"),"a breathing device cannot be switched");h.succeed();
+ }
  @GameTest(template=ROOM) public static void brokenChestReleasesOnceAndRetainsComponents(GameTestHelper h){
     var wearer=h.spawn(EntityType.ZOMBIE,1,1,1);var reg=h.getLevel().registryAccess();var host=new ItemStack(Items.IRON_CHESTPLATE);var wing=new ItemStack(Items.ELYTRA);
     wing.set(DataComponents.CUSTOM_NAME,Component.literal("Break-test"));wing.setDamageValue(31);

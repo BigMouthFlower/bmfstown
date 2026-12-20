@@ -51,6 +51,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     private GuideCollection.Group selectedGroup;
     private String openCollectionEntry;
     private int collectionPage;
+    private int categoryPage, entryPage;
     private List<String> detailLines = List.of();
     private List<Integer> detailLineColors = List.of();
     private int detailScroll;
@@ -171,17 +172,22 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         text(left, top + 4, col - collectionWidth - 4, tr("gui.bmfstown.guide.title"), INK);
         text(left, body, col, tr("gui.bmfstown.guide.categories"), SEPIA);
         int y = body + 15;
-        for (GuideCatalog.Category category : GuideCatalog.CATEGORIES) {
+        int categoryRows = catalogRows(y, CAT_ROW);
+        int categoryPages = pages(GuideCatalog.CATEGORIES.size(), categoryRows);
+        categoryPage = Mth.clamp(categoryPage, 0, categoryPages - 1);
+        for (GuideCatalog.Category category : slice(GuideCatalog.CATEGORIES, categoryPage, categoryRows)) {
             boolean selected = category.id().equals(selectedCategory);
             InkButton row = button(left, y, col - 5, CAT_ROW, tr(category.titleKey()),
                     selected ? Mark.SELECTED : Mark.ENTRY, () -> {
                         selectedCategory = category.id();
+                        entryPage = 0;
                         rebuildWidgets();
                     });
             row.setUnread(GuideClient.categoryUnread(category.id()));
             y += CAT_ROW + 1;
         }
 
+        catalogPager(left, true, categoryPage, categoryPages);
         GuideCatalog.Category current = GuideCatalog.category(selectedCategory);
         if (current == null) {
             current = GuideCatalog.CATEGORIES.get(0);
@@ -196,8 +202,10 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             lineY += 10;
         }
         int listY = body + 35;
-        for (GuideCatalog.Entry entry : GuideCatalog.entriesOf(current.id())) {
-            if (!GuideClient.visible(entry)) continue;
+        List<GuideCatalog.Entry> visible = GuideCatalog.entriesOf(current.id()).stream().filter(GuideClient::visible).toList();
+        int rows = catalogRows(listY, ROW), entryPages = pages(visible.size(), rows);
+        entryPage = Mth.clamp(entryPage, 0, entryPages - 1);
+        for (GuideCatalog.Entry entry : slice(visible, entryPage, rows)) {
             InkButton row = button(right, listY, col - 5, ROW, tr(entry.titleKey()), Mark.ENTRY, () -> {
                 openEntry = entry.id();
                 detailScroll = 0;
@@ -206,6 +214,48 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             row.setUnread(GuideClient.unread(entry));
             listY += ROW + 1;
         }
+        catalogPager(right, false, entryPage, entryPages);
+    }
+
+    private int catalogRows(int start, int rowHeight) {
+        return Math.max(1, (foot - 3 - start) / (rowHeight + 1));
+    }
+
+    private static int pages(int count, int rows) {
+        return Math.max(1, (count + rows - 1) / rows);
+    }
+
+    private static <T> List<T> slice(List<T> items, int page, int rows) {
+        int from = Math.min(items.size(), page * rows);
+        return items.subList(from, Math.min(items.size(), from + rows));
+    }
+
+    private void catalogPager(int x, boolean categories, int page, int count) {
+        if (count < 2) return;
+        int w = HandbookPaper.CURL_WIDTH, h = HandbookPaper.CURL_HEIGHT, y = paper.curlY();
+        if (page > 0) button(x, y, w, h, "‹", Mark.PREV, () -> turnCatalog(categories, -1));
+        text(x + w + 3, y + 5, Math.max(1, col - 2 * w - 6),
+                tr("gui.bmfstown.guide.collection.page", page + 1, count), FAINT);
+        if (page + 1 < count) button(x + col - w, y, w, h, "›", Mark.NEXT, () -> turnCatalog(categories, 1));
+    }
+
+    private boolean turnCatalog(boolean categories, int direction) {
+        if (direction == 0) return false;
+        if (categories) {
+            int rows = catalogRows(body + 15, CAT_ROW);
+            int next = Mth.clamp(categoryPage + direction, 0, pages(GuideCatalog.CATEGORIES.size(), rows) - 1);
+            if (next == categoryPage) return false;
+            categoryPage = next;
+            selectedCategory = GuideCatalog.CATEGORIES.get(next * rows).id();
+            entryPage = 0;
+        } else {
+            int count = (int) GuideCatalog.entriesOf(selectedCategory).stream().filter(GuideClient::visible).count();
+            int next = Mth.clamp(entryPage + direction, 0, pages(count, catalogRows(body + 35, ROW)) - 1);
+            if (next == entryPage) return false;
+            entryPage = next;
+        }
+        rebuildWidgets();
+        return true;
     }
 
     private void openCollection() {
@@ -536,8 +586,10 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         int maxLines = detailVisibleLines();
         int maxScroll = Math.max(0, detailLines.size() - maxLines);
         if (maxScroll <= 0) return;
-        int page = detailScroll <= 0 ? 0 : detailScroll / maxLines;
-        detailScroll = Mth.clamp((page + direction) * maxLines, 0, maxScroll);
+        // The final page is bottom-aligned and may start between full-page boundaries.
+        int next = direction < 0 ? Math.floorDiv(detailScroll - 1, maxLines) * maxLines
+                : (detailScroll / maxLines + 1) * maxLines;
+        detailScroll = Mth.clamp(next, 0, maxScroll);
         rebuildWidgets();
     }
 
@@ -659,6 +711,11 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
 
     @Override
     public boolean mouseScrolled(double mx, double my, double dx, double dy) {
+        if (!collectionMode && openEntry == null && dy != 0 && my >= body && my < foot) {
+            boolean overLeft = mx >= left && mx < left + col;
+            boolean overRight = mx >= right && mx < right + col;
+            if ((overLeft || overRight) && turnCatalog(overLeft, dy > 0 ? -1 : 1)) return true;
+        }
         if (collectionMode && openCollectionEntry == null) {
             if (selectedGroup != null && collectionPages() > 1 && dy != 0) {
                 turnCollectionPage(dy > 0 ? -1 : 1);
@@ -707,6 +764,8 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             turnCollectionPage(key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1);
             return true;
         }
+        if (!detailOpen && !collectionMode && (key == GLFW.GLFW_KEY_PAGE_UP || key == GLFW.GLFW_KEY_PAGE_DOWN)
+                && turnCatalog(false, key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1)) return true;
         return super.keyPressed(key, scan, modifiers);
     }
 

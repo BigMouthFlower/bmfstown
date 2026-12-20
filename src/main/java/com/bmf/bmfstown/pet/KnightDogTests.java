@@ -35,7 +35,7 @@ public final class KnightDogTests {
         var l=h.getLevel();var rider=owner(h);var dog=KnightDogs.mount(rider);var id=java.util.UUID.randomUUID();
         var town=new com.bmf.bmfstown.town.Town(id,"Repair rider","test",l.dimension().location().toString(),h.absolutePos(new BlockPos(0,0,0)),h.absolutePos(new BlockPos(12,5,10)));
         com.bmf.bmfstown.town.TownSaveData.get(l).add(town);rider.getIdentity().setTownId(id);rider.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);rider.syncClient();
-        var smith=h.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(),new BlockPos(6,1,4));smith.setNoAi(true);smith.getIdentity().setTownId(id);smith.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.BLACKSMITH);smith.syncClient();
+        var smith=h.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(),new BlockPos(6,1,4));smith.setNoAi(true);smith.getIdentity().setTownId(id);smith.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.BLACKSMITH);smith.syncClient();
         var anvil=new BlockPos(5,1,4);h.setBlock(anvil,Blocks.ANVIL);h.setBlock(anvil.south(),Blocks.CHEST);
         var pos=h.absolutePos(anvil.south());town.workshop().containers.add(pos.asLong());
         var chest=(net.minecraft.world.level.block.entity.ChestBlockEntity)l.getBlockEntity(pos);

@@ -1,7 +1,8 @@
 package com.bmf.bmfstown.gametest;
 import com.bmf.bmfstown.*;
 import com.bmf.bmfstown.entity.Resident;
-import com.bmf.bmfstown.entity.profile.ProfessionType;
+import com.bmf.bmfstown.entity.SmithWork;
+import com.bmf.bmfstown.entity.profile.*;
 import com.bmf.bmfstown.smithing.SmithOrders;
 import com.bmf.bmfstown.town.*;
 import com.mojang.authlib.GameProfile;
@@ -20,6 +21,46 @@ import java.util.*;
 @GameTestHolder(BmfTown.MOD_ID) @PrefixGameTestTemplate(false)
 public final class SmithOrderTests {
     private SmithOrderTests(){}
+
+    @GameTest(template="smoketests.empty3x3x3")
+    public static void smithTimersUseOneSharedCurveAtEveryLevel(GameTestHelper h) {
+        var smith = h.spawn(ModEntities.RESIDENT.get(), new BlockPos(1, 1, 1));
+        smith.setNoAi(true);
+        smith.changeProfession(ProfessionType.BLACKSMITH);
+        smith.getTraitState().setTraitForCommand(TraitType.EGGMAN);
+        for (var axis : PersonalityAxis.values()) smith.getStatus().setAxis(axis, 50);
+        smith.getStatus().setMood(70);
+        smith.syncClient(); // The work page consumes the synchronized profession.
+        var item = new ItemStack(Items.IRON_CHESTPLATE);
+        // No item or perk modifiers: 25 s assembly = 500 ticks of work.
+        for (int i = 0; i < 10; i++) {
+            smith.getGrowth().setSkillXp(SkillType.SMITHING, SkillTiers.floorXp(i));
+            double expected = (6 + i) / 10.0;
+            h.assertTrue(Math.abs(ResidentEfficiency.describe(smith).total() - expected) < 1e-8,
+                    "work page must use common base at level "+(i+1));
+            h.assertTrue(SmithWork.orderTicks(smith, "gild", item) == (int)Math.round(500 / expected),
+                    "actual assembly ticks must apply the 60%-150% level curve exactly once");
+            h.assertTrue(SmithWork.orderTicks(smith, "rename", item) == (int)Math.round(60 / expected),
+                    "renaming has 3 base seconds and observes the same public efficiency");
+        }
+        smith.getStatus().setAxis(PersonalityAxis.FOCUS, 10);
+        smith.getStatus().setMood(5);
+        double slow = ResidentEfficiency.describe(smith).total();
+        h.assertTrue(slow < 1.5 && SmithWork.orderTicks(smith, "gild", item) == (int)Math.round(500 / slow),
+                "low focus and mood affect actual work and UI consistently");
+        h.succeed();
+    }
+
+    @GameTest(template="smoketests.empty3x3x3")
+    public static void forgeExperienceUsesOperationWorkNotElapsedTime(GameTestHelper h) {
+        var names = List.of("repair","repair_wing","rename","temper","quench","gild","leather","chain",
+                "wing","mask","turtle","remove_wing","lamp","remove_lamp");
+        int[] seconds = {15,15,3,10,10,25,20,35,60,25,40,15,25,15};
+        for (int i = 0; i < seconds.length; i++)
+            h.assertTrue(SmithWork.baseSeconds(SmithWork.op(names.get(i))) == seconds[i],
+                    "unmodified work seconds for "+names.get(i));
+        h.succeed();
+    }
 
     @GameTest(template="smoketests.empty3x3x3")
     public static void queuedRepairUsesHeatAtActualStart(GameTestHelper h) {
@@ -52,8 +93,11 @@ public final class SmithOrderTests {
         var a = rows.get(0).getUUID("Id");
         var b = rows.get(1).getUUID("Id");
         int cold = SmithOrders.beginWork(smith, a);
+        h.assertTrue(smith.getGrowth().skillXp(SkillType.SMITHING) == 500, "quote, submission and work start grant no XP");
         h.assertTrue(cold == plans.getFirst().ticks() && SmithOrders.complete(smith, a),
                 "first repair follows the cold timing and activates heat");
+        h.assertTrue(!SmithOrders.complete(smith, a) && smith.getGrowth().skillXp(SkillType.SMITHING) == 515,
+                "first actual repair grants 15 XP once; repeated completion is inert");
         int hot = SmithOrders.beginWork(smith, b);
         h.assertTrue(hot < cold && hot == com.bmf.bmfstown.entity.SmithWork.orderTicks(smith, "repair", plate),
                 "second repair is recalculated at physical start");
@@ -61,6 +105,8 @@ public final class SmithOrderTests {
         h.assertTrue(SmithOrders.beginWork(smith, b) == hot, "starting twice cannot change a locked work budget");
         db.collect(player, a, false);
         db.collect(player, b, true);
+        h.assertTrue(!SmithOrders.complete(smith,b) && smith.getGrowth().skillXp(SkillType.SMITHING) == 515,
+                "pickup, cancellation and completing a cancelled repair grant no additional XP");
         TownSaveData.get(level).remove(town.id().toString(), null);
         h.succeed();
     }
@@ -76,6 +122,7 @@ public final class SmithOrderTests {
         var db=SmithOrders.get(l);h.assertTrue(db.submit(p,smith,plans,""),"pay from customer inventory");var id=db.owned(p.getUUID()).getFirst().getUUID("Id");
         h.assertTrue(SmithOrders.complete(smith,id)&&!SmithOrders.complete(smith,id),"finish once");h.assertTrue(db.collect(p,id,false),"return composite armor");var result=p.getInventory().getItem(38);var fixed=com.bmf.bmfstown.smith.SmithGear.part(result,"wing",l.registryAccess());
         h.assertTrue(result.getDamageValue()==70&&fixed.getDamageValue()==0&&Component.literal("Wind").equals(fixed.get(DataComponents.CUSTOM_NAME))&&p.getInventory().getItem(0).getCount()==1,"only inner damage changed and one membrane paid");
+        h.assertTrue(smith.getGrowth().skillXp(SkillType.SMITHING)==15, "successful wing repair credits 15 once, not again on pickup");
         TownSaveData.get(l).remove(t.id().toString(),null);h.succeed();
     }
     @GameTest(template="smoketests.empty3x3x3")

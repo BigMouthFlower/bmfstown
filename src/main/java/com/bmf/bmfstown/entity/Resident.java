@@ -192,6 +192,26 @@ public class Resident extends PathfinderMob {
     private static final EntityDataAccessor<String> DATA_ENVOY_FACTION =
             SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.STRING);
 
+    // Ephemeral model for the work surface. Never store customer stacks or components here.
+    private static final EntityDataAccessor<ItemStack> DATA_SMITH_PIECE =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.ITEM_STACK);
+    private static final EntityDataAccessor<BlockPos> DATA_SMITH_POS =
+            SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.BLOCK_POS);
+    private long smithLastCue = Long.MIN_VALUE;
+    boolean smithCueReady(long now) {
+        if (smithLastCue != Long.MIN_VALUE && now >= smithLastCue && now - smithLastCue < 6) return false;
+        smithLastCue = now;
+        return true;
+    }
+    public ItemStack smithPiece() { return entityData.get(DATA_SMITH_PIECE); }
+    public BlockPos smithPiecePosition() { return entityData.get(DATA_SMITH_POS); }
+    void setSmithPiece(BlockPos pos, ItemStack item) {
+        if (!smithPiecePosition().equals(pos)) entityData.set(DATA_SMITH_POS, pos.immutable());
+        if (!smithPiece().is(item.getItem())) entityData.set(DATA_SMITH_PIECE, item.getItem().getDefaultInstance());
+    }
+    void clearSmithPiece() {
+        if (!smithPiece().isEmpty()) entityData.set(DATA_SMITH_PIECE, ItemStack.EMPTY);
+    }
     public String envoyFaction() { return entityData.get(DATA_ENVOY_FACTION); }
     public void setEnvoyFaction(String name) {
         if (!envoyFaction().equals(name)) entityData.set(DATA_ENVOY_FACTION, name);
@@ -844,6 +864,8 @@ public class Resident extends PathfinderMob {
         builder.define(DATA_LIFE_EMOTE, 0L);
         builder.define(DATA_LEISURE_ICON, 0L);
         builder.define(DATA_DYLAR_ACTIVE, false);
+        builder.define(DATA_SMITH_PIECE, ItemStack.EMPTY);
+        builder.define(DATA_SMITH_POS, BlockPos.ZERO);
         builder.define(DATA_ENVOY_FACTION, "");
     }
 

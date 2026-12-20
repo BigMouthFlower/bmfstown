@@ -20,7 +20,7 @@ final class SmithOrderGoal extends Goal {
     private boolean readyMilitaryRepair(ServerLevel l){
         var town=smith.boundTown();
         if(!com.bmf.bmfstown.town.HostileEncounters.inPreparation(l,town))return false;
-        for(var entity:l.getAllEntities())if(entity instanceof Resident r && r.isWarrior()
+        for(var entry:com.bmf.bmfstown.town.TownResidentDirectory.get(l).warriors(town.id()))if(l.getEntity(entry.id()) instanceof Resident r && r.isWarrior()
                 &&town.id().equals(r.getIdentity().townId()) && !r.getIdentity().isForeignVisitor()
                 &&EquipmentRepairRules.safeToParticipate(r)
                 &&com.bmf.bmfstown.town.ArmoryOrders.repairEnabled(l,town.id(),r.getUUID())){
@@ -102,19 +102,19 @@ final class SmithOrderGoal extends Goal {
         if(station==null&&l.getGameTime()<nextTry)return;
         if(station==null||!SmithFacilities.registered(l,smith.boundTown(),station,type)){
             release();station=SmithFacilities.nearest(l,smith.boundTown(),smith,type);
-            if(station==null){WorkIcon.SMITH_WAIT.set(smith,true); nextTry=l.getGameTime()+40; order=null; return;}
+            if(station==null){SmithWork.clearIcon(smith); nextTry=l.getGameTime()+40; order=null; return;}
         }
         if(SmithFacilities.occupied(l,station,smith)){order=null;return;}
         WorkshopClaims.put(l,station.asLong(),smith.getUUID());
         var nav=approach.work(smith,station,EquipmentRepairRules.INTERACT_RANGE,Config.STROLL_SPEED.get());
         if(nav==NavOps.Nav.STUCK){order=null;nextTry=l.getGameTime()+40;return;}
-        if(nav!=NavOps.Nav.ARRIVED||!approach.operating())return;
+        if(nav!=NavOps.Nav.ARRIVED||!approach.operating()){SmithWork.clearIcon(smith);return;}
         int total=SmithOrders.beginWork(smith,order); if(total<=0){order=null;return;}
         WorkPosition.face(smith,station);int done=w.stageTicks()+1;
-        SmithWork.animate(l,smith,station,op,type,done-1);SmithWork.workpiece(l,station,visual,done-1);
+        SmithWork.present(l,smith,station,op,type,done-1,visual,i+1==steps.size()?SmithWork.span(total,i,steps.size())-done+1:Integer.MAX_VALUE);
         if(done<SmithWork.span(total,i,steps.size()))SmithOrders.advance(smith,order,i,done);
         else if(i+1<steps.size()){SmithOrders.advance(smith,order,i+1,0);release();}
-        else{SmithOrders.complete(smith,order);order=null;release();}
+        else{if(SmithOrders.complete(smith,order))SmithWork.finishSound(l,smith,station);order=null;release();}
     }
     private void release(){SmithWork.clearIcon(smith);if(station!=null&&smith.level() instanceof ServerLevel l)WorkshopClaims.release(l,station.asLong(),smith.getUUID());station=null;approach.reset();}
     @Override public void stop(){visual=net.minecraft.world.item.ItemStack.EMPTY;ACTIVE.remove(smith);recipient=null;lastDestination=null;release();smith.getNavigation().stop();order=null;}

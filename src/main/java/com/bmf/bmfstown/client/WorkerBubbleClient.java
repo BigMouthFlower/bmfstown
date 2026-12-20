@@ -30,7 +30,7 @@ public final class WorkerBubbleClient {
     private static final ResourceLocation TAVERN = icon("tavernkeep");
     private static final ResourceLocation PATROL = icon("warrior");
     private static final ResourceLocation MUSIC = icon("music");
-    private static final ResourceLocation[] SMITH = {icon("smith_repair"), icon("smith_heat"), icon("smith_hammer"), icon("smith_temper"), icon("smith_quench"), icon("smith_laminate"), icon("smith_assemble"), icon("smith_dismantle"), icon("smith_wait")};
+    private static final ResourceLocation SMITH = icon("smith_work");
     private static final ResourceLocation ADMIRE = icon("admire");
     private static final ResourceLocation AGREE = icon("agree");
     private static final ResourceLocation PUZZLED = icon("puzzled");
@@ -62,7 +62,7 @@ public final class WorkerBubbleClient {
             case TAVERN -> TAVERN;
             case PATROL -> PATROL;
             case MUSIC -> MUSIC;
-            case SMITH_REPAIR, SMITH_HEAT, SMITH_HAMMER, SMITH_TEMPER, SMITH_QUENCH, SMITH_LAMINATE, SMITH_ASSEMBLE, SMITH_DISMANTLE, SMITH_WAIT -> SMITH[work.ordinal() - WorkIcon.SMITH_REPAIR.ordinal()];
+            case SMITH -> SMITH;
         };
     }
 

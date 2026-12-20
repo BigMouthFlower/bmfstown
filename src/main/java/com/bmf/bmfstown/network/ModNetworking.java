@@ -3689,6 +3689,7 @@ public final class ModNetworking {
         TributePackets.register(registrar);
         RaidHudPackets.register(registrar);
         SparringNotice.register(registrar);
+        TavernBeatPayload.register(registrar);
         StoryPackets.register(registrar);
         GuidePackets.register(registrar);
         TownMemberPackets.register(registrar);

@@ -21,6 +21,9 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 public final class SmithHelmetLight {
     private record Sources(Object engine, LongOpenHashSet positions) {}
     private static volatile Sources lights = new Sources(null,new LongOpenHashSet());
+    // Refresh the list of eligible wearers at the original cadence. Observe the current
+    // state of the fitted devices every client tick, including multiple lights in one cell.
+    private static final java.util.List<LivingEntity> wearers = new java.util.ArrayList<>();
     private static int ticks;
 
     public static boolean emits(Object engine,long pos) {
@@ -29,28 +32,47 @@ public final class SmithHelmetLight {
     }
 
     @SubscribeEvent public static void tick(ClientTickEvent.Post event) {
-        if (++ticks%3!=0) return;
+        ++ticks;
         ClientLevel level=Minecraft.getInstance().level;
         if (level==null) {
+            wearers.clear();
             if(lights.engine()!=null) lights=new Sources(null,new LongOpenHashSet());
             return;
         }
         var engine=level.getLightEngine();
         var layer=engine.getLayerListener(LightLayer.BLOCK);
-        var next=new LongOpenHashSet();
-        for(var entity:level.entitiesForRendering()) {
-            if (!(entity instanceof LivingEntity wearer) || !(wearer instanceof Player || wearer instanceof Resident)
-                    || !wearer.isAlive() || wearer.isSpectator()) continue;
-            if(SmithGear.has(wearer.getItemBySlot(EquipmentSlot.HEAD),"lamp"))
-                next.add(BlockPos.containing(wearer.getEyePosition()).asLong());
-        }
         var old=lights;
-        if(old.engine()==layer && old.positions().equals(next))return;
-        lights=new Sources(layer,next);
-        if(old.engine()==layer) for(long pos:old.positions()) {
-            if(!next.contains(pos))engine.checkBlock(BlockPos.of(pos));
+        if (old.engine()!=layer || ticks%3==0) {
+            wearers.clear();
+            for (var entity:level.entitiesForRendering()) {
+                if (entity instanceof LivingEntity wearer && (wearer instanceof Player || wearer instanceof Resident)
+                        && SmithGear.has(wearer.getItemBySlot(EquipmentSlot.HEAD),"lamp")) wearers.add(wearer);
+            }
         }
-        for(long pos:next) if(old.engine()!=layer || !old.positions().contains(pos))
-            engine.checkBlock(BlockPos.of(pos));
+        if (wearers.isEmpty() && old.engine()==layer && old.positions().isEmpty()) return;
+        var next=new LongOpenHashSet();
+        for (var wearer:wearers) {
+            if (!wearer.isRemoved() && wearer.isAlive() && !wearer.isSpectator()
+                    && SmithGear.lampOn(wearer.getItemBySlot(EquipmentSlot.HEAD))) {
+                next.add(BlockPos.containing(wearer.getEyePosition()).asLong());
+            }
+        }
+        boolean changed=old.engine()!=layer || !old.positions().equals(next);
+        if(changed) {
+            lights=new Sources(layer,next);
+            if(old.engine()==layer) for(long pos:old.positions()) {
+                if(!next.contains(pos))engine.checkBlock(BlockPos.of(pos));
+            }
+        }
+        for(long pos:next) {
+            var block=BlockPos.of(pos);
+            if(old.engine()!=layer || !old.positions().contains(pos)) {
+                engine.checkBlock(block);
+            } else if(ticks%5==0 && level.hasChunkAt(block) && layer.getLightValue(block)<12) {
+                // Chunk light can arrive after equipment on login or tracking and overwrite the
+                // light arrays. Requeue only loaded cells whose active source is still missing.
+                engine.checkBlock(block);
+            }
+        }
     }
 }

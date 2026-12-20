@@ -69,7 +69,7 @@ public final class Perks {
      * 加成 ×1.5，他人研读 perk 书习得更快）。
      */
     public static final String NODE_S_MASTER = "scholar.master";
-    /** 学者传奇：三门问题（换门模型提升特殊书中签率）/ 活字印刷术（抄书效率 +50%，抄书玩法实装后生效）。 */
+    /** 学者传奇：三门问题（换门模型提升特殊书中签率）/ 活字印刷术（抄书效率 +50%）。 */
     public static final String NODE_S_LEGEND = "scholar.legend";
 
     private static final String[] SCHOLAR_NODE_IDS = {NODE_S_ADEPT, NODE_S_MASTER, NODE_S_LEGEND};
@@ -129,7 +129,7 @@ public final class Perks {
             {METALLURGY, CRYSTALLOGRAPHY, SILICATE_TECHNOLOGY},
     };
 
-    /** 铁匠暂不设天赋节点与分支，面板不显示天赋区，也不能借用其他职业的节点。 */
+    /** 无天赋树的职业返回空节点与分支，不借用其他职业的天赋。 */
     private static final String[] NO_NODES = {};
     private static final String[][] NO_BRANCHES = {};
 

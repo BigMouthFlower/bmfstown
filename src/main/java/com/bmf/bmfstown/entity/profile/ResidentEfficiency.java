@@ -64,7 +64,7 @@ public final class ResidentEfficiency {
                 c.apply(MINIMUM, K+"floor", "", 0.1);
                 if (copying && r.hasPerk(Perks.NODE_S_LEGEND, "movabletype")) mul(c, "movabletype", 1.5);
             }
-            case WORKER, STONEMASON, FIREWORKSMAN, ALCHEMIST -> {
+            case WORKER, STONEMASON, FIREWORKSMAN, ALCHEMIST, BLACKSMITH -> {
                 if (job == ProfessionType.WORKER) {
                     String choice = r.getGrowth().perkChoice(job, Perks.NODE_W_ADEPT);
                     mul(c, "frugal".equals(choice) ? "frugal" : "efficiency", EfficiencyMath.workerSpeedMultiplier(choice));

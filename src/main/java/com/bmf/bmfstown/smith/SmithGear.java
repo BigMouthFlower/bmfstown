@@ -74,10 +74,16 @@ public final class SmithGear {
     }
     public static ItemStack detach(ItemStack target,String op,HolderLookup.Provider reg){
         if(!PARTS.contains(op)||!has(target,op))return ItemStack.EMPTY;
-        ItemStack ret=part(target,op,reg);CompoundTag t=data(target);t.remove(op);if(op.equals("mask"))t.remove("closed");save(target,t);return ret;
+        ItemStack ret=part(target,op,reg);CompoundTag t=data(target);t.remove(op);if(op.equals("mask"))t.remove("closed");if(op.equals("lamp"))t.remove("lampOff");save(target,t);return ret;
     }
     public static boolean maskDown(ItemStack s){return has(s,"mask") && data(s).getBoolean("closed");}
     public static void toggleMask(ItemStack s){if(has(s,"mask")){CompoundTag t=data(s);t.putBoolean("closed",!t.getBoolean("closed"));save(s,t);}}
+    /** Absence of the off flag is deliberate: lamps fitted by older versions are lit. */
+    public static boolean lampOn(ItemStack s){return has(s,"lamp") && !data(s).getBoolean("lampOff");}
+    public static boolean setLampOn(ItemStack s,boolean on){
+        if(!has(s,"lamp") || lampOn(s)==on)return false;
+        CompoundTag t=data(s);if(on)t.remove("lampOff");else t.putBoolean("lampOff",true);save(s,t);return true;
+    }
     public static void updateWing(ItemStack host,ItemStack wing,HolderLookup.Provider reg){
         if(!has(host,"wing")||!wing.is(Items.ELYTRA))return;
         CompoundTag t=data(host);t.put("wing",wing.save(reg));save(host,t);

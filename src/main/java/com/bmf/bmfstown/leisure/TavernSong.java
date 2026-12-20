@@ -2,6 +2,7 @@ package com.bmf.bmfstown.leisure;
 
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.ModSounds;
+import com.bmf.bmfstown.network.TavernBeatPayload;
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
@@ -125,11 +126,9 @@ public final class TavernSong {
             recruit(level);
         }
         if (elapsed < this.rules.introTicks()) {
-            if (this.usePack && elapsed == 0) {
-                play(this.lead, level, ModSounds.TAVERN_INTRO.get(), .9F, 1F);
-            } else if (!this.usePack && elapsed % 15 == 0) {
-                play(this.lead, level, this.rules.fallbackIntro(), .65F,
-                        FALLBACK_NOTES[(elapsed / 15) % FALLBACK_NOTES.length]);
+            if (elapsed % 15 == 0) {
+                beat(this.lead, level, ModSounds.TAVERN_INTRO.get(), elapsed == 0, .9F, 1F,
+                        this.rules.fallbackIntro(), .65F, FALLBACK_NOTES[(elapsed / 15) % FALLBACK_NOTES.length]);
             }
             return true;
         }
@@ -145,14 +144,11 @@ public final class TavernSong {
         }
         int inPhrase = vocalTick % this.rules.phraseTicks();
         if (inPhrase == 0) PreferenceActivities.observed(singer, PreferenceActivities.SINGING);
-        if (this.usePack && inPhrase == 0) {
+        if (inPhrase % FALLBACK_NOTE_TICKS == 0 && inPhrase / FALLBACK_NOTE_TICKS < FALLBACK_NOTES.length) {
             boolean leadVoice = singer == this.lead;
             var phrases = leadVoice ? ModSounds.TAVERN_PHRASES : ModSounds.TAVERN_CHORUS_PHRASES;
-            play(singer, level, phrases.get(this.rules.phraseIndex(vocalTick)).get(),
-                    leadVoice ? .9F : .5F, pitch);
-        } else if (!this.usePack && inPhrase % FALLBACK_NOTE_TICKS == 0
-                && inPhrase / FALLBACK_NOTE_TICKS < FALLBACK_NOTES.length) {
-            play(singer, level, this.rules.fallbackVoice(), singer == this.lead ? .8F : .58F,
+            beat(singer, level, phrases.get(this.rules.phraseIndex(vocalTick)).get(), inPhrase == 0,
+                    leadVoice ? .9F : .5F, pitch, this.rules.fallbackVoice(), leadVoice ? .8F : .58F,
                     pitch * FALLBACK_NOTES[inPhrase / FALLBACK_NOTE_TICKS]);
         }
     }
@@ -193,7 +189,15 @@ public final class TavernSong {
         this.chorus.clear();
     }
 
-    private static void play(Resident singer, ServerLevel level, SoundEvent sound, float volume, float pitch) {
-        level.playSound(null, singer.getX(), singer.getY(), singer.getZ(), sound, SoundSource.NEUTRAL, volume, pitch);
+    private void beat(Resident singer, ServerLevel level, SoundEvent sample, boolean onset, float sampleVolume,
+                      float samplePitch, SoundEvent fallback, float noteVolume, float notePitch) {
+        if (!this.usePack) {
+            level.playSound(null, singer.getX(), singer.getY(), singer.getZ(), fallback, SoundSource.NEUTRAL, noteVolume, notePitch);
+            return;
+        }
+        // A fixed seed per singer and phrase keeps every beat on the same weighted sample variant.
+        long seed = this.startsAt ^ singer.getUUID().getLeastSignificantBits() ^ sample.getLocation().hashCode();
+        TavernBeatPayload.send(level, singer.position(), sample, onset, sampleVolume, samplePitch,
+                fallback, noteVolume, notePitch, seed);
     }
 }

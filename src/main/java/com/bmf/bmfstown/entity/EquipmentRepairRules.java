@@ -3,7 +3,6 @@ package com.bmf.bmfstown.entity;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
-import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.leisure.TavernVisitActivity;
 import com.bmf.bmfstown.town.ArmoryOrders;
 import com.bmf.bmfstown.town.Town;
@@ -43,8 +42,6 @@ public final class EquipmentRepairRules {
 
     /** Interaction reach for the anvil, matching the other workstation goals. */
     public static final double INTERACT_RANGE = 3.0D;
-    /** Real anvil services grant smithing experience only to the blacksmith. */
-    public static final int SMITHING_XP_PER_SUCCESS = 10;
     /** Idle planning scans are throttled to this interval. */
     public static final int SCAN_INTERVAL_TICKS = 20;
 
@@ -427,8 +424,10 @@ public final class EquipmentRepairRules {
 
     public static List<Resident> availableBlacksmiths(ServerLevel level, Town town, Resident customer) {
         List<Resident> out = new ArrayList<>();
-        for (var entity : level.getAllEntities()) {
-            if (!(entity instanceof Resident smith) || smith == customer) {
+        // The saved town directory is populated on real join/change. It is a candidate index,
+        // never permission or proof of presence; unloaded/off-dimension UUIDs cannot resolve here.
+        for (var entry : com.bmf.bmfstown.town.TownResidentDirectory.get(level).residents(town.id())) {
+            if (entry.profession()!=ProfessionType.BLACKSMITH || !(level.getEntity(entry.id()) instanceof Resident smith) || smith == customer) {
                 continue;
             }
             if (smith.level() != level || !smith.isAddedToLevel() || smith.isRemoved()
@@ -653,7 +652,7 @@ public final class EquipmentRepairRules {
             return new Transaction(Outcome.INVALID, target.getDamageValue(), 0);
         }
         int consumed = offer.takes().stream().mapToInt(MaterialTake::amount).sum();
-        blacksmith.addSkillXp(SkillType.SMITHING, SMITHING_XP_PER_SUCCESS);
+        SmithWork.awardCompletion(blacksmith, SmithWork.Op.REPAIR);
         SmithWork.repaired(blacksmith);
         SmithRepairSocial.completed(level,blacksmith,customer,target);
         return new Transaction(Outcome.SUCCESS, offer.newDamage(), consumed);

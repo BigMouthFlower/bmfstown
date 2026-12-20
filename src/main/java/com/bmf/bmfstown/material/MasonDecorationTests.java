@@ -221,6 +221,8 @@ public final class MasonDecorationTests {
         mason.getIdentity().setProfession(ProfessionType.STONEMASON);
         mason.getIdentity().setTownId(town.id());
         mason.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.GHOSTWRITER);
+        // Exercise the road-edge navigation independently of randomly scheduled work breaks.
+        mason.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS, 100);
         mason.syncClient();
         var player = new ServerPlayer(level.getServer(), level,
                 new GameProfile(UUID.randomUUID(), "mason-road-edge"), ClientInformation.createDefault());

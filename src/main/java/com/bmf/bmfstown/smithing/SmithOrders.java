@@ -73,11 +73,14 @@ public final class SmithOrders extends SavedData {
     private static ItemStack read(ServerLevel l,CompoundTag o,String key){return ItemStack.parseOptional(l.registryAccess(),o.getCompound(key));}
     public static boolean complete(Resident s,UUID id){var l=(ServerLevel)s.level();var d=get(l);var o=d.rows.get(id);if(!matches(s,o))return false;
         var item=read(l,o,"Item");if(item.isEmpty())return false;String op=o.getString("Op");var extras=new ArrayList<ItemStack>();
-        if(op.equals("repair"))item.setDamageValue(0);
+        if(op.equals("repair")){if(!item.isDamaged())return false;item.setDamageValue(0);}
         else if(op.equals("repair_wing")){var wing=SmithGear.part(item,"wing",l.registryAccess());if(wing.isEmpty()||!wing.isDamaged())return false;wing.setDamageValue(0);SmithGear.updateWing(item,wing,l.registryAccess());}
         else if(op.equals("rename"))item.set(DataComponents.CUSTOM_NAME,Component.literal(o.getString("Name")));
         else if(!SmithOrderGear.process(l,item,op,o.getList("Paid",Tag.TAG_COMPOUND),extras))return false;
         o.put("Item",item.save(l.registryAccess()));o.put("Paid",saveItems(l,extras));o.putBoolean("Done",true);o.putBoolean("Deliver",true);d.setDirty();
+        // Mark the durable escrow as done before granting XP. Delivery, manual pickup and
+        // a repeated completion call cannot settle this order a second time.
+        SmithWork.awardCompletion(s, SmithWork.op(op));
         if(op.equals("repair")||op.equals("repair_wing"))SmithWork.repaired(s);return true;
     }
     static ListTag saveItems(ServerLevel l,List<ItemStack> list){var ls=new ListTag();for(var stack:list)if(!stack.isEmpty())ls.add(stack.save(l.registryAccess()));return ls;}

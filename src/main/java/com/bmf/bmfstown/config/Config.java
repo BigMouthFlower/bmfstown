@@ -943,7 +943,7 @@ public final class Config {
     public static final ModConfigSpec.IntValue TAVERN_SING_CHANCE = BUILDER.defineInRange("tavern.singChancePercent", 10, 0, 100);
     public static final ModConfigSpec.BooleanValue TAVERN_SONG_RESOURCE_PACK =
             BUILDER.comment("Use the tavern intro and six dry vocal phrases supplied by a resource pack.")
-                    .define("tavern.useSongResourcePack", false);
+                    .define("tavern.useSongResourcePack", true);
 
     public static final ModConfigSpec.IntValue LEISURE_IDLE_BOOK_READ = BUILDER
             .comment("读完一本闲书所需的连续阅读时长（gameTime tick，一次休闲段内完成）",

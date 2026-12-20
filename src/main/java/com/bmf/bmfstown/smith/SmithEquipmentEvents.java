@@ -59,7 +59,7 @@ public final class SmithEquipmentEvents{
  }
  @SubscribeEvent public static void tooltip(ItemTooltipEvent e){
    ItemStack s=e.getItemStack();if(!s.has(DataComponents.CUSTOM_DATA))return;
-   for(String key:SmithGear.PARTS)if(SmithGear.has(s,key))e.getToolTip().add(Component.translatable("smith.bmfstown.gear."+key));
+   for(String key:SmithGear.PARTS)if(SmithGear.has(s,key))e.getToolTip().add(Component.translatable("smith.bmfstown.gear."+key+(key.equals("lamp")?(SmithGear.lampOn(s)?".on":".off"):"")));
    for(String heat:java.util.List.of("temper","quench"))if(SmithGear.has(s,heat))e.getToolTip().add(Component.translatable("smith.bmfstown.gear."+heat,SmithGear.uses(s)));
    if(SmithGear.has(s,"wing") && e.getEntity()!=null){ItemStack wing=SmithGear.part(s,"wing",e.getEntity().registryAccess());if(!wing.isEmpty())e.getToolTip().add(Component.translatable("smith.bmfstown.gear.wing_durability",wing.getMaxDamage()-wing.getDamageValue(),wing.getMaxDamage()));}
  }

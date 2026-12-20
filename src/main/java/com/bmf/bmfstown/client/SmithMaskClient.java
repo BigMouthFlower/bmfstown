@@ -32,11 +32,13 @@ public final class SmithMaskClient {
         if (key == null || !key.consumeClick()) return;
         while (key.consumeClick()) {}
         var mc = Minecraft.getInstance();
-        if (mc.player == null || mc.screen != null || mc.getConnection() == null
-                || !NetworkRegistry.hasChannel(mc.getConnection(), SmithMaskPayload.TYPE.id())) return;
+        if (mc.player == null || mc.screen != null || mc.getConnection() == null) return;
         var helmet = mc.player.getItemBySlot(EquipmentSlot.HEAD);
         if (SmithGear.has(helmet, "mask")) {
-            PacketDistributor.sendToServer(new SmithMaskPayload(!SmithGear.maskDown(helmet)));
+            if (NetworkRegistry.hasChannel(mc.getConnection(), SmithMaskPayload.TYPE.id()))
+                PacketDistributor.sendToServer(new SmithMaskPayload(!SmithGear.maskDown(helmet)));
+        } else if (SmithGear.has(helmet, "lamp") && NetworkRegistry.hasChannel(mc.getConnection(), SmithMaskPayload.Lamp.TYPE.id())) {
+            PacketDistributor.sendToServer(new SmithMaskPayload.Lamp(!SmithGear.lampOn(helmet)));
         }
     }
 }

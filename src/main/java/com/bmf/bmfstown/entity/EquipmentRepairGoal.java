@@ -8,9 +8,6 @@ import com.bmf.bmfstown.town.TownSaveData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
@@ -52,6 +49,7 @@ public class EquipmentRepairGoal extends Goal {
     private int worked,required,heatStage;
     private String heat;
     private BlockPos heatStation;
+    private net.minecraft.nbt.CompoundTag workNote;
 
     // ==========================================================
     // Called from mounted AI because vanilla may not run the rider's MOVE goals normally.
@@ -66,8 +64,8 @@ public class EquipmentRepairGoal extends Goal {
         boolean own=mount instanceof net.minecraft.world.entity.animal.Wolf w && com.bmf.bmfstown.pet.KnightDogs.mount(rider)==w
                 || mount instanceof net.minecraft.world.entity.animal.horse.Horse h && h.getUUID().equals(com.bmf.bmfstown.mount.StableHerd.get(level).horseOf(rider));
         if(!own||EquipmentRepairCoordinator.byCustomer(level,rider.getUUID())!=null)return false;
-        var plan=EquipmentRepairRules.planCustomer(level,town,rider).plan();
-        if(plan==null||!EquipmentRepairRules.planStillUsable(level,town,rider,plan,true))return false;
+        var plan=SmithRepairProgress.next(level,town,rider);
+        if(plan==null||!SmithRepairProgress.canStart(level,town,rider,plan,true))return false;
         var reserved=EquipmentRepairCoordinator.create(level,town.id(),plan.anvilPos(),rider.getUUID(),plan.blacksmithId(),plan.slot(),plan.expected());
         if(reserved==null)return false;
         rider.stopRiding();
@@ -171,14 +169,13 @@ public class EquipmentRepairGoal extends Goal {
             if(sessionValid(level,orphan,this.self,true)){this.pendingPlan=null;return true;}
             EquipmentRepairCoordinator.release(level, orphan);
         }
-        EquipmentRepairRules.PlanResult result =
-                EquipmentRepairRules.planCustomer(level, town, this.self);
-        if (result.plan() == null) {
+        var candidate = SmithRepairProgress.next(level, town, self);
+        if (candidate == null) {
             this.pendingPlan = null;
             this.retryAt = now + EquipmentRepairRules.SCAN_INTERVAL_TICKS;
             return false;
         }
-        this.pendingPlan = result.plan();
+        this.pendingPlan = candidate;
         return true;
     }
 
@@ -201,7 +198,7 @@ public class EquipmentRepairGoal extends Goal {
     @Override
     public void start() {
         this.approach.reset();
-        worked=required=heatStage=0; heat=null; heatStation=null;
+        worked=required=heatStage=0; heat=null; heatStation=null; workNote=null;
         this.arrived = false;
         this.aborted = false;
         if (this.self == null || !(this.self.level() instanceof ServerLevel level)) {
@@ -223,6 +220,17 @@ public class EquipmentRepairGoal extends Goal {
                 return;
             }
             this.session = assigned;
+            if (level.getEntity(assigned.customerId()) instanceof Resident customer) {
+                workNote=SmithRepairProgress.match(level,customer,assigned);
+                if (workNote!=null && workNote.getInt("Total")>0) {
+                    required=workNote.getInt("Total");
+                    String op=workNote.getString("Heat");
+                    heat=("temper".equals(op)||"quench".equals(op)) ? op : null;
+                    int count=heat==null?1:SmithWork.steps(SmithWork.op(heat)).size();
+                    heatStage=Math.clamp(workNote.getInt("Stage"),0,count-1);
+                    worked=Math.clamp(workNote.getInt("Worked"),0,Math.max(0,SmithWork.span(required,heatStage,count)-1));
+                }
+            }
             this.session.touch(false, now);
             return;
         }
@@ -237,7 +245,7 @@ public class EquipmentRepairGoal extends Goal {
         Town town = this.self.boundTown();
         if (town == null || plan == null
                 || !(level.getEntity(plan.blacksmithId()) instanceof Resident smith)
-                || !EquipmentRepairRules.planStillUsable(level, town, this.self, plan)) {
+                || !SmithRepairProgress.canStart(level,town,self,plan,false)) {
             this.session = null;
             this.aborted = true;
             this.retryAt = now + EquipmentRepairRules.SCAN_INTERVAL_TICKS;
@@ -334,27 +342,18 @@ public class EquipmentRepairGoal extends Goal {
     private void tickBlacksmith(ServerLevel level) {
         if(heat!=null){tickHeat(level);return;}
         BlockPos anvil = this.session.anvilPos();
-        if (this.arrived) {
-            if (!NavOps.canInteract(this.self, anvil, EquipmentRepairRules.INTERACT_RANGE)) {
-                this.arrived = false;
-                this.session.markArrived(false, false);
-            }
-        }
-        if (!this.arrived) {
-            NavOps.Nav nav = this.approach.approach(this.self, anvil,
-                    EquipmentRepairRules.INTERACT_RANGE, Config.STROLL_SPEED.get());
-            if (nav == NavOps.Nav.ARRIVED) {
-                this.arrived = true;
-                this.session.markArrived(false, true);
-                WorkPosition.face(this.self, anvil);
-            } else if (nav == NavOps.Nav.STUCK) {
-                this.abort(level, 40);
-                return;
-            } else {
-                return;
-            }
+        // Every production heartbeat needs the leased, unobstructed operator position.
+        // Customers wait within normal reach; they must not reserve the smith's machine.
+        var nav = approach.work(self, anvil, EquipmentRepairRules.INTERACT_RANGE, Config.STROLL_SPEED.get());
+        arrived = nav == NavOps.Nav.ARRIVED && approach.operating();
+        session.markArrived(false, arrived);
+        if (!arrived) {
+            SmithWork.clearIcon(self);
+            if (nav == NavOps.Nav.STUCK) abort(level, EquipmentRepairRules.SCAN_INTERVAL_TICKS);
+            return;
         }
         if (!this.session.customerArrived() || !this.session.blacksmithArrived()) {
+            SmithWork.clearIcon(self);
             return;
         }
         Resident customer = level.getEntity(this.session.customerId()) instanceof Resident r ? r : null;
@@ -362,22 +361,25 @@ public class EquipmentRepairGoal extends Goal {
             this.abort(level, 40);
             return;
         }
-        if(required==0)required=SmithWork.ticks(SmithWork.Op.REPAIR,this.session.expected(),this.self);
-        SmithWork.animate(level,this.self,anvil,SmithWork.Op.REPAIR,SmithWork.Station.ANVIL,worked);
-        SmithWork.workpiece(level,anvil,this.session.expected(),worked);
-        if(++worked<required)return;
+        if (required==0) {
+            required=SmithWork.ticks(SmithWork.Op.REPAIR,this.session.expected(),this.self);
+            workNote=SmithRepairProgress.start(level,customer,session,null,required);
+        }
+        SmithWork.present(level,self,anvil,SmithWork.Op.REPAIR,SmithWork.Station.ANVIL,worked,session.expected(),required-worked);
+        if(++worked<required) { workNote.putInt("Worked",worked); return; }
         EquipmentRepairRules.Transaction tx = EquipmentRepairRules.completeRepair(
                 level, this.session.townId(), anvil, customer, this.self,
                 this.session.slot(), this.session.expected());
         if (tx.success()) {
-            level.playSound(null, anvil, SoundEvents.ANVIL_USE, SoundSource.BLOCKS, 1.0F, 1.0F);
-            this.self.swing(InteractionHand.MAIN_HAND, true);
+            SmithRepairProgress.clear(customer,session.slot());
+            SmithWork.finishSound(level,self,anvil);
             ItemStack repaired=EquipmentRepairRules.stackAt(customer,this.session.slot());
             String chosen=SmithWork.allowed(self,"temper")?"temper":SmithWork.allowed(self,"quench")?"quench":null;
             if(chosen!=null && com.bmf.bmfstown.smith.SmithGear.supports(repaired,chosen) && SmithFacilities.missing(self,chosen).isEmpty()){
                 this.session.expectRepaired(repaired);
                 heat=chosen; worked=heatStage=0;required=SmithWork.orderTicks(self,heat,repaired);
-                this.approach.reset();return;
+                workNote=SmithRepairProgress.start(level,customer,session,heat,required);
+                SmithWork.clearIcon(self);this.approach.reset();return;
             }
         }
         this.finish(level, tx.success() ? 10 : EquipmentRepairRules.SCAN_INTERVAL_TICKS);
@@ -386,6 +388,8 @@ public class EquipmentRepairGoal extends Goal {
     private void tickHeat(ServerLevel level) {
         Resident customer=level.getEntity(session.customerId()) instanceof Resident r?r:null;
         if(customer==null || self.boundTown()==null){finish(level,10);return;}
+        if (!session.customerArrived()) { SmithWork.clearIcon(self); return; }
+        if (!SmithWork.allowed(self,heat)) { finish(level,10); return; }
         var op=SmithWork.op(heat);var steps=SmithWork.steps(op);var type=steps.get(heatStage);
         if(heatStation==null){
             heatStation=SmithFacilities.nearest(level,self.boundTown(),self,type);
@@ -395,17 +399,22 @@ public class EquipmentRepairGoal extends Goal {
         WorkshopClaims.put(level,heatStation.asLong(),self.getUUID());
         var nav=approach.work(self,heatStation,EquipmentRepairRules.INTERACT_RANGE,Config.STROLL_SPEED.get());
         if(nav==NavOps.Nav.STUCK){releaseHeat();finish(level,10);return;}
-        if(nav!=NavOps.Nav.ARRIVED || !approach.operating())return;
-        WorkPosition.face(self,heatStation);
-        SmithWork.animate(level,self,heatStation,op,type,worked);SmithWork.workpiece(level,heatStation,session.expected(),worked);
-        if(++worked<SmithWork.span(required,heatStage,steps.size()))return;
+        if(nav!=NavOps.Nav.ARRIVED || !approach.operating()){SmithWork.clearIcon(self);return;}
+        var lastStation=heatStation;
+        int span=SmithWork.span(required,heatStage,steps.size());
+        SmithWork.present(level,self,heatStation,op,type,worked,session.expected(),heatStage==steps.size()-1 ? span-worked : Integer.MAX_VALUE);
+        if(++worked<span){workNote.putInt("Worked",worked);return;}
         worked=0;releaseHeat();approach.reset();
-        if(++heatStage<steps.size())return;
-        if(EquipmentRepairRules.stillMatches(customer,session.slot(),session.expected()))
-            com.bmf.bmfstown.smith.SmithGear.install(EquipmentRepairRules.stackAt(customer,session.slot()),heat,ItemStack.EMPTY,level.registryAccess());
+        if(++heatStage<steps.size()){workNote.putInt("Stage",heatStage);workNote.putInt("Worked",0);return;}
+        if (EquipmentRepairRules.stillMatches(customer,session.slot(),session.expected())
+                && com.bmf.bmfstown.smith.SmithGear.install(EquipmentRepairRules.stackAt(customer,session.slot()),heat,ItemStack.EMPTY,level.registryAccess())) {
+            SmithWork.awardCompletion(self, op);
+            SmithWork.finishSound(level,self,lastStation);
+        }
+        SmithRepairProgress.clear(customer,session.slot());
         finish(level,10);
     }
-    private void releaseHeat(){if(heatStation!=null&&self.level() instanceof ServerLevel level){WorkshopClaims.release(level,heatStation.asLong(),self.getUUID());heatStation=null;}}
+    private void releaseHeat(){if(heatStation!=null)SmithWork.clearIcon(self);if(heatStation!=null&&self.level() instanceof ServerLevel level){WorkshopClaims.release(level,heatStation.asLong(),self.getUUID());heatStation=null;}}
     private void abort(ServerLevel level, int cooldown) {
         if (this.session != null) {
             EquipmentRepairCoordinator.release(level, this.session);

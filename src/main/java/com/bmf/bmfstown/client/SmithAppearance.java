@@ -20,8 +20,17 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.item.ArmorItem;
 import net.neoforged.neoforge.client.event.RegisterItemDecorationsEvent;
 
+@net.neoforged.fml.common.EventBusSubscriber(modid=BmfTown.MOD_ID,value=net.neoforged.api.distmarker.Dist.CLIENT)
 public final class SmithAppearance {
+    private static final net.minecraft.client.resources.model.ModelResourceLocation UNLIT_LAMP =
+            net.minecraft.client.resources.model.ModelResourceLocation.standalone(
+                    ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID,"block/smith_lamp_off"));
     private SmithAppearance() {}
+
+    @net.neoforged.bus.api.SubscribeEvent
+    public static void additionalModels(net.neoforged.neoforge.client.event.ModelEvent.RegisterAdditional event) {
+        event.register(UNLIT_LAMP);
+    }
     private static ResourceLocation texture(String name) {
         return ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID,"textures/forge/"+name+".png");
     }
@@ -51,8 +60,9 @@ public final class SmithAppearance {
             switch (part) {
                 case "mask", "lamp", "turtle" -> {
                     if (slot != EquipmentSlot.HEAD) continue;
-                    if (!part.equals("mask")) layer(pose,buffers,light,model,part);
-                    attachment(pose,buffers,light,model,part,SmithGear.maskDown(stack));
+                    if (!part.equals("mask")) layer(pose,buffers,light,model,
+                            part.equals("lamp") && !SmithGear.lampOn(stack) ? "lamp_off" : part);
+                    attachment(pose,buffers,light,model,part,part.equals("lamp") ? SmithGear.lampOn(stack) : SmithGear.maskDown(stack));
                 }
                 case "chain" -> mail(pose,buffers,light,model,slot);
                 default -> layer(pose,buffers,light,model,part);
@@ -75,7 +85,7 @@ public final class SmithAppearance {
 
     // Work in model pixels from the head pivot. The helmet surface is at z = -5.
     private static void attachment(PoseStack pose, MultiBufferSource buffers, int light,
-                                   HumanoidModel<?> model, String key, boolean closed) {
+                                   HumanoidModel<?> model, String key, boolean active) {
         if (!model.head.visible) return;
         pose.pushPose();
         if (model.young) {
@@ -89,19 +99,27 @@ public final class SmithAppearance {
                 for (int side = -1; side <= 1; side += 2)
                     plate(pose,buffers,light,STEEL,side*4.65f,-6.75f,-5.35f,1.15f,2.6f,1.85f);
                 pose.pushPose();
-                if (closed) {
+                if (active) {
                     pose.translate(0,-3.1f,-5.55f);
                 } else {
                     pose.translate(0,-8.85f,-5.25f);
                     pose.mulPose(Axis.XP.rotationDegrees(-51));
                 }
-                block(pose,buffers,light,PUMPKIN,9.25f,closed ? 8 : 6,1.35f);
+                block(pose,buffers,light,PUMPKIN,9.25f,active ? 8 : 6,1.35f);
                 pose.popPose();
             }
             case "lamp" -> {
                 plate(pose,buffers,light,STEEL,0,-7.15f,-5.15f,3.8f,3.65f,1.1f);
                 pose.translate(0,-8.49f,-6.45f);
-                block(pose,buffers,LightTexture.FULL_BRIGHT,Blocks.LANTERN.defaultBlockState(),8,7.5f,5);
+                if (active) block(pose,buffers,LightTexture.FULL_BRIGHT,Blocks.LANTERN.defaultBlockState(),8,7.5f,5);
+                else {
+                    pose.scale(8,-7.5f,-5);
+                    pose.translate(-.5,-.5,-.5);
+                    var mc=Minecraft.getInstance();
+                    mc.getBlockRenderer().getModelRenderer().renderModel(pose.last(),buffers.getBuffer(Sheets.cutoutBlockSheet()),
+                            Blocks.LANTERN.defaultBlockState(),mc.getModelManager().getModel(UNLIT_LAMP),
+                            1,1,1,light,OverlayTexture.NO_OVERLAY,net.neoforged.neoforge.client.model.data.ModelData.EMPTY,null);
+                }
             }
             case "turtle" -> {
                 plate(pose,buffers,light,STEEL,0,-1.25f,-5.1f,7.6f,3.1f,1.1f);

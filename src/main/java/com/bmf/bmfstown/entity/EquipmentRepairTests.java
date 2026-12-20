@@ -116,7 +116,7 @@ public final class EquipmentRepairTests {
                         && sword.getEnchantments().getLevel(sharpness) == 2,
                 "修复必须保留原堆名称与附魔");
         helper.assertTrue(smith.getGrowth().skillXp(SkillType.SMITHING)
-                        == EquipmentRepairRules.SMITHING_XP_PER_SUCCESS
+                        == 15
                         && customer.getGrowth().skillXp(SkillType.SMITHING) == 0,
                 "成功服务只给铁匠锻造经验");
         helper.succeed();
@@ -142,6 +142,8 @@ public final class EquipmentRepairTests {
                 EquipmentRepairRules.SlotRef.ofEquipment(EquipmentSlot.MAINHAND), sword.copy());
         helper.assertTrue(tx.success() && sword.getDamageValue() == sword.getMaxDamage() - 2 * per && chest.isEmpty(),
                 "单个材料只能恢复 1/4 最大耐久，不足部分不能被凭空补满");
+        helper.assertTrue(smith.getGrowth().skillXp(SkillType.SMITHING) == 15,
+                "实际完成的一次部分维修给15经验，不按材料数量、剩余耐久多次发放");
 
         // Just below the quarter threshold must stay untouched.
         ItemStack shortSword = new ItemStack(Items.IRON_SWORD);
@@ -303,7 +305,8 @@ public final class EquipmentRepairTests {
         helper.succeed();
     }
 
-    @GameTest(template = ROOM, timeoutTicks = 600)
+    // A neutral Lv.1 smith takes ~625 active ticks for this 75%-damaged sword, before travel.
+    @GameTest(template = ROOM, timeoutTicks = 800)
     public static void authorizedGoalWalksAdjacentPairThroughRealRepair(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Town town = prepareTown(helper);
@@ -320,6 +323,8 @@ public final class EquipmentRepairTests {
         chest.setItem(0, new ItemStack(Items.IRON_INGOT, 5));
         chest.setChanged();
 
+        smith.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.FOCUS, 50);
+        smith.getStatus().setMood(75);
         long startTick=level.getGameTime();
         int workTicks=SmithWork.ticks(SmithWork.Op.REPAIR,sword,smith);
         helper.succeedWhen(() -> {
@@ -332,7 +337,7 @@ public final class EquipmentRepairTests {
             helper.assertTrue("Worn Blade".equals(sword.getHoverName().getString()),
                     "真实维修保留原名");
             helper.assertTrue(smith.getGrowth().skillXp(SkillType.SMITHING)
-                            == EquipmentRepairRules.SMITHING_XP_PER_SUCCESS
+                            == 15
                             && customer.getGrowth().skillXp(SkillType.SMITHING) == 0,
                     "真实成功只给铁匠锻造经验");
             helper.assertTrue(EquipmentRepairCoordinator.byAnvil(level, helper.absolutePos(ANVIL)) == null,
@@ -492,8 +497,8 @@ public final class EquipmentRepairTests {
     private static Resident spawnLiveResident(GameTestHelper helper, BlockPos rel, Town town,
                                               ProfessionType profession) {
         Resident resident = helper.spawn(ModEntities.RESIDENT.get(), rel);
-        resident.getIdentity().setProfession(profession);
         resident.getIdentity().setTownId(town.id());
+        resident.changeProfession(profession);
         resident.syncClient();
         return resident;
     }
