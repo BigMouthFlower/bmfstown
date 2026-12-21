@@ -55,6 +55,20 @@ public final class TownProductionNetwork {
                 && session.allows(player, clerk, town) ? town : null;
     }
 
+    static PlanningSession beginPlanning(ServerPlayer p, UUID clerk, Town town, int handle) {
+        var session = new PlanningSession(clerk,town.id(),p.blockPosition(),handle);
+        SESSIONS.put(p,session);
+        return session;
+    }
+
+    static Town smithTown(ServerPlayer p, PlanningSession ticket) {
+        if (ticket == null || SESSIONS.get(p) != ticket || !p.isAlive() || p.isSpectator()
+                || p.isRemoved() || p.containerMenu != p.inventoryMenu) return null;
+        Town town = bindingTown(p, ticket.handle());
+        return town != null && ticket.town().equals(town.id()) && town.isMember(p.getUUID())
+                && town.dimension().equals(p.serverLevel().dimension().location().toString()) ? town : null;
+    }
+
     public record Request(int entity, String action, String key, int count, int minimum) implements CustomPacketPayload {
         public static final Type<Request> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "production_request"));
         static final StreamCodec<ByteBuf, Request> CODEC = StreamCodec.composite(
@@ -118,8 +132,7 @@ public final class TownProductionNetwork {
                 return;
             }
             if (opening) {
-                SESSIONS.put(player, new PlanningSession(desk ? access.clerkId() : resident.getUUID(),
-                        town.id(), player.blockPosition(), message.entity()));
+                beginPlanning(player,desk ? access.clerkId() : resident.getUUID(),town,message.entity());
             } else {
                 PlanningSession session = SESSIONS.get(player);
                 if (session == null || session.handle() != message.entity() || (desk
@@ -128,6 +141,16 @@ public final class TownProductionNetwork {
                     reject(player, message, "unavailable");
                     return;
                 }
+            }
+            if ("openSmith".equals(message.action())) {
+                UUID request;
+                try { request = UUID.fromString(message.key()); }
+                catch (IllegalArgumentException malformed) { reject(player, message, "unavailable"); return; }
+                var ticket = SESSIONS.get(player);
+                if (smithTown(player, ticket) == null) reject(player, message, "permission");
+                else if (!SmithOrderNetwork.openPlanning(player, ticket, request))
+                    reject(player, message, "smith_unavailable");
+                return;
             }
             var level = player.serverLevel();
             var plans = TownProduction.get(level);
@@ -193,8 +216,15 @@ public final class TownProductionNetwork {
             }
             ListTag entries = new ListTag();
             var workforce = new java.util.HashSet<ProfessionType>();
-            for (Resident worker : level.getEntities(com.bmf.bmfstown.ModEntities.RESIDENT.get(),
-                    r -> r.isAlive() && townId.equals(r.getIdentity().townId()) && !r.getIdentity().isForeignVisitor())) {
+            var unloadedRoles = java.util.EnumSet.noneOf(ProfessionType.class);
+            for (var member : com.bmf.bmfstown.town.TownResidentDirectory.get(level).residents(townId)) {
+                var entity = level.getEntity(member.id());
+                if (entity == null) {
+                    unloadedRoles.add(member.profession());
+                    continue;
+                }
+                if (!(entity instanceof Resident worker) || !worker.isAlive()
+                        || !townId.equals(worker.getIdentity().townId()) || worker.getIdentity().isForeignVisitor()) continue;
                 var role = worker.getProfession();
                 if (role == ProfessionType.SCHOLAR) {
                     var mode = worker.getWorkMode();
@@ -215,7 +245,7 @@ public final class TownProductionNetwork {
                 var reason = com.bmf.bmfstown.entity.WorkReasons.order(level, townId, entry);
                 if ("waiting".equals(entry.status())) {
                     var role = TownProduction.professionFor(entry.product());
-                    if (!workforce.contains(role)) reason = com.bmf.bmfstown.book.ScholarPlans.message("noWorker", role.displayName());
+                    if (!workforce.contains(role)) reason = unavailableWorkforce(role, unloadedRoles);
                 }
                 if (reason != null && !reason.getString().isBlank()) {
                     String description = Component.Serializer.toJson(reason, level.registryAccess());
@@ -240,18 +270,22 @@ public final class TownProductionNetwork {
             com.bmf.bmfstown.book.BindingOrders.appendPlan(level, town, entries, rules);
             com.bmf.bmfstown.book.ScholarPlans.append(level, townId, entries, rules);
             if (!workforce.contains(ProfessionType.SCHOLAR)) {
-                String missing = Component.Serializer.toJson(com.bmf.bmfstown.book.ScholarPlans.message("noWorker",
-                        ProfessionType.SCHOLAR.displayName()), level.registryAccess());
+                String missing = Component.Serializer.toJson(unavailableWorkforce(ProfessionType.SCHOLAR, unloadedRoles), level.registryAccess());
                 for (var list : java.util.List.of(entries, rules)) {
                     for (int i = 0; i < list.size(); i++) {
                         CompoundTag row = list.getCompound(i);
-                        if (row.hasUUID("Binding") && !row.getBoolean("Satisfied")) row.putString("Reason", missing);
+                        if (row.getBoolean("NeedsWorker") && !row.getBoolean("Satisfied")) row.putString("Reason", missing);
                     }
                 }
             }
             data.put("Rules", rules);
             player.connection.send(new Snapshot(message.entity(), message.action().equals("open"), data));
         });
+    }
+
+    private static Component unavailableWorkforce(ProfessionType role, java.util.Set<ProfessionType> unloaded) {
+        return unloaded.contains(role) ? com.bmf.bmfstown.entity.WorkReasons.reason("worker_unknown", role.displayName())
+                : com.bmf.bmfstown.book.ScholarPlans.message("noWorker", role.displayName());
     }
 
     private static void reject(ServerPlayer player, Request message, String reason) {
@@ -262,6 +296,7 @@ public final class TownProductionNetwork {
         CompoundTag data = new CompoundTag();
         data.putString("Reply", message.action());
         data.putString("Error", reason);
+        if (message.action().equals("openSmith")) data.putString("Request",message.key());
         player.connection.send(new Snapshot(message.entity(), false, data));
     }
 }

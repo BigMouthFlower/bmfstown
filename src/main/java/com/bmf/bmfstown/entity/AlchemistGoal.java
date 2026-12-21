@@ -755,7 +755,8 @@ public class AlchemistGoal extends Goal {
         for (Need need : needs) {
             parts.add(WorkReasons.counted(need.label(), need.count()));
         }
-        return WorkReasons.missing(parts);
+        Component missing = WorkReasons.missing(parts);
+        return this.resident.level() instanceof ServerLevel level ? WorkReasons.stockReason(level, this.resident, missing) : missing;
     }
 
     private Component recipeReason(String key) {

@@ -39,6 +39,40 @@ public final class TownProductionSessionTests {
     }
 
     @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
+    public static void personalSmithPlanRequiresLiveAuthorizedTownTicket(GameTestHelper h) {
+        var level=h.getLevel();
+        BlockPos at=h.absolutePos(new BlockPos(1,1,1));
+        var player=new ServerPlayer(level.getServer(),level,new GameProfile(UUID.randomUUID(),"SmithPlan"),ClientInformation.createDefault());
+        player.setPos(at.getX()+.5,at.getY(),at.getZ()+.5);
+        var data=com.bmf.bmfstown.town.TownSaveData.get(level);
+        var town=new Town(UUID.randomUUID(),"Smith plan","fixture",level.dimension().location().toString(),at,at.offset(10,3,8));
+        data.add(town);
+        town.addMember(UUID.randomUUID(),"Other member");
+        var clerk=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,1,1));
+        clerk.setNoAi(true);
+        clerk.getIdentity().setTownId(town.id());clerk.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER); clerk.syncClient();
+        var smith=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(9,1,1));
+        smith.setNoAi(true);
+        smith.getIdentity().setTownId(town.id());smith.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.BLACKSMITH); smith.syncClient();
+        try {
+            var first=TownProductionNetwork.beginPlanning(player,clerk.getUUID(),town,clerk.getId());
+            h.assertTrue(TownProductionNetwork.smithTown(player,first)==null,"nonmember cannot use a planning handle");
+            town.addMember(player.getUUID(),player.getGameProfile().getName());
+            var live=TownProductionNetwork.beginPlanning(player,clerk.getUUID(),town,clerk.getId());
+            h.assertTrue(TownProductionNetwork.smithTown(player,first)==null,"opening again invalidates the old ticket");
+            h.assertTrue(TownProductionNetwork.smithTown(player,live)==town,"authorized planning membership and live clerk");
+            h.assertTrue(!player.canInteractWithEntity(smith,0),"fixture smith outside direct interaction");
+            h.assertTrue(SmithOrderNetwork.planningCandidate(smith,town.id()),"authorized selection off the in-person smith route");
+            h.assertTrue(!SmithOrderNetwork.planningCandidate(smith,UUID.randomUUID()),"cannot select another town's smith");
+            smith.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR); smith.syncClient();
+            h.assertTrue(!SmithOrderNetwork.planningCandidate(smith,town.id()),"no commission after reassignment");
+            data.removeMember(town,player.getUUID());
+            h.assertTrue(TownProductionNetwork.smithTown(player,live)==null,"losing membership invalidates the old screen");
+            h.succeed();
+        } finally { data.remove(town.id().toString(),null); }
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
     public static void bookkeeperWalkingAwayDoesNotInterruptSaving(GameTestHelper helper) {
         var level = helper.getLevel();
         BlockPos start = helper.absolutePos(new BlockPos(1, 1, 1));

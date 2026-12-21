@@ -1,5 +1,8 @@
 package com.bmf.bmfstown.leisure;
 
+import com.bmf.bmfstown.ModDataComponents;
+import com.bmf.bmfstown.book.BookDraft;
+import com.bmf.bmfstown.book.LibraryReturns;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.config.Speeds;
 import com.bmf.bmfstown.entity.NavOps;
@@ -31,8 +34,8 @@ import java.util.UUID;
  *       阅读逐 tick 累计进 {@code KnowledgeState}（游戏刻、跨段续读、
  *       批注本 1.5 倍速），读满 learnTicks 学成：扣学识、进已学列表、
  *       单选生效；书不消耗，全镇人都能学；</li>
- *   <li><b>闲书</b>：没有可学的技能书时取——读完 600t 结算心情
- *       （批注本 ×1.5）+ 学识 +1（识字教材）。</li>
+ *   <li><b>普通书</b>：先找没读过的书，首次读完有心情和学识奖励；
+ *       没有新书才重读普通书，照常阅读、归还，不重复结算。</li>
  * </ul>
  * 学识循环：闲书 +1 / 技能书 −5（{@code leisure.literacyCost}）——
  * 两种书结构性互锁，货架经济不会倒向任何一边。
@@ -47,6 +50,7 @@ import java.util.UUID;
 public class LibraryReadActivity implements LeisureActivity {
 
     private enum Phase { WALK_TO_SHELF, READ, DONE }
+    private enum Choice { SKILL, UNREAD, REREAD }
 
     private final boolean natural;
     private ReadingPlaces.Source origin;
@@ -99,12 +103,13 @@ public class LibraryReadActivity implements LeisureActivity {
     }
 
     private int alternative(ChiseledBookShelfBlockEntity shelf, Resident r, int except) {
-        int skill = skillSlot(shelf, r, except);
-        return skill >= 0 ? skill : idleSlot(shelf, r, except);
+        return pickSlot(shelf, r, except);
     }
     private ItemStack heldBook = ItemStack.EMPTY;
     /** 手里这本书是否为技能书（特殊书）；闲书 false。 */
     private boolean skillBook;
+    /** 重读只表演已有阅读活动，不再结算首次阅读。 */
+    private boolean rereading;
     /** 技能书的登记表 id（闲书为 null）。 */
     private String skillBookId;
     /** 闲书的倒计时（600t，读完结算）。 */
@@ -150,9 +155,6 @@ public class LibraryReadActivity implements LeisureActivity {
      * 书架上"可学技能书"的最佳槽位（未学过 + 学识够；进度最深的优先续读）；
      * 无则 -1。
      */
-    private int skillSlot(ChiseledBookShelfBlockEntity shelf, Resident resident) {
-        return skillSlot(shelf, resident, -1);
-    }
 
     private int skillSlot(ChiseledBookShelfBlockEntity shelf, Resident resident, int except) {
         var knowledge = resident.getKnowledge();
@@ -162,10 +164,8 @@ public class LibraryReadActivity implements LeisureActivity {
         for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
             if (slot == except) continue;
             ItemStack stack = shelf.getItem(slot);
-            var content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-            if (content == null) {
-                continue;
-            }
+            if (!LibraryReturns.isEligibleBook(stack)) continue;
+            var content = stack.get(ModDataComponents.BOOK_CONTENT.get());
             String id = content.draft().bookId();
             if (id == null
                     || knowledge.isLearned(id)
@@ -182,29 +182,45 @@ public class LibraryReadActivity implements LeisureActivity {
         return bestSkill;
     }
 
-    /** 书架上第一本"没读过的闲书"槽位；无则 -1（读过的不再取）。 */
-    private int idleSlot(ChiseledBookShelfBlockEntity shelf, Resident resident) {
-        return idleSlot(shelf, resident, -1);
-    }
-
-    private int idleSlot(ChiseledBookShelfBlockEntity shelf, Resident resident, int except) {
+    private int idleSlot(ChiseledBookShelfBlockEntity shelf, Resident resident, int except, boolean alreadyRead) {
         var knowledge = resident.getKnowledge();
         for (int slot = 0; slot < shelf.getContainerSize(); slot++) {
             if (slot == except) continue;
             ItemStack stack = shelf.getItem(slot);
-            var content = stack.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-            if (content != null && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Idle idle
-                    && !knowledge.hasReadSeed(idle.seed())) {
+            if (!LibraryReturns.isEligibleBook(stack)) continue;
+            var content = stack.get(ModDataComponents.BOOK_CONTENT.get());
+            if (content.draft() instanceof BookDraft.Idle idle
+                    && knowledge.hasReadSeed(idle.seed()) == alreadyRead) {
                 return slot;
             }
         }
         return -1;
     }
 
-    /** 单架取书：技能书优先（学识够才会到这），否则未读闲书；都没有 -1。 */
+    private int slotFor(ChiseledBookShelfBlockEntity shelf, Resident resident, int except, Choice choice) {
+        return switch (choice) {
+            case SKILL -> skillSlot(shelf, resident, except);
+            case UNREAD -> idleSlot(shelf, resident, except, false);
+            case REREAD -> idleSlot(shelf, resident, except, true);
+        };
+    }
+
     private int pickSlot(ChiseledBookShelfBlockEntity shelf, Resident resident) {
-        int skill = skillSlot(shelf, resident);
-        return skill >= 0 ? skill : idleSlot(shelf, resident);
+        return pickSlot(shelf, resident, -1);
+    }
+
+    private int pickSlot(ChiseledBookShelfBlockEntity shelf, Resident resident, int except) {
+        for (Choice choice : Choice.values()) {
+            int slot = slotFor(shelf, resident, except, choice);
+            if (slot >= 0) return slot;
+        }
+        return -1;
+    }
+
+    private static boolean isReread(Resident resident, ItemStack stack) {
+        var content = stack.get(ModDataComponents.BOOK_CONTENT.get());
+        return content != null && content.draft() instanceof BookDraft.Idle idle
+                && resident.getKnowledge().hasReadSeed(idle.seed());
     }
 
     // ------------------------------------------------------------
@@ -231,49 +247,69 @@ public class LibraryReadActivity implements LeisureActivity {
             return resident.blockPosition().closerThan(sourceShelf, 2.5D)
                     && prepareStand(resident, level, sourceShelf);
         }
-        // 全馆仍先找技能书。一次遍历已有 WORK 范围，保留等距候选；不再为闲书重扫区域。
         var shelves = libraryShelves(level, resident);
-        List<ReadingPlaces.Candidate> nearest = new ArrayList<>();
-        for (boolean skill : new boolean[]{true, false}) {
+        return chooseShelf(resident, level, shelves, true)
+                // 门或局部路径尚未打开时保留旧的有限推进与恢复，不能在能读旧书时
+                // 让墙内的新书高优先级永远占住这个活动。
+                || chooseShelf(resident, level, shelves, false);
+    }
+
+    private boolean chooseShelf(Resident resident, ServerLevel level, List<BlockPos> shelves, boolean checkRoute) {
+        var sorted = shelves.stream()
+                .distinct()
+                .sorted(java.util.Comparator.comparingDouble(resident.blockPosition()::distSqr))
+                .toList();
+        for (Choice tier : Choice.values()) {
+            var nearest = new ArrayList<ReadingPlaces.Candidate>();
             double bestDist = Double.MAX_VALUE;
-            for (BlockPos pos : shelves) {
-                if (!(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) continue;
-                int slot = skill ? skillSlot(shelf, resident) : idleSlot(shelf, resident);
-                if (slot < 0) continue;
+            for (BlockPos pos : sorted) {
                 double distance = resident.blockPosition().distSqr(pos);
-                if (distance > bestDist) continue;
-                if (distance < bestDist) {
-                    nearest.clear();
-                    bestDist = distance;
-                }
-                long progress = skill ? resident.getKnowledge().progressOf(shelf.getItem(slot)
-                        .get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get()).draft().bookId()) : 0;
+                if (distance > bestDist) break;
+                if (!(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) continue;
+                int slot = slotFor(shelf, resident, -1, tier);
+                if (slot < 0 || !availableStand(resident, level, pos, checkRoute)) continue;
+                bestDist = distance;
+                long progress = tier == Choice.SKILL ? resident.getKnowledge().progressOf(shelf.getItem(slot)
+                        .get(ModDataComponents.BOOK_CONTENT.get()).draft().bookId()) : 0;
                 nearest.add(new ReadingPlaces.Candidate(pos, progress));
             }
-            if (!nearest.isEmpty()) break;
-        }
-        if (nearest.isEmpty()) return false;
-        BlockPos best = natural ? ReadingPlaces.choose(resident, level, nearest) : nearest.getFirst().pos();
-        if (prepareStand(resident, level, best)) {
-            this.origin = ReadingPlaces.source(resident, level, best);
-            return true;
-        }
-        // 原架有人或靠不过去：在同一优先级内换架，不把闲书抢到技能书之前。
-        var isSkill = skillSlot((ChiseledBookShelfBlockEntity) level.getBlockEntity(best), resident) >= 0;
-        for (BlockPos other : shelves.stream().sorted(java.util.Comparator.comparingDouble(
-                resident.blockPosition()::distSqr)).limit(8).toList()) {
-            if (other.equals(best) || !(level.getBlockEntity(other) instanceof ChiseledBookShelfBlockEntity rack)
-                    || (isSkill ? skillSlot(rack, resident) : idleSlot(rack, resident)) < 0) continue;
-            if (prepareStand(resident, level, other)) {
-                this.origin = ReadingPlaces.source(resident, level, other);
-                return true;
+            while (!nearest.isEmpty()) {
+                BlockPos best = natural ? ReadingPlaces.choose(resident, level, nearest) : nearest.getFirst().pos();
+                BlockPos stand = LeisurePositions.byShelf(level, resident, best, null,
+                        p -> !checkRoute || reachableStand(resident, level, best, p), true);
+                if (prepareStand(resident, level, best, stand)) {
+                    this.origin = ReadingPlaces.source(resident, level, best);
+                    return true;
+                }
+                nearest.removeIf(c -> c.pos().equals(best));
             }
         }
         return false;
     }
 
+    private boolean availableStand(Resident resident, ServerLevel level, BlockPos shelf, boolean checkRoute) {
+        return LeisurePositions.byShelf(level, resident, shelf, null,
+                p -> !checkRoute || reachableStand(resident, level, shelf, p), false) != null;
+    }
+
+    private boolean reachableStand(Resident resident, ServerLevel level, BlockPos shelf, BlockPos stand) {
+        var room = LeisurePositions.sharedRoom(level, resident, shelf, stand);
+        return room != null && (PlazaGatherActivity.containsResident(room, resident)
+                    && LeisurePositions.arrived(resident, stand) && NavOps.canInteract(resident, shelf, 2.5)
+                || NavOps.canReachStandingSpot(level, resident, stand, approachRange(resident, stand)));
+    }
+
+    private static int approachRange(Resident resident, BlockPos stand) {
+        int distanceWithDetour = net.minecraft.util.Mth.ceil(Math.sqrt(resident.blockPosition().distSqr(stand))) + 10;
+        return distanceWithDetour > resident.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE)
+                ? Math.min(96, distanceWithDetour) : 0;
+    }
     private boolean prepareStand(Resident resident, ServerLevel level, BlockPos shelf) {
-        readingStand = LeisurePositions.byShelf(level, resident, shelf, null);
+        return prepareStand(resident, level, shelf, LeisurePositions.byShelf(level, resident, shelf, null));
+    }
+
+    private boolean prepareStand(Resident resident, ServerLevel level, BlockPos shelf, BlockPos stand) {
+        readingStand = stand;
         if (readingStand == null) return false;
         readRoom = LeisurePositions.sharedRoom(level, resident, shelf, readingStand);
         if (readRoom == null) {
@@ -311,11 +347,8 @@ public class LibraryReadActivity implements LeisureActivity {
         boolean arrived = LeisurePositions.arrived(resident, readingStand)
                 && PlazaGatherActivity.containsResident(readRoom, resident)
                 && NavOps.canInteract(resident, sourceShelf, 2.5);
-        int distanceWithDetour = net.minecraft.util.Mth.ceil(Math.sqrt(
-                resident.blockPosition().distSqr(readingStand))) + 10;
-        int range = distanceWithDetour > resident.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.FOLLOW_RANGE)
-                ? Math.min(96, distanceWithDetour) : 0;
-        var nav = NavOps.approachWithRange(resident, readingStand, Speeds.normal(), arrived, range);
+        var nav = NavOps.approachWithRange(resident, readingStand, Speeds.normal(), arrived,
+                approachRange(resident, readingStand));
         if (nav != NavOps.Nav.STUCK) return nav;
         LeisurePositions.release(level, resident, readingStand);
         readingStand = LeisurePositions.byShelf(level, resident, sourceShelf, readingStand);
@@ -374,6 +407,17 @@ public class LibraryReadActivity implements LeisureActivity {
         }
         // 先重验可借槽。回望不预占、不移动物品；每次进入仍从上面重新选槽。
         if (waitForRecall(resident, level)) return true;
+        if (isReread(resident, shelf.getItem(slot))) {
+            // 路上归架或学成会改变整馆可读性；本段不借旧书，让下一次活动去选新书。
+            for (BlockPos pos : libraryShelves(level, resident)) {
+                // 结伴时同架另一本已分给同伴，不把同一个物理槽同时分给两人。
+                if (pairedSlot >= 0 && pos.equals(sourceShelf)) continue;
+                if (level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity other
+                        && (slotFor(other, resident, -1, Choice.SKILL) >= 0
+                            || slotFor(other, resident, -1, Choice.UNREAD) >= 0)
+                        && availableStand(resident, level, pos, true)) return false;
+            }
+        }
         // ---- 孤儿书回收（v0.10.4.1）：上次会话可能因存档/区块卸载中断，
         //      书滞留在主手（活动状态是瞬态的，装备却随实体落档）——
         //      开新一轮前先送回最近书架（架满进背包），绝不当成"原主手
@@ -408,6 +452,7 @@ public class LibraryReadActivity implements LeisureActivity {
         var content = this.heldBook.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         this.skillBookId = content == null ? null : content.draft().bookId();
         this.skillBook = this.skillBookId != null;
+        this.rereading = isReread(resident, this.heldBook);
         resident.setItemInHand(InteractionHand.MAIN_HAND, this.heldBook);
         resident.getNavigation().stop();
         this.readTicksLeft = Config.LEISURE_IDLE_BOOK_READ.get();
@@ -416,7 +461,7 @@ public class LibraryReadActivity implements LeisureActivity {
         this.sessionTicksLeft = sMin + resident.getRandom().nextInt(Math.max(1, sMax - sMin + 1));
         this.bubbleIn = 100 + resident.getRandom().nextInt(200);
         this.phase = Phase.READ;
-        PreferenceActivities.observed(resident, PreferenceActivities.READING);
+        if (!rereading) PreferenceActivities.observed(resident, PreferenceActivities.READING);
         return true;
     }
 
@@ -487,13 +532,14 @@ public class LibraryReadActivity implements LeisureActivity {
             return true;
         }
         var content = this.heldBook.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
-        if (content != null && content.draft() instanceof com.bmf.bmfstown.book.BookDraft.Idle idle) {
+        if (!rereading && content != null && content.draft() instanceof BookDraft.Idle idle) {
             int mood = Config.LEISURE_MOOD_BONUS.get();
             if (content.annotated()) {
                 mood = Math.max(1, Math.round(mood * 1.5F)); // 批注本 1.5 倍（+5 → +8）
             }
-            ReadingCompletion.finishIdleBook(resident, level, idle.seed(), mood);
-            ReadingPlaces.completed(resident, level, origin, "idle:" + idle.seed());
+            if (ReadingCompletion.finishIdleBook(resident, level, idle.seed(), mood)) {
+                ReadingPlaces.completed(resident, level, origin, "idle:" + idle.seed());
+            }
         }
         return finishReading(resident, level);
     }

@@ -22,6 +22,35 @@ public final class WarriorEscortTests {
     private static final String ROOM = "fireworkstests.room13x6x11";
 
     @GameTest(template = ROOM)
+    public static void wholeWatchUsesDistinctOpposingRanks(GameTestHelper h) {
+        var used=new java.util.HashSet<BlockPos>();
+        for(boolean night:new boolean[]{false,true})for(int i=0;i<13;i++) {
+            var p=WarriorHandoverGoal.rankSlot(BlockPos.ZERO,night,i,26);
+            h.assertTrue(used.add(p),"two soldiers cannot occupy one rank slot");
+            h.assertTrue((p.getX()>0)==night,"incoming and outgoing ranks must face across centre");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM)
+    public static void shiftAllocatesReachableGroundForEveryAvailableGuard(GameTestHelper h) {
+        var level=h.getLevel();
+        for(int x=1;x<=11;x++)for(int z=1;z<=9;z++) {
+            h.setBlock(new BlockPos(x,0,z),Blocks.STONE);
+            for(int y=1;y<=3;y++)h.setBlock(new BlockPos(x,y,z),Blocks.AIR);
+        }
+        var town=new com.bmf.bmfstown.town.Town(java.util.UUID.randomUUID(),"fixture","guard",
+                level.dimension().location().toString(), h.absolutePos(new BlockPos(0,0,0)),
+                h.absolutePos(new BlockPos(12,4,10)));
+        var guards=java.util.List.of(warrior(h,1,1),warrior(h,2,1),warrior(h,3,1),warrior(h,4,1));
+        // Spawn runs before the first gravity tick; GroundPathNavigation refuses all paths while airborne.
+        guards.forEach(r->r.setOnGround(true));
+        var places=WarriorHandoverGoal.layout(level,town,guards,h.absolutePos(new BlockPos(6,1,5)));
+        h.assertTrue(places.size()==4,"all four grounded guards need distinct reachable places; got "+places.size()+" "+places);
+        h.assertTrue(new java.util.HashSet<>(places.values()).size()==4,"guard places overlap");
+        h.succeed();
+    }
+    @GameTest(template = ROOM)
     public static void watchesMeetBeforeBoundaryAndNeverHoldDuty(GameTestHelper h) {
         long absent=Long.MIN_VALUE;
         for (long edge:new long[]{-12000,0,12000,24000,36000}) {
@@ -87,26 +116,48 @@ public final class WarriorEscortTests {
     }
 
     @GameTest(template=ROOM)
-    public static void guardMissedSleepNotForgivenByPostOrRepeatedOnReload(GameTestHelper h) {
+    public static void warriorModesExemptFromMissedSleepWithoutFakingSleptOrRepeatingOnReload(GameTestHelper h) {
         Resident r=warrior(h,2,3);
         r.getIdentity().setTownId(java.util.UUID.randomUUID());
         r.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);
         r.setWorkMode(WorkMode.GUARD_POST,null,r.blockPosition());r.syncClient();
         var level=h.getLevel(); long now=level.getDayTime();
         int lastComplete=WarriorDuty.period(now,WarriorDuty.sleepEnd(false));
-        for (var mode: new WorkMode[]{WorkMode.GUARD_POST,WorkMode.FOLLOW}) {
+        for (var mode: new WorkMode[]{WorkMode.NONE,WorkMode.GUARD_POST,WorkMode.FOLLOW}) {
             r.setWorkMode(mode, mode==WorkMode.FOLLOW ? java.util.UUID.randomUUID() : null,
                     mode==WorkMode.GUARD_POST?r.blockPosition():null);
             var status=r.getStatus();var before=status.save();
             before.putInt("LastSleptNightK",lastComplete-1);before.putInt("SleepChargedNightK",lastComplete-1);
             before.putInt("LastSettledDay",Integer.MIN_VALUE);before.remove("EventCounters");
             status.loadFrom(before);status.tickDaily(r,level);
-            var result=status.save(); int expected=mode==WorkMode.FOLLOW?0:1;
-            h.assertTrue(result.getCompound("EventCounters").getInt("NO_SLEEP")==expected,"Missing sleep: post vs escort exemption");
+            var result=status.save();
+            h.assertTrue(result.getCompound("EventCounters").getInt("NO_SLEEP")==0,
+                    "Local warrior in "+mode+" must be exempt from missed sleep");
+            h.assertTrue(result.getInt("SleepChargedNightK")==lastComplete,
+                    "Local warrior in "+mode+" must advance charged cursor by shift window");
+            h.assertTrue(result.getInt("LastSleptNightK")==lastComplete-1,
+                    "Exempt warrior in "+mode+" must not forge a slept night");
             status.loadFrom(result);status.tickDaily(r,level);
-            h.assertTrue(status.save().getCompound("EventCounters").getInt("NO_SLEEP")==expected
-                    && status.save().getInt("SleepChargedNightK")==lastComplete,"Reload double charged a closed window");
+            var reloaded=status.save();
+            h.assertTrue(reloaded.getCompound("EventCounters").getInt("NO_SLEEP")==0
+                    && reloaded.getInt("SleepChargedNightK")==lastComplete
+                    && reloaded.getInt("LastSleptNightK")==lastComplete-1,
+                    "Reload must neither charge again nor forge sleep for "+mode);
         }
+        r.setWorkMode(WorkMode.NONE,null,null);
+        var stale=r.getStatus().save();
+        stale.putInt("LastSleptNightK",lastComplete-5);
+        stale.putInt("SleepChargedNightK",lastComplete-5);
+        stale.putInt("LastSettledDay",Integer.MIN_VALUE);
+        r.getStatus().loadFrom(stale);
+        r.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.NONE);
+        r.getStatus().tickDaily(r,level);
+        h.assertTrue(r.getStatus().save().getCompound("EventCounters").getInt("NO_SLEEP")==0,
+                "Leaving duty must not retroactively charge missed warrior rest");
+        r.getStatus().loadFrom(stale);
+        r.getStatus().tickDaily(r,level);
+        h.assertTrue(r.getStatus().save().getCompound("EventCounters").getInt("NO_SLEEP")>0,
+                "Ordinary residents still incur missed sleep");
         h.succeed();
     }
 

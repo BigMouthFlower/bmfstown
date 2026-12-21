@@ -27,6 +27,7 @@ public final class SculptureBlock extends HorizontalDirectionalBlock implements 
         var l=c.getLevel();var p=c.getClickedPos();var who=c.getPlayer();var face=c.getHorizontalDirection().getOpposite();
         var form=SculptureForm.of(SculptureCraft.motif(c.getItemInHand(),"Sculpture").getString("Subject"));
         for(int i=0;i<form.height*4;i++) {
+            if(!form.occupies(i))continue;
             var at=offset(p,i);
             if(l.isOutsideBuildHeight(at)||!l.getWorldBorder().isWithinBounds(at)||!l.hasChunkAt(at)
                 ||(i!=0&&!l.getBlockState(at).isAir())||(who!=null&&(!l.mayInteract(who,at)||!who.mayUseItemAt(at,c.getClickedFace(),c.getItemInHand()))))return null;
@@ -45,6 +46,7 @@ public final class SculptureBlock extends HorizontalDirectionalBlock implements 
         if(l.getBlockEntity(p) instanceof SculptureBlockEntity be)be.setMotif(SculptureCraft.motif(item,"Sculpture"));
         var form=s.getValue(SculptureForm.FORM);if(form==SculptureForm.LEGACY)return;
         for(int i=1;i<form.height*4;i++){
+            if(!form.occupies(i))continue;
             var at=offset(p,i);
             l.setBlock(at,SculptureBlocks.PART.get().defaultBlockState().setValue(SculpturePart.CELL,i)
                 .setValue(SculptureForm.FORM,form).setValue(FACING,s.getValue(FACING)),Block.UPDATE_ALL);
@@ -52,8 +54,10 @@ public final class SculptureBlock extends HorizontalDirectionalBlock implements 
     }
     @Override protected void onRemove(BlockState s, Level l, BlockPos p, BlockState next, boolean moved) {
         if(!l.isClientSide&&!s.is(next.getBlock())&&s.getValue(SculptureForm.FORM)!=SculptureForm.LEGACY){
-            for(int i=1;i<s.getValue(SculptureForm.FORM).height*4;i++){
-                var at=offset(p,i);
+            var form=s.getValue(SculptureForm.FORM);
+            for(int i=1;i<form.height*4;i++){
+                if(!form.occupies(i))continue;
+            var at=offset(p,i);
                 var part=l.getBlockState(at);
                 if(part.is(SculptureBlocks.PART.get())&&part.getValue(SculpturePart.CELL)==i)l.removeBlock(at,false);
             }

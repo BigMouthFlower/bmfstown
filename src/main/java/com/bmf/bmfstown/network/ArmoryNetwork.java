@@ -427,6 +427,7 @@ public final class ArmoryNetwork {
             String state;
             if(target.isEmpty()) state="none";
             else if(target.equals(currentId)){state="ok";matched++;}
+            else if(ArmoryOrders.carried(resident,slot,target)){state="carried";matched++;}
             else if(ArmoryOrders.preventsArmorChange(current))state="cursed";
             else if(count>0)state="ready";
             else if(!stockComplete)state="unknown_stock";

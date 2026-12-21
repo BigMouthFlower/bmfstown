@@ -156,6 +156,8 @@ public final class GuardSquads {
             roster.put(id,row);}
         for(Tag item:root.getList("Residents",Tag.TAG_COMPOUND)){var row=(CompoundTag)item;if(!row.hasUUID("Id"))continue;
             var id=row.getUUID("Id");var s=g.membership.get(id);if(s!=null){row.putUUID("Squad",s.id);row.putBoolean("Night",s.night);}
+            String face=level.getEntity(id) instanceof Resident live ? live.getSkinId() : "";
+            row.putString("Skin",face==null || face.isEmpty()?skins.getOrDefault(id,""):face);
             if(level.getEntity(id) instanceof Resident r&&r.getIdentity().profession()==ProfessionType.WARRIOR){
                 row.putString("DutyState",com.bmf.bmfstown.entity.WarriorDuty.mobilized(r)?"mobilized":r.getWorkMode()==WorkMode.FOLLOW?"follow":r.isSleeping()?"sleep":com.bmf.bmfstown.entity.WarriorDuty.scheduled(r)?"duty":"off");
                 row.putString("Mode",switch(r.getWorkMode()){case FOLLOW->"follow";case GUARD_POST->"post";default->"patrol";});

@@ -78,6 +78,12 @@ final class LeisurePositions {
     }
 
     static BlockPos byShelf(ServerLevel level, Resident resident, BlockPos shelf, BlockPos excluded) {
+        return byShelf(level, resident, shelf, excluded, p -> true, true);
+    }
+
+    /** 同一套书架几何选点：调用方可先检查路径且不占点，再给实际选择的站位加占用。 */
+    static BlockPos byShelf(ServerLevel level, Resident resident, BlockPos shelf, BlockPos excluded,
+                            java.util.function.Predicate<BlockPos> route, boolean reserve) {
         if (!level.hasChunkAt(shelf)) return null;
         var state = level.getBlockState(shelf);
         if (!(state.getBlock() instanceof ChiseledBookShelfBlock)) return null;
@@ -112,7 +118,8 @@ final class LeisurePositions {
             // Navigation may initially give only a partial path around a closed door or an
             // unloaded line of sight. Try the legal destination with bounded recovery instead of
             // rejecting the whole library before the resident has taken a step.
-            if (!NavOps.blocked(resident, candidate) && hold(level, resident, candidate)) return candidate;
+            if (!NavOps.blocked(resident, candidate) && route.test(candidate)
+                    && (!reserve || hold(level, resident, candidate))) return candidate;
         }
         return null;
     }

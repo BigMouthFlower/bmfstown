@@ -181,7 +181,8 @@ public final class ThoughtText {
                 case "drink", "food", "meal" -> kind;
                 default -> null;
             };
-            case "pet_adopted", "pet_lost", "pet_favorite", "pet_together", "animal_interaction",
+            case "work_recognized", "combat_rescue_thanks", "combat_rescue_helped",
+                    "pet_adopted", "pet_lost", "pet_favorite", "pet_together", "animal_interaction",
                     "tavern", "weather_neutral", "gear_envy", "timid_scared", "kill",
                     "death_nearby_pos", "death_nearby_neg", "birth_nearby_pos", "birth_nearby_neg" -> type;
             default -> null;
@@ -190,7 +191,7 @@ public final class ThoughtText {
         if (kind.equals("person")) return Component.translatable(DETAIL + detail, payload);
         try {
             var name = ComponentSerialization.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString(payload)).result();
-            if (name.isPresent()) return kind.equals("meal") ? name.get()
+            if (name.isPresent()) return (kind.equals("meal") || type.equals("work_recognized")) ? name.get()
                     : Component.translatable(DETAIL + detail, name.get());
         } catch (RuntimeException ignored) {
             // 损坏的旧参数不能影响其余行。

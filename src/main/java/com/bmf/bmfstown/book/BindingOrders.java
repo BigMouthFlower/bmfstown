@@ -183,6 +183,8 @@ public final class BindingOrders extends SavedData {
         entry.putString("Product", "binding|" + id);
         entry.putString("Book", name);
         entry.putString("Label", source.getString("Label"));
+        entry.putBoolean("NeedsWorker", source.getBoolean("NeedsWorker"));
+        if (source.contains("Reason")) entry.putString("Reason", source.getString("Reason"));
         list.add(0, entry);
     }
 
@@ -964,9 +966,9 @@ public final class BindingOrders extends SavedData {
         }
         boolean materialOk = rule.inlay == BookBinding.Inlay.NONE.ordinal() || level == null
                 || hasMaterialFor(level, town, rule.inlay);
-        String status = Component.translatable(materialOk
-                ? "gui.bmfstown.binding.status.active"
-                : "gui.bmfstown.binding.status.missing_material").getString();
+        Component materialReason = materialOk ? Component.empty() : materialReason(level, town, rule.inlay);
+        String status = materialOk ? Component.translatable("gui.bmfstown.binding.status.active").getString() : materialReason.getString();
+        if (!materialOk) row.putString("Reason", Component.Serializer.toJson(materialReason, registries));
         String label = Component.translatable("gui.bmfstown.binding.label.rule", theme, action, status)
                 .getString();
         row.putString("Key", key);
@@ -1032,14 +1034,22 @@ public final class BindingOrders extends SavedData {
             }
         }
         String status;
-        if (!matches) {
-            status = Component.translatable("gui.bmfstown.binding.status.book_changed").getString();
+        Component reason = Component.empty();
+        if (level == null || (order.shelfPos != null && !level.hasChunkAt(order.shelfPos))) {
+            reason = com.bmf.bmfstown.entity.WorkReasons.reason("target_unloaded", net.minecraft.world.level.block.Blocks.CHISELED_BOOKSHELF.getName());
+            status = reason.getString();
+        } else if (!matches) {
+            reason = Component.translatable("gui.bmfstown.binding.status.book_changed");
+            status = reason.getString();
         } else if (order.inlay != BookBinding.Inlay.NONE.ordinal() && level != null
                 && !hasMaterialFor(level, town, order.inlay)) {
-            status = Component.translatable("gui.bmfstown.binding.status.missing_material").getString();
+            reason = materialReason(level, town, order.inlay);
+            status = reason.getString();
         } else {
+            row.putBoolean("NeedsWorker", true);
             status = Component.translatable("gui.bmfstown.binding.status.waiting_town").getString();
         }
+        if (!reason.getString().isBlank()) row.putString("Reason", Component.Serializer.toJson(reason, registries));
         String bookName = !order.expected.isEmpty()
                 ? order.expected.getHoverName().getString() : themeName(order.theme);
         String label = Component.translatable("gui.bmfstown.binding.label.town",
@@ -1333,6 +1343,19 @@ public final class BindingOrders extends SavedData {
             }
         }
         return null;
+    }
+
+    private static Component materialReason(ServerLevel level, Town town, int inlay) {
+        if (level == null || WorkshopInventory.positions(town).stream().anyMatch(pos -> !level.hasChunkAt(pos)))
+            return com.bmf.bmfstown.entity.WorkReasons.reason("stock_unknown");
+        if (inlay <= 0 || inlay >= BookBinding.Inlay.values().length)
+            return Component.translatable("gui.bmfstown.binding.status.missing_material");
+        var item = BookBinding.material(BookBinding.Inlay.values()[inlay]);
+        if (item == null) return Component.translatable("gui.bmfstown.binding.status.missing_material");
+        var deficit = com.bmf.bmfstown.entity.WorkReasons.reason("missing",
+                com.bmf.bmfstown.entity.WorkReasons.reason("count", new ItemStack(item).getHoverName(), 1));
+        return town.workshop().containers.isEmpty()
+                ? com.bmf.bmfstown.entity.WorkReasons.reason("no_supply_box", deficit) : deficit;
     }
 
     private static boolean hasMaterialFor(ServerLevel level, Town town, int inlayOrdinal) {

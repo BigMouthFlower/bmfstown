@@ -55,10 +55,11 @@ public final class ReadingCompletion {
 
     /** 闲书完成后先按批注折算的基准结算想法，再记读过、学识和总阅读数。 */
     @Occurrence("reading.idle")
-    static void finishIdleBook(Resident reader, ServerLevel level, long seed, int moodGain) {
-        if (reader.getKnowledge().hasReadSeed(seed)) return;
+    static boolean finishIdleBook(Resident reader, ServerLevel level, long seed, int moodGain) {
+        if (reader.getKnowledge().hasReadSeed(seed)) return false;
         Events.happen(reader, level, EventType.READING, (double) moodGain, "idle:" + seed);
         reader.getKnowledge().onIdleBookFinished(seed);
         LifeStories.witnessed(level, reader, LifeStories.Kind.BOOK);
+        return true;
     }
 }

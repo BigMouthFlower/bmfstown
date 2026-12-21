@@ -101,7 +101,20 @@ final class ResidentWorkPage extends ResidentPage {
     int offset() { return workScroll; }
 
     @Override void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
-        if (!orders.open()) perks.tooltip(gfx, mouseX, mouseY);
+        if (orders.open()) return;
+        var resident = this.menu.getResident();
+        var job = currentProfession();
+        if (resident != null && job != null && job != ProfessionType.NONE) {
+            int x = mouseX - host.leftPos(), y = mouseY - host.topPos() - workHintY(job);
+            if (x >= 8 && x < imageWidth - 8 && y >= 0 && y < 10) {
+                Component reason = WorkReasons.get(resident);
+                if (!reason.getString().isEmpty()) {
+                    host.renderScreenTooltip(gfx, List.of(reason), mouseX, mouseY);
+                    return;
+                }
+            }
+        }
+        perks.tooltip(gfx, mouseX, mouseY);
     }
 
     private int drawSegment(GuiGraphics gfx, int x, int y, String text, int color) {

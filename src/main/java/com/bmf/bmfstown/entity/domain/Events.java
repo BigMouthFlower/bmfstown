@@ -144,14 +144,11 @@ public final class Events {
         //    时间口径 dayTime；时间回拨视为过期放行。
         long now = level.getDayTime();
         int townCooldown = spec.townCooldownTicks();
-        if (!townCooldownOk(resident, type, townCooldown, now)) {
-            return false;
-        }
 
         // 先查询限流，行为启动成功后再消耗额度。
         int interval = spec.intervalTicks();
         int daily = spec.dailyLimit();
-        if (!status.allowsInterval(type, interval, now) || !status.allowsDaily(type, daily)) {
+        if (!hasRoom(resident,level,type)) {
             return false;
         }
         if (!spec.startBehavior(resident, level)) {
@@ -203,14 +200,24 @@ public final class Events {
         spec.playPresentation(resident);
         if (spec.directBubbleKey() != null) {
             Component line = Component.translatable(spec.directBubbleKey(), args.directArgs().toArray());
-            if (type == EventType.ANIMAL_INTERACTION) {
-                DialogEngine.sayOrdinary(resident, line);
+            if (spec.waitsForAuthoredLine() || type == EventType.ANIMAL_INTERACTION) {
+                if (!spec.waitsForAuthoredLine() || !net.minecraft.locale.Language.getInstance()
+                        .getOrDefault(spec.directBubbleKey(), "").isBlank()) DialogEngine.sayOrdinary(resident, line);
             } else {
                 // Teaching, sparring results and singing use their own successful performance rules.
                 DialogEngine.sayDirect(resident, line);
             }
         }
         return true;
+    }
+
+    /** Read-only preflight for paired outcomes on the same server tick; never consumes a cooldown. */
+    public static boolean hasRoom(Resident resident,ServerLevel level,EventType type) {
+        var spec=EventSpecs.of(type);
+        long now=level.getDayTime();
+        return townCooldownOk(resident,type,spec.townCooldownTicks(),now)
+                && resident.getStatus().allowsInterval(type,spec.intervalTicks(),now)
+                && resident.getStatus().allowsDaily(type,spec.dailyLimit());
     }
 
     private static void applyMemory(Resident resident, ServerLevel level, Status status,

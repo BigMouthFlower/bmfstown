@@ -1623,7 +1623,7 @@ public class FireworksmanGoal extends Goal {
                 parts.add(WorkReasons.counted(WorkReasons.item(sample.getItem()), gap));
             }
         }
-        return WorkReasons.missing(parts);
+        return WorkReasons.stockReason(level, this.resident, WorkReasons.missing(parts));
     }
 
     private static void addRequirement(List<ItemStack> samples, List<Integer> counts,

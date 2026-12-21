@@ -6,8 +6,7 @@ import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.leisure.FamiliarFaces;
-import com.bmf.bmfstown.social.DialogEngine;
-import net.minecraft.locale.Language;
+import com.bmf.bmfstown.entity.domain.ThoughtText;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -45,7 +44,37 @@ public final class CombatRescue {
         UUID provoker;
         long latest, lastHit = Long.MIN_VALUE, safeSince = -1;
         boolean wasTargeted, deathObserved;
-        final Set<UUID> helpers = new HashSet<>();
+        boolean settled;
+        final Map<UUID, Contribution> helpers = new HashMap<>();
+        void add(UUID helper, boolean redirected, double damage, long tick) {
+            var score=helpers.computeIfAbsent(helper,k -> new Contribution());
+            if (redirected) score.protectedVictim=true;
+            score.damage+=damage;
+            score.first=Math.min(score.first,tick);
+        }
+    }
+    private static final class Contribution {
+        boolean protectedVictim;
+        double damage;
+        long first=Long.MAX_VALUE;
+        void merge(Contribution other) {
+            protectedVictim |= other.protectedVictim;
+            damage+=other.damage; first=Math.min(first,other.first);
+        }
+    }
+    private record Pair(UUID victim,UUID helper) {}
+    private static final java.util.Comparator<Map.Entry<Pair,Contribution>> STRONGEST =
+            java.util.Comparator.<Map.Entry<Pair,Contribution>,Boolean>comparing(e->e.getValue().protectedVictim).reversed()
+            .thenComparing(java.util.Comparator.<Map.Entry<Pair,Contribution>>comparingDouble(e->e.getValue().damage).reversed())
+            .thenComparingLong(e->e.getValue().first).thenComparing(e->e.getKey().victim).thenComparing(e->e.getKey().helper);
+    private static UUID root(Map<UUID,UUID> parents, UUID id) {
+        UUID current=id;
+        while (!parents.getOrDefault(current,current).equals(current)) current=parents.get(current);
+        while (!id.equals(current)) { UUID next=parents.put(id,current); id=next; }
+        return current;
+    }
+    private static void connect(Map<UUID,UUID> parents,UUID a,UUID b) {
+        UUID x=root(parents,a), y=root(parents,b); if(!x.equals(y)) parents.put(y,x);
     }
 
     private CombatRescue() {}
@@ -95,7 +124,7 @@ public final class CombatRescue {
         var t = record(level, enemy, victim);
         if (!helper(victim, actor, t)) return;
         t.wasTargeted = true;
-        t.helpers.add(actor.getUUID());
+        t.add(actor.getUUID(),true,0,level.getGameTime());
         t.latest = level.getGameTime();
         t.safeSince = -1;
     }
@@ -125,7 +154,7 @@ public final class CombatRescue {
             if (level.getEntity(victimId) instanceof Resident victim
                     && (enemy.getTarget() == victim || threat.lastHit >= now - HIT_DANGER_TICKS)
                     && helper(victim, actor, threat)) {
-                threat.helpers.add(actor.getUUID());
+                threat.add(actor.getUUID(),false,event.getNewDamage() + event.getReduction(net.neoforged.neoforge.common.damagesource.DamageContainer.Reduction.ABSORPTION),now);
                 threat.latest = now;
             }
         });
@@ -136,7 +165,7 @@ public final class CombatRescue {
         if (!(attacker instanceof Mob enemy) || !danger(enemy, victim)) return;
         var t = record(level, enemy, victim);
         if (!helper(victim, protector, t)) return;
-        t.helpers.add(protector.getUUID());
+        t.add(protector.getUUID(),true,0,level.getGameTime());
         t.latest = t.lastHit = level.getGameTime();
         t.safeSince = -1;
     }
@@ -157,12 +186,20 @@ public final class CombatRescue {
         if (active == null) return;
         Set<UUID> stillInDanger = new HashSet<>();
         Set<UUID> abandoned = new HashSet<>();
-        Map<UUID, Set<UUID>> ready = new HashMap<>();
+        // Group only enemies, victims and helpers that actually share an encounter.
+        Map<UUID,UUID> parents=new HashMap<>();
+        active.forEach((enemy,column) -> column.forEach((victim,t) -> {
+            connect(parents,enemy,victim);
+            for (UUID helper:t.helpers.keySet()) connect(parents,enemy,helper);
+        }));
+        Map<UUID,Map<Pair,Contribution>> ready=new HashMap<>();
+        Set<UUID> settled=new HashSet<>();
         active.forEach((enemyId, column) -> {
             Entity found = level.getEntity(enemyId);
             for (var row : column.entrySet()) {
                 UUID id = row.getKey();
                 var t = row.getValue();
+                if (t.settled) settled.add(root(parents,id));
                 if (!(level.getEntity(id) instanceof Resident victim) || !victim.isAlive()) {
                     t.latest = Long.MIN_VALUE;
                     continue;
@@ -175,7 +212,7 @@ public final class CombatRescue {
                     continue;
                 }
                 if (found != null && found.isAlive()) t.deathObserved = false;
-                if (found == null && t.safeSince < 0 && !t.deathObserved) {
+                if (found == null && !t.deathObserved) {
                     // A missing entity without a death receipt is not a successful rescue.
                     if (t.wasTargeted || t.lastHit != Long.MIN_VALUE) {
                         if (t.latest < now - FORGET_TICKS) abandoned.add(id);
@@ -187,40 +224,60 @@ public final class CombatRescue {
                     stillInDanger.add(id);
                     continue;
                 }
+                if (t.settled && found instanceof Mob m && m.getTarget()!=null && m.getTarget().isAlive()) t.latest=now;
                 if (t.safeSince < 0) t.safeSince = now;  // defeated or has really disengaged
                 if (now - t.safeSince < QUIET_TICKS) {
                     if (t.wasTargeted || t.lastHit != Long.MIN_VALUE || !t.helpers.isEmpty()) stillInDanger.add(id);
                 } else if (!t.helpers.isEmpty()) {
-                    ready.computeIfAbsent(id, k -> new HashSet<>()).addAll(t.helpers);
+                    var candidates=ready.computeIfAbsent(root(parents,id), k->new HashMap<>());
+                    t.helpers.forEach((helper,score)->candidates.computeIfAbsent(new Pair(id,helper),k->new Contribution()).merge(score));
                 }
             }
         });
-        for (UUID lost : abandoned) active.values().forEach(column -> column.remove(lost));
-        ready.forEach((id, helpers) -> {
-            if (abandoned.contains(id) || stillInDanger.contains(id) || !(level.getEntity(id) instanceof Resident victim)) return;
-            // Multiple threatening enemies can be resolved together; one acknowledgement per beneficiary.
-            boolean thanked = false;
-            for (UUID helperId : helpers.stream().sorted().toList()) {
-                if (!(level.getEntity(helperId) instanceof LivingEntity actor) || !actor.isAlive()
-                        || HARMERS.getOrDefault(victim, Map.of()).getOrDefault(helperId, Long.MIN_VALUE)
-                            >= now - FORGET_TICKS) continue;
-                thank(level, victim, actor, !thanked);
-                thanked = true;
+        Set<UUID> unsafe=new HashSet<>();
+        for (UUID id:stillInDanger) unsafe.add(root(parents,id));
+        for (UUID id:abandoned) unsafe.add(root(parents,id));
+        for (UUID id:abandoned) active.values().forEach(column -> column.remove(id));
+        for (var fight:ready.entrySet()) {
+            UUID group=fight.getKey();
+            if (unsafe.contains(group) || settled.contains(group)) continue;
+            for (var candidate:fight.getValue().entrySet().stream().sorted(STRONGEST).toList()) {
+                Pair pair=candidate.getKey();
+                if (!(level.getEntity(pair.victim) instanceof Resident victim) || !victim.isAlive()
+                        || !(level.getEntity(pair.helper) instanceof LivingEntity actor) || !actor.isAlive()
+                        || actor.isSpectator() || HARMERS.getOrDefault(victim,Map.of())
+                          .getOrDefault(pair.helper,Long.MIN_VALUE)>=now-FORGET_TICKS) continue;
+                thank(level,victim,actor);
+                settled.add(group);
+                break;
             }
-            active.values().forEach(column -> { var t = column.get(id); if (t != null) t.helpers.clear(); });
-        });
+        }
+        active.forEach((enemy,column)->column.forEach((victim,t)->{
+            if (settled.contains(root(parents,victim))) t.settled=true;
+        }));
         active.values().forEach(column -> column.values().removeIf(t ->
-                t.latest == Long.MIN_VALUE || t.safeSince < 0 && t.latest < now - FORGET_TICKS
-                        || t.safeSince >= 0 && now - t.safeSince >= QUIET_TICKS && t.helpers.isEmpty()));
+                t.latest == Long.MIN_VALUE || t.latest < now-FORGET_TICKS
+                        || !t.settled && t.safeSince >= 0 && now - t.safeSince >= QUIET_TICKS && t.helpers.isEmpty()));
+        // A dead opponent cannot return to the fight. The other live rows already carry the receipt;
+        // leaving dead rows would spuriously bridge a later independent fight through the same helper.
+        active.forEach((enemy,column)->column.values().removeIf(t->t.settled && t.deathObserved));
         active.values().removeIf(Map::isEmpty);
         if (active.isEmpty()) LEVELS.remove(level);
     }
 
     @Occurrence(value = "combat.ordinary_rescue", topic = "combat")
-    private static void thank(ServerLevel level, Resident victim, LivingEntity actor, boolean present) {
-        if (actor instanceof Resident friend) FamiliarFaces.afterSharedAction(level, victim, friend);
-        if (!present || !Events.happen(victim, level, EventType.COMBAT_RESCUE_THANKS)) return;
-        if (!Language.getInstance().getOrDefault(THANKS, "").isBlank())
-            DialogEngine.sayOrdinary(victim, Component.translatable(THANKS, actor.getDisplayName()));
+    private static void thank(ServerLevel level, Resident victim, LivingEntity actor) {
+        if (!Events.hasRoom(victim,level,EventType.COMBAT_RESCUE_THANKS)
+                || actor instanceof Resident r && !Events.hasRoom(r,level,EventType.COMBAT_RESCUE_HELPED)) return;
+        if (actor instanceof Resident friend) {
+            FamiliarFaces.afterSharedAction(level, victim, friend);
+            var helped = victim.getName().copy().setStyle(net.minecraft.network.chat.Style.EMPTY);
+            Events.happenWith(friend, level, EventType.COMBAT_RESCUE_HELPED, null,
+                    new Events.Args(null, ThoughtText.label(helped), null, null, null, null, java.util.List.of(helped)));
+        }
+        Component name = actor.getName().copy().setStyle(net.minecraft.network.chat.Style.EMPTY);
+        Component description = actor instanceof ServerPlayer ? Component.translatable("entity.bmfstown.rescue.player_name",name) : name;
+        Events.happenWith(victim, level, EventType.COMBAT_RESCUE_THANKS, null,
+                new Events.Args(null, ThoughtText.label(description), null, null, null, null, java.util.List.of(name)));
     }
 }

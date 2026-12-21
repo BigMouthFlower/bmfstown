@@ -3412,27 +3412,27 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     private void notifyShortage(ServerLevel level, Stock stock) {
         int target = Math.max(1, Config.TAVERN_STOCK_TARGET.get());
         List<String> missing = new ArrayList<>();
-        ItemStack firstMissing = null;
+        List<net.minecraft.network.chat.Component> deficits = new ArrayList<>();
         // 奶/蜜维护过菜单门（2026-11-18 实测）：蛋酒不在菜单就不该喊缺奶——
         // 基液需求跟着闭包走，菜单没这道菜，原料就不维护。
         java.util.Set<Item> wanted = menuClosure(level, tavernMenu());
         if (closureUsesSource(level, wanted, Items.MILK_BUCKET)
                 && stock.milk() < target) {
             missing.add(JobKit.label(new ItemStack(Items.MILK_BUCKET), target - stock.milk()));
-            if (firstMissing == null) firstMissing = new ItemStack(Items.MILK_BUCKET);
+            deficits.add(WorkReasons.counted(new ItemStack(Items.MILK_BUCKET).getHoverName(), target - stock.milk()));
         }
         if (closureUsesSource(level, wanted, Items.HONEY_BOTTLE)
                 && stock.honey() < target) {
             missing.add(JobKit.label(new ItemStack(Items.HONEY_BOTTLE), target - stock.honey()));
-            if (firstMissing == null) firstMissing = new ItemStack(Items.HONEY_BOTTLE);
+            deficits.add(WorkReasons.counted(new ItemStack(Items.HONEY_BOTTLE).getHoverName(), target - stock.honey()));
         }
         if (stock.nausea() < target) {
             missing.add(JobKit.label(NAUSEA_SAMPLE, target - stock.nausea()));
-            if (firstMissing == null) firstMissing = NAUSEA_SAMPLE;
+            deficits.add(WorkReasons.counted(NAUSEA_SAMPLE.getHoverName(), target - stock.nausea()));
         }
         if (this.lastBrewMissing != null) {
             for (ItemStack st : this.lastBrewMissing) {
-                if (firstMissing == null) firstMissing = st;
+                deficits.add(WorkReasons.counted(st.getHoverName(), 1));
                 missing.add(JobKit.label(st, 1));
             }
         }
@@ -3442,9 +3442,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             }
             return;
         }
-        if (firstMissing != null) {
-            WorkReasons.set(this.resident,
-                    WorkReasons.reason("missing", firstMissing.getHoverName()));
+        if (!deficits.isEmpty()) {
+            WorkReasons.set(this.resident, WorkReasons.missing(deficits));
             this.shortageReasonSet = true;
         }
         JobKit.shortage(level, this.resident, net.minecraft.network.chat.Component

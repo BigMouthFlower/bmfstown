@@ -93,6 +93,8 @@ public final class JobKit {
         List<Long> broken = null;
         for (Long p : reg.containers) {
             BlockPos pos = BlockPos.of(p);
+            // An unloaded chest is unobservable, not broken. Do not load its chunk or unregister it.
+            if (!level.hasChunkAt(pos)) continue;
             if (containerAt(level, pos) != null) {
                 out.add(pos);
             } else if (broken == null) {

@@ -109,13 +109,13 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
                 }
                 if(source instanceof BookkeepingDeskScreen desk && packet.entity()<0){
                     var screen=new ArmoryScreen(packet,null);screen.deskParent=desk;
-                    game.setScreen(openingSquads ? new GuardDesk(screen, true) : screen);
+                    game.setScreen(openingSquads ? new GuardDesk(screen, true) : GuardDesk.equipment(screen));
                 }else if (source instanceof ResidentScreen resident
                         && game.player.containerMenu == resident.getMenu()) {
                     ResidentReturn origin = resident.returnPoint();
                     game.player.closeContainer();
                     var screen = new ArmoryScreen(packet, origin);
-                    game.setScreen(openingSquads ? new GuardDesk(screen, true) : screen);
+                    game.setScreen(openingSquads ? new GuardDesk(screen, true) : GuardDesk.equipment(screen));
                 }
             }
             return;
@@ -325,14 +325,31 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             }
             line.append(I18n.get("gui.bmfstown.armory.missing", String.join(", ", names)));
         }
+        Set<String> carried = new LinkedHashSet<>();
+        boolean unknownStock = false;
         for (Tag raw : row.getList("Slots", Tag.TAG_COMPOUND)) {
-            if ("unknown_stock".equals(((CompoundTag) raw).getString("State"))) {
-                if (!line.isEmpty()) {
-                    line.append(" · ");
+            CompoundTag slotTag = (CompoundTag) raw;
+            String state = slotTag.getString("State");
+            if ("carried".equals(state)) {
+                String target = slotTag.getString("Target");
+                if (!target.isEmpty()) {
+                    carried.add(itemName(target));
                 }
-                line.append(I18n.get("gui.bmfstown.armory.slot_state.unknown_stock"));
-                break;
+            } else if ("unknown_stock".equals(state)) {
+                unknownStock = true;
             }
+        }
+        if (!carried.isEmpty()) {
+            if (!line.isEmpty()) {
+                line.append(" · ");
+            }
+            line.append(I18n.get("gui.bmfstown.armory.carried", String.join(", ", carried)));
+        }
+        if (unknownStock) {
+            if (!line.isEmpty()) {
+                line.append(" · ");
+            }
+            line.append(I18n.get("gui.bmfstown.armory.slot_state.unknown_stock"));
         }
         if (row.getBoolean("Repair")) {
             if (!line.isEmpty()) {
@@ -525,7 +542,8 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             int ly = listY();
             int fy = footerY();
             int half = (lw - 2) / 2;
-            if (inRect(mouseX, mouseY, lx+58, fy, lw-58, 16)) {
+            boolean teams = inRect(mouseX, mouseY, lx, top()+4, 64, 16);
+            if (teams || inRect(mouseX, mouseY, lx+58, fy, lw-58, 16)) {
                 if (!pendingSave.isEmpty() || pendingRepair != null) return true;
                 if (dirty) {
                     minecraft.setScreen(new DraftConfirmation(this, yes -> {
@@ -533,10 +551,10 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
                         if (yes) {
                             dirty = false;
                             applySnapshot(snapshot, false);
-                            minecraft.setScreen(new GuardDesk(this, false));
+                            minecraft.setScreen(teams ? GuardDesk.equipment(this) : new GuardDesk(this, false));
                         }
                     }));
-                } else minecraft.setScreen(new GuardDesk(this, false));
+                } else minecraft.setScreen(teams ? GuardDesk.equipment(this) : new GuardDesk(this, false));
                 return true;
             }
             if (inRect(mouseX, mouseY, left() + 8, fy, 55, 16)) {
@@ -632,7 +650,9 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
         int fy = footerY();
         int contentY = contentY();
         String header = I18n.get("gui.bmfstown.armory.header", snapshot.getString("Town"));
-        drawCentered(gfx, header, left(), panelWidth(), top() + 7, INVENTORY.title());
+        INVENTORY.button(gfx,lx,top()+4,64,16,inRect(mouseX,mouseY,lx,top()+4,64,16),pendingSave.isEmpty() && pendingRepair==null);
+        drawCentered(gfx,I18n.get("gui.bmfstown.guards.team_gear"),lx,64,top()+8,TEXT);
+        drawCentered(gfx, font.plainSubstrByWidth(header,panelWidth()-150), left(), panelWidth(), top() + 7, INVENTORY.title());
 
         int half = (lw - 2) / 2;
         INVENTORY.button(gfx, lx, contentY, half, 14, inRect(mouseX, mouseY, lx, contentY, half, 14), true);
@@ -666,9 +686,11 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             boolean sel = selected.contains(id);
             INVENTORY.row(gfx, lx, y, lw, ROW_H - 2, hover, sel);
             com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, lx + 4, y + 4, sel);
+            ResidentPortrait.drawFace(gfx, row.getString("Skin"), lx + 18, y + 3, 16);
+            int textX = lx + 38;
             gfx.drawString(font, font.plainSubstrByWidth(residentName(row),
-                            Math.max(8, repairX - (lx + 18) - 2)),
-                    lx + 18, y + 2, sel ? HEADING : TEXT, false);
+                            Math.max(8, repairX - textX - 2)),
+                    textX, y + 2, sel ? HEADING : TEXT, false);
             boolean repairOn = row.getBoolean("Repair");
             boolean repairHover = inRect(mouseX, mouseY, repairX, y + 2, repairW, 12);
             INVENTORY.button(gfx, repairX, y + 2, repairW, 12, repairHover,
@@ -682,19 +704,19 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             String progress = !live ? I18n.get("gui.bmfstown.guards.unloaded")
                     : configured > 0 ? I18n.get("gui.bmfstown.armory.progress", matched, configured)
                     : I18n.get("gui.bmfstown.armory.not_configured");
-            gfx.drawString(font, font.plainSubstrByWidth(progress, lw - 22), lx + 18, y + 14,
+            gfx.drawString(font, font.plainSubstrByWidth(progress, lw - 42), textX, y + 14,
                     !live ? MUTED : configured > 0 && matched >= configured ? GREEN : TEXT, false);
             String line3 = summaryLine(row);
             if (!line3.isEmpty()) {
                 boolean missing = !row.getList("Missing", Tag.TAG_STRING).isEmpty();
-                gfx.drawString(font, font.plainSubstrByWidth(line3, lw - 22), lx + 18, y + 25,
+                gfx.drawString(font, font.plainSubstrByWidth(line3, lw - 42), textX, y + 25,
                         missing ? AMBER : MUTED, false);
             }
             if(live && row.getBoolean("Warrior") && !row.getString("DutyState").isBlank()){
                 String shift=I18n.get("gui.bmfstown.guards."+(row.getBoolean("Night")?"night":"day"));
                 String phase=I18n.get("gui.bmfstown.guards."+row.getString("DutyState"));
                 drawFitted(gfx,shift+" · "+phase+" · "+namedRef(row,"Squad","Squads","independent"),
-                        lx+18,y+33,lw-22,MUTED);
+                        textX,y+33,lw-42,MUTED);
             }
             if (hover) {
                 hoverRow = row;
@@ -830,8 +852,14 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             String target = slotTag.getString("Target");
             if (target.isEmpty() && slotTag.getString("Current").isEmpty()) continue;
             String key = "gui.bmfstown.armory.slot." + slotTag.getString("Slot");
-            String state = I18n.get("gui.bmfstown.armory.slot_state." + slotTag.getString("State"));
-            lines.add(Component.literal(I18n.get(key) + ": " + (slotTag.getString("Current").isEmpty()?"—":itemName(slotTag.getString("Current"))) + " → " + (target.isEmpty()?"—":itemName(target)) + " · " + state));
+            String stateId = slotTag.getString("State");
+            String state = I18n.get("gui.bmfstown.armory.slot_state." + stateId);
+            String current = slotTag.getString("Current");
+            if ("carried".equals(stateId)) {
+                lines.add(Component.literal(I18n.get(key) + ": " + (target.isEmpty() ? "—" : itemName(target)) + " · " + state));
+            } else {
+                lines.add(Component.literal(I18n.get(key) + ": " + (current.isEmpty()?"—":itemName(current)) + " → " + (target.isEmpty()?"—":itemName(target)) + " · " + state));
+            }
         }
         String repair = repairStatus(row);
         if (!repair.isEmpty()) {

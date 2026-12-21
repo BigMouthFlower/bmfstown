@@ -85,26 +85,29 @@ public class ScholarGoal extends Goal {
 
     @Override
     public boolean canUse() {
-        if (this.resident.localDutyBlocked()) {
-            return false; // 城外回城期间挂起（2026-11-19 #91b）
-        }
-        if (this.resident.getProfession() != com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR
-                || this.resident.isSleeping() || this.resident.isForaging()
+        if (this.resident.getProfession() != ProfessionType.SCHOLAR) return false;
+        if (this.resident.localDutyBlocked() || this.resident.isSleeping() || this.resident.isForaging()
                 || this.resident.getFollowResidentId() != null) {
-            return false; // 跟随观察中不写书
+            WorkReasons.clear(resident);
+            return false;
         }
         WorkMode mode = this.resident.getWorkMode();
         if (mode != WorkMode.WRITE && mode != WorkMode.COPY) {
+            WorkReasons.clear(resident);
             return false; // 未选写书/抄书模式 = 不干活（与战士的跟随/站岗同款语义）
         }
         ServerLevel gateLevel = serverLevel();
         if (gateLevel != null && !com.bmf.bmfstown.calendar.TownCalendar
                 .get(gateLevel).isWorkday(gateLevel)) {
+            WorkReasons.clear(resident);
             return false; // 周末（周六日）不写书，进闲暇池
         }
         ServerLevel level = serverLevel();
-        if (level == null || !inWorkHours(level) || this.resident.getIdentity().townId() == null
-                || level.getGameTime() < this.retryWorkAt) return false;
+        if (level == null || !inWorkHours(level) || this.resident.getIdentity().townId() == null) {
+            WorkReasons.clear(resident);
+            return false;
+        }
+        if (level.getGameTime() < this.retryWorkAt) return false;
         ScholarPlans.prepare(level, resident);
         if (!activeWip().isEmpty()) {
             BookContent content = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
@@ -607,10 +610,12 @@ public class ScholarGoal extends Goal {
                 return true;
             }
         }
+        var missing = new java.util.ArrayList<net.minecraft.network.chat.Component>();
+        if (!anyBook) missing.add(WorkReasons.counted(new ItemStack(Items.BOOK).getHoverName(), 1));
+        if (!anyInk) missing.add(WorkReasons.counted(new ItemStack(Items.INK_SAC).getHoverName(), 1));
         WorkReasons.set(resident, blocked ? WorkReasons.reason("path", Blocks.CHEST.getName())
-                : anyBook && anyInk ? ScholarPlans.message("together")
-                : WorkReasons.reason("missing", !anyBook && !anyInk ? ScholarPlans.message("both")
-                : new ItemStack(anyBook ? Items.INK_SAC : Items.BOOK).getHoverName()));
+                : libraryPartUnloaded(level) ? WorkReasons.reason("library_unknown")
+                : anyBook && anyInk ? ScholarPlans.message("together") : WorkReasons.missing(missing));
         return false;
     }
 
@@ -626,7 +631,8 @@ public class ScholarGoal extends Goal {
                 break;
             }
         }
-        if (first == null) WorkReasons.set(resident, WorkReasons.reason(reason, Blocks.LECTERN.getName()));
+        if (first == null) WorkReasons.set(resident, "station".equals(reason) && libraryPartUnloaded(level)
+                ? WorkReasons.reason("library_unknown") : WorkReasons.reason(reason, Blocks.LECTERN.getName()));
         this.lecternPos = first;
         jobState().putLibraryLectern(first);
         return first != null;
@@ -643,7 +649,11 @@ public class ScholarGoal extends Goal {
         if (finished.isEmpty()) return;
         content = finished.get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         if (shelf == null || !insertShelf(level, shelf, finished)) {
-            ScholarPlans.returnBook(level, resident, finished);
+            if (!ScholarPlans.shelveOrKeep(level, resident, finished)) {
+                WorkReasons.recent(resident, shelfFeedback(level));
+            } else WorkReasons.clear(resident);
+        } else {
+            WorkReasons.clear(resident);
         }
         setActiveWip(ItemStack.EMPTY);
         this.resident.setScholarVisual(false);
@@ -654,6 +664,24 @@ public class ScholarGoal extends Goal {
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.BOOKS_WRITTEN, 1);
         this.resident.syncClient();
+    }
+
+    private boolean libraryPartUnloaded(ServerLevel level) {
+        Town town = townOf(level);
+        if (town != null) for (TownZone zone : town.zones(TownWandMode.WORK)) {
+            for (int x = zone.min().getX() >> 4; x <= (zone.max().getX() >> 4); x++)
+                for (int z = zone.min().getZ() >> 4; z <= (zone.max().getZ() >> 4); z++)
+                    if (!level.hasChunk(x, z)) return true;
+        }
+        return false;
+    }
+
+    private net.minecraft.network.chat.Component shelfFeedback(ServerLevel level) {
+        if (libraryPartUnloaded(level)) return WorkReasons.reason("library_unknown");
+        var shelves = libraryBlocks(level, Blocks.CHISELED_BOOKSHELF);
+        if (shelves.isEmpty()) return WorkReasons.reason("station", Blocks.CHISELED_BOOKSHELF.getName());
+        boolean full = shelves.stream().allMatch(pos -> !validShelf(level, pos));
+        return WorkReasons.reason(full ? "shelves_full" : "shelf_unavailable");
     }
 
     /** 图书馆区（WORK 选区）内的所有指定方块位置。 */

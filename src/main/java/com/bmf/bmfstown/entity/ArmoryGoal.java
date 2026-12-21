@@ -72,7 +72,9 @@ public class ArmoryGoal extends Goal {
                 name = new ItemStack(item).getHoverName();
             }
         }
-        WorkReasons.set(this.resident, WorkReasons.reason("missing", name));
+        Component missing = WorkReasons.reason("missing", WorkReasons.counted(name, 1));
+        WorkReasons.set(this.resident, this.resident.level() instanceof ServerLevel level
+                ? WorkReasons.stockReason(level, this.resident, missing) : missing);
     }
 
     public ArmoryGoal(Resident resident) {
@@ -161,7 +163,8 @@ public class ArmoryGoal extends Goal {
         }
         ItemStack current = this.resident.getItemBySlot(this.activeSlot.equipmentSlot());
         String currentId = current.isEmpty() ? "" : ArmoryOrders.itemId(current.getItem());
-        if (currentId.equals(target) || ArmoryOrders.preventsArmorChange(current)) {
+        if (currentId.equals(target) || ArmoryOrders.carried(resident, activeSlot, target)
+                || ArmoryOrders.preventsArmorChange(current)) {
             return false;
         }
         return true;
@@ -239,7 +242,8 @@ public class ArmoryGoal extends Goal {
         }
         ItemStack current = this.resident.getItemBySlot(this.activeSlot.equipmentSlot());
         String currentId = current.isEmpty() ? "" : ArmoryOrders.itemId(current.getItem());
-        if (currentId.equals(target) || ArmoryOrders.preventsArmorChange(current)) {
+        if (currentId.equals(target) || ArmoryOrders.carried(resident, activeSlot, target)
+                || ArmoryOrders.preventsArmorChange(current)) {
             this.clearReason();
             this.finish(now + SWAP_COOLDOWN);
             return;
@@ -250,7 +254,8 @@ public class ArmoryGoal extends Goal {
             this.resident.onEquipChanged();
             this.finish(now + SWAP_COOLDOWN);
         } else {
-            if (!current.isEmpty() && this.tracked()) {
+            var source = WorkshopInventory.loadedContainer(level, town, this.chestPos);
+            if (!current.isEmpty() && this.tracked() && source != null && containsTarget(source, this.activeSlot, target)) {
                 WorkReasons.set(this.resident, WorkReasons.reason("storage"));
             } else {
                 this.missingReason(target);
@@ -315,7 +320,8 @@ public class ArmoryGoal extends Goal {
             }
             ItemStack current = resident.getItemBySlot(slot.equipmentSlot());
             String currentId = current.isEmpty() ? "" : ArmoryOrders.itemId(current.getItem());
-            if (!currentId.equals(target) && !ArmoryOrders.preventsArmorChange(current)) {
+            if (!currentId.equals(target) && !ArmoryOrders.carried(resident, slot, target)
+                    && !ArmoryOrders.preventsArmorChange(current)) {
                 pending.add(slot);
             }
         }
@@ -376,7 +382,8 @@ public class ArmoryGoal extends Goal {
         EquipmentSlot equipmentSlot = slot.equipmentSlot();
         ItemStack current = resident.getItemBySlot(equipmentSlot);
         String currentId = current.isEmpty() ? "" : ArmoryOrders.itemId(current.getItem());
-        if (currentId.equals(targetItemId) || ArmoryOrders.preventsArmorChange(current)) {
+        if (currentId.equals(targetItemId) || ArmoryOrders.carried(resident, slot, targetItemId)
+                || ArmoryOrders.preventsArmorChange(current)) {
             return false;
         }
 

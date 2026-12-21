@@ -357,8 +357,8 @@ public final class Config {
 
     /** 昨晚没睡的每日心情减量；连续没睡逐夜叠加、不封顶；0 = 关闭（v0.8.1）。 */
     public static final ModConfigSpec.IntValue MOOD_NO_SLEEP = BUILDER
-            .comment("昨晚没睡的每日心情减量（连续没睡逐夜叠加不封顶；战士守夜豁免）；0 = 关闭",
-                    "Daily mood loss for not sleeping (stacks per missed night, uncapped; warriors on duty exempt); 0 = disabled")
+            .comment("昨晚没睡的每日心情减量（连续没睡逐夜叠加不封顶；本镇战士豁免）；0 = 关闭",
+                    "Daily mood loss for not sleeping (stacks per missed night, uncapped; local warriors exempt); 0 = disabled")
             .defineInRange("mood.noSleep", 3, 0, 100);
 
     public static final ModConfigSpec.IntValue MOOD_MEMORY_PENALTY = BUILDER

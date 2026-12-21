@@ -79,7 +79,7 @@ public class EquipmentRepairGoal extends Goal {
         Component name = material == null || material.isEmpty()
                 ? Component.translatable("work.bmfstown.label.repair_material")
                 : material.getHoverName();
-        this.setReason(WorkReasons.reason("missing", name));
+        this.setReason(WorkReasons.reason("missing", WorkReasons.counted(name, 1)));
     }
 
     private static Component stationLabel(SmithWork.Station station) {
@@ -484,7 +484,7 @@ public class EquipmentRepairGoal extends Goal {
         if(heatStation==null){
             heatStation=SmithFacilities.nearest(level,self.boundTown(),self,type);
             if(heatStation==null){
-                this.setReason(WorkReasons.reason("station", stationLabel(type)));
+                this.setReason(SmithFacilities.unavailable(level,self,type));
                 finish(level,10);
                 return;
             }
@@ -514,6 +514,7 @@ public class EquipmentRepairGoal extends Goal {
         if(++heatStage<steps.size()){workNote.putInt("Stage",heatStage);workNote.putInt("Worked",0);return;}
         if (EquipmentRepairRules.stillMatches(customer,session.slot(),session.expected())
                 && com.bmf.bmfstown.smith.SmithGear.install(EquipmentRepairRules.stackAt(customer,session.slot()),heat,ItemStack.EMPTY,level.registryAccess())) {
+            com.bmf.bmfstown.workmanship.WorkCredit.processed(self,EquipmentRepairRules.stackAt(customer,session.slot()),heat);
             SmithWork.awardCompletion(self, op);
             SmithWork.finishSound(level,self,lastStation);
             this.clearReason();

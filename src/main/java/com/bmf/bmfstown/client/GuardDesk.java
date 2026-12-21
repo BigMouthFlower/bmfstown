@@ -47,6 +47,12 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
     private String display(CompoundTag r){String s=r.getString("Name");return s.isBlank()&&r.hasUUID("Id")?r.getUUID("Id").toString():s;}
     private enum Tab { SQUADS, MEMBERS, ADD, PROFILES, EDIT, APPLY, NAME }
     private final boolean squadRoot;
+    private boolean equipment;
+    static GuardDesk equipment(ArmoryScreen host) {
+        var desk = new GuardDesk(host, true);
+        desk.equipment = true;
+        return desk;
+    }
     private Tab tab;
     private UUID squad, profile;
     private final Set<UUID> members = new LinkedHashSet<>();
@@ -145,7 +151,7 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
         input=null;filter=null;
         button(l,t+5,48,Component.translatable("gui.back"),this::onClose,!pending);
         var help=button(l+w-18,t+5,18,Component.literal("?"),
-                ()->minecraft.setScreen(new GuideScreen(squadRoot&&tab!=Tab.APPLY?"warrior_squads":"equipment_plans",this)),!pending);
+                ()->minecraft.setScreen(new GuideScreen(squadRoot&&!equipment&&tab!=Tab.APPLY?"warrior_squads":"equipment_plans",this)),!pending);
         help.setTooltip(net.minecraft.client.gui.components.Tooltip.create(tr("help")));
         if(editing()){
             input=new EditBox(font,l+1,t+28,w-2,17,tr("name"));
@@ -163,7 +169,12 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
             filter.setResponder(s->{search=s;offset=0;});
             addRenderableWidget(filter);
         }
-        if(tab==Tab.SQUADS) button(l,fy,w,tr("new_squad"),()->nameSquad(null),!pending);
+        if(tab==Tab.SQUADS && equipment) {
+            int third=w/3;
+            button(l,fy,third-1,tr("individual_gear"),()->minecraft.setScreen(host),!pending);
+            button(l+third,fy,third-1,tr("profiles"),()->switchTo(Tab.PROFILES),!pending);
+            button(l+2*third,fy,w-2*third,tr("manage"),()->minecraft.setScreen(new GuardDesk(host,true)),!pending);
+        } else if(tab==Tab.SQUADS) button(l,fy,w,tr("new_squad"),()->nameSquad(null),!pending);
         if(tab==Tab.NAME) button(l,fy,w,tr("save"),this::saveSquad,!pending);
         if(tab==Tab.EDIT) {
             int a=profile==null?w:w/2;
@@ -260,7 +271,7 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
     }
     private Component heading(){
         return switch(tab){
-            case SQUADS -> tr("manage");
+            case SQUADS -> tr(equipment?"team_gear":"manage");
             case MEMBERS -> tr("roster",row("Squads",squad).getString("Name"));
             case ADD -> tr("available",row("Squads",squad).getString("Name"));
             case APPLY -> tr("for_squad",row("Squads",squad).getString("Name"));
@@ -275,7 +286,7 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
     }
     private int iconStart(){
         return left()+span()-7-19*(tab==Tab.SQUADS?6:
-                tab==Tab.PROFILES?(host.selection().isEmpty()?3:4):0);
+                tab==Tab.PROFILES?(equipment||host.selection().isEmpty()?3:4):0);
     }
     private int shiftWidth(){return Math.max(font.width(tr("day")),font.width(tr("night")))+8;}
     private int memberWidth(CompoundTag r){return font.width(count(r))+10;}
@@ -300,9 +311,26 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
             else if(over)tip=Component.literal(display(r));
             return;
         }
+        if(equipment && tab==Tab.SQUADS){
+            String plan=r.hasUUID("Plan")?display(row("Profiles",r.getUUID("Plan"))):tr("unassigned").getString();
+            String detail=tr(r.getBoolean("Night")?"night":"day").getString()+" · "+count(r).getString()+" · "+plan;
+            int bx=end-76;
+            text(g,display(r),l+5,y+2,bx-l-8,INVENTORY.ink());
+            text(g,detail,l+5,y+13,bx-l-8,INVENTORY.muted());
+            INVENTORY.button(g,bx,y+2,74,18,over,!pending);
+            var label=tr("choose_gear");
+            g.drawString(font,label,bx+(74-font.width(label))/2,y+7,INVENTORY.ink(),false);
+            if(over)tip=Component.literal(display(r)+" · "+detail);
+            return;
+        }
         if(tab==Tab.APPLY){
-            text(g,display(r),l+5,y+7,end-l-10,INVENTORY.ink());
+            int first=end-18*SLOTS.length;
+            text(g,display(r),l+5,y+7,first-l-8,INVENTORY.ink());
             if(over)tip=tr("apply_named",display(r),display(row("Squads",squad)));
+            for(int i=0;i<SLOTS.length;i++){
+                var stack=ArmoryScreen.itemStack(r.getCompound("Targets").getString(SLOTS[i]));
+                if(!stack.isEmpty())g.renderItem(stack,first+18*i,y+3);
+            }
             return;
         }
         int x=iconStart();
@@ -361,7 +389,7 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
         }else if(tab!=Tab.NAME){
             var items=entries();
             UiScroll bar=scroll(items.size());
-            if(items.isEmpty())text(g,tr(!search.isBlank()?"no_match":tab==Tab.ADD?"no_available":tab==Tab.MEMBERS?"no_members":tab==Tab.SQUADS?"no_squads":"no_plans").getString(),l+4,listY()+6,w-8,INVENTORY.muted());
+            if(items.isEmpty())text(g,tr(!search.isBlank()?"no_match":tab==Tab.ADD?"no_available":tab==Tab.MEMBERS?"no_members":tab==Tab.SQUADS?(equipment?"no_gear_squads":"no_squads"):"no_plans").getString(),l+4,listY()+6,w-8,INVENTORY.muted());
             for(int i=0;i<rows()&&offset+i<items.size();i++)renderRow(g,items.get(offset+i),listY()+i*ROW,mx,my);
             if(bar.maximum()>0)INVENTORY.scroll(g,l+w-5,5,bar);
         }
@@ -389,11 +417,17 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
         if(tab==Tab.PROFILES){
             profile=id;
             if(icon==2) confirm(()->profile("profileDelete"));
-            else if(icon==3)profile("profileApply");
+            else if(icon==3 && !equipment && !host.selection().isEmpty())profile("profileApply");
             else edit(id,icon==1);
             return;
         }
         squad=id;
+        if(equipment){
+            if(r.getList("Members",Tag.TAG_COMPOUND).isEmpty()){message=tr("empty_squad").getString();return;}
+            if(list("Profiles").isEmpty()){switchTo(Tab.PROFILES);message=tr("create_first").getString();return;}
+            switchTo(Tab.APPLY);
+            return;
+        }
         int shift=iconStart()-2*shiftWidth();
         if(mx<shift) {switchTo(Tab.MEMBERS);return;}
         if(mx<iconStart()){
@@ -457,7 +491,7 @@ final class GuardDesk extends Screen implements UiNavigation.ExitChain {
             case NAME -> leave(()->switchTo(Tab.SQUADS));
             case APPLY, MEMBERS -> switchTo(Tab.SQUADS);
             case EDIT -> leave(()->switchTo(Tab.PROFILES));
-            case PROFILES -> minecraft.setScreen(host);
+            case PROFILES -> { if(equipment)switchTo(Tab.SQUADS); else minecraft.setScreen(host); }
             case SQUADS -> host.onClose();
         }
     }

@@ -948,8 +948,10 @@ public class WorkerGoal extends Goal {
         JobState job = this.resident.getJobState();
         if (this.townOrder != null && job.townOrderTown() != null) {
             if (this.craft != null && (this.townBatchTrimmed || !this.townOrder.open() || !job.takesTownOrders() || !job.workerEnabled())) {
+                // A distant chest queues this predicate for a later tick, after stop() clears craft.
+                var ingredients = List.copyOf(this.craft.requirements());
                 JobKit.giveBack(level, this.resident, validContainers(level), stack ->
-                        !JobKit.isPersonal(stack) && this.craft.requirements().stream().anyMatch(req -> req.matches(stack)));
+                        !JobKit.isPersonal(stack) && ingredients.stream().anyMatch(req -> req.matches(stack)));
             }
             TownProduction.get(level).release(job.townOrderTown(), this.townOrder, this.resident.getUUID());
         }
@@ -1118,7 +1120,7 @@ public class WorkerGoal extends Goal {
                 have[i] += countMatching(c, reqs.get(i).ingredient());
             }
         }
-        return this.missingFromHave(reqs, have, sets);
+        return WorkReasons.stockReason(level, this.resident, this.missingFromHave(reqs, have, sets));
     }
 
     private Component inventoryMissingReason(WorkshopCraft order, int sets) {

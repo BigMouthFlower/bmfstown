@@ -3,11 +3,11 @@ package com.bmf.bmfstown.mixin;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.smith.SmithEquipmentEvents;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -28,19 +28,17 @@ abstract class ChainArmorHudMixin {
             quarters += (int) Math.round(2 * SmithEquipmentEvents.chainArmor(player.getItemBySlot(slot), slot));
         }
         if (quarters == 0 || player.getArmorValue() <= 0) return;
-        double armor = player.getAttributeValue(Attributes.ARMOR);
-        int start = Math.clamp((int) Math.floor((armor * 2) - quarters + 0.00001), 0, 40 - quarters);
         int glyphY = y - (rows - 1) * height - 10;
-        int end = start + quarters;
+        // The atlas stacks 9x9 interiors at 1x through 6x, with a transparent vanilla outline.
+        int scale = Math.clamp((int) Minecraft.getInstance().getWindow().getGuiScale(), 1, 6);
+        int v = 9 * scale * (scale - 1) / 2;
         RenderSystem.enableBlend();
         try {
-            for (int glyph = start / 4; glyph <= (end - 1) / 4; glyph++) {
-                int left = Math.max(0, start - glyph * 4) * 2;
-                // Adjacent HUD glyphs overlap by one pixel; only the last glyph owns its ninth column.
-                int right = Math.min(4, end - glyph * 4) * 2;
-                if (glyph == 9 && right == 8) right = 9;
-                graphics.blit(BMF_CHAIN, x + glyph * 8 + left, glyphY,
-                        (float) left, 0.0f, right - left, 9, 9, 9);
+            for (int glyph = 0; quarters > 0 && glyph < 10; glyph++, quarters -= 4) {
+                // Clip from the left shoulder. The first and last columns belong to the outline.
+                int width = 1 + Math.round(7 * Math.min(quarters, 4) / 4f);
+                graphics.blit(BMF_CHAIN, x + glyph * 8, glyphY, width, 9,
+                        0f, (float) v, width * scale, 9 * scale, 54, 189);
             }
         } finally {
             RenderSystem.disableBlend();

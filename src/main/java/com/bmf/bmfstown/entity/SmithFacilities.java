@@ -50,13 +50,16 @@ public final class SmithFacilities {
             case CAULDRON -> Blocks.WATER_CAULDRON.getName();
         };
         String reason = "station";
+        boolean unknown = false;
         if (town != null) for (long key : candidates(level, town, station)) {
             BlockPos pos = BlockPos.of(key);
-            if (!town.contains(pos) || !matches(level, pos, station)) continue;
+            if (!town.contains(pos)) continue;
+            if (!level.hasChunkAt(pos)) { unknown = true; continue; }
+            if (!matches(level, pos, station)) continue;
             if (NavOps.blocked(smith, pos)) return WorkReasons.reason("path", name);
             if (occupied(level, pos, smith)) reason = "busy";
         }
-        return WorkReasons.reason(reason, name);
+        return WorkReasons.reason(unknown && "station".equals(reason) ? "station_unknown" : reason, name);
     }
 
     public static String missing(Resident r,String action){

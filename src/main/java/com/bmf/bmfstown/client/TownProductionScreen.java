@@ -68,6 +68,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private int first;
     private int selected;
     private String savedBinding = "";
+    private java.util.UUID smithRequest;
     private String pickedProduct = "";
     private List<String> matches = List.of();
     private List<ClientAlchemyCatalog.Entry> knownPotions = List.of();
@@ -136,6 +137,13 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private void receiveData(CompoundTag data) {
         String reply = data.getString("Reply");
         String error = data.getString("Error");
+        if (reply.equals("openSmith")) {
+            if (smithRequest != null && smithRequest.toString().equals(data.getString("Request"))) {
+                smithRequest = null;
+                showFeedback(error.isEmpty() ? "smith_unavailable" : error, true);
+            }
+            return;
+        }
         if (reply.equals("supplyPreview")) {
             supplyPending = false;
             if (!error.isEmpty() || data.getBoolean("Rejected")) {
@@ -346,17 +354,39 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         return Math.max(1, Math.min(5, (panelHeight - 85) / ROW_HEIGHT));
     }
 
+    private int producerTabWidth() {
+        int tabs = automatic ? 4 : 5;
+        return (panelWidth - 22 - (tabs - 1) * 2) / tabs;
+    }
+
+    boolean takeSmithOpening(java.util.UUID request) {
+        if (!editing || automatic || !request.equals(smithRequest)) return false;
+        smithRequest = null;
+        feedback = "";
+        return true;
+    }
+
+    private void openSmithOrder() {
+        if (automatic || !pendingSave.isEmpty()) return;
+        smithRequest = java.util.UUID.randomUUID();
+        send("openSmith", smithRequest.toString(), 0, 0);
+    }
+
     private void rebuild() {
         clearWidgets();
         int right = left + panelWidth;
         if (editing) {
-            int tabWidth = (panelWidth - 28) / 4;
+            int tabWidth = producerTabWidth();
             button("kind.workshop", left + 11, top + 24, tabWidth, () -> chooseProducer(ProfessionType.WORKER));
             button("kind.alchemy", left + 13 + tabWidth, top + 24, tabWidth, () -> chooseProducer(ProfessionType.ALCHEMIST));
             button("kind.fireworks", left + 15 + tabWidth * 2, top + 24, tabWidth, () -> chooseProducer(ProfessionType.FIREWORKSMAN));
             button("kind.scholar", left + 17 + tabWidth * 3, top + 24, tabWidth, () -> {
-                if (pendingSave.isEmpty()) BindingScreen.open(entity, false);
+                if (pendingSave.isEmpty()) { smithRequest = null; BindingScreen.open(entity, false); }
             });
+            if (!automatic) {
+                var smith = button("kind.smith", left + 19 + tabWidth * 4, top + 24, tabWidth, this::openSmithOrder);
+                smith.setTooltip(net.minecraft.client.gui.components.Tooltip.create(label("smith_personal")));
+            }
             search = new EditBox(font, left + 11, top + 49, panelWidth - 22, 19, label("search"));
             search.setHint(label("search"));
             search.setResponder(this::filterProducts);
@@ -561,6 +591,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private static final List<String> CONTAINER_LABELS = List.of("potion.drink", "potion.splash", "potion.lingering");
 
     private void chooseProducer(ProfessionType choice) {
+        smithRequest = null;
         if (!pendingSave.isEmpty() || producer == choice) {
             return;
         }
@@ -665,6 +696,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private void backToList() {
+        smithRequest = null;
         editing = false;
         feedback = pendingSave.isEmpty() ? "" : "saving";
         feedbackError = false;
@@ -1036,7 +1068,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     private void renderEditor(GuiGraphics gfx, int mouseX, int mouseY) {
         int indexOfProducer = producer == ProfessionType.WORKER ? 0 : producer == ProfessionType.ALCHEMIST ? 1 : 2;
-        int tabWidth = (panelWidth - 28) / 4;
+        int tabWidth = producerTabWidth();
         int tabX = left + 11 + indexOfProducer * (tabWidth + 2);
         gfx.fill(tabX + 1, top + 43, tabX + tabWidth - 1, top + 45, HEADING);
         gfx.drawString(font, label(automatic ? "target" : "quantity"), amount.getX(), amount.getY() - 11, TEXT, false);

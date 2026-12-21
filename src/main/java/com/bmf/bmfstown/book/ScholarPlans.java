@@ -153,8 +153,14 @@ public final class ScholarPlans {
     }
 
     public static void returnBook(ServerLevel level, Resident r, ItemStack book) {
+        shelveOrKeep(level, r, book);
+    }
+
+    public static boolean shelveOrKeep(ServerLevel level, Resident r, ItemStack book) {
         LibraryReturns.markPendingReturn(book);
-        if (!LibraryReturns.tryShelve(level, r, book)) LibraryReturns.stowOrDrop(r, book);
+        if (LibraryReturns.tryShelve(level, r, book)) return true;
+        LibraryReturns.stowOrDrop(r, book);
+        return false;
     }
 
     public static boolean cancel(ServerLevel level, UUID town, String key) {
@@ -370,7 +376,9 @@ public final class ScholarPlans {
                     label.append(" · ").append(r.getName());
                 } else reason = message("unloaded");
             } else if (!rule || job.getBoolean("Running") || !job.contains("Stock")) {
-                reason = message(TownProduction.get(level).hasBookkeeper(town, level.getGameTime()) ? "waiting" : "clerk");
+                boolean clerk = TownProduction.get(level).hasBookkeeper(town, level.getGameTime());
+                row.putBoolean("NeedsWorker", clerk);
+                reason = message(clerk ? "waiting" : "clerk");
             }
             row.putBoolean("Satisfied", rule && job.contains("Stock") && !job.getBoolean("Running"));
             row.putString("Label", label.getString());

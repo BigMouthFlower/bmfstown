@@ -273,6 +273,78 @@ public final class WorkReasonsTests {
                 }).thenSucceed();
     }
 
+    @GameTest(template = ROOM, batch = "workReasons")
+    public static void unloadedSupplyBoxDoesNotVanishOrBecomeMissing(GameTestHelper helper) {
+        var setup = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1), new BlockPos(11, 0, 9), 0);
+        var town = setup.town();
+        var level = helper.getLevel();
+        var worker = producer(helper, town, ProfessionType.WORKER, new BlockPos(3,1,3));
+        var pos = helper.absolutePos(new BlockPos(1_000_000, 0, 1_000_000));
+        helper.assertTrue(!level.hasChunkAt(pos), "fixture chunk must not be loaded");
+        var boxes = town.workshop().containers;
+        boxes.add(pos.asLong());
+        Component shortage = WorkReasons.missing(java.util.List.of(WorkReasons.counted(WorkReasons.item(Items.STICK), 2)));
+        helper.assertTrue(!JobKit.validContainers(level, town.workshop()).contains(pos)
+                && boxes.contains(pos.asLong()) && !level.hasChunkAt(pos), "do not unregister or load unseen stock");
+        helper.assertTrue(hasKey(WorkReasons.stockReason(level,worker,shortage), "gui.bmfstown.work.reason.stock_unknown"), "partial stock is unknown");
+        boxes.remove(pos.asLong());
+        helper.assertTrue(WorkReasons.stockReason(level,worker,shortage) == shortage, "fully observed stock gives exact deficit");
+        boxes.clear();
+        helper.assertTrue(hasKey(WorkReasons.stockReason(level,worker,shortage), "gui.bmfstown.work.reason.no_supply_box"), "no registration is not a stock count");
+        WorkReasons.set(worker, shortage);
+        worker.changeProfession(ProfessionType.SCHOLAR);
+        helper.assertTrue(WorkReasons.get(worker).getString().isEmpty(), "old profession warning must not carry over");
+        worker.discard();
+        TownSaveData.get(level).remove(town.id().toString(), null);
+        helper.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "workReasons")
+    public static void interruptedWorkerKeepsReturnRecipeAfterStop(GameTestHelper helper) {
+        var setup = AlchemyScaffold.prepareTown(helper, new BlockPos(1, 0, 1), new BlockPos(11, 0, 9), 0);
+        var town = setup.town();
+        var level = helper.getLevel();
+        var worker = producer(helper, town, ProfessionType.WORKER, new BlockPos(10,1,2));
+        var inv = worker.getInventory();
+        inv.clearContent();
+        inv.setItem(0,new ItemStack(Items.STICK, 3));
+        inv.setItem(1,new ItemStack(Items.REDSTONE, 5));
+        inv.setItem(2,new ItemStack(Items.APPLE, 1));
+        var chest = setup.chest(helper);
+        chest.clearContent();
+        var recipe = new com.bmf.bmfstown.entity.profile.WorkshopCraft(Items.REDSTONE_TORCH,1,0,java.util.List.of(
+                new com.bmf.bmfstown.entity.profile.WorkshopCraft.Req(net.minecraft.world.item.crafting.Ingredient.of(Items.STICK),1),
+                new com.bmf.bmfstown.entity.profile.WorkshopCraft.Req(net.minecraft.world.item.crafting.Ingredient.of(Items.REDSTONE),1)));
+        var production = TownProduction.get(level);
+        var order = production.add(town.id(),"minecraft:redstone_torch",1,false);
+        worker.getJobState().setTownOrder(town.id(), order.id());
+        var goal = new WorkerGoal(worker);
+        // Seed a worker with an already active recipe, then run the production cancellation/stop/recovery sequence.
+        try {
+            for (var property : java.util.Map.of("townWork", (Object)true, "townId", town.id(), "townOrder", order, "craft", recipe).entrySet()) {
+                var f = WorkerGoal.class.getDeclaredField(property.getKey());
+                f.setAccessible(true);
+                f.set(goal, property.getValue());
+            }
+        } catch (ReflectiveOperationException ex) { throw new AssertionError(ex); }
+        production.cancel(town.id(),order.id());
+        goal.stop();
+        helper.assertTrue(worker.getPendingReturn()!=null && chest.countItem(Items.REDSTONE)==0, "distant return remains queued, not teleported");
+        var near = helper.absolutePos(setup.chestRel().east());
+        worker.setPos(near.getX()+0.5, near.getY(), near.getZ()+0.5);
+        var returns = new ReturnCargoGoal(worker);
+        returns.start();
+        returns.tick();
+        returns.tick();
+        helper.assertTrue(worker.getPendingReturn()==null && chest.countItem(Items.STICK)==3 && chest.countItem(Items.REDSTONE)==5
+                && inv.countItem(Items.REDSTONE)==0 && inv.countItem(Items.STICK)==0, "return both ingredients once after craft reset");
+        helper.assertTrue(inv.countItem(Items.APPLE)==1 && chest.countItem(Items.REDSTONE_TORCH)==0 && inv.countItem(Items.REDSTONE_TORCH)==0,
+                "leave personal property, do not issue a product for a cancelled order");
+        worker.discard();
+        TownSaveData.get(level).remove(town.id().toString(),null);
+        helper.succeed();
+    }
+
     private static Resident producer(GameTestHelper helper, Town town, ProfessionType profession, BlockPos pos) {
         Resident resident = helper.spawn(ModEntities.RESIDENT.get(), pos);
         resident.getIdentity().setProfession(profession);

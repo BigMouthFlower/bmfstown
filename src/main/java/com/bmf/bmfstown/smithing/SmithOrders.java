@@ -77,6 +77,7 @@ public final class SmithOrders extends SavedData {
         else if(op.equals("repair_wing")){var wing=SmithGear.part(item,"wing",l.registryAccess());if(wing.isEmpty()||!wing.isDamaged())return false;wing.setDamageValue(0);SmithGear.updateWing(item,wing,l.registryAccess());}
         else if(op.equals("rename"))item.set(DataComponents.CUSTOM_NAME,Component.literal(o.getString("Name")));
         else if(!SmithOrderGear.process(l,item,op,o.getList("Paid",Tag.TAG_COMPOUND),extras))return false;
+        com.bmf.bmfstown.workmanship.WorkCredit.processed(s,item,op);
         o.put("Item",item.save(l.registryAccess()));o.put("Paid",saveItems(l,extras));o.putBoolean("Done",true);o.putBoolean("Deliver",true);d.setDirty();
         // Mark the durable escrow as done before granting XP. Delivery, manual pickup and
         // a repeated completion call cannot settle this order a second time.

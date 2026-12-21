@@ -674,6 +674,11 @@ public final class Status {
     //  睡眠结算
     // ==========================================================
 
+    /** Changing back to ordinary nights must not charge for closed duty windows. */
+    public void leaveWarriorDuty(long now) {
+        lastChargedNightK = (int) Math.floorDiv(now, 24000L) - 1;
+    }
+
     /** 夜序号：dayTime t 所属夜晚的编号。 */
     private static int nightIndex(long dayTime) {
         return (int) Math.floorDiv(dayTime - 12000L, 24000L);
@@ -688,7 +693,7 @@ public final class Status {
 
     /**
      * 结算 8：昨晚睡了吗。每个完整结束的夜检查一次，漏夜逐个叠加惩罚；
-     * 战士守夜豁免（不罚但账本推进）。
+     * 本镇战士（巡逻 NONE / 站岗 / 跟随）一律免缺觉，但游标仍按班次睡眠窗口推进。
      */
     @Occurrence(value="sleep.nightBalance", topic="sleep.night")
     private void settleSleep(Resident resident, ServerLevel level) {
@@ -724,7 +729,7 @@ public final class Status {
             return;
         }
 
-        if (warrior ? resident.getJobState().workMode() == WorkMode.FOLLOW : resident.getJobState().workMode() != WorkMode.NONE) {
+        if (warrior || resident.getJobState().workMode() != WorkMode.NONE) {
             this.lastChargedNightK = kLastComplete;
             return;
         }

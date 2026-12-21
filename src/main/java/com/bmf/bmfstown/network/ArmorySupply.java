@@ -29,6 +29,7 @@ final class ArmorySupply {
                 var current=resident.getItemBySlot(target.getKey().equipmentSlot());
                 String id=target.getValue();
                 if (id.isBlank() || (!current.isEmpty() && id.equals(ArmoryOrders.itemId(current.getItem())))
+                        || ArmoryOrders.carried(resident,target.getKey(),id)
                         || ArmoryOrders.preventsArmorChange(current)) continue;
                 demand.merge(id,1,Integer::sum);
             }

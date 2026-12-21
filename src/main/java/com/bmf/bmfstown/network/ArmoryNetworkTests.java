@@ -335,6 +335,22 @@ public final class ArmoryNetworkTests {
         h.assertTrue(missingRow != null && missingRow.getList("Missing", Tag.TAG_STRING).size() == 1
                 && missingRow.getList("Missing", Tag.TAG_STRING).getString(0).equals("minecraft:diamond_sword"),
                 "缺货目标在快照缺料列表显示");
+        target.getInventory().setItem(26,new ItemStack(Items.DIAMOND_SWORD));
+        var carried = ArmoryNetwork.process(player,new ArmoryNetwork.Request(bookkeeper.getId(),"read",new CompoundTag()));
+        var packed = rowFor(carried.getList("Residents",Tag.TAG_COMPOUND),target.getUUID());
+        h.assertTrue(packed.getInt("Matched")==missingRow.getInt("Matched")+1
+                && packed.getList("Missing",Tag.TAG_STRING).isEmpty()
+                && packed.getList("Slots",Tag.TAG_COMPOUND).getCompound(0).getString("State").equals("carried"),
+                "收起目标武器后配装齐备，未拿在手中不算缺货");
+        var preview=new CompoundTag();
+        ArmorySupply.process(level,town,com.bmf.bmfstown.town.TownProduction.get(level),
+                java.util.List.of("minecraft:diamond_sword"),false,"",preview);
+        h.assertTrue(preview.getList("SupplyRows",Tag.TAG_COMPOUND).isEmpty(),"背包中的剑不触发补货");
+        chest.setItem(0,new ItemStack(Items.DIAMOND_SWORD));
+        h.assertTrue(!com.bmf.bmfstown.entity.ArmoryGoal.trySwap(level,town,target,ArmoryOrders.Slot.WEAPON,"minecraft:diamond_sword")
+                && !chest.getItem(0).isEmpty(),"已经携带时不重复领剑");
+        chest.setItem(0, ItemStack.EMPTY);
+        target.getInventory().setItem(26,ItemStack.EMPTY);
         CompoundTag keepMissing = new CompoundTag();
         keepMissing.putString("weapon", "minecraft:diamond_sword");
         keepMissing.putString("head", "minecraft:iron_helmet");

@@ -133,6 +133,152 @@ public class LibraryPracticeTests {
         helper.succeed();
     }
 
+    private static ItemStack readingBook(Resident resident, BookDraft draft, String scribe) {
+        var edition = new ItemStack(ModItems.FINISHED_BOOK.get());
+        edition.set(ModDataComponents.BOOK_CONTENT.get(), new BookContent(resident.getIdentity().townId(),
+                java.util.List.of("第一作者"), draft, 1000L, 1000L, true, !scribe.isEmpty()));
+        if (!scribe.isEmpty()) {
+            edition.set(ModDataComponents.BOOK_COPIED.get(), true);
+            edition.set(ModDataComponents.BOOK_CREDITS.get(), new com.bmf.bmfstown.book.BookCredits(
+                    java.util.List.of(UUID.randomUUID()), UUID.randomUUID(), scribe));
+            edition.set(DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal("馆藏 " + scribe));
+            com.bmf.bmfstown.book.BookBinding.applyPaid(edition,
+                    com.bmf.bmfstown.book.BookBinding.Inlay.DIAMOND);
+        }
+        return edition;
+    }
+
+    private static void finishOrdinaryReading(GameTestHelper helper, Scene scene, ItemStack expected) {
+        var r = scene.resident();
+        var level = helper.getLevel();
+        var reading = new LibraryReadActivity();
+        helper.assertTrue(reading.canStart(r, level) && reading.start(r, level)
+                && reading.tick(r, level) && reading.isReading(), "应在馆内取书并进入完整阅读");
+        var held = r.getMainHandItem().copy();
+        com.bmf.bmfstown.book.LibraryReturns.clearPendingReturn(held);
+        helper.assertTrue(ItemStack.isSameItemSameComponents(expected, held), "择书顺序或版次错误");
+        int ticks = Config.LEISURE_IDLE_BOOK_READ.get();
+        for (int i = 1; i < ticks; i++) {
+            helper.assertTrue(reading.tick(r, level), "普通书在读完整时长前不得结算或归还");
+        }
+        helper.assertTrue(!reading.tick(r, level) && r.getMainHandItem().isEmpty(),
+                "普通书读完整时长后归还，主手清空");
+        for (int i = 0; i < scene.shelf().getContainerSize(); i++) {
+            if (ItemStack.isSameItemSameComponents(expected, scene.shelf().getItem(i))) return;
+        }
+        helper.fail("应归还原来的这册（署名和装帧不变），没有丢书或置换");
+    }
+
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void ordinaryRereadAfterNewBooksOnly(GameTestHelper helper) {
+        var sc = scene(helper, true);
+        var r = sc.resident();
+        var known = new BookDraft.Idle(50L);
+        var original = readingBook(r, known, "");
+        var copyA = readingBook(r, known, "甲抄");
+        var copyB = readingBook(r, known, "乙抄");
+        var knowledge = r.getKnowledge();
+        // 副本先读（带批注、装帧、新名称与独立抄写者）仍只认原作品身份。
+        sc.shelf().setItem(0, copyA.copy());
+        finishOrdinaryReading(helper, sc, copyA);
+        helper.assertTrue(knowledge.literacy()==1 && knowledge.totalBooksRead()==1 && knowledge.hasReadSeed(50L),
+                "副本首次读完获得一次学识");
+        var archived = r.getPersistentData().getList("bmfstown:completed_readings_v1", net.minecraft.nbt.Tag.TAG_COMPOUND).copy();
+        int mood = r.getStatus().mood(), thoughts = r.getStatus().thoughts().size();
+        knowledge.loadFrom(knowledge.save());
+
+        // 仅有一本读过的书也能正常阅读。原本、其他抄本、重新解析的物品皆无新奖励。
+        sc.shelf().setItem(0, original.copy());
+        finishOrdinaryReading(helper, sc, original);
+        sc.shelf().setItem(1, ItemStack.parse(r.registryAccess(), copyB.save(r.registryAccess())).orElseThrow());
+        finishOrdinaryReading(helper, sc, original);
+        sc.shelf().removeItem(0, 1);
+        finishOrdinaryReading(helper, sc, copyB);
+        helper.assertTrue(knowledge.literacy()==1 && knowledge.totalBooksRead()==1
+                && r.getStatus().mood()==mood && r.getStatus().thoughts().size()==thoughts
+                && r.getPersistentData().getList("bmfstown:completed_readings_v1", net.minecraft.nbt.Tag.TAG_COMPOUND).equals(archived),
+                "重读不增加学识、计数、首次心情、想法，不写新地点记忆");
+
+        // 较后槽后来加入新书且正好是原本：压过前面的旧抄本；新书的抄本随后也不再算首次。
+        var fresh = new BookDraft.Idle(91L);
+        var freshOriginal = readingBook(r, fresh, "");
+        var freshCopy = readingBook(r, fresh, "丙抄");
+        sc.shelf().setItem(1, freshOriginal.copy());
+        finishOrdinaryReading(helper, sc, freshOriginal);
+        sc.shelf().setItem(1, freshCopy.copy());
+        sc.shelf().removeItem(0, 1);
+        finishOrdinaryReading(helper, sc, freshCopy);
+        helper.assertTrue(knowledge.literacy()==2 && knowledge.totalBooksRead()==2 && knowledge.hasReadSeed(91L),
+                "新作品优先；原本先读时以后读抄本也不再奖励");
+        helper.succeed();
+    }
+
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void inaccessibleFreshBookDoesNotBlockReread(GameTestHelper helper) {
+        var sc = scene(helper, true);
+        var resident = sc.resident();
+        var old = readingBook(resident, new BookDraft.Idle(71L), "");
+        sc.shelf().setItem(0, old.copy());
+        resident.getKnowledge().onIdleBookFinished(71L);
+        // Near enough to compare to the current shelf, but there is no accessible
+        // front/side tile in the registered room and no open line to the fresh book.
+        var blockedShelf = new BlockPos(7, 1, 7);
+        for (int x = 6; x <= 8; x++) for (int y = 1; y <= 3; y++) for (int z = 6; z <= 8; z++) {
+            helper.setBlock(new BlockPos(x, y, z), Blocks.STONE);
+        }
+        helper.setBlock(blockedShelf, Blocks.CHISELED_BOOKSHELF);
+        var shelf = (ChiseledBookShelfBlockEntity)helper.getLevel().getBlockEntity(helper.absolutePos(blockedShelf));
+        shelf.setItem(0, readingBook(resident, new BookDraft.Idle(72L), ""));
+        finishOrdinaryReading(helper, sc, old);
+        helper.assertTrue(resident.getKnowledge().literacy()==1 && !resident.getKnowledge().hasReadSeed(72L),
+                "封死的新书不挡可读旧书，也不产生无操作学习");
+        helper.succeed();
+    }
+
+    @GameTest(template = "room9x4x9", timeoutTicks = 400)
+    public static void specialEditionsReusePersonalKnowledge(GameTestHelper helper) {
+        Scene sc = scene(helper, true);
+        var reader = sc.resident();
+        var level = helper.getLevel();
+        var knowledge = reader.getKnowledge();
+        int cost = Config.LEISURE_LITERACY_COST.get();
+        for (String id : java.util.List.of("alchemy_nausea", SpecialBookRegistry.SHIELD_MISSILE_GUARD_ID)) {
+            var book = SpecialBookRegistry.byId(id);
+            var alias = book.draft().bookId();
+            var original = readingBook(reader, book.draft(), "");
+            var copied = readingBook(reader, book.draft(), "异地抄写者");
+            for (int i = 0; i < cost; i++) knowledge.onIdleBookFinished(100 + knowledge.totalBooksRead());
+            // 真正走书架研读与还书；预置到剩下1有效刻，仅省略等待时间。
+            knowledge.progressSkillBook(id, book.learnTicks() - 1);
+            boolean recipe = book.draft() instanceof BookDraft.Unlock;
+            sc.shelf().setItem(0, (recipe ? copied : original).copy());
+            int total = knowledge.totalBooksRead();
+            var reading = new LibraryReadActivity();
+            helper.assertTrue(reading.start(reader, level) && reading.tick(reader, level)
+                    && reading.isReading(), "研读本次实际借阅的成书版本");
+            helper.assertTrue(!reading.tick(reader, level) && knowledge.isLearned(id) && knowledge.isLearned(alias)
+                    && knowledge.literacy()==0 && knowledge.totalBooksRead()==total+1, "首次学成只扣一次学识");
+            if (recipe) {
+                helper.assertTrue(com.bmf.bmfstown.unlock.UnlockState.get(level).isUnlocked(
+                        reader.getIdentity().townId(), alias), "炼金配方研读后按镇解锁");
+            }
+            knowledge.loadFrom(knowledge.save());
+            sc.shelf().setItem(1, (recipe ? original : copied).copy());
+            for (int i = 0; i < cost; i++) knowledge.onIdleBookFinished(100 + knowledge.totalBooksRead());
+            total = knowledge.totalBooksRead();
+            helper.assertTrue(!new LibraryReadActivity().canStart(reader, level)
+                    && !ReadingCompletion.advanceSkillBook(reader, level, alias, book.learnTicks())
+                    && knowledge.literacy()==cost && knowledge.totalBooksRead()==total, "读档后两版本都不借阅、不重复学习");
+            sc.shelf().removeItem(0, 1);
+            sc.shelf().removeItem(1, 1);
+            if (recipe) {
+                // 下一轮技能书仍从空余学识开始，以验证恰好只扣本次一笔。
+                knowledge.loadFrom(new net.minecraft.nbt.CompoundTag());
+            }
+        }
+        helper.succeed();
+    }
+
     /** 一本带 BOOK_CONTENT 的成书。 */
     private static ItemStack contentBook(UUID townId) {
         ItemStack book = new ItemStack(Items.WRITTEN_BOOK);

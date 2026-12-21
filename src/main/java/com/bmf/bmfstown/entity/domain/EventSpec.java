@@ -79,6 +79,14 @@ public final class EventSpec {
     private BiPredicate<Resident, ServerLevel> behavior;
     private SkillReward skillReward;
     private String directBubbleKey;
+    private boolean ordinaryWhenWritten;
+    /** Reserved author-owned lines. Empty slots have no presentation; effects remain independent. */
+    public EventSpec ordinaryWhenWritten(String key) {
+        directBubble(key);
+        ordinaryWhenWritten = true;
+        return this;
+    }
+    public boolean waitsForAuthoredLine() { return ordinaryWhenWritten; }
     private String openingBubbleKey;
     private Consumer<Resident> presentation;
     private boolean plazaTopic;

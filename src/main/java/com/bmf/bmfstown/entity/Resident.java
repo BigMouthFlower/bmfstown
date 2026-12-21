@@ -1416,6 +1416,9 @@ public class Resident extends PathfinderMob {
     /** 服务端接受正式改职后更新索引；岗位、专长同步和客户端反馈仍由调用端处理。 */
     public void changeProfession(ProfessionType type) {
         if (this.identity.profession() != type) WorkBreaks.cancel(this);
+        if (type != ProfessionType.WARRIOR && WarriorDuty.local(this)) {
+            status.leaveWarriorDuty(level().getDayTime());
+        }
         this.identity.setProfession(type);
         com.bmf.bmfstown.town.TownResidentDirectory.observe(this);
     }

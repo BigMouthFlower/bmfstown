@@ -51,6 +51,20 @@ public final class SculptureCraft {
     }
     static ItemStack finished(CompoundTag motif){ItemStack out=new ItemStack(SculptureBlocks.ITEM.get());
         CustomData.update(DataComponents.CUSTOM_DATA,out,c->c.put("Sculpture",motif.copy()));return out;}
+    /** Appearance evidence only: no stacks, inventories or recoverable equipment components. */
+    public static void captureEquipment(CompoundTag motif, Resident subject) {
+        CompoundTag equipment=new CompoundTag();
+        int hidden=com.bmf.bmfstown.entity.ArmorVisibility.mask(subject);
+        for(var slot:net.minecraft.world.entity.EquipmentSlot.values()){
+            if(slot==net.minecraft.world.entity.EquipmentSlot.BODY || (hidden & com.bmf.bmfstown.entity.ArmorVisibility.bit(slot))!=0)continue;
+            var stack=subject.getItemBySlot(slot);
+            if(!stack.isEmpty())equipment.putString(slot.getName(),BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+        }
+        if(subject.getMainArm()==net.minecraft.world.entity.HumanoidArm.LEFT)motif.putBoolean("LeftHanded",true);
+        else motif.remove("LeftHanded");
+        if(!equipment.isEmpty())motif.put("CarvedGear",equipment);
+        else motif.remove("CarvedGear");
+    }
     private static boolean mark(Player p,InteractionHand hand,Entity target){
         if(hand!=InteractionHand.MAIN_HAND||!p.isShiftKeyDown()||p.isSpectator())return false;
         ItemStack input=p.getItemInHand(hand);if(!supports(input))return false;
@@ -58,7 +72,7 @@ public final class SculptureCraft {
         ItemStack sample=example(input,subject);if(sample.isEmpty())return false;
         if(!p.level().isClientSide()){
             CompoundTag t=motif(sample,SKETCH);t.putString("Name",target.getName().getString());
-            if(target instanceof Resident resident)t.putString("Skin",resident.getSkinId());
+            if(target instanceof Resident resident){t.putString("Skin",resident.getSkinId());captureEquipment(t,resident);}
             CustomData.update(DataComponents.CUSTOM_DATA,sample,c->c.put(SKETCH,t));
             input.shrink(1);if(input.isEmpty())p.setItemInHand(hand,sample);
             else if(!p.getInventory().add(sample))p.drop(sample,false);

@@ -170,8 +170,9 @@ public class BookkeeperGoal extends Goal {
                 com.bmf.bmfstown.config.Config.STROLL_SPEED.get());
         if (nav == NavOps.Nav.STUCK) {
             this.blocked = true;
-            WorkReasons.set(this.resident, WorkReasons.reason("path",
-                    new net.minecraft.world.item.ItemStack(level.getBlockState(target).getBlock()).getHoverName()));
+            var targetName = level.hasChunkAt(target) ? level.getBlockState(target).getBlock().getName()
+                    : net.minecraft.network.chat.Component.translatable("work.bmfstown.label.chest");
+            WorkReasons.recent(this.resident, WorkReasons.reason(level.hasChunkAt(target) ? "path" : "target_unloaded", targetName));
             WorkIcon.FIND.set(resident, false);
             BookkeepingDesk.finish(resident, "blocked");
             this.resident.setBookkeeperFindTarget(null); // 差事作废，下轮换目标

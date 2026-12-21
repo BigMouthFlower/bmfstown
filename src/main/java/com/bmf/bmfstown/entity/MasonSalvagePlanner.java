@@ -61,8 +61,9 @@ final class MasonSalvagePlanner {
                     continue;
                 }
                 if (stack.getCount() < rule.batch()) {
-                    if (shortStack == null) {
-                        shortStack = stack.copyWithCount(1);
+                    int deficit = rule.batch() - stack.getCount();
+                    if (shortStack == null || deficit < shortStack.getCount()) {
+                        shortStack = stack.copyWithCount(deficit);
                     }
                     continue;
                 }
@@ -75,10 +76,11 @@ final class MasonSalvagePlanner {
             }
         }
         if (shortStack != null) {
-            return WorkReasons.reason("missing", shortStack.getHoverName());
+            return WorkReasons.stockReason(level, resident, WorkReasons.reason("missing",
+                    WorkReasons.counted(shortStack.getHoverName(), shortStack.getCount())));
         }
-        return WorkReasons.reason("missing",
-                net.minecraft.network.chat.Component.translatable("work.bmfstown.label.salvage_material"));
+        return WorkReasons.stockReason(level, resident, WorkReasons.reason("missing",
+                net.minecraft.network.chat.Component.translatable("work.bmfstown.label.salvage_material")));
     }
 
     static @Nullable String missingSpecialtyPerk(Resident resident, Rule rule) {

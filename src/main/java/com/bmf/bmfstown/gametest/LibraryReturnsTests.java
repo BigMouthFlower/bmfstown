@@ -435,13 +435,22 @@ public final class LibraryReturnsTests {
         long prior = level.getDayTime();
         int odds = Config.AXIS_GOOF_PERCENT.get();
         try {
-            var calendar = TownCalendar.get(level);
-            int weekday = calendar.weekday(level);
-            level.setDayTime((Math.floorDiv(prior, 24000L) + Math.floorMod(2 - weekday, 7)) * 24000L + 6000);
             Config.AXIS_GOOF_PERCENT.set(0);
             Scene sc = scene(h, true);
             h.setBlock(LECTERN, Blocks.LECTERN);
             Resident scholar = sc.resident();
+            // The scene builder resets the level to 2500. Set the test's workday/window
+            // afterwards, and keep an explicit late chronotype that would catch a reset.
+            scholar.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.CHRONO, 0);
+            var calendar = TownCalendar.get(level);
+            long workday = Math.floorDiv(level.getDayTime(), 24000L)
+                    + Math.floorMod(2 - calendar.weekday(level), 7);
+            int[] window = scholar.scholarWorkWindow();
+            int local = Math.floorMod(window[0] + Math.floorMod(window[1] - window[0], 24000) / 2, 24000);
+            level.setDayTime(workday * 24000L + local);
+            h.assertTrue(calendar.weekday(level) == 2
+                    && (window[0] <= window[1] ? local >= window[0] && local < window[1]
+                        : local >= window[0] || local < window[1]), "夹具：测试发生于学者自己的工作时间");
             scholar.getIdentity().setProfession(ProfessionType.SCHOLAR);
             scholar.setWorkMode(WorkMode.COPY, null, null);
             scholar.syncClient();

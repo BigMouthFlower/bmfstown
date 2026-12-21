@@ -461,6 +461,15 @@ public final class ArmoryOrders extends SavedData {
         return BuiltInRegistries.ITEM.getOptional(location).orElse(null);
     }
 
+    /** Idle residents put hand equipment away between fights. It still fulfils the order. */
+    public static boolean carried(Resident resident, Slot slot, String target) {
+        if ((slot != Slot.WEAPON && slot != Slot.SHIELD) || target.isEmpty()) return false;
+        for (ItemStack stack : resident.getInventory().getItems()) {
+            if (!stack.isEmpty() && target.equals(itemId(stack.getItem()))) return true;
+        }
+        return false;
+    }
+
     public static String itemId(Item item) {
         ResourceLocation key = BuiltInRegistries.ITEM.getKey(item);
         return key == null ? "" : key.toString();

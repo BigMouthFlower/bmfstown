@@ -96,6 +96,43 @@ public final class BookStoneExtraTests {
         });
     }
 
+    private static long receipts(Resident r,String kind) {
+        return r.getStatus().thoughts().stream().filter(t -> t.key().endsWith(kind)).count();
+    }
+
+    @GameTest(template = ROOM, timeoutTicks = 235)
+    public static void sharedFightChoosesOneActualPairNotAllWitnesses(GameTestHelper h) {
+        var l=h.getLevel();var town=UUID.randomUUID();
+        var v1=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,1,2));
+        var v2=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(3,1,3));
+        var strong=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,1,3));
+        var weak=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(3,1,2));
+        for (var r:new Resident[]{v1,v2,strong,weak}) {
+            r.setNoAi(true); r.getIdentity().setTownId(town);
+            r.getStatus().ensureGenerated(r,l);
+            r.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.HOPE,50);
+        }
+        strong.changeProfession(ProfessionType.WARRIOR); weak.changeProfession(ProfessionType.WARRIOR);
+        var a=h.spawn(EntityType.HUSK,new BlockPos(4,1,2));
+        var b=h.spawn(EntityType.HUSK,new BlockPos(4,1,3));
+        a.setNoAi(true);b.setNoAi(true);a.setTarget(v1);b.setTarget(v2);
+        h.assertTrue(a.doHurtTarget(v1) && b.doHurtTarget(v2),"two ongoing threats");
+        h.assertTrue(a.hurt(l.damageSources().mobAttack(strong),8) && b.hurt(l.damageSources().mobAttack(strong),2),
+                "one protector links the two targets in the same encounter");
+        h.runAfterDelay(16,() -> {
+            h.assertTrue(a.hurt(l.damageSources().mobAttack(weak),1),"another actually assisted, but less");
+            a.hurt(l.damageSources().genericKill(),1000);b.hurt(l.damageSources().genericKill(),1000);
+        });
+        h.runAfterDelay(185,() -> {
+            h.assertTrue(receipts(strong,"combat_rescue_helped")==1 && receipts(v1,"combat_rescue_thanks")==1
+                    && receipts(weak,"combat_rescue_helped")==0 && receipts(v2,"combat_rescue_thanks")==0,
+                    "a multi-enemy, multi-victim, multi-helper encounter settles only its strongest real pair");
+            h.assertTrue(FamiliarFaces.rank(l,v1,weak)==0 && FamiliarFaces.rank(l,v2,strong)==0,
+                    "others do not gain ordinary rescue familiarity");
+            h.succeed();
+        });
+    }
+
     @GameTest(template = ROOM, timeoutTicks = 220, batch = "zzz_rescueLedger")
     public static void rescueNeedsRealHelpAndSettlesOnlyFamiliarity(GameTestHelper h) {
         var level = h.getLevel();
@@ -112,6 +149,8 @@ public final class BookStoneExtraTests {
             resident.setNoAi(true);
             resident.getIdentity().setTownId(town);
         }
+        civilian.setCustomName(net.minecraft.network.chat.Component.literal("Hearth208"));
+        warrior.setCustomName(net.minecraft.network.chat.Component.literal("Guard208"));
         warrior.changeProfession(ProfessionType.WARRIOR);
         var zombie = h.spawn(EntityType.HUSK, new BlockPos(3, 1, 3));
         zombie.setNoAi(true);
@@ -131,6 +170,11 @@ public final class BookStoneExtraTests {
                     Friendships.socialId(warrior)), town, day);
             level.setDayTime(originalClock);
             h.assertTrue(credited == 1, "a helper without the last hit is recognized");
+            h.assertTrue(warrior.getStatus().thoughts().stream().filter(t -> t.key().endsWith("combat_rescue_helped")
+                    && t.arg()!=null && t.arg().contains("Hearth208")).count()==1,"actual warrior remembers beneficiary once");
+            h.assertTrue(civilian.getStatus().thoughts().stream().filter(t -> t.key().endsWith("combat_rescue_thanks")
+                    && t.arg()!=null && t.arg().contains("Guard208")).count()==1,"beneficiary remembers actual rescuer even with blank dialogue");
+            h.assertTrue(witness.getStatus().thoughts().stream().noneMatch(t->t.key().contains("combat_rescue")),"observer gets no rescue mood or thought");
             h.assertTrue(FamiliarFaces.rank(h.getLevel(), civilian, witness) == 0, "bystander gets no credit");
             h.assertTrue(bonds.bond(Friendships.socialId(civilian), Friendships.socialId(warrior)) == null,
                     "ordinary rescue does not create friendship");

@@ -60,6 +60,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
 
     private CompoundTag view;
     private final ResidentReturn parent;
+    private TownProductionScreen productionParent;
     private int x;
     private int y;
     private int w;
@@ -126,6 +127,13 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
                 back = resident.returnPoint();
                 opener.clear();
                 game.player.closeContainer();
+            } else if (view.hasUUID("PlanningRequest")) {
+                if (!(game.screen instanceof TownProductionScreen planning)
+                        || !planning.takeSmithOpening(view.getUUID("PlanningRequest"))) return;
+                var screen=new SmithOrderScreen(view,null);
+                screen.productionParent=planning;
+                game.setScreen(screen);
+                return;
             } else if (game.screen != null && !(game.screen instanceof ChatScreen)) {
                 return;
             }
@@ -373,9 +381,13 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         y = (height - h) / 2;
 
         if (showCycle()) {
-            button(cycleX(), 2, cycleWidth(), 16,
-                    Component.literal("‹ " + view.getString("SmithName") + " ›"),
+            String smithName=view.getString("SmithName");
+            if (smithName.isEmpty()) smithName=t("choose_smith").getString();
+            var picker=button(cycleX(), 2, cycleWidth(), 16,
+                    Component.literal("‹ " + font.plainSubstrByWidth(smithName, Math.max(1,cycleWidth()-24)) + " ›"),
                     this::cycleSmith);
+            if (view.getBoolean("Planning")) picker.setTooltip(net.minecraft.client.gui.components.Tooltip.create(
+                    t("switch_smith",smithName)));
         }
         button(w - 22, 2, 18, 16, Component.literal("×"),
                 () -> UiNavigation.closeAll(this));
@@ -564,6 +576,8 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         }
         if (parent != null) {
             parent.reopen(this);
+        } else if (productionParent != null && minecraft != null) {
+            minecraft.setScreen(productionParent);
         } else {
             super.onClose();
         }
@@ -947,6 +961,11 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
             }
         }
         if (feedback.isEmpty()) {
+            if (view.getBoolean("Planning") && tab == TAB_CHOOSE) {
+                var note = t("personal_inventory");
+                txt(g, note, 8, h - 23, w - 16, THEME.muted());
+                if (inRect(mx,my,x+5,y+h-25,w-10,20)) tipLines=font.split(note,Math.min(245,w-16));
+            }
             return;
         }
         boolean conflict = SmithGear.HEAD_CONFLICT_KEY.equals(feedback);
