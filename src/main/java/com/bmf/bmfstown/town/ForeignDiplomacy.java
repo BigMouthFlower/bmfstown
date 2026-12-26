@@ -54,7 +54,9 @@ public final class ForeignDiplomacy {
         }
         int score = ForeignWorld.relation(data, host.id(), id);
         Component standing = disposition(score).copy().append(" " + (score > 0 ? "+" : "") + score);
-        var geo = direction(host, p.geo).copy().append(" · ").append(p.fallen ? line("fallen") : line("population", p.population));
+        var status = p.fallen ? line("fallen")
+                : Component.empty().append(scale(p.population)).append(" · ").append(line("population", p.population));
+        var geo = direction(host, p.geo).copy().append(" · ").append(status);
         return new Overview(standing, geo);
     }
 
@@ -74,7 +76,9 @@ public final class ForeignDiplomacy {
         summary.add(line("route", direction(host, geo),
                 (int)Math.round(Math.sqrt(geo.distanceSquared(host)))));
         summary.add(line("founded", date(epoch, p.founded)));
-        summary.add(p.fallen ? line("fallen") : line("population", p.population));
+        summary.add(p.fallen ? line("fallen") : line("population_scale", scale(p.population), p.population));
+        if (!p.fallen && p.seasonalCapacity > 0)
+            summary.add(line("peak", Math.max(p.population, w.chronicle.peak(id)), p.seasonalCapacity));
         int score = ForeignWorld.relation(data, host.id(), p.id);
         summary.add(line("standing", host.name(), score, disposition(score)));
         if (!geo.biomes().isEmpty()) {
@@ -101,8 +105,9 @@ public final class ForeignDiplomacy {
                 summary.add(line("ties", data.factions.get(peer).name(), e.getValue()));
             }
         }
+        // 保留已知镇的公开结果；未知参与方只显示通用称谓，绝不泄露名字或人物。
         var facts = w.history.forTown(id).stream()
-                .filter(fact -> visibleParty(data, host, fact.from()) && visibleParty(data, host, fact.to())).toList();
+                .sorted(Comparator.comparingLong(ForeignHistory.Fact::day)).toList();
         summary.add(line("history", facts.size()));
         // 日期单独一行；保持一则史实的两行在同一分片内。大量历史也只格式化本页。
         if ((summary.size() & 1) != 0) summary.add(summary.size() - 1, Component.empty());
@@ -115,11 +120,11 @@ public final class ForeignDiplomacy {
         for (int i = facts.size() - 1 - offset; i >= 0 && out.size() < PAGE; i--) {
             var fact = facts.get(i);
             out.add(date(epoch, fact.day()));
-            String a = names.town(fact.from(), w.name(data, fact.from(), fact.fromName()));
-            String b = names.town(fact.to(), w.name(data, fact.to(), fact.toName()));
-            String name = names.person(fact.person(), fact.personName());
-            Component actor = name.isBlank() ? line("unnamed") : Component.literal(name);
-            out.add(line("event." + fact.kind(), a, b, actor, fact.value()));
+            Component a = party(data, host, names, w, fact.from(), fact.fromName());
+            Component b = party(data, host, names, w, fact.to(), fact.toName());
+            Component actor = person(data, host, names, fact);
+            String kind = fact.kind().equals("death") && fact.to() == null ? "died" : fact.kind();
+            out.add(line("event." + kind, a, b, actor, fact.value()));
         }
         return new Page(pages, List.copyOf(out));
     }
@@ -127,6 +132,40 @@ public final class ForeignDiplomacy {
     private static boolean visibleParty(ForeignVisitsData data, Town host, UUID id) {
         return id == null || id.equals(host.id())
                 || data.factions.containsKey(id) && ForeignWorld.known(data, host, id);
+    }
+
+    private static Component party(ForeignVisitsData data, Town host, HistoryNames names,
+                                   ForeignWorld world, UUID id, String fallback) {
+        if (id == null) return Component.empty();
+        if (!visibleParty(data, host, id)) return line("hidden_party");
+        return Component.literal(names.town(id, world.name(data, id, fallback == null ? "" : fallback)));
+    }
+
+    private static Component person(ForeignVisitsData data, Town host, HistoryNames names,
+                                    ForeignHistory.Fact fact) {
+        UUID id = fact.person();
+        String fallback = fact.personName() == null ? "" : fact.personName();
+        if (id != null && !personVisible(data, host, id)) return line("hidden_person");
+        String name = names.person(id, fallback);
+        return name.isBlank() ? line("unnamed") : Component.literal(name);
+    }
+
+    /** 有已知镇籍属或可查公开档案的人物才显示姓名；未知势力出身者一律隐去。 */
+    private static boolean personVisible(ForeignVisitsData data, Town host, UUID person) {
+        for (var faction : data.factions.values()) {
+            if (faction.personId().equals(person) && visibleParty(data, host, faction.id())) return true;
+        }
+        var archived = data.world.people.get(person);
+        if (archived != null) {
+            if (archived.home != null && visibleParty(data, host, archived.home)) return true;
+            if (archived.origin != null && visibleParty(data, host, archived.origin)) return true;
+        }
+        return false;
+    }
+
+    /** 规模称谓随当前人口即时更新；历史署名不随升降档改写。 */
+    static Component scale(int population) {
+        return Component.translatable("diplomacy.bmfstown.scale." + ForeignPopulation.band(Math.max(0, population)));
     }
 
     private static Component date(long epoch, long day) {

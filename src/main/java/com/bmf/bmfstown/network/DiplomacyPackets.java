@@ -30,6 +30,7 @@ public final class DiplomacyPackets {
     private static final int MAX_PAGE = 1_000_000;
     private static final int QUERY_COOLDOWN = 3;
     private static final Map<UUID, Long> LAST_QUERY = new HashMap<>();
+    private static final Map<UUID, Long> LAST_PROGRESS = new HashMap<>();
     private static final StreamCodec<ByteBuf, Optional<UUID>> FOREIGN_ID =
             ByteBufCodecs.optional(UUIDUtil.STREAM_CODEC);
 
@@ -56,15 +57,35 @@ public final class DiplomacyPackets {
     }
 
     public record Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
-                           List<Component> details) implements CustomPacketPayload {
+                           List<Component> details, String progress) implements CustomPacketPayload {
         public static final Type<Response> TYPE = typeFor("diplomacy_page");
-        public static final StreamCodec<RegistryFriendlyByteBuf, Response> STREAM_CODEC = StreamCodec.composite(
-                ByteBufCodecs.VAR_INT, Response::token, ByteBufCodecs.BOOL, Response::allowed,
-                ByteBufCodecs.VAR_INT, Response::pages,
-                ByteBufCodecs.VAR_INT, Response::libraryFlags,
-                NeighborRow.CODEC.apply(ByteBufCodecs.list(ROWS)), Response::neighbors,
-                ComponentSerialization.STREAM_CODEC.apply(ByteBufCodecs.list(48)), Response::details,
-                Response::new);
+        /** 保留既有六参构造，旧调用无需关心进度字段。 */
+        public Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
+                        List<Component> details) {
+            this(token, allowed, pages, libraryFlags, neighbors, details, "");
+        }
+        private static final StreamCodec<ByteBuf, List<NeighborRow>> NEIGHBORS =
+                NeighborRow.CODEC.apply(ByteBufCodecs.list(ROWS));
+        private static final StreamCodec<RegistryFriendlyByteBuf, List<Component>> DETAILS =
+                ComponentSerialization.STREAM_CODEC.apply(ByteBufCodecs.list(48));
+        public static final StreamCodec<RegistryFriendlyByteBuf, Response> STREAM_CODEC = StreamCodec.of(
+                (buf, value) -> {
+                    ByteBufCodecs.VAR_INT.encode(buf, value.token());
+                    buf.writeBoolean(value.allowed());
+                    ByteBufCodecs.VAR_INT.encode(buf, value.pages());
+                    ByteBufCodecs.VAR_INT.encode(buf, value.libraryFlags());
+                    NEIGHBORS.encode(buf, value.neighbors());
+                    DETAILS.encode(buf, value.details());
+                    ByteBufCodecs.STRING_UTF8.encode(buf, value.progress() == null ? "" : value.progress());
+                },
+                buf -> new Response(
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        buf.readBoolean(),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        NEIGHBORS.decode(buf),
+                        DETAILS.decode(buf),
+                        ByteBufCodecs.STRING_UTF8.decode(buf)));
         // Detail page: ordinary text lines. List page: two translated labels per row in the
         // same bounded component stream. A pre-refresh peer transmits an empty list here.
         private Component column(int row, int column) {
@@ -76,6 +97,26 @@ public final class DiplomacyPackets {
         public boolean libraryOpen() { return (libraryFlags & 1) != 0; }
         public boolean mayConfigureLibrary() { return (libraryFlags & 2) != 0; }
         @Override public Type<Response> type() { return TYPE; }
+    }
+
+    /** 外交页打开期间的轻量进度刷新请求；只带本镇与界面代次，不重复拉整页资料。 */
+    public record ProgressRequest(UUID host, int token) implements CustomPacketPayload {
+        public static final Type<ProgressRequest> TYPE = typeFor("diplomacy_progress_request");
+        public static final StreamCodec<ByteBuf, ProgressRequest> STREAM_CODEC = StreamCodec.composite(
+                UUIDUtil.STREAM_CODEC, ProgressRequest::host,
+                ByteBufCodecs.VAR_INT, ProgressRequest::token,
+                ProgressRequest::new);
+        @Override public Type<ProgressRequest> type() { return TYPE; }
+    }
+
+    public record ProgressResponse(int token, boolean allowed, String progress) implements CustomPacketPayload {
+        public static final Type<ProgressResponse> TYPE = typeFor("diplomacy_progress");
+        public static final StreamCodec<ByteBuf, ProgressResponse> STREAM_CODEC = StreamCodec.composite(
+                ByteBufCodecs.VAR_INT, ProgressResponse::token,
+                ByteBufCodecs.BOOL, ProgressResponse::allowed,
+                ByteBufCodecs.stringUtf8(4096), ProgressResponse::progress,
+                ProgressResponse::new);
+        @Override public Type<ProgressResponse> type() { return TYPE; }
     }
 
     private static <T extends CustomPacketPayload> CustomPacketPayload.Type<T> typeFor(String name) {
@@ -96,6 +137,18 @@ public final class DiplomacyPackets {
                 }));
         optional.playToClient(Response.TYPE, Response.STREAM_CODEC, (response, context) ->
                 context.enqueueWork(() -> com.bmf.bmfstown.client.DiplomacyScreen.accept(response)));
+        optional.playToServer(ProgressRequest.TYPE, ProgressRequest.STREAM_CODEC, (request, context) ->
+                context.enqueueWork(() -> {
+                    if (!(context.player() instanceof ServerPlayer player)
+                            || !net.neoforged.neoforge.network.registration.NetworkRegistry.hasChannel(player.connection, ProgressResponse.TYPE.id())) return;
+                    long now = player.getServer().overworld().getGameTime();
+                    Long previous = LAST_PROGRESS.get(player.getUUID());
+                    if (previous != null && now >= previous && now - previous < QUERY_COOLDOWN) return;
+                    LAST_PROGRESS.put(player.getUUID(), now);
+                    PacketDistributor.sendToPlayer(player, progressFor(player, request));
+                }));
+        optional.playToClient(ProgressResponse.TYPE, ProgressResponse.STREAM_CODEC, (response, context) ->
+                context.enqueueWork(() -> com.bmf.bmfstown.client.DiplomacyScreen.acceptProgress(response)));
     }
 
     @net.neoforged.fml.common.EventBusSubscriber(modid = BmfTown.MOD_ID)
@@ -103,6 +156,7 @@ public final class DiplomacyPackets {
         @net.neoforged.bus.api.SubscribeEvent
         public static void loggedOut(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
             LAST_QUERY.remove(event.getEntity().getUUID());
+            LAST_PROGRESS.remove(event.getEntity().getUUID());
         }
     }
 
@@ -123,10 +177,11 @@ public final class DiplomacyPackets {
         }
         int libraryFlags = (com.bmf.bmfstown.town.ForeignVisits.libraryOpen(world, town.id()) ? 1 : 0)
                 | (com.bmf.bmfstown.town.ForeignVisits.canSetLibraryOpen(player, town.id()) ? 2 : 0);
+        String progress = progress(world, town);
         if (request.foreignId().isPresent()) {
             var page = ForeignDiplomacy.detail(world, town, request.extended(), request.foreignId().orElseThrow(), request.page());
             if (page == null || page.totalPages() == 0) return new Response(request.token(), false, 1, 0, List.of(), List.of());
-            return new Response(request.token(), true, Math.max(1, page.totalPages()), libraryFlags, List.of(), List.copyOf(page.lines()));
+            return new Response(request.token(), true, Math.max(1, page.totalPages()), libraryFlags, List.of(), List.copyOf(page.lines()), progress);
         }
         var neighbors = ForeignDiplomacy.neighbors(world, town, request.extended());
         int from = Math.min(neighbors.size(), request.page() * ROWS);
@@ -139,6 +194,22 @@ public final class DiplomacyPackets {
             labels.add(overview.geography());
         }
         return new Response(request.token(), true, Math.max(1, (neighbors.size() + ROWS - 1) / ROWS),
-                libraryFlags, rows, List.copyOf(labels));
+                libraryFlags, rows, List.copyOf(labels), progress);
+    }
+
+    public static ProgressResponse progressFor(ServerPlayer player, ProgressRequest request) {
+        var town = TownSaveData.get(player.serverLevel()).findTown(request.host());
+        if (town == null || !town.isMember(player.getUUID())) {
+            return new ProgressResponse(request.token(), false, "");
+        }
+        var location = ResourceLocation.tryParse(town.dimension());
+        var world = location == null ? null : player.getServer().getLevel(ResourceKey.create(Registries.DIMENSION, location));
+        if (world == null) return new ProgressResponse(request.token(), false, "");
+        return new ProgressResponse(request.token(), true, progress(world, town));
+    }
+
+    private static String progress(net.minecraft.server.level.ServerLevel world, com.bmf.bmfstown.town.Town town) {
+        String text = com.bmf.bmfstown.town.ForeignChronicle.progress(world, town);
+        return text == null ? "" : text;
     }
 }

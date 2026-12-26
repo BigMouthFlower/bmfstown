@@ -33,6 +33,7 @@ public final class ForeignWorldTests {
         return new Town(UUID.randomUUID(), "Test", "Tester", level.dimension().location().toString(),
                 new BlockPos(x - 9, 10, -9), new BlockPos(x + 9, 20, 9));
     }
+    /** 旧档行为：不选择前史，沿用逐脉冲发现与补入。 */
     private static ForeignVisitsData seed(ServerLevel level, Town host) {
         var data = new ForeignVisitsData();
         for (int i = 0; i < 8; i++) ForeignWorld.tick(data, level, List.of(host), START);
@@ -40,6 +41,33 @@ public final class ForeignWorldTests {
     }
     private static ForeignVisitsData reload(ForeignVisitsData data, ServerLevel level) {
         return ForeignVisitsData.load(data.save(new CompoundTag(), level.registryAccess()), level.registryAccess());
+    }
+    private static boolean agingSet(CompoundTag archive) {
+        var identity = archive.getCompound("Domains").getCompound("Identity");
+        return identity.getLong("LifespanDays") > 0
+                && identity.getLong("BirthDay") != Long.MIN_VALUE
+                && identity.getLong("ArrivalDay") != Long.MIN_VALUE;
+    }
+    private static void setLifespan(CompoundTag archive, long birthDay, long lifespanDays) {
+        var identity = archive.getCompound("Domains").getCompound("Identity");
+        identity.putLong("BirthDay", birthDay);
+        identity.putLong("LifespanDays", lifespanDays);
+        identity.putLong("ArrivalDay", birthDay);
+    }
+    private static CompoundTag agedArchive(long birthDay, long lifespanDays) {
+        var tag = new CompoundTag();
+        var domains = new CompoundTag();
+        var identity = new CompoundTag();
+        identity.putLong("BirthDay", birthDay);
+        identity.putLong("LifespanDays", lifespanDays);
+        identity.putLong("ArrivalDay", birthDay);
+        domains.put("Identity", identity);
+        tag.put("Domains", domains);
+        return tag;
+    }
+    private static long deathFacts(ForeignVisitsData data, UUID place, UUID person) {
+        return data.world.history.forTown(place).stream()
+                .filter(fact -> fact.kind().equals("death") && person.equals(fact.person())).count();
     }
 
     @GameTest(template = TEMPLATE, batch = "foreignWorld")
@@ -88,8 +116,26 @@ public final class ForeignWorldTests {
         h.assertTrue(info.standing().getString().endsWith(" -70") && !info.geography().getString().isEmpty()
                         && ForeignDiplomacy.overview(d, host(level, 50_000), true, id).standing().getString().isEmpty(),
                 "外交列表只显示相对当前本镇的实际关系与可见地理摘要");
+        // Delayed/archived facts can be recorded after more recent events. Display newest actual date first.
+        d.world.history.add(new ForeignHistory.Fact("population", 99, id, null, null, null, 7,
+                "", "", ""));
+        d.world.history.add(new ForeignHistory.Fact("population", 97, id, null, null, null, 8,
+                "", "", ""));
         var page = ForeignDiplomacy.detail(d, level, host, false, id, 0);
         h.assertTrue(page.totalPages() > 5 && page.lines().size() == 24, "长历史分页失败");
+        var dates = new java.util.ArrayList<net.minecraft.network.chat.Component>();
+        for (int i = 0; i < page.totalPages(); i++) {
+            for (var line : ForeignDiplomacy.detail(d, level, host, false, id, i).lines()) {
+                if (line.getContents() instanceof TranslatableContents text
+                        && (text.getKey().equals("calendar.bmfstown.date.ce") || text.getKey().equals("calendar.bmfstown.date.bce"))) dates.add(line);
+            }
+        }
+        long epoch = com.bmf.bmfstown.calendar.TownCalendar.get(level).epochDay(level);
+        var expectedDates = d.world.history.forTown(id).stream()
+                .sorted(java.util.Comparator.comparingLong(ForeignHistory.Fact::day).reversed())
+                .map(fact -> com.bmf.bmfstown.calendar.TownCalendar.formatDate(
+                        com.bmf.bmfstown.calendar.TownCalendar.dateOf(epoch, fact.day()))).toList();
+        h.assertTrue(dates.equals(expectedDates), "外交历史分页须按实际日期倒序，不按档案写入顺序");
         h.assertTrue(ForeignDiplomacy.detail(d, level, host, false, id, -1).lines().isEmpty()
                 && ForeignDiplomacy.detail(d, level, host, false, id, Integer.MAX_VALUE).lines().isEmpty()
                 && ForeignDiplomacy.detail(d, level, host(level, 50_000), true, id, 0).lines().isEmpty(), "页或距离越界");
@@ -211,18 +257,39 @@ public final class ForeignWorldTests {
         var host = host(level, 100);
         var d = seed(level, host);
         long jump = START + 333 * DAY;
+        long day = jump / DAY;
+        var beforeMonths = new LinkedHashMap<UUID, Long>();
+        d.world.places.forEach((id, p) -> beforeMonths.put(id, p.month));
+        long beforeSeason = d.world.seasonDay;
         ForeignWorld.tick(d, level, List.of(), jump);
-        long processed = d.world.places.values().stream().filter(p -> p.month > 30).count();
-        h.assertTrue(processed <= ForeignWorld.BUDGET && processed > 0, "首脉冲越过预算或完全休眠");
+        long active = d.world.places.values().stream().filter(p -> !p.fallen).count();
+        long monthDelta = d.world.places.entrySet().stream()
+                .mapToLong(e -> e.getValue().month - beforeMonths.get(e.getKey())).sum();
+        long seasonDelta = beforeSeason == Long.MIN_VALUE ? 0 : (d.world.seasonDay - beforeSeason) / ForeignWorld.SEASON;
+        long spent = monthDelta + seasonDelta;
+        h.assertTrue(monthDelta > 0 && spent >= 48 && spent <= 48 + active,
+                "首脉冲越过按日期的 48 预算或完全休眠");
+        h.assertTrue(d.world.seasonDay != Long.MIN_VALUE
+                        && Math.floorMod(d.world.seasonDay - d.world.anchor, ForeignWorld.SEASON) == 0,
+                "首脉冲后的季游标未对齐季界");
         for (int i = 0; i < 20; i++) ForeignWorld.tick(d, level, List.of(), jump);
+        long expectedSeason = d.world.anchor
+                + Math.floorDiv(day - d.world.anchor, ForeignWorld.SEASON) * ForeignWorld.SEASON;
+        h.assertTrue(d.world.places.values().stream()
+                        .allMatch(p -> p.fallen || p.month == (day - p.founded) / ForeignWorld.MONTH),
+                "补算结束后月份未推进到目标日期");
+        h.assertTrue(d.world.seasonDay == expectedSeason, "补算结束后季游标未到最终季界");
         int history = d.world.history.size();
         var second = reload(d, level);
+        h.assertTrue(second.world.seasonDay == expectedSeason && second.world.history.size() == history,
+                "重载丢失季游标或已有史实");
         for (int i = 0; i < 20; i++) {
             ForeignWorld.tick(second, level, List.of(), START);
             ForeignWorld.tick(second, level, List.of(), jump);
         }
         h.assertTrue(second.world.history.size() == history && second.world.places.values().stream()
-                .allMatch(p -> p.fallen || p.month == (jump / DAY - p.founded) / ForeignWorld.MONTH),
+                .allMatch(p -> p.fallen || p.month == (day - p.founded) / ForeignWorld.MONTH)
+                && second.world.seasonDay == expectedSeason,
                 "时间倒拨重算或离线未推进");
         h.assertTrue(d.visits.isEmpty() && second.visits.isEmpty(), "后台模拟伪造了实际出访");
         h.succeed();
@@ -334,8 +401,8 @@ public final class ForeignWorldTests {
         h.assertTrue(copy.populationCarry == saved.populationCarry && copy.population == saved.population,
                 "增长小数、损失与规模上限一起保存");
         ForeignWorld.populationStep(copy, 36);
-        h.assertTrue(copy.population > 2 && copy.population <= 100 && !copy.fallen,
-                "健康月份恢复、正常来袭不覆灭");
+        h.assertTrue(copy.population > 2 && copy.population <= ForeignWorld.capacity(copy) && !copy.fallen,
+                "健康月份恢复、正常来袭不覆灭且不超过动态承载量");
         h.succeed();
     }
 
@@ -487,6 +554,566 @@ public final class ForeignWorldTests {
         h.assertTrue(!d.personIsAway(id) && facts.stream().anyMatch(f -> party.id().equals(f.visit())
                         && f.kind().equals("arrival") && f.person() == null),
                 "商队到访照记，不能把留守领队记成到场人");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void dynamicCapacityCrossesBandsAndLoweringNeverReduces(GameTestHelper h) {
+        var geo = new ForeignGeography("minecraft:overworld", 0, 0, List.of(), List.of());
+        var small = new ForeignWorld.Place(UUID.randomUUID(), geo, 0, 0, 19, 0);
+        int changed = ForeignWorld.populationStep(small, 48, 20);
+        h.assertTrue(changed == 1 && small.population == 20 && small.populationCarry == 0d
+                        && ForeignPopulation.band(19) == 0 && ForeignPopulation.band(20) == 1,
+                "动态承载量跨过 19 到 20 或到上限未清零");
+        var medium = new ForeignWorld.Place(UUID.randomUUID(), geo, 0, 1, 49, 0);
+        ForeignWorld.populationStep(medium, 48, 50);
+        h.assertTrue(medium.population == 50 && medium.populationCarry == 0d
+                        && ForeignPopulation.band(49) == 1 && ForeignPopulation.band(50) == 2,
+                "动态承载量跨过 49 到 50 或到上限未清零");
+        h.assertTrue(ForeignPopulation.band(0) == 0 && ForeignPopulation.band(100) == 2
+                        && ForeignPopulation.band(101) == 3 && ForeignPopulation.band(199) == 3
+                        && ForeignPopulation.band(200) == 4,
+                "人口分档边界错误");
+        var lowered = new ForeignWorld.Place(UUID.randomUUID(), geo, 0, 2, 75, 0);
+        lowered.populationCarry = 0.35;
+        int drop = ForeignWorld.populationStep(lowered, 24, 60);
+        h.assertTrue(drop == 0 && lowered.population == 75 && lowered.populationCarry == 0.35,
+                "降低承载量不得减员且应保留零头");
+        var limit = new ForeignWorld.Place(UUID.randomUUID(), geo, 0, 0, 20, 0);
+        limit.populationCarry = 0.8;
+        ForeignWorld.populationStep(limit, 1, 20);
+        h.assertTrue(limit.population == 20 && limit.populationCarry == 0d, "达到上限未清零零头");
+        var zero = new ForeignWorld.Place(UUID.randomUUID(), geo, 0, 0, 0, 0);
+        ForeignWorld.populationStep(zero, 1, 20);
+        h.assertTrue(zero.population == 1 && zero.populationCarry > 0d, "旧零人口未恢复且保留零头");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void populationSaveReloadMatchesBatchSteps(GameTestHelper h) {
+        var level = h.getLevel();
+        var d = seed(level, host(level, 5_220_000));
+        var source = d.world.places.values().iterator().next();
+        source.fallen = false;
+        source.population = 3;
+        source.populationCarry = 0.25;
+        int capacity = 20;
+        var monthly = reload(d, level).world.places.get(source.id);
+        for (int i = 0; i < 12; i++) ForeignWorld.populationStep(monthly, 1, capacity);
+        var batch = reload(d, level).world.places.get(source.id);
+        int batchChange = ForeignWorld.populationStep(batch, 12, capacity);
+        h.assertTrue(monthly.population == batch.population
+                        && Double.compare(monthly.populationCarry, batch.populationCarry) == 0
+                        && batchChange == batch.population - 3,
+                "逐月与一次补算结果不一致");
+        var split = reload(d, level);
+        for (int i = 0; i < 5; i++) ForeignWorld.populationStep(split.world.places.get(source.id), 1, capacity);
+        split = reload(split, level);
+        var resumed = split.world.places.get(source.id);
+        for (int i = 0; i < 7; i++) ForeignWorld.populationStep(resumed, 1, capacity);
+        h.assertTrue(resumed.population == batch.population
+                        && Double.compare(resumed.populationCarry, batch.populationCarry) == 0,
+                "读档后分批推进与整批结果不一致");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void fallenPlaceNeverGrowsEvenFromZero(GameTestHelper h) {
+        var geo = new ForeignGeography("minecraft:overworld", 0, 0, List.of(), List.of());
+        var fallen = new ForeignWorld.Place(UUID.randomUUID(), geo, 0, 0, 0, 0);
+        fallen.fallen = true;
+        fallen.populationCarry = 0.75;
+        int change = ForeignWorld.populationStep(fallen, 48, 20);
+        h.assertTrue(change == 0 && fallen.population == 0 && fallen.populationCarry == 0.75,
+                "覆灭镇错误恢复或增长");
+        fallen.population = 12;
+        fallen.populationCarry = 0.5;
+        int second = ForeignWorld.populationStep(fallen, 48);
+        h.assertTrue(second == 0 && fallen.population == 12 && fallen.populationCarry == 0.5,
+                "覆灭镇沿用旧逻辑时仍增长");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void capacityProductsDriveFormalGrowthAndMigration(GameTestHelper h) {
+        var richGeo = new ForeignGeography("minecraft:overworld", 0, 0, List.of(),
+                List.of("minecraft:cow", "minecraft:oak_log", "minecraft:stone"));
+        var rich = new ForeignWorld.Place(UUID.randomUUID(), richGeo, 0, 2, 90, 0);
+        h.assertTrue(ForeignWorld.capacity(rich) == 150,
+                "三类物产应把二阶创镇上限 100 提到 150");
+        int crossed = 0;
+        for (int i = 0; i < 240 && rich.population < 150; i++) crossed += ForeignWorld.populationStep(rich, 1);
+        h.assertTrue(rich.population == 150 && crossed == 60,
+                "正式人口推进跨过旧上限 100 并停在动态承载量");
+        var data = new ForeignVisitsData();
+        var to = new ForeignWorld.Place(UUID.randomUUID(), richGeo, 0, 2, 100, 0);
+        var from = new ForeignWorld.Place(UUID.randomUUID(), richGeo, 0, 2, 60, 0);
+        data.world.places.put(to.id, to);
+        data.world.places.put(from.id, from);
+        var mover = new ForeignWorld.Person(UUID.randomUUID(), from.id, "Mover", new CompoundTag(), from.id);
+        h.assertTrue(data.world.move(data, mover, from, to, 10, false)
+                        && to.population == 101 && from.population == 59 && to.id.equals(mover.home),
+                "迁入上限应与人口增长共用同一动态承载量");
+        to.population = ForeignWorld.capacity(to);
+        var blocked = new ForeignWorld.Person(UUID.randomUUID(), from.id, "Blocked", new CompoundTag(), from.id);
+        h.assertTrue(!data.world.move(data, blocked, from, to, 10, false)
+                        && to.population == 150 && from.population == 59,
+                "达到动态承载量后拒绝迁入");
+
+        var sparseGeo = new ForeignGeography("minecraft:overworld", 0, 0, List.of(),
+                List.of("minecraft:rabbit", "minecraft:quartz"));
+        var sparse = new ForeignWorld.Place(UUID.randomUUID(), sparseGeo, 0, 2, 96, 0);
+        h.assertTrue(ForeignWorld.capacity(sparse) == 100, "仅一类物产维持创镇上限");
+        for (int i = 0; i < 120; i++) ForeignWorld.populationStep(sparse, 1);
+        h.assertTrue(sparse.population == 100, "受限地区在创镇上限停止增长");
+        var barrenGeo = new ForeignGeography("minecraft:overworld", 0, 0, List.of(),
+                List.of("minecraft:snow_block", "minecraft:ice"));
+        var barren = new ForeignWorld.Place(UUID.randomUUID(), barrenGeo, 0, 1, 48, 0);
+        h.assertTrue(ForeignWorld.capacity(barren) == 49, "没有可识别物产仍沿用创镇上限");
+
+        h.assertTrue(ForeignPopulation.capacity(19, List.of()) == 19
+                        && ForeignPopulation.capacity(19, List.of("minecraft:stone")) == 19
+                        && ForeignPopulation.capacity(19, List.of("minecraft:cow", "minecraft:oak_log")) == 23
+                        && ForeignPopulation.capacity(19, List.of("minecraft:cow", "minecraft:oak_log",
+                        "minecraft:stone")) == 28
+                        && ForeignPopulation.capacity(49, List.of("minecraft:cow", "minecraft:cherry_log")) == 61
+                        && ForeignPopulation.capacity(49, List.of("minecraft:cow", "minecraft:cherry_log",
+                        "minecraft:basalt")) == 73
+                        && ForeignPopulation.capacity(100, List.of("minecraft:cow", "minecraft:oak_log")) == 125
+                        && ForeignPopulation.capacity(100, List.of("minecraft:cow", "minecraft:oak_log",
+                        "minecraft:sandstone")) == 150,
+                "三档创镇上限的类别加成与整数下取整错误");
+        h.assertTrue(ForeignPopulation.capacity(100, List.of("minecraft:cow", "minecraft:cow",
+                        "minecraft:chicken", "minecraft:sheep")) == 100
+                        && ForeignPopulation.capacity(100, List.of("minecraft:stone", "minecraft:stone",
+                        "minecraft:cobblestone")) == 100,
+                "重复同类物产不得叠加类别");
+        h.assertTrue(ForeignPopulation.capacity(100, List.of("minecraft:stone", "custom:oak_log",
+                        "custom:sweet_berries", "example:basalt")) == 100
+                        && ForeignPopulation.capacity(100, List.of("minecraft:cow", "minecraft:oak_log",
+                        "custom:stone")) == 125,
+                "非 minecraft 命名空间不得当作有效物产");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void longLowRateBatchMatchesMonthlyAndReloadKeepsGeography(GameTestHelper h) {
+        int capacity = ForeignPopulation.capacity(100, List.of("minecraft:cow", "minecraft:oak_log",
+                "minecraft:stone"));
+        var batch = ForeignPopulation.advance(8, 0d, capacity, 0.01d, 72);
+        int pop = 8;
+        double carry = 0d;
+        for (int i = 0; i < 72; i++) {
+            var one = ForeignPopulation.advance(pop, carry, capacity, 0.01d, 1);
+            pop = one.population();
+            carry = one.carry();
+        }
+        h.assertTrue(capacity == 150 && batch.population() > 8
+                        && batch.population() == pop && Double.compare(batch.carry(), carry) == 0,
+                "超过 48 个月的低增长率整批推进应与逐月等价");
+
+        var level = h.getLevel();
+        var data = new ForeignVisitsData();
+        var id = UUID.randomUUID();
+        var geo = new ForeignGeography("minecraft:overworld", 10, 10,
+                List.of("minecraft:forest", "minecraft:plains"),
+                List.of("minecraft:cow", "minecraft:oak_log", "minecraft:stone",
+                        "minecraft:cow", "custom:oak_log"));
+        var source = new ForeignWorld.Place(id, geo, 0, 2, 95, 0);
+        data.world.places.put(id, source);
+        var restored = reload(data, level);
+        var loaded = restored.world.places.get(id);
+        h.assertTrue(loaded != null && loaded.geo.products().equals(source.geo.products())
+                        && ForeignWorld.capacity(loaded) == ForeignWorld.capacity(source),
+                "读档保持已存物产与地理承载量");
+        int expected = ForeignWorld.populationStep(source, 6);
+        int actual = ForeignWorld.populationStep(loaded, 6);
+        h.assertTrue(actual == expected && loaded.population == source.population
+                        && Double.compare(loaded.populationCarry, source.populationCarry) == 0,
+                "读档后的正式人口推进与原地理结果一致");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld", timeoutTicks = 800)
+    public static void chronicleStaysHiddenWhileBatchingReloadResumesAndRegionsStayIndependent(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        Town host = host(level, 6_100_000);
+        Town near = host(level, 6_100_000);
+        Town far = host(level, 6_600_000);
+        long firstDay = START / DAY;
+        ForeignVisitsData fresh = new ForeignVisitsData();
+        fresh.world.chronicle.years = 50;
+        ForeignWorld.tick(fresh, level, List.of(host), START);
+        h.assertTrue(fresh.world.chronicle.years == 50 && fresh.world.places.isEmpty()
+                        && fresh.factions.isEmpty() && fresh.world.history.size() == 0
+                        && ForeignDiplomacy.neighbors(fresh, host, false).isEmpty(),
+                "首脉冲立即曝光了未完成前史");
+        var pending = fresh.save(new CompoundTag(), level.registryAccess());
+        h.assertTrue(pending.contains("World") && pending.getCompound("World").contains("PendingRegion"),
+                "推演中存档没有保留续演进度");
+        final ForeignVisitsData[] ref = {ForeignVisitsData.load(pending.copy(), level.registryAccess())};
+        h.assertTrue(ref[0].world.chronicle.years == 50 && ref[0].world.places.isEmpty()
+                && ref[0].factions.isEmpty(), "重载丢失前史目标或提前发布");
+        ForeignWorld.tick(ref[0], level, List.of(host), START);
+        h.assertTrue(ref[0].world.places.isEmpty() && ref[0].factions.isEmpty()
+                && ref[0].world.history.size() == 0, "续演首个脉冲前就曝光了半份历史");
+        final int[] state = {0, 0, 0};
+        final Map<String, List<UUID>> saved = new LinkedHashMap<>();
+        h.onEachTick(() -> {
+            if (state[0] >= 2) return;
+            if (++state[1] > 700) h.fail("前史分批异步轮询超时");
+            var d = ref[0];
+            if (state[0] == 0) {
+                ForeignWorld.tick(d, level, List.of(host), START);
+                if (d.world.places.isEmpty()) return;
+                int count = d.world.places.size();
+                h.assertTrue(count >= 4 && count <= 8, "新前史首批镇数异常");
+                h.assertTrue(d.factions.size() == count && d.world.history.size() > 0, "前史发布缺少镇或史实");
+                for (var place : d.world.places.values()) {
+                    h.assertTrue(place.founded <= firstDay && d.factions.containsKey(place.id)
+                                    && !d.factions.get(place.id).deceased(),
+                            "前史镇未在建镇前建立或缺少领队");
+                    h.assertTrue(place.month == (firstDay - place.founded) / ForeignWorld.MONTH,
+                            "前史镇月份未对齐发布日");
+                    h.assertTrue(agingSet(d.factions.get(place.id).person()), "前史领队没有已存寿命档案");
+                    h.assertTrue(d.world.history.forTown(place.id).stream()
+                                    .anyMatch(f -> f.kind().equals("prehistory") && f.day() == place.founded),
+                            "前史镇缺少建镇史实");
+                }
+                h.assertTrue(d.world.people.values().stream().allMatch(person -> agingSet(person.archive)),
+                        "前史居民没有已存寿命档案");
+                var neighbors = ForeignDiplomacy.neighbors(d, host, false).stream()
+                        .map(ForeignDiplomacy.Neighbor::id).toList();
+                h.assertTrue(!neighbors.isEmpty(), "前史完成后近镇不可见");
+                saved.put("first", neighbors);
+                int before = d.world.places.size();
+                ForeignWorld.tick(d, level, List.of(near), START);
+                var nearIds = ForeignDiplomacy.neighbors(d, near, false).stream()
+                        .map(ForeignDiplomacy.Neighbor::id).toList();
+                h.assertTrue(d.world.places.size() == before && nearIds.equals(neighbors),
+                        "近镇未共享同一批外镇");
+                ForeignWorld.tick(d, level, List.of(far), START);
+                h.assertTrue(d.world.places.size() == before
+                                && ForeignDiplomacy.neighbors(d, far, false).isEmpty()
+                                && d.world.chronicle.years == 50,
+                        "远镇提前共享或未开始独立前史");
+                state[2] = before;
+                state[0] = 1;
+                return;
+            }
+            ForeignWorld.tick(d, level, List.of(far), START);
+            if (d.world.places.size() <= state[2]) return;
+            int added = d.world.places.size() - state[2];
+            h.assertTrue(added >= 4 && added <= 8, "远区新增前史镇数异常");
+            var farIds = ForeignDiplomacy.neighbors(d, far, false).stream()
+                    .map(ForeignDiplomacy.Neighbor::id).toList();
+            var nearAfter = ForeignDiplomacy.neighbors(d, near, false).stream()
+                    .map(ForeignDiplomacy.Neighbor::id).toList();
+            var first = saved.get("first");
+            h.assertTrue(!farIds.isEmpty() && nearAfter.equals(first), "远区前史未独立或改动了近镇邻居");
+            h.assertTrue(farIds.stream().noneMatch(first::contains), "远近镇共享了独立外镇");
+            var finished = reload(d, level);
+            h.assertTrue(finished.world.chronicle.years == 50
+                            && finished.world.places.size() == d.world.places.size()
+                            && finished.world.history.size() == d.world.history.size(),
+                    "前史完成后重载丢失结果");
+            h.assertTrue(ForeignDiplomacy.neighbors(finished, near, false).stream()
+                            .map(ForeignDiplomacy.Neighbor::id).toList().equals(first),
+                    "重载后近镇共享丢失");
+            h.assertTrue(ForeignDiplomacy.neighbors(finished, far, false).stream()
+                            .map(ForeignDiplomacy.Neighbor::id).toList().equals(farIds),
+                    "重载后远镇独立结果丢失");
+            var savedDone = finished.save(new CompoundTag(), level.registryAccess());
+            h.assertTrue(!savedDone.getCompound("World").contains("PendingRegion"), "完成后存档仍有未发布前史");
+            int places = finished.world.places.size();
+            int history = finished.world.history.size();
+            ForeignWorld.tick(finished, level, List.of(host), START);
+            h.assertTrue(finished.world.places.size() == places && finished.world.history.size() == history,
+                    "完成后重复触发前史发布");
+            state[0] = 2;
+        });
+        h.succeedWhen(() -> h.assertTrue(state[0] >= 2, "前史异步轮询未完成"));
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void lifespanSettlesExactDayWithLeaderSuccessionAndRollback(GameTestHelper h) {
+        var level = h.getLevel();
+        var host = host(level, 6_200_000);
+        var d = seed(level, host);
+        var places = List.copyOf(d.world.places.values());
+        var p = places.get(0);
+        var q = places.get(1);
+        var old = d.factions.get(p.id);
+        var candidates = d.world.residents(p.id).stream().map(person -> person.id).toList();
+        h.assertTrue(!candidates.isEmpty(), "测试镇缺少领队接替候选");
+        d.world.residents(p.id).forEach(person -> setLifespan(person.archive, 0, 100_000));
+        setLifespan(old.person(), 0, 960);
+        int population = p.population;
+        String oldName = p.leaderName;
+        ForeignLife.advance(d, p, 959);
+        h.assertTrue(d.factions.get(p.id).personId().equals(old.personId())
+                        && !d.factions.get(p.id).deceased() && p.population == population
+                        && deathFacts(d, p.id, old.personId()) == 0,
+                "未到寿终日提前死亡");
+        ForeignLife.advance(d, p, 960);
+        var successor = d.factions.get(p.id);
+        h.assertTrue(!successor.personId().equals(old.personId()) && !successor.deceased()
+                        && candidates.contains(successor.personId()), "领队寿终后未由既有重要人物接替");
+        h.assertTrue(p.population == population - 1
+                        && d.world.residents(p.id).size() == candidates.size() - 1,
+                "自然死亡人口或继任名单错误");
+        var archived = d.world.people.get(old.personId());
+        h.assertTrue(archived != null && archived.home == null && archived.archive.equals(old.person())
+                        && archived.name.equals(oldName), "旧领队未保留历史档案");
+        var deaths = d.world.history.forTown(p.id).stream()
+                .filter(fact -> fact.kind().equals("death") && old.personId().equals(fact.person())).toList();
+        h.assertTrue(deaths.size() == 1 && deaths.get(0).day() == 960, "死亡史实日期或次数错误");
+        int after = p.population;
+        int facts = d.world.history.size();
+        ForeignLife.advance(d, p, 960);
+        ForeignLife.advance(d, p, 900);
+        ForeignLife.advance(d, p, 1400);
+        h.assertTrue(d.world.history.size() == facts && p.population == after
+                        && d.factions.get(p.id).personId().equals(successor.personId())
+                        && deathFacts(d, p.id, old.personId()) == 1,
+                "重复推进或倒拨重复结算死亡");
+        var restored = reload(d, level);
+        ForeignLife.advance(restored, restored.world.places.get(p.id), 1600);
+        h.assertTrue(restored.world.history.size() == facts
+                        && restored.factions.get(p.id).personId().equals(successor.personId())
+                        && deathFacts(restored, p.id, old.personId()) == 1,
+                "重载后倒拨或继续推进重复死亡");
+
+        var qLeaderId = d.factions.get(q.id).personId();
+        setLifespan(d.factions.get(q.id).person(), 0, 100_000);
+        d.world.residents(q.id).forEach(person -> setLifespan(person.archive, 0, 100_000));
+        var resident = d.world.residents(q.id).getFirst();
+        setLifespan(resident.archive, 0, 950);
+        int qPopulation = q.population;
+        ForeignLife.advance(d, q, 949);
+        h.assertTrue(q.id.equals(resident.home) && q.population == qPopulation
+                        && deathFacts(d, q.id, resident.id) == 0, "普通人物未到寿终提前死亡");
+        ForeignLife.advance(d, q, 950);
+        var residentDeaths = d.world.history.forTown(q.id).stream()
+                .filter(fact -> fact.kind().equals("death") && resident.id.equals(fact.person())).toList();
+        h.assertTrue(resident.home == null && d.world.people.containsKey(resident.id)
+                        && q.population == qPopulation - 1
+                        && d.factions.get(q.id).personId().equals(qLeaderId)
+                        && !d.factions.get(q.id).deceased()
+                        && residentDeaths.size() == 1 && residentDeaths.get(0).day() == 950,
+                "普通人物寿终结算、人口或领队状态错误");
+        int qFacts = d.world.history.size();
+        ForeignLife.advance(d, q, 950);
+        ForeignLife.advance(d, q, 900);
+        ForeignLife.advance(d, q, 1200);
+        h.assertTrue(d.world.history.size() == qFacts && q.population == qPopulation - 1
+                        && deathFacts(d, q.id, resident.id) == 1, "普通人物重复推进或倒拨重复死亡");
+        var qRestored = reload(d, level);
+        ForeignLife.advance(qRestored, qRestored.world.places.get(q.id), 1200);
+        h.assertTrue(qRestored.world.history.size() == qFacts && qRestored.world.people.get(resident.id).home == null
+                        && qRestored.world.places.get(q.id).population == qPopulation - 1,
+                "普通人物重载后重复结算");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void lifespanSkipsAwayAndBackfillsLegacyAgingOnce(GameTestHelper h) {
+        var level = h.getLevel();
+        var host = host(level, 6_220_000);
+        var d = seed(level, host);
+        var places = List.copyOf(d.world.places.values());
+        var p = places.get(0);
+        var q = places.get(1);
+        var r = places.get(2);
+        for (var place : List.of(p, q, r)) {
+            d.world.residents(place.id).forEach(person -> setLifespan(person.archive, 0, 100_000));
+            setLifespan(d.factions.get(place.id).person(), 0, 100_000);
+        }
+        var pLeader = d.factions.get(p.id);
+        setLifespan(pLeader.person(), 0, 960);
+        int pPopulation = p.population;
+        // 存档副本：寿终当天正常继任且死亡只记一次；寿终当天和过期后都不能再派旧领队。
+        var copy = reload(d, level);
+        var copyPlace = copy.world.places.get(p.id);
+        ForeignLife.advance(copy, copyPlace, 959);
+        h.assertTrue(copy.factions.get(p.id).personId().equals(pLeader.personId())
+                        && !copy.factions.get(p.id).deceased() && copyPlace.population == pPopulation
+                        && deathFacts(copy, p.id, pLeader.personId()) == 0,
+                "副本未到寿终提前死亡");
+        h.assertTrue(ForeignWorld.startExpedition(copy, p.id, 960, true) == null,
+                "未等后台检查就派出了寿终当天的领队");
+        var copySuccessor = copy.factions.get(p.id);
+        h.assertTrue(!copySuccessor.personId().equals(pLeader.personId())
+                        && !copySuccessor.deceased() && copyPlace.population == pPopulation - 1
+                        && deathFacts(copy, p.id, pLeader.personId()) == 1,
+                "寿终当天未正常继任或死亡不是一次");
+        ForeignLife.advance(copy, copyPlace, 1000);
+        h.assertTrue(copy.factions.get(p.id).personId().equals(copySuccessor.personId())
+                        && !copy.factions.get(p.id).deceased() && copyPlace.population == pPopulation - 1
+                        && deathFacts(copy, p.id, pLeader.personId()) == 1,
+                "过期后重复结算死亡或再次换帅");
+        var expired = ForeignWorld.startExpedition(copy, p.id, 1000, true);
+        h.assertTrue(expired == null || expired.person().equals(copySuccessor.personId()),
+                "过期后仍派出已故旧领队");
+        if (expired != null) {
+            h.assertTrue(ForeignWorld.finishExpedition(copy, expired,
+                            copy.factions.get(p.id).person().copy(), false, 1000),
+                    "过期副本返程写入失败");
+        }
+        // 另一分支：寿命结束前真实出行，跨过寿终日不被故乡后台重复结算，归来后再结算一次。
+        h.assertTrue(d.factions.get(p.id).personId().equals(pLeader.personId())
+                        && deathFacts(d, p.id, pLeader.personId()) == 0,
+                "副本验证污染了原分支");
+        var lease = ForeignWorld.startExpedition(d, p.id, 959, true);
+        h.assertTrue(lease != null && pLeader.personId().equals(lease.person()) && d.personIsAway(p.id),
+                "领队未处于真实远征在外状态");
+        ForeignLife.advance(d, p, 960);
+        ForeignLife.advance(d, p, 1000);
+        h.assertTrue(d.factions.get(p.id).personId().equals(pLeader.personId())
+                        && !d.factions.get(p.id).deceased() && p.population == pPopulation
+                        && d.personIsAway(p.id)
+                        && deathFacts(d, p.id, pLeader.personId()) == 0,
+                "远征在外的领队跨过寿终日仍被故乡重复结算");
+        h.assertTrue(ForeignWorld.finishExpedition(d, lease, d.factions.get(p.id).person().copy(), false, 1000)
+                        && !d.personIsAway(p.id), "远征返回状态写入失败");
+        ForeignLife.advance(d, p, 1000);
+        var pDeaths = d.world.history.forTown(p.id).stream()
+                .filter(fact -> fact.kind().equals("death") && pLeader.personId().equals(fact.person())).toList();
+        h.assertTrue(!d.factions.get(p.id).personId().equals(pLeader.personId())
+                        && !d.factions.get(p.id).deceased() && p.population == pPopulation - 1
+                        && pDeaths.size() == 1 && pDeaths.get(0).day() == 960
+                        && d.world.people.get(pLeader.personId()).home == null,
+                "归镇后未按已存寿命结算与接替");
+
+        var qLeader = d.factions.get(q.id);
+        setLifespan(qLeader.person(), 0, 960);
+        int qPopulation = q.population;
+        var route = new ForeignVisitsData.Route(q.id, host.id());
+        UUID visitId = UUID.randomUUID();
+        d.visits.put(visitId, new ForeignVisitsData.Visit(visitId, route, START + 5 * DAY,
+                new LinkedHashMap<>(Map.of(qLeader.personId(), true))));
+        ForeignLife.advance(d, q, 1000);
+        h.assertTrue(d.factions.get(q.id).personId().equals(qLeader.personId())
+                        && !d.factions.get(q.id).deceased() && q.population == qPopulation
+                        && deathFacts(d, q.id, qLeader.personId()) == 0,
+                "在途出访的领队仍被后台结算死亡");
+        d.visits.clear();
+        ForeignLife.advance(d, q, 1000);
+        h.assertTrue(!d.factions.get(q.id).personId().equals(qLeader.personId())
+                        && q.population == qPopulation - 1
+                        && deathFacts(d, q.id, qLeader.personId()) == 1,
+                "在途结束仍未结算死亡");
+
+        var rLeader = d.factions.get(r.id);
+        var legacy = rLeader.person().getCompound("Domains").getCompound("Identity");
+        legacy.remove("BirthDay");
+        legacy.remove("LifespanDays");
+        legacy.remove("ArrivalDay");
+        int rPopulation = r.population;
+        ForeignLife.advance(d, r, 1000);
+        var backfilled = d.factions.get(r.id).person().getCompound("Domains").getCompound("Identity");
+        long lifespan = backfilled.getLong("LifespanDays");
+        long birth = backfilled.getLong("BirthDay");
+        long deathDay = birth + lifespan;
+        h.assertTrue(d.factions.get(r.id).personId().equals(rLeader.personId())
+                        && !d.factions.get(r.id).deceased() && r.population == rPopulation
+                        && deathFacts(d, r.id, rLeader.personId()) == 0,
+                "补抽寿命的旧档领队被立即死亡");
+        h.assertTrue(lifespan > 0 && birth != Long.MIN_VALUE && deathDay > 1000,
+                "旧档缺字段未补抽并写回有效年龄寿命");
+        var restored = reload(d, level);
+        var restoredLeader = restored.factions.get(r.id).person().getCompound("Domains").getCompound("Identity");
+        h.assertTrue(restoredLeader.getLong("LifespanDays") == lifespan && restoredLeader.getLong("BirthDay") == birth,
+                "重载后旧档寿命被重抽");
+        ForeignLife.advance(restored, restored.world.places.get(r.id), 1000);
+        var again = restored.factions.get(r.id).person().getCompound("Domains").getCompound("Identity");
+        h.assertTrue(again.getLong("LifespanDays") == lifespan && again.getLong("BirthDay") == birth
+                        && deathFacts(restored, r.id, rLeader.personId()) == 0,
+                "再次推进重复抽取寿命");
+        ForeignLife.advance(restored, restored.world.places.get(r.id), deathDay - 1);
+        h.assertTrue(restored.factions.get(r.id).personId().equals(rLeader.personId())
+                        && !restored.factions.get(r.id).deceased(), "寿终日前一天误结算");
+        ForeignLife.advance(restored, restored.world.places.get(r.id), deathDay);
+        var deaths = restored.world.history.forTown(r.id).stream()
+                .filter(fact -> fact.kind().equals("death") && rLeader.personId().equals(fact.person())).toList();
+        h.assertTrue(deaths.size() == 1 && deaths.get(0).day() == deathDay
+                        && !restored.factions.get(r.id).personId().equals(rLeader.personId())
+                        && restored.world.places.get(r.id).population == rPopulation - 1,
+                "旧档补抽寿命未在准确寿终日结算");
+        ForeignLife.advance(restored, restored.world.places.get(r.id), deathDay + 100);
+        h.assertTrue(deathFacts(restored, r.id, rLeader.personId()) == 1
+                        && restored.world.places.get(r.id).population == rPopulation - 1,
+                "旧档寿终后继续推进重复死亡");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld")
+    public static void dateOrderedSeasonBudgetAndQuarterCursorSurviveReload(GameTestHelper h) {
+        var level = h.getLevel();
+        var d = new ForeignVisitsData();
+        d.world.anchor = 100;
+        d.world.seasonDay = 100;
+        for (int i = 0; i < 3; i++) {
+            UUID id = UUID.randomUUID();
+            var geo = new ForeignGeography("minecraft:overworld", (i + 1) * 1000, 1000, List.of(), List.of());
+            var place = new ForeignWorld.Place(id, geo, 100 + i * 4, 2, 20, 0);
+            d.world.places.put(id, place);
+            for (int j = 0; j < 8; j++) {
+                UUID personId = UUID.randomUUID();
+                var person = new ForeignWorld.Person(personId, id, "P" + j,
+                        agedArchive(0, 100_000), id);
+                person.lastMonth = place.month;
+                d.world.people.put(personId, person);
+            }
+        }
+        h.assertTrue(ForeignSeasons.boundary(0) && ForeignSeasons.boundary(3) && !ForeignSeasons.boundary(4)
+                        && ForeignSeasons.next(2, 100, 1) == 3 && ForeignSeasons.next(3, 100, 1) == 4
+                        && ForeignSeasons.next(5, 5, 1) == 5,
+                "季界判断或单月游标封顶错误");
+        long day = 300;
+        long jump = day * DAY;
+        ForeignWorld.tick(d, level, List.of(), jump);
+        var ordered = List.copyOf(d.world.places.values());
+        long monthDelta = ordered.stream().mapToLong(p -> p.month).sum();
+        long seasonDelta = (d.world.seasonDay - d.world.anchor) / ForeignWorld.SEASON;
+        long spent = monthDelta + seasonDelta;
+        h.assertTrue(monthDelta > 0 && spent >= 48 && spent <= 48 + ordered.size(),
+                "按日期的 48 预算首脉冲越界或休眠");
+        h.assertTrue(ordered.get(0).month >= ordered.get(1).month && ordered.get(1).month >= ordered.get(2).month,
+                "补算未按最早日期顺序推进");
+        h.assertTrue(d.world.places.values().stream()
+                        .anyMatch(p -> p.month < (day - p.founded) / ForeignWorld.MONTH),
+                "首脉冲一次性完成全部补算");
+        var reloaded = reload(d, level);
+        h.assertTrue(reloaded.world.seasonDay == d.world.seasonDay
+                        && d.world.places.keySet().stream().allMatch(id ->
+                        reloaded.world.places.get(id).month == d.world.places.get(id).month)
+                        && reloaded.world.history.size() == d.world.history.size(),
+                "重载未保留分批补算进度");
+        for (int i = 0; i < 8; i++) ForeignWorld.tick(reloaded, level, List.of(), jump);
+        long expectedSeason = d.world.anchor
+                + Math.floorDiv(day - d.world.anchor, ForeignWorld.SEASON) * ForeignWorld.SEASON;
+        h.assertTrue(reloaded.world.places.values().stream()
+                        .allMatch(p -> p.month == (day - p.founded) / ForeignWorld.MONTH),
+                "补算未逐月推进到目标日期");
+        h.assertTrue(reloaded.world.seasonDay == expectedSeason
+                        && Math.floorMod(reloaded.world.seasonDay - reloaded.world.anchor, ForeignWorld.SEASON) == 0,
+                "季游标未经过季界并停在最终季界");
+        int history = reloaded.world.history.size();
+        long months = reloaded.world.places.values().stream().mapToLong(p -> p.month).sum();
+        var finished = reload(reloaded, level);
+        h.assertTrue(finished.world.seasonDay == expectedSeason && finished.world.history.size() == history
+                        && finished.world.places.values().stream().mapToLong(p -> p.month).sum() == months,
+                "结束重载未保持月份与季游标");
+        for (int i = 0; i < 3; i++) {
+            ForeignWorld.tick(finished, level, List.of(), START);
+            ForeignWorld.tick(finished, level, List.of(), jump);
+        }
+        h.assertTrue(finished.world.seasonDay == expectedSeason && finished.world.history.size() == history
+                        && finished.world.places.values().stream()
+                        .allMatch(p -> p.month == (day - p.founded) / ForeignWorld.MONTH),
+                "时间倒拨或重载重复补算");
+        h.assertTrue(reloaded.visits.isEmpty() && finished.visits.isEmpty(), "日期补算伪造了实际出访");
         h.succeed();
     }
 }

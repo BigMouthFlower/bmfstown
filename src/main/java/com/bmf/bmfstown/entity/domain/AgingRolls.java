@@ -82,8 +82,10 @@ public final class AgingRolls {
      * 用 {@code clamp} 会在两端堆出一根柱子（0.6% 的样本挤在同一个值上）。
      */
     public static double rollLifespanYears(RandomSource random) {
-        double mean = Config.LIFESPAN_MEAN_YEARS.get();
-        double sd = Config.LIFESPAN_SD_YEARS.get();
+        return rollLifespanYears(random, Config.LIFESPAN_MEAN_YEARS.get(), Config.LIFESPAN_SD_YEARS.get());
+    }
+
+    public static double rollLifespanYears(RandomSource random, double mean, double sd) {
         if (sd <= 0.0D) {
             return mean;
         }
@@ -98,9 +100,12 @@ public final class AgingRolls {
      * 去掉它会让"最少还能活 5 年"变成"最少还能活 4.01 年"（用例会红）。
      */
     public static int lifespanCapYears(double lifespanYears) {
-        int minRemaining = Config.MIN_REMAINING_YEARS.get();
+        return lifespanCapYears(lifespanYears, Config.MIN_REMAINING_YEARS.get(), Config.AGE_CAP_YEARS.get());
+    }
+
+    public static int lifespanCapYears(double lifespanYears, int minRemaining, int upperBound) {
         double cap = Math.floor(lifespanYears - minRemaining - 1.0D);
-        return (int) Math.max(MIN_AGE_YEARS, Math.min(Config.AGE_CAP_YEARS.get(), cap));
+        return (int) Math.max(MIN_AGE_YEARS, Math.min(upperBound, cap));
     }
 
     // ==========================================================
@@ -122,7 +127,10 @@ public final class AgingRolls {
      * @param lifespanYears 先抽好的寿命（必须 > ageCap，否则会被压到下限）
      */
     public static int rollAgeYears(RandomSource random, double lifespanYears) {
-        int cap = lifespanCapYears(lifespanYears);
+        return rollWithinCap(random, lifespanCapYears(lifespanYears));
+    }
+
+    public static int rollWithinCap(RandomSource random, int cap) {
         if (cap <= MIN_AGE_YEARS) {
             return MIN_AGE_YEARS;
         }
@@ -186,8 +194,11 @@ public final class AgingRolls {
      * @return 允许的最大偏移（不含）；正常情况 = 一年天数
      */
     public static int maxDayOffset(double lifespanYears, int ageYears) {
-        double remainingYears = lifespanYears - ageYears
-                - Config.MIN_REMAINING_YEARS.get();
+        return maxDayOffset(lifespanYears, ageYears, Config.MIN_REMAINING_YEARS.get());
+    }
+
+    public static int maxDayOffset(double lifespanYears, int ageYears, int minimum) {
+        double remainingYears = lifespanYears - ageYears - minimum;
         double allowedDays = remainingYears * TownCalendar.DAYS_PER_YEAR - 1.0D;
         if (allowedDays >= TownCalendar.DAYS_PER_YEAR - 1) {
             return TownCalendar.DAYS_PER_YEAR;

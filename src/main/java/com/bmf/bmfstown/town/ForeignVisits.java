@@ -55,9 +55,13 @@ public final class ForeignVisits {
         long now = level.getDayTime();
         data.observeTime(now);
         if (level.getGameTime() % 40 != 0) {
+            if (data.world.chronicle.pending() && level.getGameTime() % 4 == 0)
+                data.world.chronicle.poll(data, level, false);
             return;
         }
         List<Town> towns = TownSaveData.get(level).allTowns();
+        if (!towns.isEmpty() && data.world.anchor == Long.MIN_VALUE && data.factions.isEmpty())
+            ForeignChronicle.select(level, 50);
         ForeignWorld.tick(data, level, towns, now);
         expireVisits(data, level, now);
         schedule(data, level, towns, now);
@@ -202,7 +206,20 @@ public final class ForeignVisits {
         }
         if (!wanderer && !exile && ForeignWorld.hasProfile(data, faction.id())
                 && ForeignWorld.tradePopulation(data, faction.id()) <= count) return false;
-        if (!wanderer) ForeignWorld.prepareLeader(data, faction.id(), Math.floorDiv(now, DAY));
+        if (!wanderer) {
+            if (!ForeignLife.beforeDeparture(data, route.factionId(), Math.floorDiv(now, DAY))) {
+                return false;
+            }
+            faction = data.factions.get(route.factionId());
+            if (faction == null) {
+                return false;
+            }
+            if (!exile && ForeignWorld.hasProfile(data, faction.id())
+                    && ForeignWorld.tradePopulation(data, faction.id()) <= count) {
+                return false;
+            }
+            ForeignWorld.prepareLeader(data, faction.id(), Math.floorDiv(now, DAY));
+        }
         UUID visitId = UUID.randomUUID();
         List<Resident> party = new ArrayList<>();
         Map<UUID, Boolean> roster = new LinkedHashMap<>();

@@ -581,11 +581,13 @@ public final class Status {
     @Occurrence(value="life.oldAge", topic="life.death")
     private void settleOldAge(Resident resident, ServerLevel level) {
         var identity = resident.getIdentity();
-        if (identity.isForeignVisitor() || !identity.hasAging()) {
+        // 外镇访客与本地镇民使用同一年龄寿命档案：来访者在场由实体日结算，
+        // 经 ForeignVisits.onGuestDeath 一次回写档案、人口与接替；在家归档人物由 ForeignLife.advance 结算。
+        long deathDay = identity.deathDay();
+        if (deathDay == com.bmf.bmfstown.entity.domain.AgingRolls.UNKNOWN_DAY) {
             return; // 老档还没生成（ensureGenerated 在上面已经补过，正常不会走到）
         }
         long today = com.bmf.bmfstown.calendar.TownCalendar.absoluteDay(level);
-        long deathDay = identity.birthDay() + identity.lifespanDays();
         if (today < deathDay || resident.isDeadOrDying()) {
             return;
         }

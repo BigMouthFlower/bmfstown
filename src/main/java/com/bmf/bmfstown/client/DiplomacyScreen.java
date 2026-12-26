@@ -41,6 +41,11 @@ public final class DiplomacyScreen extends Screen {
     private int offset;
     private int left, right, top, bottom;
     private List<FormattedCharSequence> detailRows = List.of();
+    private String progress = "";
+    private String measuredProgress = "";
+    private int measuredWidth = -1;
+    private List<FormattedCharSequence> progressRows = List.of();
+    private int progressDelay;
 
     public DiplomacyScreen(TownHandbookClient.TownView town) {
         this(town, null);
@@ -73,9 +78,21 @@ public final class DiplomacyScreen extends Screen {
             return;
         }
         screen.response = result;
+        screen.progress = result.progress() == null ? "" : result.progress();
         screen.offset = screen.restoring ? screen.listOffset : 0;
         screen.restoring = false;
         screen.rebuildWidgets();
+    }
+
+    /** 推演进行中由服务端按同一界面代次刷新进度；无需重建整页或打断滚动。 */
+    public static void acceptProgress(DiplomacyPackets.ProgressResponse result) {
+        if (!(Minecraft.getInstance().screen instanceof DiplomacyScreen screen) || screen.token != result.token()) return;
+        if (!result.allowed()) return;
+        String next = result.progress() == null ? "" : result.progress();
+        if (screen.progress.equals(next)) return;
+        screen.progress = next;
+        screen.measureProgress();
+        if (next.isEmpty()) screen.begin();
     }
 
     private void begin() {
@@ -83,6 +100,7 @@ public final class DiplomacyScreen extends Screen {
         offset = 0;
         detailRows = List.of();
         token = ++sequence;
+        progressDelay = 20;
         sendDelay = 3;
         waiting = 0;
     }
@@ -114,6 +132,16 @@ public final class DiplomacyScreen extends Screen {
         } else if (response == null && sendDelay < 0 && ++waiting == 100) {
             rebuildWidgets();
         }
+        if (sendDelay < 0 && response != null && response.allowed()) {
+            if (--progressDelay <= 0) {
+                progressDelay = 20;
+                var connection = minecraft.getConnection();
+                if (connection != null && net.neoforged.neoforge.network.registration.NetworkRegistry.hasChannel(
+                        connection, DiplomacyPackets.ProgressRequest.TYPE.id())) {
+                    ModNetworking.sendToServer(new DiplomacyPackets.ProgressRequest(town.id(), token));
+                }
+            }
+        }
     }
 
     @Override
@@ -123,8 +151,8 @@ public final class DiplomacyScreen extends Screen {
         right = left + panelWidth;
         panelTop = Math.max(6, (height - 340) / 2);
         panelBottom = height - panelTop;
-        top = panelTop + (foreignId == null ? 65 : 31);
         bottom = panelBottom - 32;
+        measureProgress();
         int w = (panelWidth - 8) / 3;
         int controls = panelTop + 25;
         if (foreignId == null) {
@@ -176,6 +204,31 @@ public final class DiplomacyScreen extends Screen {
                 .bounds((left + w + 8 + right) / 2 - 40, foot, 80, 18).build(UiButton.painter(THEME)));
     }
 
+    private void measureProgress() {
+        if (!progress.equals(measuredProgress) || measuredWidth != right - left) {
+            List<FormattedCharSequence> all = new ArrayList<>();
+            if (!progress.isEmpty()) {
+                String[] parts = progress.split("[|]", -1);
+                if (parts.length == 8) {
+                    var text = Component.translatable("gui.bmfstown.prehistory.progress", (Object[])java.util.Arrays.copyOf(parts, 7));
+                    switch (parts[7]) {
+                        case "-2" -> text.append(Component.translatable("gui.bmfstown.prehistory.retry"));
+                        case "-1" -> text.append(Component.translatable("gui.bmfstown.prehistory.people"));
+                        case "0" -> {}
+                        default -> text.append(Component.translatable("gui.bmfstown.prehistory.eta", parts[7]));
+                    }
+                    all.addAll(font.split(text, Math.max(1, right - left - 12)));
+                }
+            }
+            progressRows = List.copyOf(all);
+            measuredProgress = progress;
+            measuredWidth = right - left;
+        }
+        int band = foreignId == null ? progressRows.size() * 9 + (progressRows.isEmpty() ? 0 : 4) : 0;
+        top = panelTop + (foreignId == null ? 65 + band : 31);
+        offset = Mth.clamp(offset, 0, maxOffset());
+    }
+
     private boolean canRetry() {
         return response == null && waiting >= 100 || response != null && response.allowed() && foreignId == null && rowCount() == 0;
     }
@@ -192,6 +245,13 @@ public final class DiplomacyScreen extends Screen {
         var heading = tr("heading", town.name(), foreignName == null ? tr("title") : displayForeign(foreignName));
         String name = fit(heading, right - left);
         g.drawString(font, name, (width - font.width(name)) / 2, panelTop + 10, THEME.title(), false);
+        if (foreignId == null && !progressRows.isEmpty()) {
+            int py = panelTop + 46;
+            for (var line : progressRows) {
+                g.drawString(font, line, left + 6, py, THEME.ink(), false);
+                py += 9;
+            }
+        }
         if (foreignId == null) {
             g.drawString(font, tr("neighbors"), left + 6, top - 14, THEME.muted(), false);
             drawRight(g, tr("distance"), right - 9, top - 14);

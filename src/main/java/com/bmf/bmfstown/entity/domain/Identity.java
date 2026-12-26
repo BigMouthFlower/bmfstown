@@ -175,6 +175,11 @@ public final class Identity {
         return this.lifespanDays > 0 && this.birthDay != AgingRolls.UNKNOWN_DAY;
     }
 
+    /** 寿终日（世界绝对天数）；未生成年龄寿命时为 {@link AgingRolls#UNKNOWN_DAY}。 */
+    public long deathDay() {
+        return hasAging() ? this.birthDay + this.lifespanDays : AgingRolls.UNKNOWN_DAY;
+    }
+
     // ---- 写（调用方负责随后 syncClient） ----
 
     public void setProfession(ProfessionType type) {

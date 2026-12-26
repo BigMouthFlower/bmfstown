@@ -40,6 +40,11 @@ public final class TownManager {
      * 手册数据（open=true 让手册自动弹出，玩家立刻看到新城镇）。
      */
     public static void tryCreateTown(ServerPlayer player, BlockPos a, BlockPos b) {
+        tryCreateTown(player, a, b, 50);
+    }
+
+    /** 首次建镇成功后锁定世界前史年数；最低 50 年，接受千年、万年和自定义值。 */
+    public static void tryCreateTown(ServerPlayer player, BlockPos a, BlockPos b, int prehistoryYears) {
         ServerLevel level = player.serverLevel();
         TownSaveData data = TownSaveData.get(level);
 
@@ -61,6 +66,7 @@ public final class TownManager {
         town.setOwnerId(player.getUUID());
         town.addMember(player.getUUID(), player.getName().getString());
         data.add(town);
+        ForeignChronicle.select(level, Math.max(50, prehistoryYears));
         GuideProgress.get(level).discover(player, "permissions");
 
         player.displayClientMessage(Component.translatable(

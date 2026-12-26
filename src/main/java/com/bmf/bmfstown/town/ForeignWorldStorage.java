@@ -15,6 +15,8 @@ final class ForeignWorldStorage {
     static CompoundTag write(ForeignWorld world) {
         var root = new CompoundTag();
         root.putLong("Anchor", world.anchor);
+        root.putLong("SeasonDay", world.seasonDay);
+        world.chronicle.write(root);
         root.putInt("NextHost", world.hostCursor);
         root.putInt("NextTown", world.townCursor);
         ListTag places = new ListTag();
@@ -31,10 +33,9 @@ final class ForeignWorldStorage {
             row.putInt("Population", p.population);
             row.putDouble("PopulationFraction", p.populationCarry);
             row.putBoolean("HostileOrigin", p.hostile);
-            row.putBoolean("SeasonPending", p.seasonPending);
+            row.putInt("SeasonalCapacity", p.seasonalCapacity);
             row.putLong("LeaderMonth", p.leaderMonth);
             row.putLong("RecruitmentMonth", p.recruitmentMonth);
-            row.putInt("ArchiveCursor", p.archiveCursor);
             if (p.expeditionToken != null) row.putUUID("Expedition", p.expeditionToken);
             if (p.expeditionPerson != null) row.putUUID("ExpeditionPerson", p.expeditionPerson);
             if (p.expeditionEntity != null) row.putUUID("ExpeditionEntity", p.expeditionEntity);
@@ -110,6 +111,8 @@ final class ForeignWorldStorage {
     }
 
     static void read(ForeignWorld world, CompoundTag root) {
+        world.chronicle.read(root);
+        world.seasonDay = root.contains("SeasonDay") ? root.getLong("SeasonDay") : Long.MIN_VALUE;
         world.anchor = root.contains("Anchor") ? root.getLong("Anchor") : Long.MIN_VALUE;
         world.hostCursor = root.getInt("NextHost");
         world.townCursor = root.getInt("NextTown");
@@ -130,10 +133,15 @@ final class ForeignWorldStorage {
             double carry = row.getDouble("PopulationFraction");
             p.populationCarry = Double.isFinite(carry) ? Math.clamp(carry, 0d, Math.nextDown(1d)) : 0;
             p.hostile = row.getBoolean("HostileOrigin");
-            p.seasonPending = row.getBoolean("SeasonPending");
+            p.seasonalCapacity = row.getInt("SeasonalCapacity");
+            // 旧版只保存待结算标志。已计入的人口不回滚，仅从上一个季界恢复未支付的季节。
+            if (row.getBoolean("SeasonPending") && !root.contains("SeasonDay") && world.anchor != Long.MIN_VALUE) {
+                long edge = world.anchor + Math.floorDiv(p.founded + p.month * ForeignWorld.MONTH - world.anchor,
+                        ForeignWorld.SEASON) * ForeignWorld.SEASON - ForeignWorld.SEASON;
+                world.seasonDay = world.seasonDay == Long.MIN_VALUE ? edge : Math.min(world.seasonDay, edge);
+            }
             p.leaderMonth = row.contains("LeaderMonth", Tag.TAG_LONG) ? row.getLong("LeaderMonth") : p.month;
             p.recruitmentMonth = row.contains("RecruitmentMonth", Tag.TAG_LONG) ? row.getLong("RecruitmentMonth") : p.month;
-            p.archiveCursor = row.getInt("ArchiveCursor");
             p.expeditionToken = ForeignHistory.uuid(row, "Expedition");
             if (p.expeditionToken != null) {
                 p.expeditionPerson = ForeignHistory.uuid(row, "ExpeditionPerson");

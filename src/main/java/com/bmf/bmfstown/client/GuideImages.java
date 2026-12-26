@@ -20,7 +20,7 @@ final class GuideImages {
         IMAGES.put("caravan.png", new int[]{1280, 720});
         IMAGES.put("chronicle.png", new int[]{922, 660});
         IMAGES.put("cover.png", new int[]{1200, 720});
-        IMAGES.put("diplomacy.png", new int[]{1020, 708});
+        IMAGES.put("diplomacy.png", new int[]{960, 540});
         IMAGES.put("envoy.png", new int[]{1180, 688});
         IMAGES.put("experience.png", new int[]{1200, 720});
         IMAGES.put("fireworks.png", new int[]{1200, 720});

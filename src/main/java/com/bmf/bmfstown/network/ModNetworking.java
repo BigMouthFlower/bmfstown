@@ -121,6 +121,31 @@ public final class ModNetworking {
         }
     }
 
+    public record ChooseHistoryPayload() implements CustomPacketPayload {
+        public static final Type<ChooseHistoryPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "choose_history"));
+        public static final StreamCodec<ByteBuf, ChooseHistoryPayload> STREAM_CODEC =
+                StreamCodec.unit(new ChooseHistoryPayload());
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
+    /** 客户端 → 服务端：首次建镇时选择了前史年数后确认。 */
+    public record WandFoundPayload(int years) implements CustomPacketPayload {
+
+        public static final Type<WandFoundPayload> TYPE = new Type<>(
+                ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "wand_found"));
+
+        public static final StreamCodec<ByteBuf, WandFoundPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_INT, WandFoundPayload::years,
+                        WandFoundPayload::new);
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     // ==========================================================
     //  C → S：手册拉数据（空包，只有"我要刷新"这一个语义）
     // ==========================================================
@@ -933,7 +958,7 @@ public final class ModNetworking {
 
         public static final StreamCodec<ByteBuf, HandbookSyncPayload> STREAM_CODEC =
                 StreamCodec.composite(
-                        ByteBufCodecs.STRING_UTF8, HandbookSyncPayload::blob,
+                        ByteBufCodecs.stringUtf8(262144), HandbookSyncPayload::blob,
                         ByteBufCodecs.BOOL, HandbookSyncPayload::open,
                         HandbookSyncPayload::new);
 
@@ -2912,6 +2937,14 @@ public final class ModNetworking {
         });
     }
 
+    private static void handleWandFound(WandFoundPayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> {
+            if (ctx.player() instanceof ServerPlayer serverPlayer) {
+                TownWandItem.confirm(serverPlayer, payload.years());
+            }
+        });
+    }
+
     private static void handleHandbookRequest(HandbookRequestPayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> {
             if (ctx.player() instanceof ServerPlayer serverPlayer) {
@@ -3704,6 +3737,11 @@ public final class ModNetworking {
                 ModNetworking::handleWandPoint);
         registrar.playToServer(WandConfirmPayload.TYPE, WandConfirmPayload.STREAM_CODEC,
                 ModNetworking::handleWandConfirm);
+        registrar.playToClient(ChooseHistoryPayload.TYPE, ChooseHistoryPayload.STREAM_CODEC,
+                (payload, context) -> context.enqueueWork(() ->
+                        com.bmf.bmfstown.client.PrehistoryScreen.open()));
+        registrar.playToServer(WandFoundPayload.TYPE, WandFoundPayload.STREAM_CODEC,
+                ModNetworking::handleWandFound);
         registrar.playToServer(HandbookRequestPayload.TYPE, HandbookRequestPayload.STREAM_CODEC,
                 ModNetworking::handleHandbookRequest);
         registrar.playToServer(HandbookRenamePayload.TYPE, HandbookRenamePayload.STREAM_CODEC,
