@@ -38,7 +38,7 @@ public final class GuideCatalog {
             entry("welcome", "basics", Tier.BASIC, "town", null),
             entry("handbook", "basics", Tier.BASIC, "handbook", "info"),
             entry("wand", "basics", Tier.BASIC, "wand", null),
-            entry("town_setup", "basics", Tier.BASIC, null, null),
+            entry("town_setup", "basics", Tier.BASIC, "prehistory", null),
             entry("zones", "basics", Tier.BASIC, null, null),
             entry("visitors_adopt", "basics", Tier.BASIC, "visitors", "town"),
             entry("food_bed", "basics", Tier.BASIC, null, null),

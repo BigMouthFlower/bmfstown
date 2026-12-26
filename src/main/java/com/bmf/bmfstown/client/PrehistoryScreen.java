@@ -14,9 +14,9 @@ import org.lwjgl.glfw.GLFW;
 public final class PrehistoryScreen extends Screen {
     private static final UiTheme THEME = UiTheme.PAPER;
     private static final int W = 340;
-    private static final int H = 196;
+    private static final int H = 166;
     private static final int PAD = 14;
-    private static final int[] PRESETS = {50, 100, 200, 250};
+    private static final int[] PRESETS = {50, 100, 150, 200, 250};
     private static final int MIN_YEARS = 50;
     private EditBox yearsBox;
     private String error = "";
@@ -34,23 +34,37 @@ public final class PrehistoryScreen extends Screen {
         return Component.translatable("gui.bmfstown.prehistory." + key, args);
     }
 
+    private int panelWidth() {
+        return Math.min(W, width - 8);
+    }
+
+    private int hintExtraHeight() {
+        return Math.max(0, font.split(tr("hint"), panelWidth() - PAD * 2).size() - 2) * 9;
+    }
+
     @Override
     protected void init() {
-        int left = (width - W) / 2;
-        int top = (height - H) / 2;
-        int inner = W - PAD * 2;
+        int panelWidth = panelWidth();
+        int extra = hintExtraHeight();
+        int left = (width - panelWidth) / 2;
+        int top = (height - H - extra) / 2;
+        int inner = panelWidth - PAD * 2;
 
-        int presetWidth = (inner - 12) / 4;
+        int gap = 4;
+        int presetWidth = (inner - gap * (PRESETS.length - 1)) / PRESETS.length;
+        int presetLeft = left + (panelWidth - presetWidth * PRESETS.length - gap * (PRESETS.length - 1)) / 2;
         for (int i = 0; i < PRESETS.length; i++) {
             int years = PRESETS[i];
             addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.prehistory.years_value", years),
                     ignored -> choose(years))
-                    .bounds(left + PAD + i * (presetWidth + 4), top + 66, presetWidth, 20)
+                    .bounds(presetLeft + i * (presetWidth + gap), top + 66 + extra, presetWidth, 20)
                     .build(UiButton.painter(THEME)));
         }
 
         String draft = yearsBox == null ? "50" : yearsBox.getValue();
-        yearsBox = new EditBox(font, left + PAD, top + 93, 168, 18, tr("years_label"));
+        int fieldLeft = left + PAD + font.width(tr("custom_label")) + 6;
+        int fieldRight = left + panelWidth - PAD - font.width(tr("year_unit")) - 6;
+        yearsBox = new EditBox(font, fieldLeft, top + 93 + extra, fieldRight - fieldLeft, 18, tr("custom_hint"));
         yearsBox.setMaxLength(9);
         yearsBox.setFilter(value -> value.matches("[0-9]*"));
         yearsBox.setValue(draft);
@@ -61,13 +75,8 @@ public final class PrehistoryScreen extends Screen {
         addRenderableWidget(yearsBox);
         setInitialFocus(yearsBox);
 
-        addRenderableWidget(Button.builder(Component.literal("1000"), ignored -> choose(1000))
-                .bounds(left + PAD + 176, top + 93, 64, 18).build(UiButton.painter(THEME)));
-        addRenderableWidget(Button.builder(Component.literal("10000"), ignored -> choose(10000))
-                .bounds(left + PAD + 244, top + 93, 68, 18).build(UiButton.painter(THEME)));
-
         int cx = width / 2;
-        int buttonY = top + H - 30;
+        int buttonY = top + H + extra - 30;
         addRenderableWidget(Button.builder(tr("confirm"), ignored -> confirm())
                 .bounds(cx - 104, buttonY, 100, 20).build(UiButton.painter(THEME)));
         addRenderableWidget(Button.builder(tr("cancel"), ignored -> onClose())
@@ -103,22 +112,26 @@ public final class PrehistoryScreen extends Screen {
     @Override
     public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(g, mouseX, mouseY, partialTick);
-        int left = (width - W) / 2;
-        int top = (height - H) / 2;
+        int panelWidth = panelWidth();
+        int extra = hintExtraHeight();
+        int left = (width - panelWidth) / 2;
+        int top = (height - H - extra) / 2;
         int cx = width / 2;
-        THEME.frame(g, left, top, W, H);
+        THEME.frame(g, left, top, panelWidth, H + extra);
         g.drawString(font, title, cx - font.width(title) / 2, top + 10, THEME.title(), false);
-        THEME.rule(g, left + PAD, top + 22, W - PAD * 2);
+        THEME.rule(g, left + PAD, top + 22, panelWidth - PAD * 2);
         int y = top + 29;
-        for (var line : font.split(tr("hint"), W - PAD * 2)) {
+        for (var line : font.split(tr("hint"), panelWidth - PAD * 2)) {
             g.drawString(font, line, left + PAD, y, THEME.muted(), false);
             y += 9;
         }
-        g.drawString(font, tr("years_label"), left + PAD, top + 55, THEME.ink(), false);
+        g.drawString(font, tr("years_label"), left + PAD, top + 55 + extra, THEME.ink(), false);
+        g.drawString(font, tr("custom_label"), left + PAD, top + 98 + extra, THEME.ink(), false);
+        g.drawString(font, tr("year_unit"), left + panelWidth - PAD - font.width(tr("year_unit")), top + 98 + extra, THEME.ink(), false);
         if (!error.isEmpty()) {
-            g.drawString(font, error, left + PAD, top + 116, THEME.negative(), false);
+            g.drawString(font, error, left + PAD, top + 116 + extra, THEME.negative(), false);
         }
-        THEME.rule(g, left + PAD, top + H - 38, W - PAD * 2);
+        THEME.rule(g, left + PAD, top + H + extra - 38, panelWidth - PAD * 2);
     }
 
     @Override
