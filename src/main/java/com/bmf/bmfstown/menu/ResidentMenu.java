@@ -597,11 +597,7 @@ public class ResidentMenu extends AbstractContainerMenu {
             if (this.resident.getIdentity().housingZoneId() == null) {
                 return true; // 本来就没绑，别刷屏
             }
-            this.resident.getIdentity().setHousing(null, 0L);
-            this.resident.syncClient();
-            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                    "msg.bmfstown.housing.unassigned", this.resident.getName().getString()), true);
-            ModNetworking.sendHandbookSync((net.minecraft.server.level.ServerPlayer) player, false);
+            assignHousing(player,level,null);
             return true;
         }
 
@@ -615,6 +611,7 @@ public class ResidentMenu extends AbstractContainerMenu {
                 return true;
             }
             TownMembership.join(level, this.resident, towns.get(index), player);
+            refreshHousingButtons(level);
             return true;
         }
 
@@ -648,42 +645,39 @@ public class ResidentMenu extends AbstractContainerMenu {
      * 再看容量。容量按"床数"算——没有床的区域住不了人，
      * 这符合"几张床睡几个人"的直觉。
      */
+    private java.util.List<java.util.UUID> housingButtonIds = java.util.List.of();
+    private java.util.UUID housingAtOpen;
+    private void refreshHousingButtons(net.minecraft.server.level.ServerLevel level) {
+        housingButtonIds=housingZonesOf(level).stream().map(com.bmf.bmfstown.town.TownZone::id).toList();
+        housingAtOpen=this.resident.getIdentity().housingZoneId();
+    }
+
     private void assignHousing(net.minecraft.world.entity.player.Player player,
                                net.minecraft.server.level.ServerLevel level,
                                com.bmf.bmfstown.town.TownZone zone) {
-        java.util.UUID current = this.resident.getIdentity().housingZoneId();
-        if (zone.id().equals(current)) {
-            return; // 已经住这儿了，静默成功
+        var town=com.bmf.bmfstown.town.TownSaveData.get(level).findTown(this.resident.getIdentity().townId());
+        if(town==null || !(player instanceof net.minecraft.server.level.ServerPlayer serverPlayer))return;
+        if(!java.util.Objects.equals(housingAtOpen,this.resident.getIdentity().housingZoneId())
+                || !housingButtonIds.equals(housingZonesOf(level).stream().map(com.bmf.bmfstown.town.TownZone::id).toList())){
+            player.displayClientMessage(net.minecraft.network.chat.Component.translatable("housing.bmfstown.result.stale"),true);
+            refreshHousingButtons(level);ModNetworking.sendHandbookSync(serverPlayer,false);return;
         }
-
-        int capacity = com.bmf.bmfstown.town.HousingZones.capacity(level, zone);
-        if (capacity <= 0) {
-            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                    "msg.bmfstown.housing.no_beds", zone.name()), false);
-            // 排障：床扫不到多半是区域范围和床的位置对不上
-            //（比如区域是平铺的一格高，床在它上面一格）。把范围打进日志。
-            com.mojang.logging.LogUtils.getLogger().info(
-                    "[BmfTown] 「{}」扫不到床：区域 {}~{}",
-                    zone.name(), zone.min().toShortString(), zone.max().toShortString());
-            return;
+        var view=com.bmf.bmfstown.town.TownHousing.view(level,town);
+        var result=com.bmf.bmfstown.town.TownHousing.change(level,town,player.getUUID(),view.revision(),
+                java.util.List.of(this.resident.getUUID()),zone==null?null:zone.id(),null);
+        if(!result.code().equals("ok")){
+            player.displayClientMessage(net.minecraft.network.chat.Component.translatable("housing.bmfstown.result."+result.code(),result.available()),true);
+        } else if(result.changed()>0){
+            com.bmf.bmfstown.network.HousingNetwork.personalChanged(level,town);
+            if(zone==null)player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                    "msg.bmfstown.housing.unassigned",this.resident.getName().getString()),true);
+            else {
+                var home=view.homes().stream().filter(z->z.id().equals(zone.id())).findFirst().orElseThrow();
+                player.displayClientMessage(net.minecraft.network.chat.Component.translatable("msg.bmfstown.housing.assigned",
+                        this.resident.getName().getString(),zone.name(),home.occupants()+1,home.beds()),true);
+            }
         }
-        int occupants = com.bmf.bmfstown.town.HousingZones.occupantCount(level, zone);
-        if (occupants >= capacity) {
-            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                    "msg.bmfstown.housing.full", zone.name(), capacity), false);
-            return;
-        }
-
-        // 时间戳用真实时间而不是游戏 tick：游戏 tick 读档会重置，
-        // 而"谁先住进来"必须跨存档稳定（超员踢人靠它排序）。
-        this.resident.getIdentity().setHousing(zone.id(), System.currentTimeMillis());
-        this.resident.syncClient();
-        player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
-                "msg.bmfstown.housing.assigned",
-                this.resident.getName().getString(), zone.name(),
-                occupants + 1, capacity), true);
-        // 入住数变了 → 推一份新手册数据，客户端列表的 (n/床数) 立刻跟上
-        ModNetworking.sendHandbookSync((net.minecraft.server.level.ServerPlayer) player, false);
+        refreshHousingButtons(level); ModNetworking.sendHandbookSync(serverPlayer,false);
     }
 
     // ==========================================================
@@ -768,6 +762,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         this.viewer = playerInventory.player;
         this.fromHandbook = fromHandbook;
         this.resident = resident;
+        if(resident!=null && viewer.level() instanceof net.minecraft.server.level.ServerLevel level)refreshHousingButtons(level);
         this.equipmentContainer = resident == null ? null : new EquipmentContainer(resident);
         this.residentData = viewer.level().isClientSide ? new SimpleContainerData(DATA_COUNT) : new ContainerData() {
             @Override

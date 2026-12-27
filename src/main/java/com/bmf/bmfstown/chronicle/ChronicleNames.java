@@ -52,12 +52,16 @@ public final class ChronicleNames {
      * 义取对应键，取不到再回退登记表 id。
      */
     public static String bookName(String bookId) {
+        return plain(text(bookTitleKey(bookId), bookId));
+    }
+
+    public static String bookTitleKey(String bookId) {
         String key = "book.bmfstown.special." + bookId + ".name";
         var book = SpecialBookRegistry.byId(bookId);
         if (book != null && book.draft() instanceof BookDraft.Unlock unlock) {
             key = "book.bmfstown.special." + unlock.unlockId() + ".name";
         }
-        return plain(text(key, bookId));
+        return key;
     }
 
     /** 解锁展示名；{@code displayNameKey} 为空则回退解锁 id。 */

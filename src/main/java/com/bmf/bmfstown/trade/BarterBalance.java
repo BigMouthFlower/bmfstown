@@ -1,14 +1,18 @@
 package com.bmf.bmfstown.trade;
 
+import com.bmf.bmfstown.town.ForeignCommerce;
+import com.bmf.bmfstown.town.ForeignEconomy;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /** Visit-local balance. Relative weights never cross categories and never leave the server. */
 final class BarterBalance {
@@ -44,7 +48,27 @@ final class BarterBalance {
                     new Material(Items.CLAY_BALL, 2), new Material(Items.TERRACOTTA, 3), new Material(Items.DEEPSLATE, 2)));
 
     static List<Material> accepts(CaravanCargo.Offer offer) {
-        return PAYMENTS.get(offer.category).stream().filter(m -> m.item != offer.item).toList();
+        var choices = new java.util.ArrayList<>(PAYMENTS.get(offer.category));
+        if (offer.category == Category.FOOD) {
+            for (Item seed : List.of(Items.WHEAT_SEEDS, Items.MELON_SEEDS, Items.PUMPKIN_SEEDS,
+                    Items.BEETROOT_SEEDS, Items.TORCHFLOWER_SEEDS, Items.PITCHER_POD))
+                choices.add(new Material(seed, 1));
+        } else if (offer.category == Category.BUILDING) {
+            for (Item sapling : List.of(Items.OAK_SAPLING, Items.SPRUCE_SAPLING, Items.BIRCH_SAPLING,
+                    Items.JUNGLE_SAPLING, Items.ACACIA_SAPLING, Items.DARK_OAK_SAPLING, Items.CHERRY_SAPLING,
+                    Items.AZALEA, Items.FLOWERING_AZALEA, Items.MANGROVE_PROPAGULE))
+                choices.add(new Material(sapling, 1));
+        }
+        if (offer.category != Category.FOOD) choices.add(new Material(Items.TIPPED_ARROW, 3));
+        return choices.stream().filter(m -> m.item != offer.item).toList();
+    }
+
+    // 同一报价最多一种药箭，保持客户端按物品选取与实际组件一致。
+    static net.minecraft.world.item.ItemStack paymentStack(CaravanCargo.Offer offer, Item item) {
+        if (item != Items.TIPPED_ARROW) return new net.minecraft.world.item.ItemStack(item);
+        return net.minecraft.world.item.alchemy.PotionContents.createItemStack(item,
+                offer.category == Category.MINERALS ? net.minecraft.world.item.alchemy.Potions.SLOWNESS
+                        : net.minecraft.world.item.alchemy.Potions.POISON);
     }
 
     private static final Set<Item> STANDARD = Set.of(Items.OAK_LOG, Items.SPRUCE_LOG, Items.BIRCH_LOG, Items.DIRT,
@@ -64,6 +88,7 @@ final class BarterBalance {
             Items.RAW_GOLD, Items.AMETHYST_SHARD, Items.COAL, Items.HONEYCOMB, Items.PRISMARINE_SHARD,
             Items.NAUTILUS_SHELL, Items.GLOWSTONE_DUST, Items.OBSIDIAN, Items.COBBLED_DEEPSLATE, Items.PODZOL,
             Items.MELON_SLICE, Items.SEAGRASS, Items.DEAD_BUSH, Items.MOSS_BLOCK, Items.GLOW_BERRIES, Items.POINTED_DRIPSTONE,
+            Items.BONE, Items.ARROW, Items.STRING, Items.REDSTONE, Items.GUNPOWDER, Items.EMERALD,
             Items.LILY_PAD, Items.SLIME_BALL, Items.SUNFLOWER, Items.CALCITE, Items.QUARTZ, Items.CHORUS_FRUIT);
 
     static boolean validGoods(Item item) { return OFFERABLE.contains(item); }
@@ -103,6 +128,93 @@ final class BarterBalance {
             result.add(new CaravanCargo.Offer(goods, amount, category, need, lots));
         }
         return List.copyOf(result);
+    }
+
+    /**
+     * 按来源本季正式季末的真实可供与剩余缺口报价：只提供本地还有可供的物产，
+     * 批次数量不超过共享余量，付款类别优先对应仍未被满足的缺口。
+     * supply 为 null 时保持旧档案兼容，走原有按物产/群系生成规则。
+     */
+    static List<CaravanCargo.Offer> generate(Set<String> products, List<String> regions, int population,
+                                             RandomSource rng, Map<ForeignEconomy.Good, Integer> supply,
+                                             Map<ForeignEconomy.Good, Integer> need) {
+        if (supply == null) return generate(products, regions, population, rng);
+        TreeMap<ForeignEconomy.Good, List<Item>> byGood = new TreeMap<>();
+        if (products != null) {
+            products.stream().sorted().map(ResourceLocation::tryParse)
+                    .filter(id -> id != null && id.getNamespace().equals("minecraft"))
+                    .map(BuiltInRegistries.ITEM::get).filter(OFFERABLE::contains)
+                    .forEach(item -> {
+                        ForeignEconomy.Good good = ForeignCommerce.goodForItem(item);
+                        if (good != null && supply.getOrDefault(good, 0) > 0) {
+                            List<Item> items = byGood.computeIfAbsent(good, key -> new ArrayList<>());
+                            if (!items.contains(item)) items.add(item);
+                        }
+                    });
+        }
+        if (byGood.isEmpty()) return List.of();
+        List<ForeignEconomy.Good> pool = new ArrayList<>(byGood.keySet());
+        EnumMap<ForeignEconomy.Good, Integer> left = new EnumMap<>(ForeignEconomy.Good.class);
+        for (var entry : byGood.entrySet()) left.put(entry.getKey(), Math.max(1, supply.getOrDefault(entry.getKey(), 0)));
+        int band = population < 20 ? 0 : population < 50 ? 1 : 2;
+        int entries = Math.min(MAX_OFFERS, Math.min(pool.size(), 1 + band + rng.nextInt(band == 0 ? 2 : 3)));
+        var result = new ArrayList<CaravanCargo.Offer>();
+        for (int i = 0; i < entries && !pool.isEmpty(); i++) {
+            ForeignEconomy.Good good = pool.remove(rng.nextInt(pool.size()));
+            List<Item> candidates = byGood.get(good);
+            Item goods = candidates.get(rng.nextInt(candidates.size()));
+            int grade = STANDARD.contains(goods) ? 0 : LARGE_VALUE.contains(goods) ? 2 : 1;
+            if (i > 0 && band > 0 && grade == 0 && rng.nextInt(3) == 0) grade = 1;
+            int available = Math.max(1, left.getOrDefault(good, 1));
+            int wantedLots = Math.min(MAX_BATCHES, 1 + band + rng.nextInt(2));
+            int lots = Math.max(1, Math.min(wantedLots, available));
+            int desired = switch (grade) {
+                case 0 -> 8 + 2 * (band + rng.nextInt(3));
+                case 1 -> 8 + 2 * (band + rng.nextInt(4));
+                default -> 3 + band + rng.nextInt(4);
+            };
+            if (i == 0 && grade == 0) desired = 8 + 2 * rng.nextInt(3);
+            int amount = Math.max(1, Math.min(Math.min(64, desired), available / lots));
+            lots = Math.max(1, Math.min(lots, available / amount));
+            int total = amount * lots;
+            if (total <= 0) continue;
+            left.put(good, Math.max(0, available - total));
+            int base = switch (grade) {
+                case 0 -> amount + 3;
+                case 1 -> 2 * amount + 12;
+                default -> 7 * amount + 12;
+            };
+            int needValue = Math.max(1, Math.min(MAX_NEED, base + rng.nextInt(5) - 2));
+            Category category = marketDemand(products, regions, need, goods, rng);
+            result.add(new CaravanCargo.Offer(goods, amount, category, needValue, lots));
+        }
+        return List.copyOf(result);
+    }
+
+    private static Category marketDemand(Set<String> products, List<String> regions,
+                                         Map<ForeignEconomy.Good, Integer> need, Item goods, RandomSource rng) {
+        int[] weight = {0, 0, 0};
+        if (need != null) {
+            for (ForeignEconomy.Good good : ForeignEconomy.Good.values()) {
+                int amount = Math.max(0, need.getOrDefault(good, 0));
+                if (amount <= 0) continue;
+                Category category = categoryOf(good);
+                weight[category.ordinal()] += amount;
+            }
+        }
+        int total = weight[0] + weight[1] + weight[2];
+        if (total <= 0) return demand(products, regions, goods, rng);
+        int pick = rng.nextInt(total);
+        for (Category kind : Category.values()) if ((pick -= weight[kind.ordinal()]) < 0) return kind;
+        throw new IllegalStateException("No market barter category");
+    }
+
+    private static Category categoryOf(ForeignEconomy.Good good) {
+        return switch (good) {
+            case FOOD, FODDER -> Category.FOOD;
+            case WOOD, STONE, CRAFT, KINDLING -> Category.BUILDING;
+            case METAL, IRON, COPPER, GOLD, EMERALD, TROPHY -> Category.MINERALS;
+        };
     }
 
     private static Category demand(Set<String> products, List<String> regions, Item goods, RandomSource rng) {

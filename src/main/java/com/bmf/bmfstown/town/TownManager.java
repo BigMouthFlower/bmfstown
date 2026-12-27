@@ -43,9 +43,14 @@ public final class TownManager {
         tryCreateTown(player, a, b, 50);
     }
 
-    /** 首次建镇成功后锁定世界前史年数；最低 50 年，接受千年、万年和自定义值。 */
+    /** 建镇前必须先吃下白色种子；旧版年数参数不再改世界前史，保留重载兼容旧调用。 */
     public static void tryCreateTown(ServerPlayer player, BlockPos a, BlockPos b, int prehistoryYears) {
         ServerLevel level = player.serverLevel();
+        if (!GuideProgress.get(level).hasEatenWhiteSeed(player)) {
+            player.displayClientMessage(Component.translatable(
+                    "msg.bmfstown.town.need_white_seed"), false);
+            return;
+        }
         TownSaveData data = TownSaveData.get(level);
 
         Town overlap = data.findOverlapping(level.dimension().location().toString(), a, b);
@@ -66,7 +71,10 @@ public final class TownManager {
         town.setOwnerId(player.getUUID());
         town.addMember(player.getUUID(), player.getName().getString());
         data.add(town);
-        ForeignChronicle.select(level, Math.max(50, prehistoryYears));
+        var foreign = ForeignVisitsData.get(level);
+        if (foreign.world.chronicle.years > 0) {
+            foreign.world.chronicle.request(foreign, level, town, GuideProgress.seedDay(level.getServer().overworld()));
+        }
         GuideProgress.get(level).discover(player, "permissions");
 
         player.displayClientMessage(Component.translatable(

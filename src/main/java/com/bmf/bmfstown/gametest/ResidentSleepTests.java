@@ -35,6 +35,7 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public class ResidentSleepTests {
     private static final String BATCH = "resident_housing_night";
+    private static final UUID HOUSE_MANAGER=UUID.randomUUID();
     private static final String ROOM = "fireworkstests.room13x6x11";
     private static final List<UUID> TOWNS = new ArrayList<>();
     private static long previousTime;
@@ -70,7 +71,7 @@ public class ResidentSleepTests {
     public static void nightGuardFindsBedDuringDayAndRecordsMatchingPeriod(GameTestHelper h) {
         Town town=room(h); TownZone home=housing(h,town,1,8); BlockPos head=bed(h,4);
         var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(4,1,4));
-        r.getIdentity().setTownId(town.id()); r.getIdentity().setHousing(home.id(),1L);
+        r.getIdentity().setTownId(town.id()); house(h,town,r,home);
         r.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);
         r.getStatus().setHunger(20); r.getInventory().setItem(0,new ItemStack(Items.BREAD,8));
         r.setWorkMode(com.bmf.bmfstown.entity.WorkMode.GUARD_POST,null,r.blockPosition());
@@ -104,6 +105,7 @@ public class ResidentSleepTests {
         }
         Town town = new Town(UUID.randomUUID(), "睡眠测试", "测试员", level.dimension().location().toString(),
                 helper.absolutePos(new BlockPos(1, 1, 1)), helper.absolutePos(new BlockPos(11, 3, 9)));
+        town.addMember(HOUSE_MANAGER,"Householder");
         TownSaveData.get(level).add(town);
         TOWNS.add(town.id());
         return town;
@@ -126,10 +128,17 @@ public class ResidentSleepTests {
         return zone;
     }
 
+    private static void house(GameTestHelper h,Town town,Resident r,TownZone zone) {
+        var level=h.getLevel();com.bmf.bmfstown.town.TownResidentDirectory.observe(r);
+        var result=com.bmf.bmfstown.town.TownHousing.change(level,town,HOUSE_MANAGER,
+                com.bmf.bmfstown.town.TownHousing.view(level,town).revision(),List.of(r.getUUID()),zone.id(),null);
+        h.assertTrue(result.changed()==1,"Server housing assignment: "+result.code());
+    }
+
     private static Resident resident(GameTestHelper helper, Town town, TownZone zone) {
         var r = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(4, 1, 5));
         r.getIdentity().setTownId(town.id());
-        r.getIdentity().setHousing(zone.id(), 1L);
+        house(helper,town,r,zone);
         r.getStatus().setHunger(19);
         r.getInventory().setItem(0, new ItemStack(Items.MUSHROOM_STEW, 11));
         r.syncClient();
@@ -172,7 +181,7 @@ public class ResidentSleepTests {
                         helper.fail("首轮必须因夜间唯一床被占而失败");
                     }
                     if (reassign) {
-                        r.getIdentity().setHousing(other.id(), 2L);
+                        house(helper,town,r,other);
                         r.syncClient();
                     } else {
                         villager.stopSleeping();

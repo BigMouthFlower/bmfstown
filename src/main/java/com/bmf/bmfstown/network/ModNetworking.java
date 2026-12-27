@@ -2940,7 +2940,8 @@ public final class ModNetworking {
     private static void handleWandFound(WandFoundPayload payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> {
             if (ctx.player() instanceof ServerPlayer serverPlayer) {
-                TownWandItem.confirm(serverPlayer, payload.years());
+                // 旧客户端仍可能发送 WandFoundPayload；其中年数一律忽略，不能改世界前史。
+                TownWandItem.confirm(serverPlayer);
             }
         });
     }

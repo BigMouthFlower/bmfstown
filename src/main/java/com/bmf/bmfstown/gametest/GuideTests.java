@@ -90,11 +90,13 @@ public final class GuideTests {
 
         h.assertTrue(data.giftIfNeeded(player), "首次进入应赠送一次");
         h.assertTrue(count(player, ModItems.TOWN_HANDBOOK.get()) == 1
-                && count(player, ModItems.TOWN_WAND.get()) == 1, "首次赠送手册与魔杖各一");
+                && count(player, ModItems.TOWN_WAND.get()) == 1
+                && count(player, ModItems.WHITE_SEED.get()) == 1, "首次赠送手册、魔杖与白色种子各一");
         h.assertTrue(data.player(id).gifted(), "赠送标识应落档");
         h.assertTrue(!data.giftIfNeeded(player), "同会话再次触发不重发");
         h.assertTrue(count(player, ModItems.TOWN_HANDBOOK.get()) == 1
-                && count(player, ModItems.TOWN_WAND.get()) == 1, "不重复发放");
+                && count(player, ModItems.TOWN_WAND.get()) == 1
+                && count(player, ModItems.WHITE_SEED.get()) == 1, "不重复发放");
 
         // 模拟死亡换维度重登：同一玩家 UUID 读回同一份 SavedData。
         CompoundTag saved = data.save(new CompoundTag(), level.registryAccess());
@@ -102,7 +104,8 @@ public final class GuideTests {
         h.assertTrue(reloaded.player(id).gifted(), "重载后仍保留赠送标识");
         h.assertTrue(!reloaded.giftIfNeeded(player), "重登后不重发");
         h.assertTrue(count(player, ModItems.TOWN_HANDBOOK.get()) == 1
-                && count(player, ModItems.TOWN_WAND.get()) == 1, "重登后物品数量不变");
+                && count(player, ModItems.TOWN_WAND.get()) == 1
+                && count(player, ModItems.WHITE_SEED.get()) == 1, "重登后物品数量不变");
         h.succeed();
     }
 
@@ -116,16 +119,19 @@ public final class GuideTests {
         }
         h.assertTrue(data.giftIfNeeded(player), "满包仍应完成首次赠送");
         h.assertTrue(count(player, ModItems.TOWN_HANDBOOK.get()) == 0
-                && count(player, ModItems.TOWN_WAND.get()) == 0, "满包时物品不硬塞进背包");
+                && count(player, ModItems.TOWN_WAND.get()) == 0
+                && count(player, ModItems.WHITE_SEED.get()) == 0, "满包时物品不硬塞进背包");
         var drops = level.getEntitiesOfClass(ItemEntity.class, player.getBoundingBox().inflate(4.0),
                 e -> e.isAlive() && (e.getItem().is(ModItems.TOWN_HANDBOOK.get())
-                        || e.getItem().is(ModItems.TOWN_WAND.get())));
-        int handbook = 0, wand = 0;
+                        || e.getItem().is(ModItems.TOWN_WAND.get())
+                        || e.getItem().is(ModItems.WHITE_SEED.get())));
+        int handbook = 0, wand = 0, seed = 0;
         for (var drop : drops) {
             if (drop.getItem().is(ModItems.TOWN_HANDBOOK.get())) handbook += drop.getItem().getCount();
             if (drop.getItem().is(ModItems.TOWN_WAND.get())) wand += drop.getItem().getCount();
+            if (drop.getItem().is(ModItems.WHITE_SEED.get())) seed += drop.getItem().getCount();
         }
-        h.assertTrue(handbook == 1 && wand == 1, "满包时两件赠品都应掉在玩家脚边且各一件");
+        h.assertTrue(handbook == 1 && wand == 1 && seed == 1, "满包时三件赠品都应掉在玩家脚边且各一件");
         h.succeed();
     }
 
@@ -614,8 +620,9 @@ public final class GuideTests {
         GuideProgress oldLoaded = GuideProgress.load(oldRoot, level.registryAccess());
         h.assertTrue(oldLoaded.isDiscovered(ida, "traits") && oldLoaded.isRead(ida, "traits"),
                 "旧档既有指南发现与已读原样保留");
-        h.assertTrue(!oldLoaded.player(ida).gifted() && !oldLoaded.isDiscovered(ida, profession),
-                "旧档缺少新字段也能加载且不凭空解锁");
+        h.assertTrue(!oldLoaded.player(ida).gifted() && !oldLoaded.player(ida).ateWhiteSeed()
+                        && !oldLoaded.isDiscovered(ida, profession),
+                "旧档缺少新字段也能加载且不凭空解锁或标记吃过种子");
         h.assertTrue(oldLoaded.discover(a, profession), "旧档可继续写入新收藏发现");
         GuideProgress resaved = GuideProgress.load(oldLoaded.save(new CompoundTag(), level.registryAccess()),
                 level.registryAccess());

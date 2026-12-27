@@ -259,11 +259,10 @@ public final class WanderEvents {
         placeVolumeNote(resident, level, townId, advance);
 
         // 镇志：每发现一卷记一条（可重复）；整条线的收束等应验时再记
-        Chronicle.add(level, townId, "", "奇闻",
-                "「" + residentName + "」发现了《"
-                        + ChronicleNames.horrorVolumeTitle(advance.line().id(), advance.chapter())
-                        + "》手记",
-                resident.getUUID(), null);
+        String title = ChronicleNames.horrorVolumeTitle(advance.line().id(), advance.chapter());
+        Chronicle.addLocalizedNamed(level, townId, "", "奇闻", "「" + residentName + "」发现了《" + title + "》手记",
+                resident.getUUID(), residentName, null, "", java.util.List.of(), "chronicle.bmfstown.local.manuscript",
+                java.util.List.of(residentName, advance.line().id(), Integer.toString(advance.chapter()), title));
 
         // 气泡（嘴忙锁拦下就算了——公告栏已经记了）
         DialogEngine.sayDirect(resident, Component.translatable(
@@ -325,9 +324,10 @@ public final class WanderEvents {
             DialogEngine.sayDirect(resident, Component.translatable(
                     "dialog.bmfstown.horror_verify.1"));
             // 懒检查人不是异象当事人。poll 已消费本次排期；同线日后可再次写齐并实际应验。
-            Chronicle.add(level, townId, "", "奇闻",
-                    "《" + ChronicleNames.horrorTitle(line.id()) + "》记载的异象应验了",
-                    null, null);
+            String title = ChronicleNames.horrorTitle(line.id());
+            Chronicle.addLocalizedNamed(level, townId, "", "奇闻", "《" + title + "》记载的异象应验了",
+                    null, "", null, "", java.util.List.of(), "chronicle.bmfstown.local.portent",
+                    java.util.List.of("book.bmfstown.horror." + line.id() + ".name", title));
             // 按线声明的效果 id 挂异象（空 = 只发公告；未登记 = 只 warn）
             VerificationEffects.run(line.effectId(), level, townId, resident);
             com.bmf.bmfstown.town.GuideProgress.get(level).discoverWitnesses(level, "stories", resident);

@@ -40,8 +40,10 @@ public final class BookBroadcast {
         }
         String id = BookPoolState.discoveryId(book);
         UnlockNotices.gained(level, townId, "book", title(book), true);
-        Chronicle.add(level, townId, "book:" + id, "解锁",
-                "镇上第一次出现了《" + ChronicleNames.bookName(id) + "》", null, null);
+        String name = ChronicleNames.bookName(id);
+        Chronicle.addLocalizedNamed(level, townId, "book:" + id, "解锁", "镇上第一次出现了《" + name + "》",
+                null, "", null, "", java.util.List.of(), "chronicle.bmfstown.local.first_book",
+                java.util.List.of(ChronicleNames.bookTitleKey(id), name));
         return true;
     }
 

@@ -4,6 +4,8 @@ import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.network.GuidePackets;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.Container;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
@@ -33,16 +35,25 @@ public final class GuideProgress extends SavedData {
 
     public static final class PlayerGuide {
         private boolean gifted;
+        private boolean ateWhiteSeed;
+        private boolean legacySeedCheck;
+        // Highest overworld day already checked, including days when a seed was held.
+        private long seedCheckDay = Long.MIN_VALUE;
         private final Set<String> discovered = new LinkedHashSet<>();
         private final Set<String> read = new LinkedHashSet<>();
 
         public boolean gifted() { return gifted; }
+        public boolean ateWhiteSeed() { return ateWhiteSeed; }
+        public boolean hasEatenWhiteSeed() { return ateWhiteSeed; }
         public Set<String> discovered() { return Set.copyOf(discovered); }
         public Set<String> read() { return Set.copyOf(read); }
 
         public CompoundTag save() {
             CompoundTag tag = new CompoundTag();
             tag.putBoolean("Gifted", gifted);
+            tag.putBoolean("LegacySeedCheck", legacySeedCheck);
+            if (seedCheckDay != Long.MIN_VALUE) tag.putLong("SeedCheckDay", seedCheckDay);
+            tag.putBoolean("AteWhiteSeed", ateWhiteSeed);
             ListTag d = new ListTag();
             for (String id : discovered) d.add(StringTag.valueOf(id));
             tag.put("Discovered", d);
@@ -55,6 +66,10 @@ public final class GuideProgress extends SavedData {
         public static PlayerGuide load(CompoundTag tag) {
             PlayerGuide guide = new PlayerGuide();
             guide.gifted = tag.getBoolean("Gifted");
+            if (tag.contains("SeedCheckDay", Tag.TAG_LONG)) guide.seedCheckDay = tag.getLong("SeedCheckDay");
+            guide.ateWhiteSeed = tag.getBoolean("AteWhiteSeed");
+            guide.legacySeedCheck = tag.contains("LegacySeedCheck") ? tag.getBoolean("LegacySeedCheck")
+                    : guide.gifted && !guide.ateWhiteSeed;
             ListTag d = tag.getList("Discovered", Tag.TAG_STRING);
             for (int i = 0; i < d.size(); i++) guide.discovered.add(d.getString(i));
             ListTag r = tag.getList("Read", Tag.TAG_STRING);
@@ -62,6 +77,9 @@ public final class GuideProgress extends SavedData {
             return guide;
         }
     }
+
+    // A server session may restart at any time; only per-player receipts are authoritative.
+    private long lastSeedSweep = Long.MIN_VALUE;
 
     private final Map<UUID, PlayerGuide> players = new LinkedHashMap<>();
 
@@ -76,14 +94,96 @@ public final class GuideProgress extends SavedData {
         return players.computeIfAbsent(id, k -> new PlayerGuide());
     }
 
-    /** 首次进世界时赠送城镇手册与镇界魔杖各一；满包时掉在脚边，不吞物品。 */
+    /** 首次进世界时赠送城镇手册、镇界魔杖与白色种子各一；满包时掉在脚边，不吞物品。 */
     public boolean giftIfNeeded(ServerPlayer player) {
         PlayerGuide guide = player(player.getUUID());
         if (guide.gifted) return false;
         guide.gifted = true;
+        guide.seedCheckDay = seedDay(player.serverLevel().getServer().overworld());
         setDirty();
         giveOrDrop(player, new ItemStack(ModItems.TOWN_HANDBOOK.get()));
         giveOrDrop(player, new ItemStack(ModItems.TOWN_WAND.get()));
+        giveSeedOrDrop(player);
+        return true;
+    }
+
+    static long seedDay(ServerLevel overworld) {
+        return Math.floorDiv(overworld.getDayTime(), 24_000L);
+    }
+
+    void checkOnlineSeeds(ServerLevel overworld) {
+        long day = seedDay(overworld);
+        if (lastSeedSweep == day) return;
+        lastSeedSweep = day;
+        ForeignVisitsData foreign = ForeignVisitsData.get(overworld);
+        if (!seedRenewalsOpen(foreign)) return;
+        for (ServerPlayer player : overworld.getServer().getPlayerList().getPlayers()) {
+            checkDailySeed(player, foreign, day);
+        }
+    }
+
+    private static boolean seedRenewalsOpen(ForeignVisitsData foreign) {
+        // Positive lock persists from finishUsingItem; established legacy worlds never restart the opening.
+        return foreign.world.whiteSeedYears <= 0 && !foreign.world.chronicle.established();
+    }
+
+    boolean checkDailySeed(ServerPlayer player, ForeignVisitsData foreign, long day) {
+        if (!player.isAlive()) return false;
+        PlayerGuide guide = player(player.getUUID());
+        boolean migrating = guide.legacySeedCheck && !guide.ateWhiteSeed;
+        if (guide.legacySeedCheck) {
+            guide.legacySeedCheck = false;
+            setDirty();
+        }
+        if (!migrating && !seedRenewalsOpen(foreign)) return false;
+        if (!guide.gifted || (!migrating && day <= guide.seedCheckDay)) return false;
+        guide.seedCheckDay = Math.max(guide.seedCheckDay, day);
+        setDirty();
+        if (containsSeed(player.getInventory()) || holdsSeed(player.containerMenu.getCarried())
+                || containsSeed(player.inventoryMenu.getCraftSlots())) return false;
+        giveSeedOrDrop(player);
+        return true;
+    }
+
+    private static boolean containsSeed(Container carried) {
+        for (int i = 0; i < carried.getContainerSize(); i++)
+            if (holdsSeed(carried.getItem(i))) return true;
+        return false;
+    }
+
+    private static boolean holdsSeed(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (stack.is(ModItems.WHITE_SEED.get())) return true;
+        var contents = stack.get(DataComponents.CONTAINER);
+        if (contents != null) for (ItemStack item : contents.nonEmptyItems()) if (holdsSeed(item)) return true;
+        var bundle = stack.get(DataComponents.BUNDLE_CONTENTS);
+        if (bundle != null) for (ItemStack item : bundle.items()) if (holdsSeed(item)) return true;
+        return false;
+    }
+
+    private static void giveSeedOrDrop(ServerPlayer player) {
+        ItemStack seed = new ItemStack(ModItems.WHITE_SEED.get());
+        // Inventory.add may void excess items in creative mode; a full inventory gets one physical drop.
+        var inv = player.getInventory();
+        if (inv.getFreeSlot() < 0 && inv.getSlotWithRemainingSpace(seed) < 0) player.drop(seed, false);
+        else giveOrDrop(player, seed);
+    }
+
+    public boolean hasEatenWhiteSeed(ServerPlayer player) {
+        return player != null && hasEatenWhiteSeed(player.getUUID());
+    }
+
+    public boolean hasEatenWhiteSeed(UUID playerId) {
+        return playerId != null && player(playerId).ateWhiteSeed;
+    }
+
+    /** 白色种子食用完成的服务端持久标记；按 UUID 落档，跨死亡、换维度与重登都保留。 */
+    public boolean markWhiteSeedEaten(ServerPlayer player) {
+        if (player == null) return false;
+        PlayerGuide guide = player(player.getUUID());
+        if (guide.ateWhiteSeed) return false;
+        guide.ateWhiteSeed = true;
+        setDirty();
         return true;
     }
 

@@ -51,6 +51,32 @@ public final class BookkeepingDeskTests {
     }
 
     @GameTest(template = ROOM, batch = "townProduction")
+    public static void housingRegisterBindsPlayerTokenPermissionAndViewedRevision(GameTestHelper h){
+        var t=town(h);var a=viewer(h);var b=viewer(h);var token=UUID.randomUUID();
+        try {
+            var c=clerk(h,t,11);com.bmf.bmfstown.town.TownResidentDirectory.observe(c);
+            var empty=new net.minecraft.nbt.CompoundTag();
+            t.addMember(a.getUUID(),"member");t.addMember(b.getUUID(),"second member");
+            var receipt=BookkeepingDesk.begin(a,h.absolutePos(DESK));
+            h.assertTrue(receipt!=null,"a real desk provides the opening receipt");
+            int k=receipt.handle();
+            h.assertTrue("denied".equals(HousingNetwork.process(b,new HousingNetwork.Request(k,token,"open",empty))),"another player cannot copy the handle");
+            h.assertTrue("denied".equals(HousingNetwork.process(a,new HousingNetwork.Request(c.getId(),token,"open",empty))),"raw entity id is not an opening receipt");
+            h.assertTrue("ok".equals(HousingNetwork.process(a,new HousingNetwork.Request(k,token,"open",empty))),"issued handle opens housing");
+            h.assertTrue("denied".equals(HousingNetwork.process(a,new HousingNetwork.Request(k,UUID.randomUUID(),"read",empty))),"another window token cannot read");
+            var stale=new net.minecraft.nbt.CompoundTag();
+            var v=com.bmf.bmfstown.town.TownHousing.view(h.getLevel(),t);
+            stale.putLong("Revision",~v.revision());stale.putLongArray("Selection",new long[]{1});
+            h.assertTrue("stale".equals(HousingNetwork.process(a,new HousingNetwork.Request(k,token,"release",stale))),"old positional selection cannot accidentally affect someone else");
+            var invalid=new net.minecraft.nbt.CompoundTag();invalid.putLong("Revision",v.revision());
+            h.assertTrue("invalid".equals(HousingNetwork.process(a,new HousingNetwork.Request(k,token,"assign",invalid))),"empty selection cannot change any resident");
+            t.removeMember(a.getUUID());HousingNetwork.expireInvalid(h.getLevel());
+            h.assertTrue("denied".equals(HousingNetwork.process(a,new HousingNetwork.Request(k,token,"close",empty))),"access revocation actively drops the old session without a client refresh");
+        } finally {TownSaveData.get(h.getLevel()).remove(t.id().toString(),null);}
+        h.succeed();
+    }
+
+    @GameTest(template = ROOM, batch = "townProduction")
     public static void handbookAndResidentValidateTheirOwnEntry(GameTestHelper h){
         var town=town(h);
         var viewer=viewer(h);

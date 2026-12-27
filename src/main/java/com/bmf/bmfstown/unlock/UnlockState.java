@@ -140,10 +140,15 @@ public final class UnlockState extends SavedData {
         if (def == null || def.displayNameKey() == null) {
             return;
         }
-        Chronicle.add(level, townId, "unlock:" + id, "解锁",
-                "镇上解锁了新的" + categoryName(def.category())
-                        + "「" + ChronicleNames.unlockName(def.displayNameKey(), id) + "」",
-                null, null);
+        String label = ChronicleNames.unlockName(def.displayNameKey(), id);
+        String category = switch (def.category()) {
+            case "job", "material", "alchemy_recipe", "codex" -> def.category();
+            default -> "other";
+        };
+        Chronicle.addLocalizedNamed(level, townId, "unlock:" + id, "解锁",
+                "镇上解锁了新的" + categoryName(def.category()) + "「" + label + "」", null, "", null, "",
+                java.util.List.of(), "chronicle.bmfstown.local.unlock_" + category,
+                java.util.List.of(def.displayNameKey() == null ? "" : def.displayNameKey(), label.equals(id) ? "" : label));
     }
 
     private static String categoryName(String category) {

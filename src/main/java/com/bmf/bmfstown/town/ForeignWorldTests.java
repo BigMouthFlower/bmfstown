@@ -113,7 +113,8 @@ public final class ForeignWorldTests {
         h.assertTrue(ForeignWorld.relation(d, host.id(), id) == -70 && !ForeignWorld.eligible(d, host, id)
                 && ForeignWorld.nearby(d, host, id), "敌对只能拦截正常来访");
         var info = ForeignDiplomacy.overview(d, host, false, id);
-        h.assertTrue(info.standing().getString().endsWith(" -70") && !info.geography().getString().isEmpty()
+        h.assertTrue(info.standing().equals(net.minecraft.network.chat.Component.translatable("diplomacy.bmfstown.standing_short",
+                        net.minecraft.network.chat.Component.translatable("diplomacy.bmfstown.hostile"))) && !info.geography().getString().isEmpty()
                         && ForeignDiplomacy.overview(d, host(level, 50_000), true, id).standing().getString().isEmpty(),
                 "外交列表只显示相对当前本镇的实际关系与可见地理摘要");
         // Delayed/archived facts can be recorded after more recent events. Display newest actual date first.
@@ -213,10 +214,24 @@ public final class ForeignWorldTests {
         h.assertTrue(ForeignWorld.products(restored, id).equals(local)
                 && ForeignWorld.tradeRegions(restored, id).equals(List.of("minecraft:desert"))
                 && ForeignWorld.tradePopulation(restored, id) == place.getInt("Population"), "旧档物产或规模异常");
-        var summary = ForeignDiplomacy.detail(restored, level, host, false, id, 0);
-        long rows = summary.lines().stream().filter(c -> c.getContents() instanceof TranslatableContents text
-                && text.getKey().equals("diplomacy.bmfstown.resident") && text.getArgs().length == 2).count();
-        h.assertTrue(rows == restored.world.residents(id).size(), "外交人物行丢失或仍带个人产出");
+        for (var resident : restored.world.residents(id))
+            ForeignIntelligence.remember(restored, host.id(), resident.id, ForeignIntelligence.ARRIVAL, START / DAY);
+        long rows = 0;
+        long residentRows = 0;
+        int pages = 1;
+        for (int page = 0; page < pages; page++) {
+            var summary = ForeignDiplomacy.detail(restored, level, host, false, id, page);
+            pages = summary.totalPages();
+            for (var c : summary.lines()) {
+                if (c.getContents() instanceof TranslatableContents text
+                        && text.getKey().equals("diplomacy.bmfstown.resident")) {
+                    residentRows++;
+                    if (text.getArgs().length == 2) rows++;
+                }
+            }
+        }
+        h.assertTrue(rows == restored.world.residents(id).size() && residentRows == rows,
+                "外交人物行丢失或仍带个人产出");
         ForeignWorld.tick(restored, level, List.of(), START + ForeignWorld.MONTH * DAY);
         h.assertTrue(restored.world.places.get(id).month == 1 && ForeignWorld.products(restored, id).equals(local),
                 "月度推进未执行或重新分配了个人产出");
@@ -757,14 +772,18 @@ public final class ForeignWorldTests {
         ForeignWorld.tick(ref[0], level, List.of(host), START);
         h.assertTrue(ref[0].world.places.isEmpty() && ref[0].factions.isEmpty()
                 && ref[0].world.history.size() == 0, "续演首个脉冲前就曝光了半份历史");
+        // GameTest can advance 700 logical ticks while a real executor is still computing.
+        // Synchronize this isolated test on completion of the actual background batch, not on server tick speed.
+        java.util.concurrent.Executor receipt = work -> java.util.concurrent.CompletableFuture
+                .runAsync(work, net.minecraft.Util.backgroundExecutor()).orTimeout(30, java.util.concurrent.TimeUnit.SECONDS).join();
         final int[] state = {0, 0, 0};
         final Map<String, List<UUID>> saved = new LinkedHashMap<>();
         h.onEachTick(() -> {
             if (state[0] >= 2) return;
-            if (++state[1] > 700) h.fail("前史分批异步轮询超时");
+            if (++state[1] > 700) h.fail("前史状态机在后台批次确认后仍未推进");
             var d = ref[0];
             if (state[0] == 0) {
-                ForeignWorld.tick(d, level, List.of(host), START);
+                ForeignWorld.tick(d, level, List.of(host), START, receipt);
                 if (d.world.places.isEmpty()) return;
                 int count = d.world.places.size();
                 h.assertTrue(count >= 4 && count <= 8, "新前史首批镇数异常");
@@ -787,12 +806,12 @@ public final class ForeignWorldTests {
                 h.assertTrue(!neighbors.isEmpty(), "前史完成后近镇不可见");
                 saved.put("first", neighbors);
                 int before = d.world.places.size();
-                ForeignWorld.tick(d, level, List.of(near), START);
+                ForeignWorld.tick(d, level, List.of(near), START, receipt);
                 var nearIds = ForeignDiplomacy.neighbors(d, near, false).stream()
                         .map(ForeignDiplomacy.Neighbor::id).toList();
                 h.assertTrue(d.world.places.size() == before && nearIds.equals(neighbors),
                         "近镇未共享同一批外镇");
-                ForeignWorld.tick(d, level, List.of(far), START);
+                ForeignWorld.tick(d, level, List.of(far), START, receipt);
                 h.assertTrue(d.world.places.size() == before
                                 && ForeignDiplomacy.neighbors(d, far, false).isEmpty()
                                 && d.world.chronicle.years == 50,
@@ -801,7 +820,7 @@ public final class ForeignWorldTests {
                 state[0] = 1;
                 return;
             }
-            ForeignWorld.tick(d, level, List.of(far), START);
+            ForeignWorld.tick(d, level, List.of(far), START, receipt);
             if (d.world.places.size() <= state[2]) return;
             int added = d.world.places.size() - state[2];
             h.assertTrue(added >= 4 && added <= 8, "远区新增前史镇数异常");
@@ -833,6 +852,43 @@ public final class ForeignWorldTests {
             state[0] = 2;
         });
         h.succeedWhen(() -> h.assertTrue(state[0] >= 2, "前史异步轮询未完成"));
+    }
+
+    @GameTest(template = TEMPLATE, batch = "foreignWorld", timeoutTicks = 120)
+    public static void regionCoverageAtEdgeQueuesSurvivesLoadAndRequiresNewTerritory(GameTestHelper h) {
+        var level = h.getLevel();
+        String dim = level.dimension().location().toString();
+        var first = new ForeignChronicle.Region(dim, 1000000, 1000000);
+        var edge = new ForeignChronicle.Region(dim, 1005900, 1000000);
+        var otherDimension = new ForeignChronicle.Region("minecraft:the_nether", first.x(), first.z());
+        h.assertTrue(ForeignChronicle.uncoveredDemand(List.of(first), first, 5) == 0
+                        && ForeignChronicle.uncoveredDemand(List.of(first), edge, 5) >= 2
+                        && ForeignChronicle.uncoveredDemand(List.of(first), otherDimension, 5) == 5,
+                "中心相距5900不是全面覆盖；相同坐标跨维度完全独立");
+        var d = new ForeignVisitsData();
+        d.world.chronicle.years = 50;
+        for (int i = 0; i < 65; i++) {
+            var placeId = new UUID(0, i);
+            var oldGeo = new ForeignGeography(dim, -1000000 - i * 2500, -1000000, List.of(), List.of());
+            d.world.places.put(placeId, new ForeignWorld.Place(placeId, oldGeo, 0, 0, 16, 0));
+        }
+        d.world.chronicle.request(d, level, dim, first.x(), first.z(), 10);
+        var current = com.google.gson.JsonParser.parseString(new String(d.save(new CompoundTag(), level.registryAccess())
+                .getCompound("World").getByteArray("PendingRegion"), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+        h.assertTrue(current.getAsJsonArray("towns").size() >= 4 && d.world.places.size() == 65,
+                "已存在的65个远方外镇不占本区的形成名额，发布前不触碰已有实体");
+        d.world.chronicle.request(d, level, dim, edge.x(), edge.z(), 110);
+        d.world.chronicle.request(d, level, dim, edge.x(), edge.z(), 112);
+        var saved = d.save(new CompoundTag(), level.registryAccess());
+        var queue = com.google.gson.JsonParser.parseString(new String(saved.getCompound("World").getByteArray("RegionQueue"),
+                java.nio.charset.StandardCharsets.UTF_8)).getAsJsonArray();
+        h.assertTrue(queue.size() == 1 && queue.get(0).getAsJsonObject().get("day").getAsLong() == 110,
+                "重复确认不得覆盖原建镇日期或重复预约");
+        d = reload(d, level);
+        UUID id = UUID.randomUUID();
+        var host = new Town(id, "Edge", "T", dim, new BlockPos(edge.x(), 63, edge.z()), new BlockPos(edge.x(), 67, edge.z()));
+        h.assertTrue(d.world.chronicle.pendingFor(host), "推演中重载必须保留第二片区域");
+        h.succeed();
     }
 
     @GameTest(template = TEMPLATE, batch = "foreignWorld")

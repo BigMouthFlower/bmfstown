@@ -49,6 +49,8 @@ final class CaravanCargo extends SavedData {
         boolean reuniteHorse;
         boolean horseSold;
         int stock;
+        UUID faction;
+        long quotaSeason = Long.MIN_VALUE;
 
         Lot(UUID visit, UUID merchant, UUID host, List<Offer> offers, BlockPos plaza) {
             this.visit = visit;
@@ -58,6 +60,8 @@ final class CaravanCargo extends SavedData {
             this.plaza = plaza.immutable();
             stock = HELP | PRESENT;
         }
+
+        boolean quotaBound() { return faction != null && quotaSeason != Long.MIN_VALUE; }
 
         boolean available(int bit) {
             return bit == EXCHANGE ? offers.stream().anyMatch(o -> o.remaining > 0) : (stock & bit) != 0;
@@ -82,6 +86,7 @@ final class CaravanCargo extends SavedData {
     }
 
     void consume(Offer offer) {
+        if (offer.remaining <= 0) return;
         offer.remaining--;
         setDirty();
     }
@@ -107,6 +112,8 @@ final class CaravanCargo extends SavedData {
             row.put("Offers", offers);
             row.putLong("Plaza", lot.plaza.asLong());
             row.putInt("Stock", lot.stock);
+            if (lot.faction != null) row.putUUID("Faction", lot.faction);
+            if (lot.quotaSeason != Long.MIN_VALUE) row.putLong("QuotaSeason", lot.quotaSeason);
             if (lot.animal != null) row.putUUID("Animal", lot.animal);
             if (lot.horseOrder != null) {
                 row.putUUID("HorseOrder", lot.horseOrder);
@@ -140,6 +147,8 @@ final class CaravanCargo extends SavedData {
             Lot lot = new Lot(row.getUUID("Visit"), row.getUUID("Merchant"), row.getUUID("Host"),
                     offers, BlockPos.of(row.getLong("Plaza")));
             lot.stock = row.getInt("Stock") & (HELP | PRESENT | ANIMAL);
+            if (row.hasUUID("Faction")) lot.faction = row.getUUID("Faction");
+            if (row.contains("QuotaSeason", Tag.TAG_LONG)) lot.quotaSeason = row.getLong("QuotaSeason");
             if (row.hasUUID("Animal")) lot.animal = row.getUUID("Animal");
             else lot.stock &= ~ANIMAL;
             lot.horseSold = row.getBoolean("HorseSold");

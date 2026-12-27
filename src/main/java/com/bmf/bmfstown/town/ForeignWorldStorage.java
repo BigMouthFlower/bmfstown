@@ -12,10 +12,28 @@ import java.util.UUID;
 final class ForeignWorldStorage {
     private ForeignWorldStorage() {}
 
+    private static final com.google.gson.Gson JSON = new com.google.gson.Gson();
+
+    private static java.util.List<ForeignHabitat.Point> samples(CompoundTag row) {
+        if (!row.contains("TerrainSamples")) return java.util.List.of();
+        try {
+            var points = JSON.fromJson(row.getString("TerrainSamples"), ForeignHabitat.Point[].class);
+            if (points == null || points.length > 5) return java.util.List.of();
+            for (var point : points)
+                if (point == null || point.biome() == null || point.resources() == null || point.monsters() == null
+                        || point.resources().stream().anyMatch(java.util.Objects::isNull)
+                        || point.monsters().stream().anyMatch(java.util.Objects::isNull)) return java.util.List.of();
+            return java.util.List.of(points);
+        } catch (com.google.gson.JsonParseException malformed) {
+            return java.util.List.of();
+        }
+    }
+
     static CompoundTag write(ForeignWorld world) {
         var root = new CompoundTag();
         root.putLong("Anchor", world.anchor);
         root.putLong("SeasonDay", world.seasonDay);
+        if (world.whiteSeedYears != 0) root.putInt("WhiteSeedYears", world.whiteSeedYears);
         world.chronicle.write(root);
         root.putInt("NextHost", world.hostCursor);
         root.putInt("NextTown", world.townCursor);
@@ -26,6 +44,7 @@ final class ForeignWorldStorage {
             row.putString("Dimension", p.geo.dimension());
             row.putInt("X", p.geo.x());
             row.putInt("Z", p.geo.z());
+            if (!p.geo.samples().isEmpty()) row.putString("TerrainSamples", JSON.toJson(p.geo.samples()));
             row.put("Biomes", strings(p.geo.biomes()));
             row.put("Products", strings(p.geo.products()));
             row.putLong("Founded", p.founded);
@@ -44,7 +63,7 @@ final class ForeignWorldStorage {
             row.putBoolean("Exiled", p.exiled);
             row.putLong("FallenDay", p.fallenDay);
             row.putString("LeaderName", p.leaderName);
-            row.putUUID("LeaderOrigin", p.leaderOrigin);
+            if(p.leaderOrigin!=null)row.putUUID("LeaderOrigin", p.leaderOrigin);else row.putBoolean("UnknownLeaderOrigin",true);
             row.putBoolean("Settled", p.settled);
             places.add(row);
         }
@@ -62,7 +81,14 @@ final class ForeignWorldStorage {
         for (var p : world.people.values()) {
             var row = new CompoundTag();
             row.putUUID("Id", p.id);
-            row.putUUID("Origin", p.origin);
+            if(p.origin!=null)row.putUUID("Origin", p.origin);else row.putBoolean("UnknownOrigin",true);
+            if(p.rememberedCommon)row.putBoolean("RememberedCommon",true);
+            if(p.seekingRefuge){
+                row.putBoolean("SeekingRefuge",true);
+                if(!p.refugeDimension.isEmpty()){
+                    row.putString("RefugeDimension",p.refugeDimension);row.putInt("RefugeX",p.refugeX);row.putInt("RefugeZ",p.refugeZ);
+                }
+            }
             if (p.home != null) row.putUUID("Home", p.home);
             row.putString("Name", p.name);
             row.put("Archive", p.archive.copy());
@@ -107,11 +133,16 @@ final class ForeignWorldStorage {
         root.put("DiscoveryClock", discoveryClock);
         root.put("NativeDeaths", strings(world.nativeDeaths.stream().map(UUID::toString).toList()));
         world.history.save(root);
+        world.intelligence.save(root);
         return root;
     }
 
     static void read(ForeignWorld world, CompoundTag root) {
         world.chronicle.read(root);
+        world.whiteSeedYears = root.contains("WhiteSeedYears") ? root.getInt("WhiteSeedYears") : 0;
+        if (world.whiteSeedYears <= 0 && world.chronicle.years > 0) {
+            world.whiteSeedYears = world.chronicle.years;
+        }
         world.seasonDay = root.contains("SeasonDay") ? root.getLong("SeasonDay") : Long.MIN_VALUE;
         world.anchor = root.contains("Anchor") ? root.getLong("Anchor") : Long.MIN_VALUE;
         world.hostCursor = root.getInt("NextHost");
@@ -127,7 +158,7 @@ final class ForeignWorldStorage {
             CompoundTag row = (CompoundTag) raw;
             if (!row.hasUUID("Id") || row.getString("Dimension").isBlank()) continue;
             var geo = new ForeignGeography(row.getString("Dimension"), row.getInt("X"), row.getInt("Z"),
-                    strings(row, "Biomes"), strings(row, "Products"));
+                    strings(row, "Biomes"), strings(row, "Products"), samples(row));
             var p = new ForeignWorld.Place(row.getUUID("Id"), geo, row.getLong("Founded"),
                     Math.clamp(row.getInt("Scale"), 0, 2), row.getInt("Population"), row.getLong("Month"));
             double carry = row.getDouble("PopulationFraction");
@@ -152,16 +183,20 @@ final class ForeignWorldStorage {
             p.fallenDay = row.contains("FallenDay") ? row.getLong("FallenDay") : Long.MIN_VALUE;
             p.leaderName = row.getString("LeaderName");
             if (row.hasUUID("LeaderOrigin")) p.leaderOrigin = row.getUUID("LeaderOrigin");
+            else if(row.getBoolean("UnknownLeaderOrigin"))p.leaderOrigin=null;
             p.settled = row.getBoolean("Settled");
             world.places.put(p.id, p);
         }
         for (Tag raw : root.getList("People", Tag.TAG_COMPOUND)) {
             CompoundTag row = (CompoundTag) raw;
-            if (!row.hasUUID("Id") || !row.hasUUID("Origin")) continue;
+            if (!row.hasUUID("Id") || (!row.hasUUID("Origin") && !row.getBoolean("UnknownOrigin"))) continue;
             UUID id = row.getUUID("Id");
             // 旧档的 Activity 只是随机产物；忽略它，原籍、现居地和完整人物档案照常恢复。
-            var p = new ForeignWorld.Person(id, row.getUUID("Origin"), row.getString("Name"),
+            var p = new ForeignWorld.Person(id, ForeignHistory.uuid(row,"Origin"), row.getString("Name"),
                     row.getCompound("Archive").copy(), ForeignHistory.uuid(row, "Home"));
+            p.rememberedCommon=row.getBoolean("RememberedCommon");
+            p.seekingRefuge=row.getBoolean("SeekingRefuge");
+            if(p.seekingRefuge){p.refugeDimension=row.getString("RefugeDimension");p.refugeX=row.getInt("RefugeX");p.refugeZ=row.getInt("RefugeZ");}
             var home = world.places.get(p.home);
             p.lastMonth = row.contains("LastMonth", Tag.TAG_LONG) ? row.getLong("LastMonth")
                     : home == null ? Long.MIN_VALUE : home.month;
@@ -194,6 +229,7 @@ final class ForeignWorldStorage {
             catch (IllegalArgumentException ignored) { /* invalid imported ID cannot represent a death */ }
         }
         world.history.load(root);
+        world.intelligence.read(root, world);
     }
 
     private static ListTag strings(List<String> list) {

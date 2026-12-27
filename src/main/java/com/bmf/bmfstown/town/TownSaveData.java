@@ -403,7 +403,7 @@ public class TownSaveData extends SavedData {
                     // 住宅区附带"床数|已入住"——镇民面板和手册显示占用情况用。
                     // 其他类型补 0|0 占位，保证所有 Z 行字段数一致，解析不用分支。
                     if (mode == TownWandMode.HOUSING) {
-                        sb.append('|').append(HousingZones.capacity(level, zone))
+                        sb.append('|').append(TownHousing.reportedBeds(level, town, zone))
                                 .append('|').append(HousingZones.occupantCount(level, zone));
                     } else {
                         sb.append("|0|0");

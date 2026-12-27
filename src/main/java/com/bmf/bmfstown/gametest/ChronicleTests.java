@@ -439,15 +439,15 @@ public final class ChronicleTests {
                     "无权限既不得读也不得切换过客");
             host.addMember(reader.getUUID(), "member");
             board.useWithoutItem(level, reader, hit);
-            h.assertTrue(!switches.isEnabled(host.id()) && switches.isEnabled(neighbor.id()) && reader.chat == 1,
-                    "潜行只切换板所在镇");
+            h.assertTrue(switches.isEnabled(host.id()) && switches.isEnabled(neighbor.id()) && reader.chat == 0,
+                    "潜行阅读不修改本镇或邻镇政策");
             board.useWithoutItem(level, reader, hit);
             reader.setShiftKeyDown(false);
             Chronicle.add(level, host.id(), "", "奇闻", "本镇异闻", null, null);
             Chronicle.add(level, host.id(), "", "成长", "成长事件", null, null);
             Chronicle.add(level, neighbor.id(), "", "奇闻", "邻镇异闻", null, null);
             board.useWithoutItem(level, reader, hit);
-            h.assertTrue(reader.chat == 2 && reader.actionBar == 3 && switches.isEnabled(host.id()),
+            h.assertTrue(reader.chat == 0 && reader.actionBar == 3 && switches.isEnabled(host.id()),
                     "正常阅读不得输出聊天或切换过客");
             var open = new ChroniclePackets.OpenBoard(pos, host.id(), host.name());
             var buf = Unpooled.buffer();
@@ -481,5 +481,31 @@ public final class ChronicleTests {
     }
 
     private ChronicleTests() {
+    }
+    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    public static void foreignKindsPreserveOldShardsAndIsolation(GameTestHelper h) {
+        ServerLevel level = h.getLevel();
+        UUID ourTown = UUID.randomUUID(), other = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID();
+        long day = 42;
+        Chronicle.addNamedAt(level, ourTown, "visit:old", "城镇", "来客",
+                a, "甲", null, "", List.of(new Chronicle.Guest(b, "乙")), day);
+        Chronicle.addNamedAt(level, ourTown, "hostile:defended:old", "奇闻", "击退来袭",
+                null, "", null, "", List.of(), day);
+        Chronicle.addNamedAt(level, ourTown, "foreign:trade:one", "贸易", "成交",
+                null, "", null, "", List.of(), day);
+        h.assertTrue(!Chronicle.addNamedAt(level, ourTown, "foreign:trade:one", "贸易", "重复",
+                null, "", null, "", List.of(), day), "同一交易批次去重");
+        Chronicle.addNamedAt(level, other, "foreign:trade:one", "贸易", "另一镇",
+                null, "", null, "", List.of(), day);
+        h.assertTrue(Chronicle.page(level, ourTown, "外交", b, Long.MAX_VALUE, 10, day, false).size() == 1,
+                "旧来访按来源重分类，同行人物可查");
+        h.assertTrue(Chronicle.page(level, ourTown, "城镇", null, Long.MAX_VALUE, 10).isEmpty(),
+                "来访不再混于城镇分类");
+        h.assertTrue(Chronicle.testOnlyPageAfterReload(level, ourTown, "冲突", null,
+                Long.MAX_VALUE, 10, day, false).size() == 1, "旧守胜在重载仍归冲突");
+        var trades = Chronicle.testOnlyPageAfterReload(level, ourTown, "贸易", null,
+                Long.MAX_VALUE, 10, day, false);
+        h.assertTrue(trades.size() == 1 && trades.getFirst().text().equals("成交"), "另镇交易不泄露");
+        h.succeed();
     }
 }

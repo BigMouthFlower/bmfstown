@@ -56,7 +56,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
 
     // ---- 页签（与服务端允许的 kind 一一对应） ----
     private static final String[] TAB_KINDS = {
-            "", "故事", "社交", "解锁", "成长", "城镇", "奇闻"};
+            "", "外交", "社交", "解锁", "成长", "城镇", "奇闻", "贸易", "冲突"};
 
     /** 全局唯一请求序号：跨屏幕实例也不会撞号。 */
     private static final AtomicInteger NEXT_TOKEN = new AtomicInteger();
@@ -120,6 +120,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     private int footerY;
     private int filterY;
 
+    private Rect migrationRect;
     private Rect closeRect;
     private Rect backRect;
     private Rect refreshRect;
@@ -316,12 +317,15 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         this.tabs.clear();
         this.blocks.clear();
 
-        panelW = Math.min(440, Math.max(240, this.width - 24));
-        panelH = Math.min(320, Math.max(210, this.height - 24));
+        panelW = Math.min(440, Math.max(1, this.width - 12));
+        panelH = Math.min(320, Math.max(1, this.height - 12));
         panelX = (this.width - panelW) / 2;
         panelY = (this.height - panelH) / 2;
 
         closeRect = new Rect(panelX + panelW - 20, panelY + 7, 13, 13);
+
+        int policyWidth = Math.min(panelW / 2, font.width(MigrationPolicyScreen.text("title")) + 12);
+        migrationRect = new Rect(closeRect.x() - policyWidth - 5, panelY + 5, policyWidth, 16);
 
         // ---- 页签：宽度不够就换行（自适应） ----
         int tabX = panelX + PAD;
@@ -485,8 +489,8 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
             }
 
             int textTop = tags.isEmpty() ? 12 : tags.get(tags.size() - 1).relY() + 12;
-            List<FormattedCharSequence> lines = wrap(entry.text());
-            int height = textTop + lines.size() * 10 + 8;
+            List<FormattedCharSequence> lines = wrapEntry(entry);
+            int height = textTop + lines.size() * 10 + 14;
 
             blocks.add(new Block(entry, kindText, dayText, dayRelX,
                     top, height, textTop, List.copyOf(tags), lines));
@@ -522,6 +526,53 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         return name.isEmpty() ? fallback : name;
     }
 
+    private List<FormattedCharSequence> wrapEntry(ChroniclePackets.EntryRow entry) {
+        String key = entry.translationKey();
+        if (key.isEmpty() || !net.minecraft.client.resources.language.I18n.exists(key)) return wrap(entry.text());
+        List<String> args = entry.translationArgs();
+        if (key.startsWith("chronicle.bmfstown.foreign.receipt_") && args.size() >= 2) {
+            String action = key.substring("chronicle.bmfstown.foreign.receipt_".length());
+            var lines = new java.util.ArrayList<String>();
+            for (int i = 1; i < args.size(); i++) {
+                String line = com.bmf.bmfstown.chronicle.CaravanReceipt.render(action, args.getFirst(), args.get(i));
+                if (line.isEmpty()) return wrap(entry.text());
+                lines.add(line);
+            }
+            if (lines.size() > 1) lines.addFirst(Component.translatable(key, args.getFirst(), lines.size()).getString());
+            return wrap(String.join("\n", lines));
+        }
+        Object[] values = args.toArray();
+        if (key.equals("chronicle.bmfstown.local.legendary") && args.size() == 3)
+            values = new Object[]{args.get(0), bookLabel(args.get(1), args.get(2))};
+        else if ((key.startsWith("chronicle.bmfstown.local.unlock_") || key.equals("chronicle.bmfstown.local.first_book")
+                || key.equals("chronicle.bmfstown.local.portent")) && args.size() == 2)
+            values = new Object[]{bookLabel(args.get(0), args.get(1))};
+        else if (key.equals("chronicle.bmfstown.local.manuscript") && args.size() == 4) {
+            String lineKey = "book.bmfstown.horror." + args.get(1);
+            String titleKey = lineKey + ".ch" + args.get(2) + ".untitled";
+            String title = net.minecraft.client.resources.language.I18n.exists(titleKey) ? bookLabel(titleKey, args.get(3)) :
+                    net.minecraft.client.resources.language.I18n.exists(lineKey + ".name")
+                    ? Component.translatable("chronicle.bmfstown.local.volume", bookLabel(lineKey + ".name", args.get(3)), args.get(2)).getString()
+                    : args.get(3);
+            values = new Object[]{args.get(0), title};
+        }
+        if (key.startsWith("chronicle.bmfstown.foreign.arrival_")) {
+            if (args.size() < 3) return wrap(entry.text());
+            // Individual names are retained, not parsed back from a translated string.
+            String separator = net.minecraft.client.resources.language.I18n.get("chronicle.bmfstown.foreign.guest_separator");
+            values = new Object[]{args.get(0), args.get(1), String.join(separator, args.subList(2, args.size()))};
+        }
+        Component localized = Component.translatable(key, values);
+        return wrap(localized.getString());
+    }
+
+    private static String bookLabel(String key, String fallback) {
+        String name = !key.isBlank() && net.minecraft.client.resources.language.I18n.exists(key)
+                ? Component.translatable(key).getString() : fallback;
+        if (name.isBlank()) return Component.translatable("chronicle.bmfstown.local.unnamed").getString();
+        return name.startsWith("《") && name.endsWith("》") ? name.substring(1, name.length()-1) : name;
+    }
+
     private List<FormattedCharSequence> wrap(@Nullable String text) {
         List<FormattedCharSequence> out = new ArrayList<>();
         if (text == null || text.isEmpty()) {
@@ -549,8 +600,9 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         THEME.rule(graphics, listX, listBottom + 1, panelW - 2 * PAD);
 
         // 标题 + 关闭
-        String title = fit(tr("title") + " · " + townName, panelW - 44);
+        String title = fit(tr("title") + " · " + townName, migrationRect.x() - panelX - PAD - 4);
         graphics.drawString(this.font, title, panelX + PAD, panelY + 10, INK, false);
+        drawButton(graphics, migrationRect, MigrationPolicyScreen.text("title").getString(), mouseX, mouseY);
         boolean closeHover = closeRect.contains(mouseX, mouseY);
         graphics.drawString(this.font, "×", closeRect.x() + 3, closeRect.y() + 3,
                 closeHover ? 0xFFD05050 : INK_DIM, false);
@@ -632,6 +684,10 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
                 continue;
             }
             int color = kindColor(block.entry().kind());
+            graphics.fill(listX - 2, baseY - 1, listX + textW + 1, baseY + block.height() - 5,
+                    0x18A68A55);
+            graphics.fill(listX - 2, baseY - 1, listX, baseY + block.height() - 5, color);
+            graphics.fill(listX, baseY + block.height() - 5, listX + textW, baseY + block.height() - 4, 0x40705A31);
             graphics.drawString(this.font, block.kindText(), listX, baseY, color, false);
             Rect day = dayBounds(block, baseY);
             boolean hoverDay = mouseY >= listTop && mouseY < listBottom && day.contains(mouseX, mouseY);
@@ -725,7 +781,9 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
             return INK;
         }
         return switch (kind) {
-            case "故事" -> 0xff8b4c0f;
+            case "外交" -> 0xff235C70;
+            case "贸易" -> 0xff316A42;
+            case "冲突" -> 0xffA03B28;
             case "社交" -> 0xff256075;
             case "解锁" -> 0xff39632d;
             case "成长" -> 0xff68417e;
@@ -752,6 +810,11 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
             int thumbY = listTop + (track - thumb) * scroll / maxScroll;
             dragOffset = mouseY >= thumbY && mouseY < thumbY + thumb ? (int) mouseY - thumbY : thumb / 2;
             updateDrag(mouseY);
+            return true;
+        }
+        if (migrationRect.contains(mouseX, mouseY)) {
+            requested=false; // Recheck access on return; an older response may land while editing.
+            minecraft.setScreen(new MigrationPolicyScreen(this, townId));
             return true;
         }
         if (closeRect.contains(mouseX, mouseY)) {

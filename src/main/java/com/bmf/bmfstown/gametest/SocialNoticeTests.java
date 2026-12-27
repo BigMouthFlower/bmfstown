@@ -42,7 +42,11 @@ public final class SocialNoticeTests {
             if (actionBar) return;
             String message = text.getString();
             if (message.contains("初次相识")) meetings++;
-            if (message.contains("结为朋友")) friendships++;
+            if (text.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents notice
+                    && notice.getKey().equals("chronicle.bmfstown.local.friendship")
+                    && notice.getArgs().length == 2
+                    && !String.valueOf(notice.getArgs()[0]).isBlank()
+                    && !String.valueOf(notice.getArgs()[1]).isBlank()) friendships++;
         }
 
         @Override

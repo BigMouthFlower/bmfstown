@@ -9,6 +9,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerContainerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /** 玩家首次进入世界时赠送建镇工具并同步指南进度；接触物品/配方的事件只做按次核对，不每刻扫描。 */
 @EventBusSubscriber(modid = BmfTown.MOD_ID)
@@ -20,10 +21,28 @@ public final class GuideEvents {
     public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             GuideProgress data = GuideProgress.get(player.serverLevel());
-            data.giftIfNeeded(player);
+            if (!data.giftIfNeeded(player)) {
+                var overworld = player.serverLevel().getServer().overworld();
+                data.checkDailySeed(player, ForeignVisitsData.get(overworld), GuideProgress.seedDay(overworld));
+            }
             if (!data.discover(player, GuideDiscovery.fromPlayerWithTown(player))) {
                 GuidePackets.sendSync(player);
             }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        var overworld = event.getServer().overworld();
+        GuideProgress.get(overworld).checkOnlineSeeds(overworld);
+    }
+
+    @SubscribeEvent
+    public static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) {
+            var overworld = player.serverLevel().getServer().overworld();
+            GuideProgress.get(overworld).checkDailySeed(player, ForeignVisitsData.get(overworld),
+                    GuideProgress.seedDay(overworld));
         }
     }
 

@@ -106,22 +106,32 @@ final class GuestStay {
         if (level.hasChunkAt(target)) guest.getNavigation().moveTo(x + .5, target.getY(), z + .5, Speeds.normal());
     }
 
+    /** Only unsatisfied resident reservations require an empty bed. A resident already
+     * occupying a real bed in this house must not be counted twice. */
+    private static int waitingResidents(ServerLevel level,Town host,TownZone zone) {
+        int waiting=HousingZones.occupantCount(level,zone);var directory=TownResidentDirectory.get(level);
+        for(var m:directory.residents(host.id())){
+            if(directory.housing(m.id())==null){waiting++;continue;} // legacy unknown may occupy this home
+            if(level.getEntity(m.id()) instanceof Resident r && zone.id().equals(r.getIdentity().housingZoneId())
+                    && r.isAlive() && r.isSleeping() && r.getSleepingPos().filter(zone::contains)
+                    .filter(p->TownHousing.ownsBed(host.zones(TownWandMode.HOUSING),zone,p)).isPresent())waiting--;
+        }
+        return Math.max(0,waiting);
+    }
+
     /** 新住户入图、床位减少或住宅撤销时，让出被本地住户需要的临时床。 */
     static boolean yieldBed(ServerLevel level, Resident guest, Town host) {
         var bed = guest.getSleepingPos().orElse(null);
         if (bed == null) return true;
         for (var zone : host.zones(TownWandMode.HOUSING)) {
             if (!zone.contains(bed)) continue;
-            int waiting = 0;
-            for (var entity : level.getAllEntities()) {
-                if (entity instanceof Resident r && zone.id().equals(r.getIdentity().housingZoneId())
-                        && !r.isSleeping() && r.isAlive()) waiting++;
-            }
+            int waiting=waitingResidents(level,host,zone);
+            if(!TownHousing.ownsBed(host.zones(TownWandMode.HOUSING),zone,bed)) continue;
             if (waiting == 0) return false;
             int budget = SCAN_LIMIT;
             for (var pos : TownZone.iterate(zone)) {
                 if (--budget < 0) break;
-                if (!level.hasChunkAt(pos) || pos.equals(bed)) continue;
+                if (!level.hasChunkAt(pos) || pos.equals(bed) || !TownHousing.ownsBed(host.zones(TownWandMode.HOUSING),zone,pos)) continue;
                 var block = level.getBlockState(pos);
                 if (block.getBlock() instanceof BedBlock && block.getValue(BedBlock.PART) == BedPart.HEAD
                         && !block.getValue(BedBlock.OCCUPIED) && !HousingZones.isBedOccupied(level, pos)
@@ -138,15 +148,15 @@ final class GuestStay {
             List<BlockPos> spare = new ArrayList<>();
             for (BlockPos pos : TownZone.iterate(zone)) {
                 if (--budget < 0) return;
-                if (!level.hasChunkAt(pos)) continue;
+                if (!level.hasChunkAt(pos) || !TownHousing.ownsBed(host.zones(TownWandMode.HOUSING),zone,pos)) continue;
                 var block = level.getBlockState(pos);
                 if (block.getBlock() instanceof BedBlock && block.getValue(BedBlock.PART) == BedPart.HEAD
                         && !block.getValue(BedBlock.OCCUPIED) && !HousingZones.isBedOccupied(level, pos)) {
                     spare.add(pos.immutable());
                 }
             }
-            // 保守留足所有已登记本地人的床位（包括已入睡者）。不给来客占住宅名额。
-            if (spare.isEmpty() || spare.size() <= HousingZones.occupantCount(level, zone)) continue;
+            // 扣除尚未就寝和未加载住户预留的床位；正在本住宅睡觉的住户已在空床清单中扣除。
+            if (spare.isEmpty() || spare.size() <= waitingResidents(level, host, zone)) continue;
             spare.sort(java.util.Comparator.comparingDouble(b -> b.distSqr(guest.blockPosition())));
             for (BlockPos bed : spare) {
                 if (bed.closerToCenterThan(guest.position(), 2) && level.clip(new net.minecraft.world.level.ClipContext(guest.getEyePosition(),

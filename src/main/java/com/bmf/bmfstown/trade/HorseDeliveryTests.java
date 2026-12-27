@@ -107,6 +107,7 @@ public final class HorseDeliveryTests {
         try (var f = CaravanVisitTests.start(h)) {
             var p = new FakePlayer(f.level(), new GameProfile(UUID.randomUUID(), "stable"));
             p.setPos(f.guest().position());
+            com.bmf.bmfstown.town.ForeignWorld.markKnown(f.level(), f.host(), f.faction());
             var zone = new TownZone(UUID.randomUUID(), "棚", f.host().min(), f.host().max());
             f.host().addZone(TownWandMode.STABLE, zone);
             var horse = h.spawn(EntityType.HORSE, new BlockPos(5,1,4));
@@ -119,6 +120,9 @@ public final class HorseDeliveryTests {
             p.getInventory().setItem(0, new ItemStack(Items.IRON_INGOT, 48));
             h.assertTrue(!HorseDelivery.deliver(p, f.host(), zone, lot, f.guest(), horse, 24)
                     && p.getInventory().countItem(Items.IRON_INGOT) == 48, "到达前扣款");
+            h.assertTrue(com.bmf.bmfstown.chronicle.Chronicle.page(f.level(), f.host().id(), "贸易", null,
+                    Long.MAX_VALUE, 20).stream().noneMatch(e -> e.translationKey().equals("chronicle.bmfstown.foreign.receipt_horse")),
+                    "未送达登记的订单不得写入成交纪事");
             horse.setPos(f.guest().position());
             p.setPos(f.guest().getX()+40, f.guest().getY(), f.guest().getZ());
             var chest = new net.minecraft.world.SimpleContainer(27);
@@ -131,6 +135,18 @@ public final class HorseDeliveryTests {
                     && p.getInventory().countItem(Items.IRON_INGOT) == 24, "同单重复结算");
             h.assertTrue(chest.getItem(0).getCount()==40 && p.containerMenu.getCarried().getCount()==7,
                     "open chest contents or cursor were debited");
+            var journal = com.bmf.bmfstown.chronicle.Chronicle.testOnlyPageAfterReload(f.level(), f.host().id(),
+                    "贸易", null, Long.MAX_VALUE, 20);
+            var receipt = journal.stream().filter(e -> e.translationKey().equals("chronicle.bmfstown.foreign.receipt_horse")).toList();
+            h.assertTrue(receipt.size() == 1 && receipt.getFirst().translationArgs().size() == 2
+                    && receipt.getFirst().translationArgs().get(1).contains("item.minecraft.iron_ingot")
+                    && receipt.getFirst().translationArgs().get(1).contains("\"count\":24")
+                    && receipt.getFirst().translationArgs().get(1).contains("entity.minecraft.horse")
+                    && receipt.getFirst().translationArgs().get(1).contains(f.host().name())
+                    && receipt.getFirst().translationArgs().get(1).contains("stable")
+                    && com.bmf.bmfstown.chronicle.Chronicle.testOnlyHasAfterReload(f.level(), f.host().id(),
+                    "caravan:receipt:" + f.visit() + ":horse:" + horse.getUUID()),
+                    "实际送达、付款、姓名及目的城镇只记录一次并保存在纪事存档");
             var reg = f.level().registryAccess();
             var reload = CaravanCargo.load(data.save(new CompoundTag(), reg), reg);
             h.assertTrue(reload.lots.get(f.visit()).horseSold && reload.lots.get(f.visit()).horseOrder == null, "重载补货");

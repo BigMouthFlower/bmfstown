@@ -33,8 +33,9 @@ public final class ChronicleDeaths {
         UUID episode = com.bmf.bmfstown.town.GraveyardData.get(level).latestDeath(dead.getUUID());
         String key = "death:" + dead.getUUID();
         if (episode != null && !episode.equals(dead.getUUID())) key += ":" + episode;
-        Chronicle.add(level, townId, key, "城镇",
-                "镇民「" + name + "」去世了", dead.getUUID(), null);
+        Chronicle.addLocalizedNamed(level, townId, key, "城镇", "镇民「" + name + "」去世了",
+                dead.getUUID(), name, null, "", java.util.List.of(),
+                "chronicle.bmfstown.foreign.resident_death", java.util.List.of(name));
         FriendLosses.onDeath(level, townId, dead.getUUID(), name);
     }
 

@@ -99,10 +99,12 @@ public class WandererTests {
 
         // 场景居民入镇 + 一个过客（无归属，不计入人口）
         scene.resident().getIdentity().setTownId(townId);
+        com.bmf.bmfstown.town.TownResidentDirectory.observe(scene.resident()); // 夹具复现正式入籍的目录更新
         Resident traveler = helper.spawn(
                 com.bmf.bmfstown.ModEntities.RESIDENT.get(), new BlockPos(5, 1, 4));
         traveler.setNoAi(true);
         traveler.getIdentity().markWanderer(level.getDayTime());
+        com.bmf.bmfstown.town.TownResidentDirectory.observe(traveler); // 已可见的真实过客亦非正式人口
 
         WandererState state = WandererState.get(level);
         if (!state.isEnabled(townId)) {
@@ -113,10 +115,13 @@ public class WandererTests {
                     + Wanderers.populationOf(level, town));
         }
 
-        // 未满员：上限检查不动开关
-        Wanderers.checkCap(level, town);
-        if (!state.isEnabled(townId)) {
-            helper.fail("未满员不应自动关闸");
+        // 正式人口只用于本次接收资格；检查阈值不能修改玩家的开关。
+        if (state.threshold(townId) != 30 || !state.accepts(townId,Wanderers.populationOf(level,town))) {
+            helper.fail("新镇应按默认30人的阈值接收");
+        }
+        state.setThreshold(townId, 1);
+        if (state.accepts(townId,Wanderers.populationOf(level,town)) || !state.isEnabled(townId)) {
+            helper.fail("达到阈值只能暂停新班次，不能改动开关");
         }
 
         // 手动关（公告栏开关的服务端动作）+ 再读一致

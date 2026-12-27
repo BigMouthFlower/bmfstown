@@ -38,8 +38,14 @@ public class HazardEscapeTests {
     }
 
     private static void floor(GameTestHelper h) {
-        for (int x = 1; x <= 9; x++) {
-            for (int z = 1; z <= 9; z++) h.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+        // A resident can walk off the old 9x9 platform before tick 20. Fill the template's
+        // outer ring too, without replacing the GameTest control block or fixtures at its edge.
+        for (int x = 0; x < 11; x++) {
+            for (int z = 0; z < 11; z++) {
+                BlockPos p = new BlockPos(x, 0, z);
+                boolean interior = x > 0 && x < 10 && z > 0 && z < 10;
+                if (interior || h.getLevel().getBlockState(h.absolutePos(p)).isAir()) h.setBlock(p, Blocks.STONE);
+            }
         }
     }
 

@@ -19,12 +19,27 @@ import static com.bmf.bmfstown.town.ForeignWorld.*;
 
 /** 一个世界只推进一个未发布区域。后台拥有独立副本，保存点始终指向最近完整的季末。 */
 public final class ForeignChronicle {
-    private static final Gson JSON = new Gson();
+    private static final Gson JSON = new com.google.gson.GsonBuilder()
+            .registerTypeAdapter(ForeignEconomy.Veteran.class,
+                    (com.google.gson.JsonDeserializer<ForeignEconomy.Veteran>) (element, type, context) -> {
+                        // 只有季号的旧记录不具备环境专攻证据。
+                        if (element.isJsonPrimitive()) {
+                            long season = element.getAsLong();
+                            return new ForeignEconomy.Veteran(season, season, "", 1);
+                        }
+                        var row = element.getAsJsonObject();
+                        return new ForeignEconomy.Veteran(row.get("first").getAsLong(), row.get("last").getAsLong(),
+                                row.get("terrain").getAsString(), row.get("battles").getAsInt());
+                    }).create();
     private static final int YEAR = TownCalendar.DAYS_PER_YEAR;
     private static final int BATCH = 512;
     int years;
     private final ForeignVillageMarkets villages = new ForeignVillageMarkets();
     private final List<Region> regions = new ArrayList<>();
+    private record Request(Region region, long day) {}
+    // FIFO：同一区域只请求一次，已开始的一批不被后续玩家占用或重置。
+    private final LinkedHashMap<Region, Request> waiting = new LinkedHashMap<>();
+    private final Set<Region> checked = new HashSet<>();
     private Simulation current;
     private CompletableFuture<Simulation> job;
     private long started;
@@ -32,6 +47,11 @@ public final class ForeignChronicle {
     private double secondsPerSeason;
     private boolean failed;
     private final Map<UUID, CompoundTag> ready = new LinkedHashMap<>();
+    private ForeignCommerce commerce = new ForeignCommerce();
+
+    public ForeignCommerce commerce() { return commerce; }
+
+    public ForeignEconomy.WorldState liveEconomy() { return live; }
 
     public static void select(ServerLevel level, int years) {
         var data = ForeignVisitsData.get(level);
@@ -43,15 +63,24 @@ public final class ForeignChronicle {
 
     record Region(String dimension, int x, int z) {
         boolean covers(Town host) {
-            long dx = (long)x - ForeignGeography.centerX(host), dz = (long)z - ForeignGeography.centerZ(host);
-            return dimension.equals(host.dimension()) && dx * dx + dz * dz <= (long)ForeignGeography.NEAR * ForeignGeography.NEAR;
+            return covers(host.dimension(), ForeignGeography.centerX(host), ForeignGeography.centerZ(host));
         }
+        boolean covers(String dimension, int x, int z) {
+            long dx = (long)x - this.x, dz = (long)z - this.z;
+            return this.dimension.equals(dimension)
+                    && dx * dx + dz * dz <= (long)ForeignGeography.NEAR * ForeignGeography.NEAR;
+        }
+    }
+
+    /** 世界已存在前史目标、进行中的推演或已完成过的区域。 */
+    boolean established() {
+        return years != 0 || current != null || !regions.isEmpty();
     }
 
     public static String progress(ServerLevel level, Town town) {
         var c = ForeignVisitsData.get(level).world.chronicle;
         var s = c.current;
-        if (s == null || !s.region.covers(town)) return "";
+        if (s == null || town == null || !s.region.equals(centerOf(town))) return "";
         long remaining = c.failed ? -2 : s.done == s.total ? -1 : c.samples < 2 ? 0
                 : Math.max(1, Math.round((s.total - s.done) * c.secondsPerSeason));
         return String.join("|", String.valueOf(s.done / 4), String.valueOf(s.total / 4),
@@ -60,36 +89,102 @@ public final class ForeignChronicle {
     }
 
     boolean request(ForeignVisitsData data, ServerLevel level, Town host, long day) {
-        if (current != null || regions.stream().anyMatch(r -> r.covers(host))) return true;
-        int x = ForeignGeography.centerX(host), z = ForeignGeography.centerZ(host);
-        Region region = new Region(host.dimension(), x, z);
-        long seed = level.getSeed() ^ (long)x * 341873128712L ^ (long)z * 132897987541L ^ host.dimension().hashCode();
+        return request(data, level, host.dimension(),
+                ForeignGeography.centerX(host), ForeignGeography.centerZ(host), day);
+    }
+
+    /** 按实际维度和中心坐标请求前史，不需要伪造一座本镇。 */
+    public boolean request(ForeignVisitsData data, ServerLevel level, String dimension, int cx, int cz, long day) {
+        if (years <= 0 || !level.dimension().location().toString().equals(dimension)) return false;
+        Region region = new Region(dimension, cx, cz);
+        if (checked.contains(region) || regions.contains(region) || current != null && current.region.equals(region)) return true;
+        if (waiting.putIfAbsent(region, new Request(region, day)) == null) data.setDirty();
+        if (current == null) beginNext(data, level);
+        return true;
+    }
+
+    private static Region centerOf(Town host) {
+        return new Region(host.dimension(), ForeignGeography.centerX(host), ForeignGeography.centerZ(host));
+    }
+
+    boolean pendingFor(Town host) {
+        if (host == null) return false;
+        Region region = centerOf(host);
+        return waiting.containsKey(region) || current != null && current.region.equals(region);
+    }
+
+    /** 每脉冲最多启动一项；同一区域取得完全相同的已发布文明，不复制人口和历史。 */
+    private void beginNext(ForeignVisitsData data, ServerLevel level) {
+        if (waiting.isEmpty() || current != null) return;
+        for (var it = waiting.entrySet().iterator(); it.hasNext();) {
+            var entry = it.next();
+            var request = entry.getValue();
+            var actual = dimension(level, request.region.dimension);
+            if (actual == null) continue;
+            it.remove();
+            begin(data, actual, request.region, request.day);
+            return;
+        }
+    }
+
+    // 等面积极坐标分层估计新增环带占比；采样区域相交不意味着另一半已有外镇。
+    // 此处只估计目标密度；每个实际选址仍检查真实共享位置和完整区域边界。
+    static int uncoveredDemand(List<Region> surveyed, Region region, int target) {
+        int outside = 0;
+        for (int ring = 0; ring < 4; ring++) {
+            double radius = Math.sqrt(2001.0 * 2001 + (ring + 0.5) / 4 * (5999.0 * 5999 - 2001.0 * 2001));
+            for (int ray = 0; ray < 24; ray++) {
+                double angle = (ray + (ring % 2) * 0.5) * Math.PI / 12;
+                int px = region.x + (int)Math.round(radius * Math.cos(angle));
+                int pz = region.z + (int)Math.round(radius * Math.sin(angle));
+                if (!surveyedAt(surveyed, region.dimension, px, pz)) outside++;
+            }
+        }
+        return (int)Math.round(target * outside / 96.0);
+    }
+
+    private static boolean surveyedAt(List<Region> surveyed, String dimension, int x, int z) {
+        return surveyed.stream().anyMatch(r -> r.covers(dimension, x, z));
+    }
+
+    private void begin(ForeignVisitsData data, ServerLevel level, Region region, long day) {
+        String dimension = region.dimension;
+        int x = region.x, z = region.z;
+        long seed = level.getSeed() ^ (long)x * 341873128712L ^ (long)z * 132897987541L ^ dimension.hashCode();
         var random = RandomSource.create(seed);
         var w = data.world;
-        int nearby = (int)w.places.values().stream().filter(p -> p.geo.visible(host, false)).count();
-        int room = MAX_TOWNS - (int)w.places.values().stream().filter(p -> !p.fallen).count();
-        if (room <= 0) return true;
-        int wanted = Math.min(room, 4 + random.nextInt(3) - nearby);
+        if (w.anchor == Long.MIN_VALUE) {
+            w.anchor = day;
+            data.setDirty();
+        }
+        int nearby = (int)w.places.values().stream().filter(p -> p.geo.visible(dimension, x, z, false)).count();
+        int target = 4 + random.nextInt(3);
+        int alreadyOutside = (int)w.places.values().stream()
+                .filter(p -> p.geo.visible(dimension, x, z, false) && !surveyedAt(regions, dimension, p.geo.x(), p.geo.z())).count();
+        int wanted = Math.max(0, Math.max(target - nearby, uncoveredDemand(regions, region, target) - alreadyOutside));
         var s = new Simulation();
         s.region = region;
         s.seed = seed;
         s.worldSeed = level.getSeed();
+        s.peaceful = level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL;
         s.mean = Config.LIFESPAN_MEAN_YEARS.get();
         s.sd = Config.LIFESPAN_SD_YEARS.get();
         s.minimum = Config.MIN_REMAINING_YEARS.get();
         s.ageCap = Config.AGE_CAP_YEARS.get();
-        s.end = w.anchor + Math.floorDiv(day - w.anchor, SEASON) * SEASON;
-        s.total = years * 4L + Math.max(0, (day - w.anchor) / SEASON);
+        long elapsedSeasons = Math.max(0, (day - w.anchor) / SEASON);
+        s.end = w.anchor + elapsedSeasons * SEASON;
+        s.total = years * 4L + elapsedSeasons;
         for (int i = 0; i < 24 * wanted && s.towns.size() < wanted; i++) {
             double angle = random.nextDouble() * Math.PI * 2;
             int distance = 2001 + random.nextInt(3999);
             int px = x + (int)Math.round(Math.cos(angle) * distance), pz = z + (int)Math.round(Math.sin(angle) * distance);
             if (Math.abs(px) > 29_999_850 || Math.abs(pz) > 29_999_850
+                    || surveyedAt(regions, dimension, px, pz)
                     || w.places.values().stream().anyMatch(p -> p.geo.dimension().equals(region.dimension)
                     && p.geo.distanceSquared(px,pz) < 4_000_000L)
                     || s.towns.stream().anyMatch(t -> t.geo.distanceSquared(px,pz) < 4_000_000L)) continue;
             Site t = new Site();
-            t.geo = ForeignGeography.sample(level, px, pz);
+            t.geo = new ForeignGeography(dimension, px, pz, List.of(), List.of());
             t.id = new UUID(random.nextLong(), random.nextLong());
             t.scale = random.nextInt(3);
             t.initial = t.pop = random.nextIntBetweenInclusive(POP_MIN[t.scale], POP_MAX[t.scale]);
@@ -98,20 +193,23 @@ public final class ForeignChronicle {
             s.towns.add(t);
         }
         if (!s.towns.isEmpty() && nearby == 0) {
-            for (int i = 0; i < 16 && s.candidates.size() < Math.min(6 - s.towns.size(), room - s.towns.size()); i++) {
+            for (int i = 0; i < 16 && s.candidates.size() < 6 - s.towns.size(); i++) {
                 int px = x + random.nextIntBetweenInclusive(-4000,4000), pz = z + random.nextIntBetweenInclusive(-4000,4000);
                 if (Math.abs(px) > 29_999_850 || Math.abs(pz) > 29_999_850
+                        || surveyedAt(regions, dimension, px, pz)
                         || s.towns.stream().anyMatch(t -> t.geo.distanceSquared(px,pz) < 4_000_000L)
                         || s.candidates.stream().anyMatch(g -> g.distanceSquared(px,pz) < 4_000_000L)
                         || w.places.values().stream().anyMatch(p -> p.geo.dimension().equals(region.dimension)
                         && p.geo.distanceSquared(px,pz) < 4_000_000L)) continue;
-                s.candidates.add(ForeignGeography.sample(level, px, pz));
+                s.candidates.add(new ForeignGeography(dimension, px, pz, List.of(), List.of()));
             }
         }
-        if (s.towns.isEmpty()) regions.add(region);
-        else current = s;
+        if (s.towns.isEmpty()) checked.add(region);
+        else {
+            s.surveysNeeded = s.towns.size() + s.candidates.size();
+            current = s;
+        }
         data.setDirty();
-        return true;
     }
 
     record Transfer(UUID from, long day, boolean exile) {}
@@ -130,8 +228,9 @@ public final class ForeignChronicle {
 
     static final class Simulation {
         Region region;
+        boolean peaceful;
         long worldSeed, seed, end, done, total, people, events;
-        int founded, fallen;
+        int founded, fallen, surveyed, surveysNeeded;
         double mean, sd;
         int minimum, ageCap;
         List<Site> towns = new ArrayList<>();
@@ -197,14 +296,32 @@ public final class ForeignChronicle {
         }
     }
 
-    boolean pending() { return current != null; }
+    boolean pending() { return current != null || !waiting.isEmpty(); }
 
     void poll(ForeignVisitsData data, ServerLevel level, boolean publishReady) {
+        poll(data, level, publishReady, net.minecraft.Util.backgroundExecutor());
+    }
+
+    void poll(ForeignVisitsData data, ServerLevel level, boolean publishReady, java.util.concurrent.Executor executor) {
         if (level.getGameTime() % 40 == 0 && !data.world.places.isEmpty()) {
             villages.observe(level, level.getDayTime() / 24000L);
         }
+        if (current == null) beginNext(data, level);
         var s = current;
         if (s == null) return;
+        // 生成器地形读取只在服务端线程进行，单次轮询只采一个地点，不强制加载区块。
+        if (s.surveyed < s.surveysNeeded) {
+            var actual = dimension(level, s.region.dimension);
+            if (actual == null) return;
+            int i = s.surveyed;
+            var pos = i < s.towns.size() ? s.towns.get(i).geo : s.candidates.get(i - s.towns.size());
+            var sampled = ForeignGeography.sample(actual, pos.x(), pos.z());
+            if (i < s.towns.size()) s.towns.get(i).geo = sampled;
+            else s.candidates.set(i - s.towns.size(), sampled);
+            s.surveyed++;
+            data.setDirty();
+            return;
+        }
         if (job != null) {
             if (!job.isDone()) return;
             try {
@@ -226,7 +343,7 @@ public final class ForeignChronicle {
         if (s.done < s.total) {
             Simulation checkpoint = s;
             started = System.nanoTime();
-            job = CompletableFuture.supplyAsync(() -> JSON.fromJson(JSON.toJson(checkpoint), Simulation.class).run(BATCH));
+            job = CompletableFuture.supplyAsync(() -> JSON.fromJson(JSON.toJson(checkpoint), Simulation.class).run(BATCH), executor);
             return;
         }
         var actual = dimension(level, s.region.dimension);
@@ -253,6 +370,9 @@ public final class ForeignChronicle {
         }
         if (!publishReady) return;
         publish(data, actual, s);
+        if (ForeignVisitsData.get(actual) == data) {
+            for (var guest : Wanderers.wanderers(actual)) Wanderers.assignOrigin(actual, guest);
+        }
         regions.add(s.region);
         ready.clear();
         current = null;
@@ -292,14 +412,14 @@ public final class ForeignChronicle {
             for (var c : t.roster) {
                 if (c == first) continue;
                 var archive = ready.get(c.id);
-                var actor = net.minecraft.network.chat.Component.Serializer.fromJson(archive.getString("CustomName"), level.registryAccess());
-                var person = new Person(c.id, s.origins.getOrDefault(c.id, t.id), actor == null ? "" : actor.getString(), archive, t.id);
+                var actor = ForeignVisitsData.archivedName(archive, level.registryAccess());
+                var person = new Person(c.id, s.origins.getOrDefault(c.id, t.id), Objects.requireNonNullElse(actor, ""), archive, t.id);
                 person.lastMonth = p.month;
                 w.people.put(c.id, person);
             }
             w.note(data, "prehistory", p.founded, p.id, null, null, null, t.initial);
             if (p.population != t.initial)
-                w.note(data, "population", s.end, p.id, null, null, null, p.population - t.initial);
+                w.note(data, "population", s.end, p.id, null, null, null, p.population - t.initial, null, t.initial, true);
         }
         for (Site t : s.towns) {
             if (t.defeatedBy != null) w.note(data, "fall", t.lostAt, t.id, t.defeatedBy, null, null, 0);
@@ -314,7 +434,10 @@ public final class ForeignChronicle {
     void write(CompoundTag root) {
         villages.write(root);
         root.putByteArray("SeasonalTrade", JSON.toJson(live).getBytes(StandardCharsets.UTF_8));
+        root.putByteArray("Commerce", JSON.toJson(commerce).getBytes(StandardCharsets.UTF_8));
         if (years != 0) root.putInt("HistoryYears", years);
+        if (!waiting.isEmpty()) root.putByteArray("RegionQueue", JSON.toJson(waiting.values()).getBytes(StandardCharsets.UTF_8));
+        if (!checked.isEmpty()) root.putByteArray("ExaminedCenters", JSON.toJson(checked).getBytes(StandardCharsets.UTF_8));
         root.putByteArray("Regions", JSON.toJson(regions).getBytes(StandardCharsets.UTF_8));
         if (current != null) {
             root.putByteArray("PendingRegion", JSON.toJson(current).getBytes(StandardCharsets.UTF_8));
@@ -328,14 +451,63 @@ public final class ForeignChronicle {
         villages.read(root);
         if (root.contains("SeasonalTrade"))
             live = JSON.fromJson(new String(root.getByteArray("SeasonalTrade"), StandardCharsets.UTF_8), ForeignEconomy.WorldState.class);
+        if (root.contains("Commerce")) {
+            try {
+                ForeignCommerce loaded = JSON.fromJson(new String(root.getByteArray("Commerce"), StandardCharsets.UTF_8),
+                        ForeignCommerce.class);
+                if (loaded != null) commerce = loaded;
+            } catch (RuntimeException ignored) {
+                commerce = new ForeignCommerce();
+            }
+        }
         years = root.getInt("HistoryYears");
         if (root.contains("Regions"))
             regions.addAll(Arrays.asList(JSON.fromJson(new String(root.getByteArray("Regions"), StandardCharsets.UTF_8), Region[].class)));
+        if (root.contains("RegionQueue"))
+            for (Request r : JSON.fromJson(new String(root.getByteArray("RegionQueue"), StandardCharsets.UTF_8), Request[].class))
+                waiting.putIfAbsent(r.region, r);
+        if (root.contains("ExaminedCenters")) checked.addAll(Arrays.asList(JSON.fromJson(
+                new String(root.getByteArray("ExaminedCenters"), StandardCharsets.UTF_8), Region[].class)));
         if (root.contains("PendingRegion")) {
             current = JSON.fromJson(new String(root.getByteArray("PendingRegion"), StandardCharsets.UTF_8), Simulation.class);
             CompoundTag archives = root.getCompound("PendingPeople");
             for (String id : archives.getAllKeys()) ready.put(UUID.fromString(id), archives.getCompound(id));
         }
+        // 旧档加载归一：季度供需与返乡流入只保留最新已完成季，避免历史季数放大存档。
+        normalizeEconomy(live);
+        if (current != null) normalizeEconomy(current.market);
+        if (commerce == null) commerce = new ForeignCommerce();
+        commerce.normalize(live);
+    }
+
+    private static void normalizeEconomy(ForeignEconomy.WorldState state) {
+        if (state == null || state.towns == null) return;
+        for (var town : state.towns.values()) {
+            if (town == null) continue;
+            town.remainingSupply = latestOnly(town.remainingSupply);
+            town.remainingNeed = latestOnly(town.remainingNeed);
+            town.returnedInflow = latestOnly(town.returnedInflow);
+        }
+    }
+
+    private static TreeMap<Long, EnumMap<ForeignEconomy.Good, Integer>> latestOnly(
+            TreeMap<Long, EnumMap<ForeignEconomy.Good, Integer>> history) {
+        TreeMap<Long, EnumMap<ForeignEconomy.Good, Integer>> result = new TreeMap<>();
+        if (history == null) return result;
+        Long latest = null;
+        for (Long season : history.keySet()) {
+            if (season != null && (latest == null || season > latest)) latest = season;
+        }
+        if (latest == null) return result;
+        EnumMap<ForeignEconomy.Good, Integer> goods = history.get(latest);
+        if (goods == null) return result;
+        EnumMap<ForeignEconomy.Good, Integer> copy = new EnumMap<>(ForeignEconomy.Good.class);
+        for (ForeignEconomy.Good good : ForeignEconomy.Good.values()) {
+            Integer amount = goods.get(good);
+            copy.put(good, amount == null ? 0 : Math.max(0, amount));
+        }
+        result.put(latest, copy);
+        return result;
     }
 
     private ForeignEconomy.WorldState live = new ForeignEconomy.WorldState();
@@ -345,7 +517,8 @@ public final class ForeignChronicle {
         in.season = state.nextSeason;
         in.allowInternalConflict = true;
         in.allowExternalFounding = false;
-        in.maxActiveTowns = MAX_TOWNS;
+        // 活跃数约束按选址所在邻域检查；远处区域不占此地名额。
+        in.maxActiveTowns = Integer.MAX_VALUE;
         in.maxTowns = Integer.MAX_VALUE;
         return in;
     }
@@ -355,6 +528,7 @@ public final class ForeignChronicle {
         var row = state.towns.get(id);
         if (row == null) row = ForeignEconomy.addTown(state, id, geo.dimension(), geo.x(), geo.z(),
                 geo.products(), jobs, population, state.nextSeason, false);
+        row.habitat = ForeignHabitat.evaluate(geo);
         row.population = population;
         row.professions.clear();
         if (row.learnedProfessions != null) row.professions.addAll(row.learnedProfessions);
@@ -375,6 +549,8 @@ public final class ForeignChronicle {
             if (t.start > s.done || t.pop == 0) continue;
             var jobs = t.roster.stream().map(c -> BACKGROUND_PROFESSIONS[c.profession].getSerializedName()).toList();
             var row = sync(s.market, t.id, t.geo, t.pop, jobs);
+            row.seasonDay = s.date(s.done + 1);
+            row.peaceful = s.peaceful;
             row.protectedResidents = t.roster.size();
         }
         if (!s.candidates.isEmpty() && s.done + 1 < s.total) {
@@ -450,7 +626,7 @@ public final class ForeignChronicle {
         for (Site t : ordered) {
             if (t.pop <= POP_MIN[t.scale]) continue;
             var draw = migrationDraw(s.worldSeed, t.id, day);
-            if (draw.nextInt(4) != 0) continue;
+            if (draw.nextInt(s.market.towns.get(t.id).disruption > 0 ? 2 : 4) != 0) continue;
             var locals = t.roster.stream().skip(1).filter(c -> !moved.contains(c.id))
                     .sorted(Comparator.comparing(Career::id)).toList();
             if (locals.isEmpty()) continue;
@@ -498,7 +674,11 @@ public final class ForeignChronicle {
         long shift = live.nextSeason - s.market.nextSeason;
         for (var row : s.market.towns.values()) {
             row.foundedSeason += shift;
+            row.survivors.replaceAll(veteran -> veteran.shift(shift));
             row.lastImport.replaceAll((g, n) -> n + shift);
+            if (row.remainingSupply != null) row.remainingSupply = shiftSeasons(row.remainingSupply, shift);
+            if (row.remainingNeed != null) row.remainingNeed = shiftSeasons(row.remainingNeed, shift);
+            if (row.returnedInflow != null) row.returnedInflow = shiftSeasons(row.returnedInflow, shift);
             live.towns.put(row.id, row);
         }
         for (var ship : s.market.shipments) {
@@ -508,6 +688,13 @@ public final class ForeignChronicle {
             ship.returnSeason += shift;
             live.shipments.add(ship);
         }
+    }
+
+    private static TreeMap<Long, EnumMap<ForeignEconomy.Good, Integer>> shiftSeasons(
+            TreeMap<Long, EnumMap<ForeignEconomy.Good, Integer>> history, long shift) {
+        TreeMap<Long, EnumMap<ForeignEconomy.Good, Integer>> shifted = new TreeMap<>();
+        if (history != null) history.forEach((season, goods) -> shifted.put(season + shift, goods));
+        return shifted;
     }
 
     int peak(UUID id) {
@@ -525,22 +712,43 @@ public final class ForeignChronicle {
             if (p == null || p.fallen) row.active = false;
         }
         var markets = villages.allocation(active, day);
+        var marketGoods = villages.marketOpportunities(day);
+        in.villageLimits.putAll(villages.limits(day));
+        var surveys = villages.survey(active, level);
         for (var p : active) {
             var jobs = new ArrayList<String>();
             for (var person : w.residents(p.id)) jobs.add(profession(person.archive));
             if (!absent(data, p.id) && !data.personIsAway(p.id) && p.expeditionPerson == null)
                 jobs.add(profession(data.factions.get(p.id).person()));
             var row = sync(live, p.id, p.geo, p.population, jobs);
+            var survey = surveys.get(p.id);
+            row.unopenedCaches = survey == null ? 0 : survey.caches();
+            row.huts = survey == null ? 0 : survey.huts();
+            row.seasonDay = day;
+            row.peaceful = level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL;
             row.villageMarket = markets.contains(p.id);
-            row.protectedResidents = w.residents(p.id).size() + (absent(data,p.id) ? 0 : 1);
-            for (var q : active) if (p != q && p.geo.dimension().equals(q.geo.dimension()))
-                row.trust.put(q.id, relation(data, p.id, q.id));
+            var goods = marketGoods.get(p.id);
+            if (goods != null && !goods.isEmpty()) in.addVillageMarket(p.id, goods);
+            int livingArchives=w.residents(p.id).size()+w.residentCommons(p.id).size()+(absent(data,p.id)?0:1);
+            int normalPool=Math.max(0,p.population-Math.max(1,livingArchives));
+            // Visitors, army members and reserved seats are not at home to suffer another background loss.
+            row.protectedResidents=livingArchives+Math.max(0,normalPool-Migrants.ordinary(data,p.id));
+            row.trust.clear(); // 零关系为默认值，无需为世界各地不相识的镇两两建档。
         }
-        if (current == null && !w.foundedThisPulse && active.size() < MAX_TOWNS && !regions.isEmpty()) {
+        for (var pair : w.relations.entrySet()) {
+            if (pair.getValue() == 0) continue;
+            var a = live.towns.get(pair.getKey().a());
+            var b = live.towns.get(pair.getKey().b());
+            if (a != null && b != null && a.active && b.active && a.dimension.equals(b.dimension)) {
+                a.trust.put(b.id, pair.getValue());
+                b.trust.put(a.id, pair.getValue());
+            }
+        }
+        if (current == null && !w.foundedThisPulse && !regions.isEmpty()) {
             var rng = RandomSource.create(level.getSeed() ^ day * 0x9e3779b97f4a7c15L);
             var region = regions.get(rng.nextInt(regions.size()));
             ServerLevel actual = dimension(level, region.dimension);
-            if (actual != null) {
+            if (actual != null && !w.fullRegion(region.dimension, region.x, region.z)) {
                 for (int i = 0; i < 6; i++) {
                     int x = region.x + rng.nextIntBetweenInclusive(-4000, 4000);
                     int z = region.z + rng.nextIntBetweenInclusive(-4000, 4000);
@@ -552,7 +760,11 @@ public final class ForeignChronicle {
                 in.allowExternalFounding = !in.sites.isEmpty();
             }
         }
+        var returns = commerce.deliveredReturns();
+        for (var manifest : returns) commerce.addReturnReceipts(manifest, in);
         var out = ForeignEconomy.advance(live, in);
+        if (out.applied) commerce.markSubmitted(returns);
+        if (commerce.normalize(live)) data.setDirty();
         for (var p : active) {
             var row = live.towns.get(p.id);
             p.population = row.population;
@@ -570,23 +782,30 @@ public final class ForeignChronicle {
                 case TRUCE -> adjust(data, e.town(), e.other(), e.amount(), day * 24000L);
                 case RAID -> {
                     adjust(data, e.town(), e.other(), -20, day * 24000L);
-                    w.note(data, "conflict", day, e.town(), e.other(), null, null, e.amount());
+                    w.note(data, "conflict", day, e.town(), e.other(), null, null, e.amount(), e.good(), null, false);
+                }
+                case GOODS_LOST_IN_TRANSIT -> w.note(data, "goods_lost_in_transit", day, e.town(), e.other(), null, null, e.amount(), e.good(), null, false);
+                case GOODS_DIVERTED -> w.note(data, "goods_diverted", day, e.town(), e.other(), null, null, e.amount(), e.good(), null, false);
+                case GOODS_LOST -> {
+                    // Economy also emits this type for everyday expenditure. Only the explicit lost shipment is news.
+                    if ("both_ends_fallen".equals(e.detail()) && e.other() != null)
+                        w.note(data, "cargo_lost", day, e.town(), e.other(), null, null, e.amount(), e.good(), null, false);
                 }
                 case CONFLICT -> w.note(data, "loss", day, e.town(), e.other(), null, null, e.amount());
                 case GOODS_ARRIVED -> {
-                    adjust(data, e.town(), e.other(), 1, day * 24000L);
-                    w.note(data, "delivery", day, e.town(), e.other(), null, null, e.amount());
+                    adjustForDelivery(data, e.town(), e.other(), day * 24000L);
+                    w.note(data, "delivery", day, e.town(), e.other(), null, null, e.amount(), e.good(), null, false);
                 }
                 default -> {}
             }
         }
-        var moved = new HashSet<UUID>();
+        var moved = w.findRefuge(data,day);
         for (var p : active) {
             var r = migrationDraw(level.getSeed(), p.id, day);
             if (p.fallen) continue;
             var locals = w.residents(p.id).stream().filter(a -> !moved.contains(a.id))
                     .sorted(Comparator.comparing(a -> a.id)).toList();
-            if (locals.isEmpty() || p.population <= POP_MIN[p.scale] || r.nextInt(4) != 0) continue;
+            if (locals.isEmpty() || p.population <= POP_MIN[p.scale] || r.nextInt(live.towns.get(p.id).disruption > 0 ? 2 : 4) != 0) continue;
             var target = destination(active, p.geo, p.id, q -> q.id, q -> q.geo, q -> q.population,
                     ForeignWorld::capacity, q -> relation(data, p.id, q.id),
                     q -> !q.fallen && room(q.population, q.scale, w.residents(q.id).size() + (absent(data,q.id) ? 0 : 1), capacity(q)));

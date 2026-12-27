@@ -76,7 +76,18 @@ public final class TownCalendar extends SavedData {
      * 此时"公元元年"会比装 mod 那天晚几天——但<b>不会影响任何相对时间</b>
      * （生日、享年、在镇年数全是两个绝对天数相减），只是所有人共用的原点平移。
      */
+    // 日程用的星期锚点不随纪年显示变更。旧存档没有独立纪元时沿用原值。
     private long epochDay = Long.MIN_VALUE;
+    private long civilEpoch = Long.MIN_VALUE;
+
+    /** 已经初始化的月相、季节和星期保持不变。锁定日位于公元 N+1 年。 */
+    public void establishEra(ServerLevel level, long day, int years) {
+        if (civilEpoch != Long.MIN_VALUE || years <= 0) return;
+        relDay(level);
+        int previousYear = dateOf(epochDay, day).year();
+        civilEpoch = epochDay + ((long) previousYear - 1L - years) * DAYS_PER_YEAR;
+        setDirty();
+    }
 
 
     public TownCalendar() {
@@ -206,7 +217,7 @@ public final class TownCalendar extends SavedData {
      * 用 {@link #dateOf(long, long)} 并自己传 {@link #epochDay(ServerLevel)}。
      */
     public CalendarDate dateOf(long absoluteDay) {
-        return dateOf(this.epochDay, absoluteDay);
+        return dateOf(civilEpoch == Long.MIN_VALUE ? epochDay : civilEpoch, absoluteDay);
     }
 
     /**
@@ -218,7 +229,7 @@ public final class TownCalendar extends SavedData {
      */
     public long epochDay(ServerLevel level) {
         relDay(level); // 副作用：首次访问落锚
-        return this.epochDay;
+        return civilEpoch == Long.MIN_VALUE ? epochDay : civilEpoch;
     }
 
     /**
@@ -337,12 +348,14 @@ public final class TownCalendar extends SavedData {
     @Override
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
         tag.putLong("EpochDay", this.epochDay);
+        if (civilEpoch != Long.MIN_VALUE) tag.putLong("WhiteSeedEpoch", civilEpoch);
         return tag;
     }
 
     private static TownCalendar load(CompoundTag tag, HolderLookup.Provider registries) {
         TownCalendar data = new TownCalendar();
-        data.epochDay = tag.getLong("EpochDay");
+        data.epochDay = tag.contains("EpochDay") ? tag.getLong("EpochDay") : Long.MIN_VALUE;
+        if (tag.contains("WhiteSeedEpoch")) data.civilEpoch = tag.getLong("WhiteSeedEpoch");
         return data;
     }
 }

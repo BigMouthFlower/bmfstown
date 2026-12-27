@@ -54,7 +54,7 @@ public final class ChroniclePackets {
 
     /** 允许查询的中文分类；其他值一律当作"全部"。 */
     private static final List<String> KINDS = List.of(
-            "", "故事", "社交", "解锁", "成长", "城镇", "奇闻");
+            "", "故事", "社交", "解锁", "成长", "城镇", "奇闻", "外交", "贸易", "冲突");
 
     private static final StreamCodec<ByteBuf, UUID> NULLABLE_UUID = StreamCodec.of(
             (buf, id) -> {
@@ -130,7 +130,20 @@ public final class ChroniclePackets {
 
     /** 网线上的单条纪事；字段与 {@link Chronicle.Entry} 一一对应。 */
     public record EntryRow(long id, long day, String kind, String text,
-                           @Nullable UUID first, @Nullable UUID second, String firstName, String secondName) {
+                           @Nullable UUID first, @Nullable UUID second, String firstName, String secondName,
+                           String translationKey, List<String> translationArgs) {
+        private static final StreamCodec<ByteBuf, String> TRANSLATION_KEY = ByteBufCodecs.stringUtf8(128);
+        private static final StreamCodec<ByteBuf, List<String>> ARGS =
+                ByteBufCodecs.stringUtf8(MAX_TEXT_CHARS).apply(ByteBufCodecs.list(8));
+        public EntryRow {
+            translationKey = Chronicle.validTranslationKey(translationKey) ? translationKey : "";
+            translationArgs = translationKey.isEmpty() || translationArgs == null
+                    || translationArgs.size() > 8 ? List.of() : List.copyOf(translationArgs);
+        }
+        public EntryRow(long id, long day, String kind, String text, @Nullable UUID first, @Nullable UUID second,
+                        String firstName, String secondName) {
+            this(id, day, kind, text, first, second, firstName, secondName, "", List.of());
+        }
 
         public static final StreamCodec<ByteBuf, EntryRow> STREAM_CODEC = StreamCodec.of(
                 (buf, row) -> {
@@ -142,6 +155,8 @@ public final class ChroniclePackets {
                     NULLABLE_UUID.encode(buf, row.second());
                     ByteBufCodecs.STRING_UTF8.encode(buf, row.firstName());
                     ByteBufCodecs.STRING_UTF8.encode(buf, row.secondName());
+                    TRANSLATION_KEY.encode(buf, row.translationKey());
+                    ARGS.encode(buf, row.translationArgs());
                 },
                 buf -> new EntryRow(
                         ByteBufCodecs.VAR_LONG.decode(buf),
@@ -150,7 +165,8 @@ public final class ChroniclePackets {
                         ByteBufCodecs.STRING_UTF8.decode(buf),
                         NULLABLE_UUID.decode(buf),
                         NULLABLE_UUID.decode(buf),
-                        ByteBufCodecs.STRING_UTF8.decode(buf), ByteBufCodecs.STRING_UTF8.decode(buf)));
+                        ByteBufCodecs.STRING_UTF8.decode(buf), ByteBufCodecs.STRING_UTF8.decode(buf),
+                        TRANSLATION_KEY.decode(buf), ARGS.decode(buf)));
     }
 
     /**
@@ -209,6 +225,7 @@ public final class ChroniclePackets {
     // ==========================================================
 
     public static void register(PayloadRegistrar registrar) {
+        MigrationPolicyPackets.register(registrar);
         registrar.playToClient(OpenBoard.TYPE, OpenBoard.STREAM_CODEC, (board, ctx) ->
                 ctx.enqueueWork(() -> com.bmf.bmfstown.client.ChronicleScreen.openBoard(board)));
         registrar.playToServer(Request.TYPE, Request.STREAM_CODEC,
@@ -263,7 +280,8 @@ public final class ChroniclePackets {
             Chronicle.Entry entry = Chronicle.forDisplay(level, townId, fact, names);
             rows.add(new EntryRow(entry.id(), entry.day() - origin,
                     entry.kind() == null ? "" : entry.kind(),
-                    clip(entry.text()), entry.first(), entry.second(), clip(entry.firstName()), clip(entry.secondName())));
+                    clip(entry.text()), entry.first(), entry.second(), clip(entry.firstName()), clip(entry.secondName()),
+                    entry.translationKey(), entry.translationArgs().stream().map(ChroniclePackets::clip).toList()));
         }
         boolean hasMore = page.size() > PAGE_LIMIT;
         return new Response(

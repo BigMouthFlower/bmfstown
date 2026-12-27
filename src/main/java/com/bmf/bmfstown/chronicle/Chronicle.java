@@ -4,6 +4,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 
@@ -19,7 +20,7 @@ import java.util.UUID;
 import java.util.function.LongFunction;
 
 /**
- * 城镇纪事：给玩家看的、已经格式化好的中文事实流水账。
+ * 城镇纪事：保存真实事实，保留旧版正文，并支持新事实的双语模板。
  *
  * <h2>存储口径</h2>
  * <ul>
@@ -57,10 +58,22 @@ public final class Chronicle {
      */
     public record Entry(long id, long day, String kind, String text,
                         @Nullable UUID first, @Nullable UUID second, String firstName, String secondName,
-                        List<Guest> guests) {
+                        List<Guest> guests, String translationKey, List<String> translationArgs) {
         public Entry {
             guests = List.copyOf(guests);
+            translationKey = validTranslationKey(translationKey) ? translationKey : "";
+            translationArgs = translationKey.isEmpty() || translationArgs == null || translationArgs.size() > 8
+                    ? List.of() : List.copyOf(translationArgs);
         }
+        public Entry(long id, long day, String kind, String text, @Nullable UUID first, @Nullable UUID second,
+                     String firstName, String secondName, List<Guest> guests) {
+            this(id, day, kind, text, first, second, firstName, secondName, guests, "", List.of());
+        }
+    }
+
+    /** Only this bounded namespace is used for structured foreign-town facts. */
+    public static boolean validTranslationKey(@Nullable String key) {
+        return key != null && key.length() <= 128 && key.matches("chronicle\\.bmfstown\\.(?:foreign|local)\\.[a-z0-9_]+");
     }
 
     /** 新来访记录补全同行者；不从旧文本中猜测其他两位是谁。 */
@@ -68,6 +81,13 @@ public final class Chronicle {
 
     /** 只对已知的事实结构替换具名位置；保留原文、原参与者和去重索引。 */
     public static Entry forDisplay(ServerLevel level, UUID town, Entry row, HistoryNames names) {
+        // Old structured visit rows once carried remote settlement flags. The host only saw the visit end.
+        String k = row.translationKey();
+        if (k.equals("chronicle.bmfstown.foreign.visit_completed_delivered") || k.equals("chronicle.bmfstown.foreign.visit_completed_rejected")) {
+            String place = row.translationArgs().isEmpty() ? "" : row.translationArgs().getFirst();
+            return new Entry(row.id(), row.day(), row.kind(), "来自「" + place + "」的访客结束了这次来访。",
+                    null, null, "", "", List.of(), "chronicle.bmfstown.foreign.visit_completed", List.of(place));
+        }
         if (row.first() == null) return row;
         TownIndex state = Index.get(level).towns.get(town);
         String key = state == null ? "" : state.displayKeys.getOrDefault(row.id(), "");
@@ -98,8 +118,14 @@ public final class Chronicle {
             text = "镇民「" + first + "」去世了";
         } else if (key.startsWith("visit:")) {
             String place = names.town(town, "");
-            if (!row.guests().isEmpty() && !place.isBlank()) {
-                text = "外镇使团抵达「" + place + "」，来客：" + String.join("、",
+            int separator = text.indexOf("，来客：");
+            if (!row.guests().isEmpty() && separator >= 0) {
+                String prefix = text.substring(0, separator);
+                int destination = prefix.lastIndexOf("抵达「");
+                if (destination >= 0 && !place.isBlank() && prefix.endsWith("」")) {
+                    prefix = prefix.substring(0, destination) + "抵达「" + place + "」";
+                }
+                text = prefix + "，来客：" + String.join("、",
                         row.guests().stream().map(g -> names.person(g.id(), g.name())).toList());
             } else if (!row.firstName().isBlank() && text.startsWith("外镇使团抵达「")) {
                 // 旧记录只知道领队，其他人的字面内容不解析；分界有歧义时宁可保留整句。
@@ -114,7 +140,43 @@ public final class Chronicle {
                 && text.startsWith("「" + row.firstName() + "」发现了《") && text.endsWith("》手记")) {
             text = "「" + first + text.substring(1 + row.firstName().length());
         }
-        return new Entry(row.id(), row.day(), row.kind(), text, row.first(), row.second(), first, second, row.guests());
+        List<String> args = row.translationArgs();
+        if (!row.translationKey().isEmpty()) {
+            List<String> updated = new ArrayList<>(args);
+            if (row.translationKey().startsWith("chronicle.bmfstown.foreign.arrival_") && updated.size() >= 2) {
+                String place = names.town(town, updated.get(1));
+                if (!place.isBlank()) updated.set(1, place);
+                if (!row.guests().isEmpty()) {
+                    updated.subList(2, updated.size()).clear();
+                    for (Guest g : row.guests()) updated.add(names.person(g.id(), g.name()));
+                }
+            } else if (row.translationKey().equals("chronicle.bmfstown.local.friendship") && updated.size() == 2) {
+                if (!first.isBlank()) updated.set(0, first);
+                if (!second.isBlank()) updated.set(1, second);
+            } else if ((row.translationKey().equals("chronicle.bmfstown.local.legendary")
+                    || row.translationKey().equals("chronicle.bmfstown.local.manuscript"))
+                    && !updated.isEmpty() && !first.isBlank()) {
+                updated.set(0, first);
+            } else if (row.translationKey().equals("chronicle.bmfstown.foreign.resident_joined") && updated.size() == 2) {
+                if (!first.isBlank()) updated.set(0, first);
+                updated.set(1, names.town(town, updated.get(1)));
+            } else if (row.translationKey().equals("chronicle.bmfstown.foreign.migrant_joined") && updated.size() == 3) {
+                if (!first.isBlank()) updated.set(0, first);
+                updated.set(1, names.town(town, updated.get(1)));
+                // A third arg is the departure name recorded when the move occurred, not a current birthplace.
+                text=updated.get(0)+"从「"+updated.get(2)+"」迁来，在「"+updated.get(1)+"」定居。";
+            } else if (row.translationKey().equals("chronicle.bmfstown.foreign.resident_death") && updated.size() == 1) {
+                if (!first.isBlank()) updated.set(0, first);
+            } else if (updated.size() >= 2 && !first.isBlank()) {
+                // The structure for settlement/death/return/exile places the involved person at arg #2.
+                String event = row.translationKey().substring("chronicle.bmfstown.foreign.".length());
+                if (event.equals("settled") || event.equals("death") || event.equals("return") || event.equals("exile"))
+                    updated.set(1, first);
+            }
+            args = updated;
+        }
+        return new Entry(row.id(), row.day(), row.kind(), text, row.first(), row.second(), first, second,
+                row.guests(), row.translationKey(), args);
     }
 
     private static String recordedName(ServerLevel level, UUID id) {
@@ -149,8 +211,38 @@ public final class Chronicle {
     public static boolean addNamed(ServerLevel level, UUID town, String key, String kind,
                                    String text, @Nullable UUID first, @Nullable String firstName,
                                    @Nullable UUID second, @Nullable String secondName, List<Guest> guests) {
-        if (level == null || town == null || text == null || text.isEmpty()) {
-            return false;
+        return addNamedAt(level, town, key, kind, text, first, firstName, second, secondName, guests,
+                level == null ? 0L : Math.floorDiv(level.getServer().overworld().getDayTime(), 24000L));
+    }
+
+    /** Source events may carry the exact day on which the fact occurred. */
+    public static boolean addNamedAt(ServerLevel level, UUID town, String key, String kind,
+                                     String text, @Nullable UUID first, @Nullable String firstName,
+                                     @Nullable UUID second, @Nullable String secondName, List<Guest> guests,
+                                     long absoluteDay) {
+        return addLocalizedNamedAt(level, town, key, kind, text, first, firstName, second, secondName, guests,
+                absoluteDay, "", List.of());
+    }
+
+    public static boolean addLocalizedNamed(ServerLevel level, UUID town, String key, String kind,
+                                            String text, @Nullable UUID first, @Nullable String firstName,
+                                            @Nullable UUID second, @Nullable String secondName, List<Guest> guests,
+                                            String translationKey, List<String> args) {
+        return addLocalizedNamedAt(level, town, key, kind, text, first, firstName, second, secondName, guests,
+                level == null ? 0L : Math.floorDiv(level.getServer().overworld().getDayTime(), 24000L),
+                translationKey, args);
+    }
+
+    /** The original fallback remains intact, for older save data and unrecognized translation resources. */
+    public static boolean addLocalizedNamedAt(ServerLevel level, UUID town, String key, String kind,
+                                              String text, @Nullable UUID first, @Nullable String firstName,
+                                              @Nullable UUID second, @Nullable String secondName, List<Guest> guests,
+                                              long absoluteDay, String translationKey, List<String> args) {
+        if (level == null || town == null || text == null || text.isEmpty()) return false;
+        if (!validTranslationKey(translationKey) || args == null || args.size() > 8
+                || args.stream().anyMatch(arg -> arg == null || arg.length() > 2000)) {
+            translationKey = "";
+            args = List.of();
         }
         boolean dedupe = key != null && !key.isEmpty();
         Index index = Index.get(level);
@@ -162,9 +254,9 @@ public final class Chronicle {
         long id = state.nextId++;
         long base = shardBase(id);
         Shard shard = Shard.get(level.getServer().overworld(), town, base);
-        shard.entries.add(new Entry(id, level.getDayTime() / 24000L,
+        shard.entries.add(new Entry(id, absoluteDay,
                 kind == null ? "" : kind, text, first, second,
-                firstName == null ? "" : firstName, secondName == null ? "" : secondName, guests));
+                firstName == null ? "" : firstName, secondName == null ? "" : secondName, guests, translationKey, args));
         shard.setDirty();
 
         state.shards.add(base);
@@ -173,6 +265,47 @@ public final class Chronicle {
         }
         index.setDirty();
         return true;
+    }
+
+    /** Append completed receipts to one dated visit row. Keep receipt identities in the ordinary,
+     * persisted dedupe index; never parse a prose row or attach a new sale to a previous day.
+     * Additional pages reuse the existing eight-argument journal packet without truncating receipts. */
+    public static boolean addTradeReceipt(ServerLevel level, UUID town, UUID visit, long day, String serial,
+                                          String action, String place, String detail) {
+        if (level == null || town == null || visit == null || serial == null || serial.isBlank()
+                || detail == null || detail.length() > 2000 || place == null || place.length() > 2000
+                || !java.util.Set.of("exchange", "gift", "help", "adopt", "robbery", "horse").contains(action)) return false;
+        String token = "caravan:receipt:" + visit + ":" + serial;
+        var index = Index.get(level);
+        var state = index.towns.computeIfAbsent(town, unused -> new TownIndex());
+        if (state.keys.containsKey(token)) return false;
+        String prefix = "caravan:group:" + visit + ":" + day + ":" + action + ":";
+        String kind = action.equals("robbery") ? "冲突" : "贸易";
+        String translation = "chronicle.bmfstown.foreign.receipt_" + action;
+        for (int page = 0; ; page++) {
+            String group = prefix + page;
+            Long id = state.keys.get(group);
+            if (id == null) {
+                String fallback = "「" + place + "」来访期间，本镇记下了一笔往来。";
+                if (!addLocalizedNamedAt(level, town, group, kind, fallback, null, "", null, "", List.of(), day,
+                        translation, List.of(place, detail))) return false;
+                state.registerKey(token, state.keys.get(group));
+                index.setDirty();
+                return true;
+            }
+            Shard shard = Shard.get(level.getServer().overworld(), town, shardBase(id));
+            for (int j = 0; j < shard.entries.size(); j++) {
+                Entry old = shard.entries.get(j);
+                if (old.id() != id || !old.translationKey().equals(translation) || old.translationArgs().size() >= 8) continue;
+                var args = new ArrayList<>(old.translationArgs());
+                args.add(detail);
+                shard.entries.set(j, new Entry(id, day, kind, old.text(), null, null, "", "", List.of(), translation, args));
+                state.registerKey(token, id);
+                shard.setDirty();
+                index.setDirty();
+                return true;
+            }
+        }
     }
 
     /** 该镇是否已经记过这个键（空键恒 false）。 */
@@ -254,19 +387,32 @@ public final class Chronicle {
                         || (milestonesOnly && !state.milestones.contains(entry.id()))) {
                     continue;
                 }
+                entry = categorized(state, entry);
                 if (!anyKind && !kind.equals(entry.kind()) && !("故事".equals(kind)
                         && ("社交".equals(entry.kind()) || "成长".equals(entry.kind())
                             || "奇闻".equals(entry.kind()) || "城镇".equals(entry.kind())))) {
                     continue;
                 }
                 if (person != null && !person.equals(entry.first())
-                        && !person.equals(entry.second())) {
+                        && !person.equals(entry.second())
+                        && entry.guests().stream().noneMatch(g -> person.equals(g.id()))) {
                     continue;
                 }
                 out.add(entry);
             }
         }
         return out;
+    }
+
+    /** Old shards keep their text and identifiers; the indexed origin key determines the current category. */
+    private static Entry categorized(TownIndex state, Entry entry) {
+        String key = state.displayKeys.getOrDefault(entry.id(), "");
+        String kind = entry.kind();
+        if (key.startsWith("visit:") && "城镇".equals(kind)) kind = "外交";
+        if (key.startsWith("hostile:") && "奇闻".equals(kind)) kind = "冲突";
+        return kind.equals(entry.kind()) ? entry : new Entry(entry.id(), entry.day(), kind, entry.text(),
+                entry.first(), entry.second(), entry.firstName(), entry.secondName(), entry.guests(),
+                entry.translationKey(), entry.translationArgs());
     }
 
     private static long shardBase(long id) {
@@ -416,7 +562,7 @@ public final class Chronicle {
 
         private void registerKey(String key, long id) {
             keys.put(key, id);
-            if (key.startsWith("death:") || key.startsWith("visit:")) displayKeys.put(id, key);
+            if (key.startsWith("death:") || key.startsWith("visit:") || key.startsWith("hostile:")) displayKeys.put(id, key);
             if (key.startsWith("join:") || key.startsWith("skill-max:")
                     || key.startsWith("social:first:") || key.startsWith("social:friend:")) {
                 milestones.add(id);
@@ -451,6 +597,12 @@ public final class Chronicle {
                 t.putLong("Day", entry.day());
                 t.putString("Kind", entry.kind());
                 t.putString("Text", entry.text());
+                if (!entry.translationKey().isEmpty()) {
+                    t.putString("TranslationKey", entry.translationKey());
+                    ListTag arguments = new ListTag();
+                    for (String arg : entry.translationArgs()) arguments.add(StringTag.valueOf(arg));
+                    t.put("TranslationArgs", arguments);
+                }
                 if (entry.first() != null) {
                     t.putUUID("First", entry.first());
                     t.putString("FirstName", entry.firstName());
@@ -489,6 +641,16 @@ public final class Chronicle {
                     }
                     guests.add(new Guest(guest.getUUID("Id"), guest.getString("Name")));
                 }
+                String translation = t.getString("TranslationKey");
+                List<String> args = new ArrayList<>();
+                ListTag argumentTags = t.getList("TranslationArgs", Tag.TAG_STRING);
+                if (argumentTags.size() <= 8) {
+                    for (Tag arg : argumentTags) {
+                        if (arg.getAsString().length() > 2000) { translation = ""; break; }
+                        args.add(arg.getAsString());
+                    }
+                } else translation = "";
+                if (!validTranslationKey(translation)) { translation = ""; args.clear(); }
                 shard.entries.add(new Entry(
                         t.getLong("Id"),
                         t.getLong("Day"),
@@ -496,7 +658,7 @@ public final class Chronicle {
                         t.getString("Text"),
                         t.hasUUID("First") ? t.getUUID("First") : null,
                         t.hasUUID("Second") ? t.getUUID("Second") : null,
-                        t.getString("FirstName"), t.getString("SecondName"), guests));
+                        t.getString("FirstName"), t.getString("SecondName"), guests, translation, args));
             }
             shard.entries.sort(Comparator.comparingLong(Entry::id));
             return shard;

@@ -48,6 +48,31 @@ public final class Identity {
      * 不碰它。
      */
     private boolean wanderer;
+    private UUID archivedOrigin;
+    private String archivedOriginName="";
+    public String archivedOriginName() { return archivedOriginName; }
+    public void recordOrigin(UUID id,String title) { archivedOrigin=id; archivedOriginName=title==null?"":title; }
+    private UUID departurePlace;
+    private String departureName = "";
+    public UUID departurePlace() { return departurePlace; }
+    public String departureName() { return departureName; }
+    public void departedFrom(UUID id, String name, long day) {
+        if (!wanderer || id == null) return;
+        departurePlace = id; departureName = name == null ? "" : name; departedDay = day;
+    }
+    private UUID birthplace;
+    private String birthplaceName = "";
+    private long departedDay;
+    public String birthplaceName() { return birthplaceName; }
+    public UUID birthplace() { return birthplace; }
+    public long departedDay() { return departedDay; }
+    public boolean emigrate(UUID place, String name, long day) {
+        if (!wanderer || birthplace != null || place == null || name == null || name.isBlank()) return false;
+        birthplace = place;
+        birthplaceName = name;
+        departedDay = day;
+        return true;
+    }
 
     /** 成为过客时的世界时间（dayTime）——三天期限的计时基准。 */
     private long wandererSince;
@@ -290,6 +315,12 @@ public final class Identity {
         this.homePos = loaded.homePos;
         this.housingZoneId = loaded.housingZoneId;
         this.housingAssignedAt = loaded.housingAssignedAt;
+        this.archivedOrigin=loaded.archivedOrigin; this.archivedOriginName=loaded.archivedOriginName;
+        this.departurePlace = loaded.departurePlace;
+        this.departureName = loaded.departureName;
+        this.birthplace = loaded.birthplace;
+        this.birthplaceName = loaded.birthplaceName;
+        this.departedDay = loaded.departedDay;
         this.wanderer = loaded.wanderer;
         this.wandererSince = loaded.wandererSince;
         this.lifespanDays = loaded.lifespanDays;
@@ -320,6 +351,17 @@ public final class Identity {
             tag.putUUID("HousingZoneId", this.housingZoneId);
         }
         tag.putLong("HousingAssignedAt", this.housingAssignedAt);
+        if (archivedOrigin!=null){tag.putUUID("ArchivedOrigin",archivedOrigin);tag.putString("ArchivedOriginName",archivedOriginName);}
+        if (departurePlace != null) {
+            tag.putUUID("DepartedFrom",departurePlace);
+            tag.putString("DepartedFromName",departureName);
+            tag.putLong("DepartedDay",departedDay);
+        }
+        if (birthplace != null) {
+            tag.putUUID("Birthplace", birthplace);
+            tag.putString("BirthplaceName", birthplaceName);
+            tag.putLong("DepartedDay", departedDay);
+        }
         tag.putBoolean("Wanderer", this.wanderer);
         tag.putLong("WandererSince", this.wandererSince);
         tag.putLong("LifespanDays", this.lifespanDays);
@@ -347,6 +389,17 @@ public final class Identity {
                 ? BlockPos.of(tag.getLong("HomePos")) : null;
         id.housingZoneId = tag.hasUUID("HousingZoneId") ? tag.getUUID("HousingZoneId") : null;
         id.housingAssignedAt = tag.getLong("HousingAssignedAt");
+        if (tag.hasUUID("Birthplace")) {
+            id.birthplace = tag.getUUID("Birthplace");
+            id.birthplaceName = tag.getString("BirthplaceName");
+            id.departedDay = tag.getLong("DepartedDay");
+        }
+        if(tag.hasUUID("ArchivedOrigin"))id.recordOrigin(tag.getUUID("ArchivedOrigin"),tag.getString("ArchivedOriginName"));
+        if (tag.hasUUID("DepartedFrom")) {
+            id.departurePlace=tag.getUUID("DepartedFrom");
+            id.departureName=tag.getString("DepartedFromName");
+            id.departedDay=tag.getLong("DepartedDay");
+        }
         id.wanderer = tag.getBoolean("Wanderer");
         id.wandererSince = tag.getLong("WandererSince");
         // ---- 三个日期键：缺键 / 旧版 -1 一律读成"未知"（2026-11-28）----

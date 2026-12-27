@@ -106,7 +106,25 @@ public final class SpeechTests {
         for (Resident r : List.of(ordinary, comparator)) {
             r.getTraitState().loadFrom(new net.minecraft.nbt.CompoundTag());
             r.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.HOPE, 50);
+            r.getStatus().setAxis(com.bmf.bmfstown.entity.profile.PersonalityAxis.COURAGE, 50);
+            // Neutralize incidental environmental preferences, not the actual sensory/event pipeline.
+            // A randomized plains preference independently awarded +1 during the iron-sword phase.
+            var owner = new net.minecraft.nbt.CompoundTag();
+            var state = new net.minecraft.nbt.CompoundTag();
+            state.putInt("Version", 1);
+            var base = new net.minecraft.nbt.ListTag();
+            var social = new net.minecraft.nbt.CompoundTag();
+            social.putString("Id", "bmfstown:social/bmfstown/admire/hope/max");
+            social.putBoolean("Likes", true);
+            base.add(social);
+            state.put("Base", base);
+            owner.put("PreferenceState", state);
+            r.getPrefs().preferenceState().load(owner, false);
+            r.refreshPreferences(level);
             r.getStatus().setMood(50);
+            h.assertTrue(r.pendingPreferences("nature").isEmpty()
+                    && r.pendingPreferences("special").isEmpty()
+                    && r.pendingPreferences("aesthetic").isEmpty(), "装备感知夹具没有无关环境偏好");
         }
         var envy = com.bmf.bmfstown.entity.profile.PersonalityAxis.ENVY;
         ordinary.getStatus().setAxis(envy, 100); // 保存旧槽不等于继续读取它。

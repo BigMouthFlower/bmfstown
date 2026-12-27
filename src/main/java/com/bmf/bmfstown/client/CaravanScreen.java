@@ -253,13 +253,21 @@ public final class CaravanScreen extends Screen {
         return font.width(caption) <= max ? caption : font.plainSubstrByWidth(caption, max - font.width("…")) + "…";
     }
 
-    private void lines(GuiGraphics g, Component text, int top, int color) {
-        int count = 0;
-        for (var part : font.split(text, w)) {
-            if (count++ == 2) break;
-            g.drawString(font, part, x + (w - font.width(part)) / 2, y + top, color, false);
-            top += 11;
+    private void lines(GuiGraphics g, Component text, int top, int color, int mx, int my) {
+        var wrapped = font.split(text, w);
+        for (int i = 0; i < Math.min(2, wrapped.size()); i++) {
+            var part = wrapped.get(i);
+            g.drawString(font, part, x + (w - font.width(part)) / 2, y + top + i * 11, color, false);
         }
+        if (wrapped.size() > 2 && mx >= x && mx < x + w && my >= y + top && my < y + top + 22)
+            textTooltip(g, List.of(text), mx, my);
+    }
+
+    private void textTooltip(GuiGraphics g, List<Component> text, int mx, int my) {
+        int wrap = Math.min(220, Math.max(36, width - 24));
+        var lines = new java.util.ArrayList<net.minecraft.util.FormattedCharSequence>();
+        for (Component part : text) lines.addAll(font.split(part, wrap));
+        g.renderTooltip(font, lines, mx, my);
     }
 
     private UiScroll bar(boolean goods) {
@@ -353,16 +361,16 @@ public final class CaravanScreen extends Screen {
         g.drawString(font, clipped(hint, hintWidth), x + w - hintWidth, y + 2, THEME.muted(), false);
         THEME.rule(g, x, y + 13, w);
         if (rob) {
-            if (current() != null) lines(g, t("warning", product(current())), h / 2 - 42, THEME.negative());
-            lines(g, t("penalty"), h / 2 - 16, THEME.ink());
+            if (current() != null) lines(g, t("warning", product(current())), h / 2 - 42, THEME.negative(), mx, my);
+            lines(g, t("penalty"), h / 2 - 16, THEME.ink(), mx, my);
             if (waiting) label(g, t("wait"), h / 2 + 36, w, THEME.muted());
             return;
         }
         if (barter()) drawBarter(g, mx, my);
         else drawServices(g, mx, my);
         if (my >= y && my < y + 14 && mx >= x && mx < x + w) {
-            if (mx < x + titleWidth && font.width(visitor) > titleWidth) g.renderTooltip(font, visitor, mx, my);
-            if (mx >= x + w - hintWidth && font.width(hint) > hintWidth) g.renderTooltip(font, hint, mx, my);
+            if (mx < x + titleWidth && font.width(visitor) > titleWidth) textTooltip(g, List.of(visitor), mx, my);
+            if (mx >= x + w - hintWidth && font.width(hint) > hintWidth) textTooltip(g, List.of(hint), mx, my);
         }
     }
 
@@ -445,7 +453,7 @@ public final class CaravanScreen extends Screen {
         LIST.scroll(g, x + w - 7, 6, bar(false));
 
         if (page.confirming()) {
-            lines(g, t("overflow"), h - 68, THEME.negative());
+            lines(g, t("overflow"), h - 68, THEME.negative(), mx, my);
             if (waiting) label(g, t("wait"), h - 17, w, THEME.muted());
         } else {
             var progress = t("barter.progress", page.readiness());
@@ -458,9 +466,9 @@ public final class CaravanScreen extends Screen {
             boolean warn = page.overflow();
             Component note = waiting ? t("wait") : receipt != null ? receipt :
                     !available() ? t("gone") : warn ? t("barter.excess") : page.readiness() == 100 ? t("ready") : t("barter.hint");
-            lines(g, note, h - 47, warn ? THEME.negative() : THEME.ink());
+            lines(g, note, h - 47, warn ? THEME.negative() : THEME.ink(), mx, my);
         }
-        if (!tooltip.isEmpty()) g.renderComponentTooltip(font, tooltip, mx, my);
+        if (!tooltip.isEmpty()) textTooltip(g, tooltip, mx, my);
     }
 
     private void drawServices(GuiGraphics g, int mx, int my) {
@@ -496,8 +504,8 @@ public final class CaravanScreen extends Screen {
             }
         }
         Component note = waiting ? t("wait") : receipt != null ? receipt : Component.empty();
-        lines(g, note, h - 43, THEME.muted());
-        if (tooltip != null) g.renderTooltip(font, tooltip, mx, my);
+        lines(g, note, h - 43, THEME.muted(), mx, my);
+        if (tooltip != null) textTooltip(g, List.of(tooltip), mx, my);
     }
 
     /** Fixed 16px vanilla items and count decorations; unavailable rows show no stock. */
@@ -524,8 +532,8 @@ public final class CaravanScreen extends Screen {
         if (hover && live) {
             if (mx < x + 18 && !offer.price().isEmpty()) g.renderTooltip(font, offer.price(), mx, my);
             else if (mx >= x + 36 && mx < x + 54 && !offer.product().isEmpty()) g.renderTooltip(font, offer.product(), mx, my);
-            else if (shortOf(offer.price())) g.renderTooltip(font, t("payment"), mx, my);
-            else if (lines.size() > 1) g.renderTooltip(font, label, mx, my);
+            else if (shortOf(offer.price())) textTooltip(g, List.of(t("payment")), mx, my);
+            else if (lines.size() > 1) textTooltip(g, List.of(label), mx, my);
         }
     }
 

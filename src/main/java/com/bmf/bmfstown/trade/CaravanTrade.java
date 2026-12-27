@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.trade;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.chronicle.CaravanReceipt;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.network.CaravanPackets;
@@ -8,6 +9,7 @@ import com.bmf.bmfstown.network.CaravanPackets.Action;
 import com.bmf.bmfstown.network.CaravanPackets.Page;
 import com.bmf.bmfstown.network.CaravanPackets.Robbery;
 import com.bmf.bmfstown.pet.Companions;
+import com.bmf.bmfstown.town.ForeignCommerce;
 import com.bmf.bmfstown.town.ForeignVisits;
 import com.bmf.bmfstown.town.ForeignVisitsData;
 import com.bmf.bmfstown.town.ForeignWorld;
@@ -29,6 +31,7 @@ import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -64,11 +67,32 @@ public final class CaravanTrade {
         var data = CaravanCargo.get(level);
         if (data.lots.containsKey(visit)) return;
         var foreign = ForeignVisitsData.get(level);
-        var products = ForeignWorld.products(foreign, faction);
+        var products = ForeignWorld.tradeProducts(foreign, faction);
         var random = RandomSource.create(visit.getMostSignificantBits() ^ visit.getLeastSignificantBits());
-        var goods = BarterBalance.generate(products, ForeignWorld.tradeRegions(foreign, faction),
-                ForeignWorld.tradePopulation(foreign, faction), random);
+        var commerce = ForeignCommerce.of(foreign);
+        long season = commerce.latestSeason(foreign, faction);
+        boolean market = commerce.hasMarket(foreign, faction, season);
+        var goods = market
+                ? BarterBalance.generate(products, ForeignWorld.tradeRegions(foreign, faction),
+                        ForeignWorld.tradePopulation(foreign, faction), random,
+                        commerce.availableSupply(foreign, faction, season),
+                        commerce.availableNeed(foreign, faction, season))
+                : BarterBalance.generate(products, ForeignWorld.tradeRegions(foreign, faction),
+                        ForeignWorld.tradePopulation(foreign, faction), random);
         var lot = new Lot(visit, merchant.getUUID(), host.id(), goods, merchant.blockPosition());
+        if (market) {
+            lot.faction = faction;
+            lot.quotaSeason = season;
+            if (!goods.isEmpty()) {
+                Map<com.bmf.bmfstown.town.ForeignEconomy.Good, Integer> wanted = new java.util.EnumMap<>(
+                        com.bmf.bmfstown.town.ForeignEconomy.Good.class);
+                for (var offer : goods) {
+                    var good = ForeignCommerce.goodForItem(offer.item);
+                    if (good != null) wanted.merge(good, offer.amount * offer.remaining, Integer::sum);
+                }
+                commerce.reserve(foreign, visit, faction, season, wanted);
+            }
+        }
         data.lots.put(visit, lot);
         TradeAnimals.stage(level, host, lot, products);
         data.setDirty();
@@ -163,8 +187,7 @@ public final class CaravanTrade {
         return 0;
     }
 
-    private static int available(List<ItemStack> inventory, Item item) {
-        ItemStack plain = new ItemStack(item);
+    private static int available(List<ItemStack> inventory, ItemStack plain) {
         return inventory.stream().filter(s -> ItemStack.isSameItemSameComponents(s, plain))
                 .mapToInt(ItemStack::getCount).sum();
     }
@@ -181,8 +204,9 @@ public final class CaravanTrade {
         var out = new java.util.ArrayList<CaravanPackets.PaymentView>();
         for (int i = 0; i < line.size(); i++) {
             var l = line.get(i);
-            int count = available(inventory, l.item());
-            out.add(new CaravanPackets.PaymentView(new ItemStack(l.item()), count, l.selected(),
+            var template = BarterBalance.paymentStack(offer, l.item());
+            int count = available(inventory, template);
+            out.add(new CaravanPackets.PaymentView(template, count, l.selected(),
                     plan.counts().get(i), BarterBalance.pieces(offer.need, l.weight()),
                     BarterBalance.pieces(offer.need - plan.offered(), l.weight())));
         }
@@ -328,15 +352,25 @@ public final class CaravanTrade {
         if (!lot.available(bit)) return key("gone");
         var data = CaravanCargo.get(player.serverLevel());
         var plan = new TradeInventory(player.getInventory());
+        Map<Item, Integer> paid = new LinkedHashMap<>();
         Quote q = null;
         if (action == Action.ANIMAL) {
             q = quote(player, guest, host, lot, s.target);
             if (!q.denied.isEmpty()) return q.denied;
             if (q.free != s.free) return key("changed");
-            if (!q.free && !plan.pay(Items.CARROT, 4)) return key("payment");
-            if (s.target == null && !plan.pay(Items.LEAD, 1)) return key("lead");
+            if (!q.free) {
+                if (!plan.pay(Items.CARROT, 4)) return key("payment");
+                paid.merge(Items.CARROT, 4, Integer::sum);
+            }
+            if (s.target == null) {
+                if (!plan.pay(Items.LEAD, 1)) return key("lead");
+                paid.merge(Items.LEAD, 1, Integer::sum);
+            }
         } else {
-            if (action == Action.HELP && !plan.pay(Items.BREAD, 3)) return key("payment");
+            if (action == Action.HELP) {
+                if (!plan.pay(Items.BREAD, 3)) return key("payment");
+                paid.merge(Items.BREAD, 3, Integer::sum);
+            }
             boolean room = switch (action) {
                 case HELP -> plan.receive(Items.HONEYCOMB, 2);
                 case PRESENT -> plan.receive(Items.FEATHER, 2);
@@ -364,7 +398,29 @@ public final class CaravanTrade {
             TradeAnimals.release(q.animal);
         }
         player.inventoryMenu.broadcastChanges();
+        recordPayment(player.serverLevel(), guest, lot, paid, false);
+        String act = action == Action.HELP ? "help" : action == Action.PRESENT ? "gift" : "adopt";
+        // A personal lead tethers the animal; it is not a price paid to the visitor.
+        List<CaravanReceipt.Line> cost = paid.entrySet().stream().filter(e -> e.getKey() != Items.LEAD)
+                .map(e -> CaravanReceipt.line(e.getKey().getDefaultInstance(), e.getValue())).toList();
+        List<CaravanReceipt.Line> goods = action == Action.HELP ? List.of(CaravanReceipt.line(Items.HONEYCOMB.getDefaultInstance(), 2))
+                : action == Action.PRESENT ? List.of(CaravanReceipt.line(Items.FEATHER.getDefaultInstance(), 2)) : List.of();
+        String who = player.getGameProfile().getName();
+        com.bmf.bmfstown.town.ForeignLocalChronicle.trade(player.serverLevel(), host,
+                lot.visit, lot.faction != null ? lot.faction : ForeignVisits.factionId(guest), "once:" + bit, act,
+                new CaravanReceipt(who, cost, goods, q == null ? "" : q.animal.getType().getDescriptionId(),
+                        q != null && q.recipient != null ? q.recipient.getName().getString() : who));
         return key("done");
+    }
+
+    private static void recordPayment(ServerLevel level, Resident guest, Lot lot, Map<Item, Integer> paid, boolean barter) {
+        if (paid == null || paid.isEmpty() || lot == null || lot.visit == null) return;
+        UUID source = lot.faction != null ? lot.faction : ForeignVisits.factionId(guest);
+        if (source == null) return;
+        var visits = ForeignVisitsData.get(level);
+        var commerce = ForeignCommerce.of(visits);
+        long season = lot.quotaBound() ? lot.quotaSeason : commerce.latestSeason(visits, source);
+        commerce.recordPayment(visits, lot.visit, source, season, paid, barter);
     }
 
     /** Preview and settlement both stage a whole batch in a private inventory copy. Never consume payment. */
@@ -379,28 +435,59 @@ public final class CaravanTrade {
 
     private static String exchange(ServerPlayer player, Resident guest, Town host, Lot lot, Draft draft, boolean robbery) {
         var data = CaravanCargo.get(player.serverLevel());
+        var visits = ForeignVisitsData.get(player.serverLevel());
+        var commerce = ForeignCommerce.of(visits);
         Offer offer = offerAt(lot, draft.offer);
         var inventory = new TradeInventory(player.getInventory());
+        List<BarterBalance.Line> lines = List.of();
+        BarterBalance.Plan plan = null;
         if (robbery) {
             var status = planRobbery(player, host, lot, offer, inventory);
             if (status != Robbery.READY) return status.message();
         } else {
             if (offer == null || offer.remaining <= 0) return key("gone");
-            var lines = lines(offer, draft);
-            var plan = BarterBalance.plan(offer.need, lines);
+            lines = lines(offer, draft);
+            plan = BarterBalance.plan(offer.need, lines);
             if (plan.charged() < offer.need) return key("payment");
             for (int i = 0; i < lines.size(); i++) {
                 int count = plan.counts().get(i);
-                if (count > 0 && !inventory.pay(lines.get(i).item(), count)) return key("payment");
+                if (count > 0 && !inventory.pay(BarterBalance.paymentStack(offer, lines.get(i).item()), count)) return key("payment");
             }
             if (!inventory.receive(offer.item, offer.amount)) return key("full");
+        }
+        UUID source = lot.faction != null ? lot.faction : ForeignVisits.factionId(guest);
+        if (lot.quotaBound()) {
+            var good = ForeignCommerce.goodForItem(offer.item);
+            if (good == null || !commerce.consumeBatch(visits, lot.visit, source, lot.quotaSeason, good, offer.amount))
+                return key("gone");
         }
         data.consume(offer);
         inventory.apply();
         player.inventoryMenu.broadcastChanges();
+        String serial = "lot:" + draft.offer + ":" + offer.remaining;
+        String who = player.getGameProfile().getName();
+        var goods = List.of(CaravanReceipt.line(offer.item.getDefaultInstance(), offer.amount));
         if (robbery) {
             CaravanIncidents.record(player.serverLevel(), host, lot.visit, guest.getUUID(), player, true);
+            com.bmf.bmfstown.town.ForeignLocalChronicle.trade(player.serverLevel(), host, lot.visit, source, serial, "robbery",
+                    new CaravanReceipt(who, List.of(), goods, "", ""));
             return key("robbed");
+        }
+        if (plan != null) {
+            Map<Item, Integer> paid = new LinkedHashMap<>();
+            for (int i = 0; i < lines.size(); i++) {
+                int count = plan.counts().get(i);
+                if (count > 0) paid.merge(lines.get(i).item(), count, Integer::sum);
+            }
+            var cost = paid.entrySet().stream().map(e -> CaravanReceipt.line(
+                    BarterBalance.paymentStack(offer, e.getKey()), e.getValue())).toList();
+            Integer arrows = paid.remove(Items.TIPPED_ARROW);
+            if (arrows != null && source != null)
+                commerce.recordArrows(visits, lot.visit, source, lot.quotaSeason,
+                        BarterBalance.paymentStack(offer, Items.TIPPED_ARROW), arrows);
+            recordPayment(player.serverLevel(), guest, lot, paid, true);
+            com.bmf.bmfstown.town.ForeignLocalChronicle.trade(player.serverLevel(), host, lot.visit, source, serial, "exchange",
+                    new CaravanReceipt(who, cost, goods, "", ""));
         }
         return key("done");
     }

@@ -21,6 +21,13 @@ public final class TownMembership {
     /** 同镇重复点击不清住宅、不同步、不重放；跨镇和重入则按原有稳定键落账。 */
     @Occurrence(value = "town.join", topic = "town.membership")
     public static boolean join(ServerLevel level, Resident resident, Town town, Player player) {
+        var ticket = Migrants.ticket(level, resident);
+        if (Migrants.marked(resident) && ticket == null) return false;
+        if (MigrationLedger.provenStale(level, resident)) return false;
+        if (ticket != null && (player != null || !town.id().equals(ticket.target())
+                || !MigrantReception.arrived(level, resident, town))) return false;
+        if (player == null && (ticket == null || !resident.isAlive() || !resident.isAddedToLevel()
+                || level.getEntity(resident.getUUID()) != resident || !resident.getIdentity().isWanderer())) return false;
         var identity = resident.getIdentity();
         if (identity.isForeignVisitor() || town.id().equals(identity.townId())
                 || !town.dimension().equals(level.dimension().location().toString())
@@ -33,11 +40,13 @@ public final class TownMembership {
         Wanderers.onAdopted(resident, level);
         TownResidentDirectory.observe(resident);
         Milestones.joined(level, resident);
+        Wanderers.finishManualAdoption(level, resident);
+        if (ticket != null) Migrants.joined(level, resident, town, ticket);
         // 入图时尚无镇籍者，等实际重入后才可领取本镇消息。跨镇积压由 claim 丢弃。
         FriendLosses.claim(level, resident);
         com.bmf.bmfstown.book.SecondAuthors.observe(resident);
         resident.syncClient();
-        player.displayClientMessage(Component.translatable(
+        if (player != null) player.displayClientMessage(Component.translatable(
                 "msg.bmfstown.resident.bound", resident.getName().getString(), town.name()), true);
         return true;
     }

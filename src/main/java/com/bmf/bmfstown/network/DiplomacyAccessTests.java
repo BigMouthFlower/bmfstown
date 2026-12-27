@@ -51,6 +51,11 @@ public final class DiplomacyAccessTests {
             var allowed = DiplomacyPackets.pageFor(fake, request);
             h.assertTrue(allowed.allowed() && allowed.neighbors().size() <= 12 && allowed.details().size() == 2 * allowed.neighbors().size(),
                     "成员可看有界的一页邻镇");
+            var calendarPage = DiplomacyPackets.pageFor(fake,
+                    new DiplomacyPackets.Request(town.id(), Optional.empty(), true, 0, 211, -1, true));
+            h.assertTrue(calendarPage.allowed() && calendarPage.neighbors().isEmpty()
+                            && calendarPage.calendar().isEmpty() && calendarPage.calendarMessages().size() == 1,
+                    "季历视图无广场时明确提示且不返回伪造商路");
             town.removeMember(fake.getUUID());
             h.assertTrue(!DiplomacyPackets.pageFor(fake, request).allowed(), "旧请求不能绕过刚被撤销的权限");
         } finally {
@@ -83,6 +88,56 @@ public final class DiplomacyAccessTests {
         } finally {
             buf.release();
         }
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void diplomacyCalendarRoundTripsAndKeepsOldConstructors(GameTestHelper h) {
+        var row = new DiplomacyPackets.CalendarRow(UUID.randomUUID(), "青梧",
+                Component.translatable("diplomacy.bmfstown.calendar.route.named", "青梧",
+                        Component.translatable("diplomacy.bmfstown.season.0"), Component.literal("date"),
+                        Component.translatable("diplomacy.bmfstown.calendar.days", 3),
+                        Component.translatable("diplomacy.bmfstown.calendar.status.scheduled")));
+        var notice = Component.translatable("diplomacy.bmfstown.calendar.status.no_route");
+        var response = new DiplomacyPackets.Response(47, true, 2, 0, List.of(), List.of(), "", List.of(row), List.of(notice));
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), h.getLevel().registryAccess());
+        try {
+            DiplomacyPackets.Response.STREAM_CODEC.encode(buf, response);
+            var decoded = DiplomacyPackets.Response.STREAM_CODEC.decode(buf);
+            var oldSix = new DiplomacyPackets.Response(48, true, 1, 0, List.of(), List.of());
+            var oldSeven = new DiplomacyPackets.Response(49, true, 1, 0, List.of(), List.of(), "");
+            var decodedRow = decoded.calendar().getFirst();
+            var decodedNotice = decoded.calendarMessages().getFirst();
+            h.assertTrue(!buf.isReadable()
+                            && decoded.token() == response.token()
+                            && decoded.allowed() == response.allowed()
+                            && decoded.pages() == response.pages()
+                            && decoded.libraryFlags() == response.libraryFlags()
+                            && decoded.neighbors().equals(response.neighbors())
+                            && decoded.details().equals(response.details())
+                            && decoded.progress().equals(response.progress())
+                            && decoded.calendar().size() == 1
+                            && decodedRow.id().equals(row.id())
+                            && decodedRow.name().equals(row.name())
+                            && decodedRow.line().getContents()
+                                    instanceof net.minecraft.network.chat.contents.TranslatableContents lineText
+                            && lineText.getKey().equals("diplomacy.bmfstown.calendar.route.named")
+                            && lineText.getArgs().length == 5
+                            && decodedRow.line().getString().equals(row.line().getString())
+                            && decoded.calendarMessages().size() == 1
+                            && decodedNotice.getContents()
+                                    instanceof net.minecraft.network.chat.contents.TranslatableContents noticeText
+                            && noticeText.getKey().equals("diplomacy.bmfstown.calendar.status.no_route")
+                            && decodedNotice.getString().equals(notice.getString())
+                            && oldSix.calendar().isEmpty() && oldSix.calendarMessages().isEmpty()
+                            && oldSeven.calendar().isEmpty() && oldSeven.calendarMessages().isEmpty(),
+                    "季历行与提示可往返，旧六参、七参构造保持兼容");
+        } finally {
+            buf.release();
+        }
+        var request = new DiplomacyPackets.Request(UUID.randomUUID(), Optional.empty(), false, 0, 5, -1, true);
+        h.assertTrue(request.calendar() && !new DiplomacyPackets.Request(request.host(), Optional.empty(),
+                        false, 0, 5, -1).calendar(), "请求可切换季历视图且旧六参构造默认列表");
         h.succeed();
     }
 

@@ -67,6 +67,7 @@ public final class BookkeepingDesk {
     }
 
     static void register(PayloadRegistrar registrar) {
+        HousingNetwork.register(registrar);
         registrar.playToServer(Route.TYPE,Route.CODEC,(message,ctx)->ctx.enqueueWork(()->{
             if(ctx.player() instanceof ServerPlayer player) route(player,message);
         }));
@@ -396,6 +397,7 @@ public final class BookkeepingDesk {
     @SubscribeEvent
     public static void tick(LevelTickEvent.Post event) {
         if (!(event.getLevel() instanceof ServerLevel level) || level.getGameTime() % 5 != 0) return;
+        if(level.getGameTime()%40==0)HousingNetwork.expireInvalid(level);
         var trips = TRIPS.get(level);
         if (trips == null || trips.isEmpty()) return;
         trips.entrySet().removeIf(e -> {

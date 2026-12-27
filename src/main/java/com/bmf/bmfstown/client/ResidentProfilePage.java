@@ -166,7 +166,15 @@ final class ResidentProfilePage extends ResidentPage {
                     ? I18n.get("gui.bmfstown.resident.town.bound", found)
                     : I18n.get("gui.bmfstown.resident.town.syncing");
         }
+        // Keep origin distinct from the current town. The full birthplace and terrain are in the tooltip.
         String townLabel = p.foreignOrigin() == null ? "gui.bmfstown.resident.stat.town" : "gui.bmfstown.resident.foreign.origin";
+        if (!p.departure().isEmpty() && townId==null && p.foreignOrigin()==null) {
+            townText=foreignOriginText(p.departure()).getString();
+            townLabel="gui.bmfstown.resident.foreign.origin";
+        } else if (!p.birthplace().isEmpty() && townId == null && p.foreignOrigin() == null) {
+            townText = foreignOriginText(p.birthplace()).getString();
+            townLabel = "gui.bmfstown.resident.foreign.provenance";
+        }
         drawStat(gfx, textY + ResidentMenu.INFO_LINE * 3, I18n.get(townLabel), townText, townId == null ? CHARCOAL.muted() : CHARCOAL.ink());
 
         // ---- 特性行（用户定稿：特性属"资料"不在"喜好"；GATTACA 伪装按钮在此）----
@@ -317,6 +325,32 @@ final class ResidentProfilePage extends ResidentPage {
 
     @Override
     void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
+        int townY = host.topPos() + ResidentMenu.STATS_Y + ResidentMenu.INFO_LINE * 3;
+        if (menu.getResident() != null && host.panelY(mouseY) >= townY - 1 && host.panelY(mouseY) < townY + 10
+                && host.panelX(mouseX) >= host.leftPos() && host.panelX(mouseX) < host.leftPos() + imageWidth) {
+            var p = menu.getResident().getArchive();
+            if (!p.birthplace().isEmpty() || !p.departure().isEmpty() || p.foreignOrigin() != null) {
+                var tip = Component.empty();
+                if (!p.birthplace().isEmpty())
+                    tip.append(Component.translatable("gui.bmfstown.resident.foreign.birthplace", foreignOriginText(p.birthplace())));
+                if(!p.departure().isEmpty()){
+                    if(!tip.getString().isEmpty()) tip.append("\n");
+                    tip.append(Component.translatable("gui.bmfstown.resident.foreign.departed_from",foreignOriginText(p.departure())));
+                }
+                if (p.foreignOrigin() != null && !p.foreignOrigin().equals(p.birthplace())) {
+                    if (!tip.getString().isEmpty()) tip.append("\n");
+                    tip.append(Component.translatable("gui.bmfstown.resident.foreign.origin")).append(" ").append(foreignOriginText(p.foreignOrigin()));
+                } else if (p.townId() != null && p.townName() != null) {
+                    if (!tip.getString().isEmpty()) tip.append("\n");
+                    tip.append(Component.translatable("gui.bmfstown.resident.foreign.affiliation", p.townName()));
+                }
+                String terrain = p.perkChoice(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR, "warrior.terrain");
+                if (terrain != null) tip.append("\n").append(Component.translatable("gui.bmfstown.resident.terrain",
+                        Component.translatable("biome." + terrain.replace(':', '.'))));
+                gfx.renderTooltip(font, font.split(tip, Math.min(220, host.width - 40)), mouseX, mouseY);
+                return;
+            }
+        }
         boolean overMainName = profileNameWidth > 0
                 && host.panelY(mouseY) >= host.topPos() + IDENTITY_Y - 1
                 && host.panelY(mouseY) < host.topPos() + IDENTITY_Y + 9

@@ -764,6 +764,7 @@ public class Resident extends PathfinderMob {
         // 优先级 5：随便溜达（避开水面，免得走进去淹死）。
         // 有城镇归属时，漫步目标会被限制在城镇长方体内（见 TownBoundedStrollGoal）
         this.strollGoal = new TownBoundedStrollGoal(this, Config.STROLL_SPEED.get());
+        this.goalSelector.addGoal(4, new com.bmf.bmfstown.town.MigrantArrivalGoal(this));
         this.goalSelector.addGoal(5, this.strollGoal);
 
         // 优先级 6：看向附近的玩家
@@ -1295,8 +1296,9 @@ public class Resident extends PathfinderMob {
     public void aiStep() {
         super.aiStep();
         if (this.isPassenger() && this.mountGoal != null) this.mountGoal.tickMounted();
-        if (this.lifeGesture != null && this.level() instanceof ServerLevel activeLevel) {
-            LifeGestures.tick(this, activeLevel);
+        if (this.level() instanceof ServerLevel activeLevel) {
+            if (this.lifeGesture != null) LifeGestures.tick(this, activeLevel);
+            if ((tickCount + getId()) % 40 == 0) com.bmf.bmfstown.town.Wanderers.guide(this, activeLevel);
         }
         if (this.leisureGoal != null && this.level() instanceof ServerLevel server)
             this.leisureGoal.updateIcon(server.getGameTime());
@@ -3748,7 +3750,7 @@ public class Resident extends PathfinderMob {
             double distance = Double.POSITIVE_INFINITY;
             for (BlockPos bed : this.cachedBeds) {
                 double candidate = bed.distSqr(this.blockPosition());
-                if (candidate < distance
+                if (candidate < distance && level.hasChunkAt(bed)
                         && level.getBlockState(bed).is(net.minecraft.tags.BlockTags.BEDS)
                         && !com.bmf.bmfstown.town.HousingZones.isBedOccupied(level, bed)) {
                     this.targetBed = bed;
@@ -3837,6 +3839,12 @@ public class Resident extends PathfinderMob {
         }
         if (!night) {
             this.wakeFromBed(true);
+            return;
+        }
+        TownZone assigned=housingZone();
+        if(assigned==null || this.targetBed==null || !assigned.contains(this.targetBed)
+                || (this.sleepTravelZone!=null && !assigned.equals(this.sleepTravelZone))) {
+            this.wakeFromBed(false);
             return;
         }
         // 床被拆了：爬起来重新找（今晚还有别的床就换一张）

@@ -63,13 +63,17 @@ public final class Milestones {
         }
         String name = resident.getName().getString();
         if (resident.getIdentity().alreadyResidentBeforeChronicle(townId)) return;
-        String personal = "加入了「" + town.name() + "」。";
+        String departure = com.bmf.bmfstown.town.Wanderers.settlementDepartureName(level,resident);
+        String personal = departure.isBlank()?"加入了「" + town.name() + "」。":
+                "从「"+departure+"」迁来，在「"+town.name()+"」定居。";
         String fact = name + personal;
         // 个人侧：本人每镇一次；城镇侧：每个镇民各一条，key 必须带 UUID，
         // 否则同镇第二个人会被城镇去重吞掉。
         remember(level, resident, null, "join:" + townId, TownCalendar.absoluteDay(level), personal, 0, 0);
-        Chronicle.add(level, townId, "join:" + townId + ":" + resident.getUUID(),
-                KIND_TOWN, fact, resident.getUUID(), null);
+        Chronicle.addLocalizedNamed(level, townId, "join:" + townId + ":" + resident.getUUID(),
+                KIND_TOWN, fact, resident.getUUID(), name, null, "", java.util.List.of(),
+                departure.isBlank()?"chronicle.bmfstown.foreign.resident_joined":"chronicle.bmfstown.foreign.migrant_joined",
+                departure.isBlank()?java.util.List.of(name,town.name()):java.util.List.of(name,town.name(),departure));
     }
 
     /**
@@ -90,9 +94,9 @@ public final class Milestones {
             return;
         }
         // 城镇侧同样按人分条：同镇两个人先后满同一技能，各记一条。
-        Chronicle.add(level, townId,
-                "skill-max:" + skill.getSerializedName() + ":" + resident.getUUID(),
-                KIND_GROWTH, name + personal, resident.getUUID(), null);
+        Chronicle.addLocalizedNamed(level, townId, "skill-max:" + skill.getSerializedName() + ":" + resident.getUUID(),
+                KIND_GROWTH, name + personal, resident.getUUID(), name, null, "", java.util.List.of(),
+                "chronicle.bmfstown.local.legendary", java.util.List.of(name, "skill.bmfstown." + skill.getSerializedName(), skillName));
     }
 
     /**
@@ -126,9 +130,10 @@ public final class Milestones {
         long day = TownCalendar.absoluteDay(level);
         remember(level, first, second, key, day, personal, 0, 0);
         remember(level, second, first, key, day, personal, 0, 0);
-        if (friends && Chronicle.add(level, townId, key, KIND_SOCIAL, personal,
-                Friendships.socialId(first), Friendships.socialId(second))) {
-            announce(level, townId, "【社交】" + personal);
+        if (friends && Chronicle.addLocalizedNamed(level, townId, key, KIND_SOCIAL, personal,
+                Friendships.socialId(first), firstName, Friendships.socialId(second), secondName, java.util.List.of(),
+                "chronicle.bmfstown.local.friendship", java.util.List.of(firstName, secondName))) {
+            announce(level, townId, Component.translatable("chronicle.bmfstown.local.friendship", firstName, secondName));
         }
     }
 
@@ -230,12 +235,12 @@ public final class Milestones {
     //  公告（与 UnlockNotices 同口径：只发给本镇相关玩家，每条一次）
     // ==========================================================
 
-    private static void announce(ServerLevel level, UUID townId, String text) {
+    private static void announce(ServerLevel level, UUID townId, Component text) {
         Town town = TownSaveData.get(level).findTown(townId);
         if (town == null) {
             return;
         }
-        Component message = Component.literal(text).withStyle(ChatFormatting.GRAY);
+        Component message = text.copy().withStyle(ChatFormatting.GRAY);
         for (ServerLevel dimension : level.getServer().getAllLevels()) {
             for (ServerPlayer player : dimension.players()) {
                 if (town.members().containsKey(player.getUUID())

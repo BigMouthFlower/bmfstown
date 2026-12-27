@@ -17,8 +17,8 @@ final class GuideImages {
         IMAGES.put("bulletin.png", new int[]{456, 478});
         IMAGES.put("calendar.png", new int[]{1200, 720});
         IMAGES.put("campfire.png", new int[]{1276, 726});
-        IMAGES.put("caravan.png", new int[]{1280, 720});
-        IMAGES.put("chronicle.png", new int[]{922, 660});
+        IMAGES.put("caravan.png", new int[]{960, 540});
+        IMAGES.put("chronicle.png", new int[]{960, 540});
         IMAGES.put("cover.png", new int[]{1200, 720});
         IMAGES.put("diplomacy.png", new int[]{960, 540});
         IMAGES.put("prehistory.png", new int[]{960, 540});

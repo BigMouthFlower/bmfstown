@@ -195,4 +195,135 @@ public final class TownResidentDirectoryTests {
         h.succeed();
     }
 
+    private static TownZone housingBed(GameTestHelper h,Town town,int x) {
+        var p=h.absolutePos(new BlockPos(x,1,2));
+        var z=new TownZone(UUID.randomUUID(),"Home "+x,p,p);town.addZone(TownWandMode.HOUSING,z);
+        var state=net.minecraft.world.level.block.Blocks.WHITE_BED.defaultBlockState().setValue(
+                net.minecraft.world.level.block.BedBlock.FACING,net.minecraft.core.Direction.NORTH);
+        var part=net.minecraft.world.level.block.BedBlock.PART;
+        int flags=net.minecraft.world.level.block.Block.UPDATE_CLIENTS|net.minecraft.world.level.block.Block.UPDATE_KNOWN_SHAPE;
+        h.getLevel().setBlock(p.south(),state.setValue(part,net.minecraft.world.level.block.state.properties.BedPart.FOOT),flags);
+        h.getLevel().setBlock(p,state.setValue(part,net.minecraft.world.level.block.state.properties.BedPart.HEAD),flags);
+        return z;
+    }
+
+    @GameTest(template=ROOM)
+    public static void housingBatchSwapAndStaleCapacityAreAtomic(GameTestHelper h) {
+        var level=h.getLevel();var town=town(h,0);var actor=UUID.randomUUID();town.addMember(actor,"Member");
+        var a=housingBed(h,town,1);var b=housingBed(h,town,4);
+        var r1=resident(h,1,town.id(),ProfessionType.WORKER);var r2=resident(h,2,town.id(),ProfessionType.SCHOLAR);
+        var one=java.util.List.of(r1.getUUID());var two=java.util.List.of(r2.getUUID());
+        try {
+            add(h,r1);add(h,r2);var v=TownHousing.view(level,town);
+            var shortage=TownHousing.change(level,town,actor,v.revision(),java.util.List.of(r1.getUUID(),r2.getUUID()),a.id(),null);
+            h.assertTrue(shortage.code().equals("full")&&shortage.available()==1&&r1.getIdentity().housingZoneId()==null
+                    &&r2.getIdentity().housingZoneId()==null,"no partial batch");
+            h.assertTrue("denied".equals(TownHousing.change(level,town,UUID.randomUUID(),v.revision(),one,a.id(),null).code()),"outside member rejected");
+            h.assertTrue("invalid".equals(TownHousing.change(level,town,actor,v.revision(),java.util.List.of(UUID.randomUUID()),a.id(),null).code()),"outside resident rejected");
+            h.assertTrue(TownHousing.change(level,town,actor,v.revision(),one,a.id(),null).changed()==1,"first real reservation");
+            h.assertTrue("stale".equals(TownHousing.change(level,town,actor,v.revision(),two,b.id(),null).code()),"concurrent stale request rejected");
+            var next=TownHousing.view(level,town).revision();
+            h.assertTrue(TownHousing.change(level,town,actor,next,two,b.id(),null).changed()==1,"reserve other bed");
+            next=TownHousing.view(level,town).revision();
+            h.assertTrue(TownHousing.change(level,town,actor,next,one,b.id(),r2.getUUID()).changed()==2
+                    &&a.id().equals(r2.getIdentity().housingZoneId())&&b.id().equals(r1.getIdentity().housingZoneId()),"two full homes exchange without dropping occupants");
+            h.assertTrue(TownHousing.change(level,town,actor,TownHousing.view(level,town).revision(),one,null,null).changed()==1,"explicit release");
+            next=TownHousing.view(level,town).revision();level.setBlock(b.min(),net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(),2);
+            h.assertTrue("stale".equals(TownHousing.change(level,town,actor,next,one,b.id(),null).code()),"same tick actual bed removal invalidates previous snapshot");
+            h.assertTrue("full".equals(TownHousing.change(level,town,actor,TownHousing.view(level,town).revision(),one,b.id(),null).code()),"empty house cannot house extra residents");
+        } finally { r1.discard();r2.discard();TownMembership.disband(level,town.id()); }
+        h.succeed();
+    }
+
+    @GameTest(template=ROOM)
+    public static void housingOfflineAuthoritativeAndUnknownAreDistinct(GameTestHelper h) {
+        var level=h.getLevel();var town=town(h,0);var actor=UUID.randomUUID();town.addMember(actor,"Member");
+        var a=housingBed(h,town,1);var b=housingBed(h,town,4);var alias=new TownZone(UUID.randomUUID(),"Overlap",a.min(),a.max());
+        town.addZone(TownWandMode.HOUSING,alias);
+        var p=a.min().offset(131072,0,131072);var remote=new TownZone(UUID.randomUUID(),"Unobserved",p,p);town.addZone(TownWandMode.HOUSING,remote);
+        var r=resident(h,2,town.id(),ProfessionType.WORKER);var id=r.getUUID();var one=java.util.List.of(id);
+        try {
+            add(h,r);var view=TownHousing.view(level,town);
+            h.assertTrue(view.homes().stream().anyMatch(z->z.id().equals(alias.id())&&z.beds()==0),"one physical bed belongs to exactly one zone");
+            h.assertTrue(view.homes().stream().anyMatch(z->z.id().equals(remote.id())&&!z.verified()&&z.beds()==-1)
+                    &&level.getChunkSource().getChunkNow(p.getX()>>4,p.getZ()>>4)==null,"unknown remote chunk is not empty, no forced loading");
+            h.assertTrue("unknown".equals(TownHousing.change(level,town,actor,view.revision(),one,remote.id(),null).code()),"cannot manufacture an unknown vacancy");
+            h.assertTrue(TownHousing.change(level,town,actor,view.revision(),one,a.id(),null).changed()==1,"house first resident");
+            r.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            h.assertTrue(level.getEntity(id)==null && HousingZones.occupantCount(level,a)==1,"unloaded person still reserves a place");
+            h.assertTrue(TownHousing.change(level,town,actor,TownHousing.view(level,town).revision(),one,b.id(),null).changed()==1,"move unloaded resident");
+            var directory=TownResidentDirectory.get(level);var tag=directory.save(new CompoundTag(),level.registryAccess());
+            var saved=TownResidentDirectory.load(tag,level.registryAccess());
+            h.assertTrue(b.id().equals(saved.housing(id).zone())&&saved.bedFacts.containsKey(a.id()),"roster and observed bed data round trip");
+            for(var it:tag.getList("Members",net.minecraft.nbt.Tag.TAG_COMPOUND)){var row=(CompoundTag)it;if(row.getUUID("Resident").equals(id))row.remove("Housing");}
+            var legacy=TownResidentDirectory.load(tag,level.registryAccess());
+            h.assertTrue(legacy.resident(town.id(),id)!=null&&legacy.housing(id)==null,"old member remains present with explicitly unknown housing");
+            r=resident(h,2,town.id(),ProfessionType.WORKER);r.setUUID(id);r.getIdentity().setHousing(a.id(),1);add(h,r);
+            h.assertTrue(b.id().equals(r.getIdentity().housingZoneId()),"stale entity cannot reverse an offline assignment");
+            r.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            h.assertTrue(TownHousing.change(level,town,actor,TownHousing.view(level,town).revision(),one,null,null).changed()==1,"release while unloaded");
+            r=resident(h,2,town.id(),ProfessionType.WORKER);r.setUUID(id);r.getIdentity().setHousing(b.id(),2);add(h,r);
+            h.assertTrue(r.getIdentity().housingZoneId()==null && HousingZones.occupantCount(level,b)==0,"explicit release survives stale entity reload");
+            r.die(level.damageSources().genericKill());h.assertTrue(directory.resident(town.id(),id)==null,"accepted death drops formal membership");
+        } finally { if(!r.isRemoved())r.discard();TownMembership.disband(level,town.id()); }
+        h.succeed();
+    }
+    @GameTest(template=ROOM)
+    public static void oldUnknownMemberOnlyReservesUncertainPlaces(GameTestHelper h) {
+        var level=h.getLevel();var town=town(h,0);var actor=UUID.randomUUID();town.addMember(actor,"Member");
+        var a=housingBed(h,town,1);var b=housingBed(h,town,2);var c=housingBed(h,town,4);
+        // Increase the FIRST registered zone to include both physical heads, not counted twice in b.
+        town.resizeZone(TownWandMode.HOUSING,a.id(),a.min(),b.max());
+        var r=resident(h,1,town.id(),ProfessionType.WORKER);var legacy=resident(h,2,town.id(),ProfessionType.SCHOLAR);
+        var d=TownResidentDirectory.get(level);var ds=level.getServer().overworld().getDataStorage();
+        var one=java.util.List.of(r.getUUID());
+        try{
+            add(h,r);add(h,legacy);legacy.remove(Entity.RemovalReason.UNLOADED_TO_CHUNK);
+            var tag=d.save(new CompoundTag(),level.registryAccess());
+            for(var item:tag.getList("Members",net.minecraft.nbt.Tag.TAG_COMPOUND)){
+                var n=(CompoundTag)item;if(n.getUUID("Resident").equals(legacy.getUUID()))n.remove("Housing");
+            }
+            var restored=TownResidentDirectory.load(tag,level.registryAccess());
+            ds.set("bmfstown_town_residents",restored); // same-thread, restored in finally
+            var view=TownHousing.view(level,town);
+            h.assertTrue(view.residents().stream().filter(p->!p.known()).count()==1
+                    &&view.homes().stream().anyMatch(p->p.id().equals(a.id())&&p.beds()==2),"old save with one unobserved member and two real beds");
+            var uncertain=TownHousing.change(level,town,actor,view.revision(),one,c.id(),null);
+            h.assertTrue("unknown".equals(uncertain.code())&&uncertain.available()==0,"one bed for one unknown is not provably free");
+            h.assertTrue(TownHousing.change(level,town,actor,view.revision(),one,a.id(),null).changed()==1,"two beds minus one unknown still has one definite place");
+            h.assertTrue(TownHousing.change(level,town,actor,TownHousing.view(level,town).revision(),one,null,null).changed()==1
+                    &&restored.housing(legacy.getUUID())==null,"release does not alter unknown resident");
+        } finally{
+            ds.set("bmfstown_town_residents",d);r.discard();if(!legacy.isRemoved())legacy.discard();
+            TownMembership.disband(level,town.id());TownHousing.forgetView(level,town.id());
+        }
+        h.succeed();
+    }
+    @GameTest(template=ROOM)
+    public static void housingFollowsFormalMembershipAcrossDimensionRemoval(GameTestHelper h) {
+        var level=h.getLevel();var town=town(h,0);var actor=UUID.randomUUID();town.addMember(actor,"Member");
+        var home=housingBed(h,town,1);
+        var guard=resident(h,2,town.id(),ProfessionType.WARRIOR);var other=resident(h,3,town.id(),ProfessionType.WORKER);
+        var directory=TownResidentDirectory.get(level);
+        var id=guard.getUUID();var one=java.util.List.of(id);var two=java.util.List.of(other.getUUID());
+        try{
+            add(h,guard);add(h,other);var view=TownHousing.view(level,town);
+            h.assertTrue(TownHousing.change(level,town,actor,view.revision(),one,home.id(),null).changed()==1,"reserve a real bed");
+            guard.setWorkMode(com.bmf.bmfstown.entity.WorkMode.FOLLOW,UUID.randomUUID(),null);
+            String name=guard.getName().getString();String skin=guard.getSkinId();
+            guard.remove(Entity.RemovalReason.CHANGED_DIMENSION);
+            h.assertTrue(directory.resident(town.id(),id)!=null&&HousingZones.occupantCount(level,home)==1
+                    &&directory.resident(town.id(),id).name().equals(name)&&directory.housing(id).skin().equals(skin),
+                    "following dimension departure preserves formal registry, housing and appearance");
+            h.assertTrue("full".equals(TownHousing.change(level,town,actor,TownHousing.view(level,town).revision(),two,home.id(),null).code()),
+                    "bed cannot be assigned a second time while its resident follows a player");
+            guard=resident(h,2,town.id(),ProfessionType.WARRIOR);guard.setUUID(id);guard.setWorkMode(com.bmf.bmfstown.entity.WorkMode.FOLLOW,actor,null);
+            add(h,guard);
+            h.assertTrue(home.id().equals(guard.getIdentity().housingZoneId()),"returning follower consumes the authoritative record");
+            guard.setWorkMode(com.bmf.bmfstown.entity.WorkMode.NONE,null,null);
+            guard.remove(Entity.RemovalReason.CHANGED_DIMENSION);
+            h.assertTrue(directory.resident(town.id(),id)==null&&HousingZones.occupantCount(level,home)==0,"ordinary dimension departure retains original leave semantics");
+        } finally { if(!guard.isRemoved())guard.discard();other.discard();TownMembership.disband(level,town.id()); }
+        h.succeed();
+    }
 }

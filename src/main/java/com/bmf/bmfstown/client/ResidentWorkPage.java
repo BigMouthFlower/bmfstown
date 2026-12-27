@@ -68,6 +68,7 @@ final class ResidentWorkPage extends ResidentPage {
     int skillTop() {
         var job = currentProfession();
         if (job == ProfessionType.BLACKSMITH) return workButtonsTop() + WORK_BTN_H + 5;
+        if (job == ProfessionType.BOOKKEEPER) return workButtonsTop() + 3 * (WORK_BTN_H + WORK_BTN_GAP) + 3;
         return job == ProfessionType.TAVERNKEEP
                 ? workListBottom() + 5 : ResidentMenu.STATS_Y;
     }
@@ -377,6 +378,7 @@ final class ResidentWorkPage extends ResidentPage {
                 drawWorkButton(gfx, bx + halfW + WORK_BTN_GAP, halfW, guardY, false, mouseX, mouseY);
             } else if (current == ProfessionType.BOOKKEEPER) {
                 int half = (bw - WORK_BTN_GAP) / 2;
+                drawWorkButton(gfx, bx, bw, guardY + WORK_BTN_H + WORK_BTN_GAP, false, mouseX, mouseY);
                 for (int row : new int[]{followY, guardY}) {
                     drawWorkButton(gfx, bx, half, row, false, mouseX, mouseY);
                     drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, row, false, mouseX, mouseY);
@@ -533,6 +535,8 @@ final class ResidentWorkPage extends ResidentPage {
                                 weaponPrefLabel())), mouseX, mouseY);
             }
         } else if (current == ProfessionType.BOOKKEEPER) {
+            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.housing_desk.title"), 5, bw,
+                    guardY + WORK_BTN_H + WORK_BTN_GAP + 3, INVENTORY.ink());
             int half = (bw - WORK_BTN_GAP) / 2;
             drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.census_btn"),
                     5, half, followY + 3, INVENTORY.ink());
@@ -783,6 +787,12 @@ final class ResidentWorkPage extends ResidentPage {
         //      否则 perk 区点击会被这里吞掉（v0.8.1 踩过：工人 perk 点不动）。
         if (workControlsVisible() && mouseX >= listX && mouseX < listX + listW
                 && clickedProf == ProfessionType.BOOKKEEPER) {
+            int housingY = guardY + WORK_BTN_H + WORK_BTN_GAP;
+            if (mouseY >= housingY && mouseY < housingY + WORK_BTN_H) {
+                Resident clerk = menu.getResident();
+                if (clerk != null) BookkeepingDeskScreen.fromResident(clerk.getId(), BookkeepingDeskScreen.HOUSING);
+                return true;
+            }
             int half = (listW - WORK_BTN_GAP) / 2;
             boolean right = mouseX >= listX + half + WORK_BTN_GAP;
             boolean first = mouseY >= followY && mouseY < followY + WORK_BTN_H;

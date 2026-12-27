@@ -41,6 +41,7 @@ public final class TradeAnimals {
 
     static void stage(ServerLevel level, Town host, CaravanCargo.Lot lot, Set<String> products) {
         var local = TYPES.stream().filter(t -> products.contains(BuiltInRegistries.ENTITY_TYPE.getKey(t).toString())).toList();
+        if (local.isEmpty() && lot.quotaBound()) return;
         var pool = local.isEmpty() ? TYPES : local;
         Animal animal = pool.get(level.random.nextInt(pool.size())).create(level);
         if (animal == null) return;

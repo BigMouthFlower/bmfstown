@@ -22,6 +22,13 @@ public final class ModItems {
     public static final DeferredRegister.Items ITEMS =
             DeferredRegister.createItems(BmfTown.MOD_ID);
 
+    /** 白色种子：新开局纪念物，随首次赠礼发放一颗，任何饱食度都能长按吃完。 */
+    public static final DeferredItem<com.bmf.bmfstown.town.WhiteSeedItem> WHITE_SEED =
+            ITEMS.registerItem("white_seed",
+                    props -> new com.bmf.bmfstown.town.WhiteSeedItem(props),
+                    new Item.Properties().food(new net.minecraft.world.food.FoodProperties.Builder()
+                            .nutrition(1).saturationModifier(0.1F).alwaysEdible().build()));
+
     /**
      * 占位物品：城镇凭证。
      *

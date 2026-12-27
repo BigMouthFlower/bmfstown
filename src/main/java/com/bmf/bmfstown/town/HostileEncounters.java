@@ -182,11 +182,13 @@ public final class HostileEncounters {
         var town = TownSaveData.get(level).findTown(t.route.town());
         t.checkingOut = true;
         try {
-            int result = collect(level, town, player, validatedGoods(t), true);
+            var goods = validatedGoods(t);
+            int result = collect(level, town, player, goods, true);
             if (result != 0) return result;
             int streak = Math.min(4, data.terms.getOrDefault(t.route, new Terms(0, 0)).consecutive() + 1);
             sendEnvoyHome(level, t, false);
-            close(level, data, t, streak);
+            ForeignLocalChronicle.paidTribute(level, town, t.route.faction(), t.id, player, goods);
+              close(level, data, t, streak);
             RaidHudSync.ended(level,town,t,"paid");
             GuideProgress.get(level).discover(player, "envoy");
             return 0;
@@ -201,6 +203,7 @@ public final class HostileEncounters {
         var level = player.serverLevel();
         sendEnvoyHome(level, t, true);
         t.warningReason="refused";
+        ForeignLocalChronicle.hostile(level, t.route.town(), t.route.faction(), t.id, "tribute_refused");
         warning(level, HostileEncountersData.get(level), t, false);
         GuideProgress.get(level).discover(player, java.util.List.of("envoy", "raid"));
         return 0;
@@ -353,6 +356,7 @@ public final class HostileEncounters {
             close(level, data, t, -1);
             return false;
         }
+        ForeignLocalChronicle.hostile(level, town.id(), faction, t.id, "envoy_arrived");
         data.setDirty();
         return true;
     }
@@ -407,7 +411,12 @@ public final class HostileEncounters {
 
     private static void switchToWarning(ServerLevel level, HostileEncountersData data, Ticket t,
                                         boolean killed, long beginsAt) {
-        if (killed) t.warningReason="killed";
+        if (killed) {
+            t.warningReason="killed";
+            ForeignLocalChronicle.hostile(level, t.route.town(), t.route.faction(), t.id, "envoy_killed");
+        }
+        if ("expired".equals(t.warningReason))
+            ForeignLocalChronicle.hostile(level, t.route.town(), t.route.faction(), t.id, "tribute_expired");
         t.phase = Phase.WARNING;
         t.deadline = beginsAt + (killed ? MURDER_WARNING : NORMAL_WARNING);
         t.warningDuration = killed ? MURDER_WARNING : NORMAL_WARNING;
@@ -500,6 +509,7 @@ public final class HostileEncounters {
         t.admissionAttempts = 0;
         if (t.phase==Phase.WARNING) {
             t.phase=Phase.BATTLE;
+            ForeignLocalChronicle.hostile(level, t.route.town(), t.route.faction(), t.id, "raid_started");
             t.deadline=Long.MIN_VALUE;
             t.remaining=RaidForces.battleTicks(t.initial);
         }
@@ -738,7 +748,8 @@ public final class HostileEncounters {
         if (t.phase != Phase.BATTLE) return;
         t.won = true;
         withdraw(level, data, t);
-        Chronicle.add(level, town.id(), "hostile:defended:" + t.id, "奇闻",
+        ForeignLocalChronicle.hostile(level, town.id(), t.route.faction(), t.id, "raid_won");
+        Chronicle.add(level, town.id(), "hostile:defended:" + t.id, "冲突",
                 "「" + town.name() + "」击退了外镇来袭。", null, null);
         com.bmf.bmfstown.entity.RaidCelebration.start(level,town,t.id);
         GuideProgress.get(level).discoverWitnesses(presenting(level, town), "raid");
@@ -749,6 +760,7 @@ public final class HostileEncounters {
         t.reserveLeader=null;
         RaidHudSync.ended(level, TownSaveData.get(level).findTown(t.route.town()), t, t.won ? "won" : "withdrew");
         t.phase = Phase.WITHDRAW;
+        if (!t.won) ForeignLocalChronicle.hostile(level, t.route.town(), t.route.faction(), t.id, "raid_withdrew");
         t.remaining = 400;
         for (UUID id : t.actors.keySet()) if (level.getEntity(id) instanceof Mob mob) standDown(mob);
         data.setDirty();

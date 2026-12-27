@@ -118,7 +118,7 @@ final class ForeignLife {
     private record Dying(ForeignWorld.Person person, long deathDay) {}
 
     /** 旧档案缺少年龄寿命时补抽一次并立即写回；已有字段不重抽。 */
-    private static long endDay(ForeignVisitsData data, CompoundTag archive, UUID personId, long day) {
+    static long endDay(ForeignVisitsData data, CompoundTag archive, UUID personId, long day) {
         CompoundTag identityTag = identityTag(archive);
         if (identityTag == null) {
             return Long.MAX_VALUE;
@@ -165,7 +165,7 @@ final class ForeignLife {
     }
 
     /** 出行在途、归途被托管或本人正在远征时，后台不结算其自然死亡。 */
-    private static boolean away(ForeignVisitsData data, ForeignWorld.Place p, UUID personId) {
+    static boolean away(ForeignVisitsData data, ForeignWorld.Place p, UUID personId) {
         if (personId == null) {
             return true;
         }

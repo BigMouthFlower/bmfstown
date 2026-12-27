@@ -49,6 +49,12 @@ public final class EventArchitecture {
             "book.BookBroadcast.discovered", "book.BookBroadcast.learned", "unlock.UnlockState.unlockIfNew",
             "eerie.VerificationEffects.run", "eerie.TownBulletinData.post", "town.ForeignVisits.announce",
             "chronicle.Chronicle.add", "chronicle.Chronicle.addNamed",
+            "chronicle.Chronicle.addNamedAt", "chronicle.Chronicle.addLocalizedNamed",
+            "chronicle.Chronicle.addLocalizedNamedAt", "chronicle.Chronicle.addTradeReceipt",
+            "town.ForeignLocalChronicle.mirror", "town.ForeignLocalChronicle.contact",
+            "town.ForeignLocalChronicle.completedVisit", "town.ForeignLocalChronicle.settlement",
+            "town.ForeignLocalChronicle.trade", "town.ForeignLocalChronicle.paidTribute", "town.ForeignLocalChronicle.hostile",
+            "town.ForeignLocalChronicle.scheduleOutcome",
             "chronicle.Milestones.joined", "chronicle.Milestones.social", "chronicle.Milestones.maxTier",
             "chronicle.Friendships.record", "chronicle.Friendships.jointActivity", "chronicle.Friendships.recordOutingDay",
             "chronicle.Milestones.closeFriends", "chronicle.Milestones.sharedActivity",
@@ -76,7 +82,10 @@ public final class EventArchitecture {
             "entity.domain.Identity.markWanderer", "entity.domain.Identity.clearWanderer",
             "entity.domain.Identity.markForeignVisit", "entity.domain.Identity.setTownId", "entity.domain.Identity.clearOwnership",
             "entity.domain.ResidentLedger.add", "entity.PracticeObserver.observe",
-            "town.GraveyardData.record", "book.BookPoolState.markDiscovered");
+            "town.GraveyardData.record", "book.BookPoolState.markDiscovered",
+            "town.Migrants.spawn", "town.Migrants.joined", "town.Migrants.died", "town.MigrationLedger.begin",
+            "town.WandererState.setThreshold", "town.MigrationLedger.beginOpening", "town.MigrationLedger.finishOpening",
+            "town.MigrationLedger.release", "town.MigrationLedger.virtualize", "town.TownHousing.change");
     // Deliberate violations are attributed by the same compiler as production, never emitted.
     static final String PROBE = """
             package com.bmf.bmfstown.tools;

@@ -3,7 +3,6 @@ package com.bmf.bmfstown.block;
 import com.bmf.bmfstown.network.ChroniclePackets;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
-import com.bmf.bmfstown.town.WandererState;
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -75,12 +74,6 @@ public class BulletinBoardBlock extends HorizontalDirectionalBlock {
                 reader.displayClientMessage(Component.translatable("bulletin.bmfstown.no_town"), true);
             } else if (!ChroniclePackets.canRead(reader, town)) {
                 reader.displayClientMessage(Component.translatable("gui.bmfstown.chronicle.denied"), true);
-            } else if (reader.isShiftKeyDown()) {
-                var switches = WandererState.get(server);
-                boolean enabled = !switches.isEnabled(town.id());
-                switches.setEnabled(town.id(), enabled);
-                reader.displayClientMessage(Component.translatable(enabled
-                        ? "msg.bmfstown.wanderers.toggle_on" : "msg.bmfstown.wanderers.toggle_off"), false);
             } else {
                 PacketDistributor.sendToPlayer(reader, new ChroniclePackets.OpenBoard(pos, town.id(), town.name()));
                 server.playSound(null, pos, SoundEvents.BOOK_PAGE_TURN, SoundSource.BLOCKS, 0.8F, 1.0F);

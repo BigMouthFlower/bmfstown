@@ -53,6 +53,7 @@ public class BmfTown {
         ModDataComponents.register(modEventBus);
         com.bmf.bmfstown.material.MasonDecorationJobs.register(modEventBus);
         com.bmf.bmfstown.alchemy.ModPotions.POTIONS.register(modEventBus); // 秘传药水（v0.12 炼金）
+        com.bmf.bmfstown.ModEffects.register(modEventBus); // 白色种子开局效果（光性角膜炎）
         com.bmf.bmfstown.unlock.UnlockBootstrap.register(); // 解锁条目登记（职业锁定等）
         com.bmf.bmfstown.book.SpecialBookRegistry.bootstrap(); // 特殊书首批书目登记（奖池/习得效果）
         com.bmf.bmfstown.block.ModBlocks.register(modEventBus);

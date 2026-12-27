@@ -21,7 +21,10 @@ final class TradeInventory {
     }
 
     boolean pay(Item item, int count) {
-        var plain = new ItemStack(item);
+        return pay(new ItemStack(item), count);
+    }
+
+    boolean pay(ItemStack plain, int count) {
         for (ItemStack stack : after) {
             if (!ItemStack.isSameItemSameComponents(stack, plain)) continue;
             int take = Math.min(stack.getCount(), count);

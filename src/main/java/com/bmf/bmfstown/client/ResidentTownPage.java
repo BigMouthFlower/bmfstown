@@ -152,7 +152,8 @@ final class ResidentTownPage extends ResidentPage {
         if (origin != null) {
             gfx.drawString(this.font, Component.translatable("gui.bmfstown.resident.foreign.origin"),
                     9, listTop() + 9, CHARCOAL.muted(), false);
-            gfx.drawString(this.font, foreignOriginText(origin), 9, listTop() + 24, CHARCOAL.ink(), false);
+            gfx.drawWordWrap(this.font, foreignOriginText(origin), 9, listTop() + 24,
+                    Math.max(20, imageWidth - 20), CHARCOAL.ink());
             return;
         }
         List<ListRow> rows = currentRows();
@@ -270,9 +271,9 @@ final class ResidentTownPage extends ResidentPage {
         // 这里直接显示占用、满员置灰；服务端分配时仍会再校验一次（双保险）。
         for (int i = 0; i < zones.size(); i++) {
             TownHandbookClient.ZoneView z = zones.get(i);
-            boolean full = z.beds() > 0 && z.occupants() >= z.beds();
-            String label = I18n.get("gui.bmfstown.resident.housing.row",
-                    z.name(), z.occupants(), z.beds());
+            boolean full = z.beds() < 0 || z.occupants() >= z.beds();
+            String label = z.beds()<0?I18n.get("housing.bmfstown.personal.unknown",z.name(),z.occupants()):
+                    I18n.get("gui.bmfstown.resident.housing.row",z.name(),z.occupants(),z.beds());
             rows.add(new ListRow(label, z.id(), ResidentMenu.BTN_HOUSING_BASE + i, full));
         }
         return rows;

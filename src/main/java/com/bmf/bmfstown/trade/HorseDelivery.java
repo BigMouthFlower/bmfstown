@@ -341,6 +341,15 @@ public final class HorseDelivery {
         CaravanCargo.get(level).setDirty();
         horse.getPersistentData().remove(KEY);
         plan.apply();
+        // A horse is a delivered animal, not a virtual economic good. Record only the successful
+        // cash-on-delivery settlement, never an order, reservation, or failed registration.
+        UUID source = lot.faction != null ? lot.faction : ForeignVisits.factionId(merchant);
+        com.bmf.bmfstown.town.ForeignLocalChronicle.trade(level, town, lot.visit, source,
+                "horse:" + horse.getUUID(), "horse",
+                new com.bmf.bmfstown.chronicle.CaravanReceipt(player.getGameProfile().getName(),
+                        java.util.List.of(com.bmf.bmfstown.chronicle.CaravanReceipt.line(
+                                Items.IRON_INGOT.getDefaultInstance(), price)), java.util.List.of(),
+                        horse.getType().getDescriptionId(), town.name()));
         horse.dropLeash(true, false);
         merchant.getNavigation().stop();
         player.inventoryMenu.broadcastChanges();

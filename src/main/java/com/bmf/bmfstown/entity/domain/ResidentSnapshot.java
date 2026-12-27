@@ -52,7 +52,7 @@ public final class ResidentSnapshot {
                 && profession == other.profession
                 && Objects.equals(townId, other.townId)
                 && Objects.equals(townName, other.townName)
-                && Objects.equals(foreignOrigin, other.foreignOrigin)
+                && Objects.equals(foreignOrigin, other.foreignOrigin) && Objects.equals(birthplace,other.birthplace) && Objects.equals(departure,other.departure)
                 && Objects.equals(homePos, other.homePos)
                 && Objects.equals(housingZoneId, other.housingZoneId)
                 && housingAssignedAt == other.housingAssignedAt
@@ -82,7 +82,7 @@ public final class ResidentSnapshot {
 
     @Override
     public int hashCode() {
-        return Objects.hash(hunger, mood, profession, townId, townName, foreignOrigin, homePos, housingZoneId, housingAssignedAt,
+        return Objects.hash(hunger, mood, profession, townId, townName, foreignOrigin,birthplace,departure, homePos, housingZoneId, housingAssignedAt,
                 skills, perks, preferenceViews, hobbyFood, likedProfession, likedBlocks,
                 likedAnimal, likedColor, likesMusic, dislikedWeather, dislikedMob,
                 Arrays.hashCode(axes), equippedBookId, learnedBooks, learnProgress,
@@ -99,6 +99,10 @@ public final class ResidentSnapshot {
     private final UUID townId;
     private final String townName;
     private final String foreignOrigin;
+    private String birthplace = "";
+    private String departure = "";
+    public String departure() { return departure; }
+    public String birthplace() { return birthplace; }
     private final BlockPos homePos;
     private final UUID housingZoneId;
     private final long housingAssignedAt;
@@ -276,7 +280,7 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood, List<PreferenceView> preferenceViews, boolean hideLegacyPreferences, String townName) {
-        return new ResidentSnapshot(
+        var snapshot = new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
                 identity.housingZoneId(), identity.housingAssignedAt(),
@@ -294,6 +298,9 @@ public final class ResidentSnapshot {
                 knowledge.progressView(),
                 writingPercent, copyingPercent,
                 knowledge.literacy(), knowledge.totalBooksRead(), ageYears, daysInTown, foreignOrigin, takesTownOrders, preferenceViews, townName);
+        snapshot.birthplace = identity.archivedOriginName().isBlank() ? identity.birthplaceName() : identity.archivedOriginName(); // 档案原籍，不推断出生
+        snapshot.departure=identity.departureName();
+        return snapshot;
     }
 
     /** 客户端兜底默认（readNbt 返回 null / 新实体 define 时）。轴全中性 → 显示"平稳"。 */
@@ -508,6 +515,8 @@ public final class ResidentSnapshot {
             tag.putUUID("TownId", this.townId);
             if (this.townName != null) tag.putString("TownName", this.townName);
         }
+        if (!departure.isEmpty()) tag.putString("DepartureName",departure);
+        if (!birthplace.isEmpty()) tag.putString("BirthplaceName", birthplace);
         if (this.foreignOrigin != null) {
             tag.putString("ForeignOrigin", this.foreignOrigin);
         }
@@ -691,7 +700,7 @@ public final class ResidentSnapshot {
                 learnProgress.put(t.getString("Id"), t.getLong("Ticks"));
             }
         }
-        return new ResidentSnapshot(
+        var snapshot = new ResidentSnapshot(
                 tag.contains("Hunger") ? tag.getInt("Hunger") : Status.MAX_HUNGER,
                 tag.contains("Mood") ? tag.getInt("Mood") : 50,
                 ProfessionType.byName(tag.getString("Profession")),
@@ -719,6 +728,9 @@ public final class ResidentSnapshot {
                 tag.contains("ForeignOrigin", Tag.TAG_STRING) ? tag.getString("ForeignOrigin") : null,
                 tag.getBoolean("TownOrders"), PreferenceView.read(tag),
                 tag.contains("TownName", Tag.TAG_STRING) ? tag.getString("TownName") : null);
+        snapshot.birthplace = tag.getString("BirthplaceName");
+        snapshot.departure=tag.getString("DepartureName");
+        return snapshot;
     }
 
     private static <E extends Enum<E>> E getEnum(CompoundTag tag, String key,

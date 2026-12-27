@@ -36,17 +36,35 @@ public final class DiplomacyPackets {
 
     private DiplomacyPackets() {}
 
-    public record Request(UUID host, Optional<UUID> foreignId, boolean extended, int page, int token, int libraryAction)
-            implements CustomPacketPayload {
+    public record Request(UUID host, Optional<UUID> foreignId, boolean extended, int page, int token,
+                          int libraryAction, boolean calendar) implements CustomPacketPayload {
         public static final Type<Request> TYPE = typeFor("diplomacy_request");
-        public static final StreamCodec<ByteBuf, Request> STREAM_CODEC = StreamCodec.composite(
-                UUIDUtil.STREAM_CODEC, Request::host,
-                FOREIGN_ID, Request::foreignId,
-                ByteBufCodecs.BOOL, Request::extended,
-                ByteBufCodecs.VAR_INT, Request::page,
-                ByteBufCodecs.VAR_INT, Request::token,
-                ByteBufCodecs.VAR_INT, Request::libraryAction,
-                Request::new);
+        /** 保留既有六参构造：默认仍是邻镇列表。 */
+        public Request(UUID host, Optional<UUID> foreignId, boolean extended, int page, int token, int libraryAction) {
+            this(host, foreignId, extended, page, token, libraryAction, false);
+        }
+        public Request(UUID host, Optional<UUID> foreignId, boolean extended, boolean calendar,
+                       int page, int token, int libraryAction) {
+            this(host, foreignId, extended, page, token, libraryAction, calendar);
+        }
+        public static final StreamCodec<ByteBuf, Request> STREAM_CODEC = StreamCodec.of(
+                (buf, value) -> {
+                    UUIDUtil.STREAM_CODEC.encode(buf, value.host());
+                    FOREIGN_ID.encode(buf, value.foreignId());
+                    buf.writeBoolean(value.extended());
+                    ByteBufCodecs.VAR_INT.encode(buf, value.page());
+                    ByteBufCodecs.VAR_INT.encode(buf, value.token());
+                    ByteBufCodecs.VAR_INT.encode(buf, value.libraryAction());
+                    buf.writeBoolean(value.calendar());
+                },
+                buf -> new Request(
+                        UUIDUtil.STREAM_CODEC.decode(buf),
+                        FOREIGN_ID.decode(buf),
+                        buf.readBoolean(),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        buf.readBoolean()));
         @Override public Type<Request> type() { return TYPE; }
     }
 
@@ -56,18 +74,59 @@ public final class DiplomacyPackets {
                 ByteBufCodecs.VAR_INT, NeighborRow::blocks, NeighborRow::new);
     }
 
+    public record CalendarRow(UUID id, String name, Component line) {
+        private static final StreamCodec<RegistryFriendlyByteBuf, CalendarRow> CODEC = StreamCodec.of(
+                (buf, row) -> {
+                    UUIDUtil.STREAM_CODEC.encode(buf, row.id());
+                    ByteBufCodecs.stringUtf8(256).encode(buf, row.name() == null ? "" : row.name());
+                    ComponentSerialization.STREAM_CODEC.encode(buf, row.line() == null ? Component.empty() : row.line());
+                },
+                buf -> new CalendarRow(
+                        UUIDUtil.STREAM_CODEC.decode(buf),
+                        ByteBufCodecs.stringUtf8(256).decode(buf),
+                        ComponentSerialization.STREAM_CODEC.decode(buf)));
+    }
+
     public record Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
-                           List<Component> details, String progress) implements CustomPacketPayload {
+                           List<Component> details, String progress, List<CalendarRow> calendar,
+                           List<Component> calendarMessages) implements CustomPacketPayload {
+        public Response {
+            neighbors = neighbors == null ? List.of() : List.copyOf(neighbors);
+            details = details == null ? List.of() : List.copyOf(details);
+            progress = progress == null ? "" : progress;
+            calendar = calendar == null ? List.of() : List.copyOf(calendar);
+            calendarMessages = calendarMessages == null ? List.of() : List.copyOf(calendarMessages);
+        }
         public static final Type<Response> TYPE = typeFor("diplomacy_page");
-        /** 保留既有六参构造，旧调用无需关心进度字段。 */
+        /** 保留既有六参构造，旧调用无需关心进度与季历字段。 */
         public Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
                         List<Component> details) {
-            this(token, allowed, pages, libraryFlags, neighbors, details, "");
+            this(token, allowed, pages, libraryFlags, neighbors, details, "", List.of(), List.of());
+        }
+        public Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
+                        List<Component> details, String progress) {
+            this(token, allowed, pages, libraryFlags, neighbors, details, progress, List.of(), List.of());
+        }
+        public Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
+                        List<Component> details, List<CalendarRow> calendar) {
+            this(token, allowed, pages, libraryFlags, neighbors, details, "", calendar, List.of());
+        }
+        public Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
+                        List<Component> details, String progress, List<CalendarRow> calendar) {
+            this(token, allowed, pages, libraryFlags, neighbors, details, progress, calendar, List.of());
+        }
+        public Response(int token, boolean allowed, int pages, int libraryFlags, List<NeighborRow> neighbors,
+                        List<Component> details, List<CalendarRow> calendar, List<Component> calendarMessages) {
+            this(token, allowed, pages, libraryFlags, neighbors, details, "", calendar, calendarMessages);
         }
         private static final StreamCodec<ByteBuf, List<NeighborRow>> NEIGHBORS =
                 NeighborRow.CODEC.apply(ByteBufCodecs.list(ROWS));
         private static final StreamCodec<RegistryFriendlyByteBuf, List<Component>> DETAILS =
                 ComponentSerialization.STREAM_CODEC.apply(ByteBufCodecs.list(48));
+        private static final StreamCodec<RegistryFriendlyByteBuf, List<CalendarRow>> CALENDAR =
+                CalendarRow.CODEC.apply(ByteBufCodecs.list(ROWS));
+        private static final StreamCodec<RegistryFriendlyByteBuf, List<Component>> CALENDAR_MESSAGES =
+                ComponentSerialization.STREAM_CODEC.apply(ByteBufCodecs.list(16));
         public static final StreamCodec<RegistryFriendlyByteBuf, Response> STREAM_CODEC = StreamCodec.of(
                 (buf, value) -> {
                     ByteBufCodecs.VAR_INT.encode(buf, value.token());
@@ -77,6 +136,8 @@ public final class DiplomacyPackets {
                     NEIGHBORS.encode(buf, value.neighbors());
                     DETAILS.encode(buf, value.details());
                     ByteBufCodecs.STRING_UTF8.encode(buf, value.progress() == null ? "" : value.progress());
+                    CALENDAR.encode(buf, value.calendar());
+                    CALENDAR_MESSAGES.encode(buf, value.calendarMessages());
                 },
                 buf -> new Response(
                         ByteBufCodecs.VAR_INT.decode(buf),
@@ -85,7 +146,9 @@ public final class DiplomacyPackets {
                         ByteBufCodecs.VAR_INT.decode(buf),
                         NEIGHBORS.decode(buf),
                         DETAILS.decode(buf),
-                        ByteBufCodecs.STRING_UTF8.decode(buf)));
+                        ByteBufCodecs.STRING_UTF8.decode(buf),
+                        CALENDAR.decode(buf),
+                        CALENDAR_MESSAGES.decode(buf)));
         // Detail page: ordinary text lines. List page: two translated labels per row in the
         // same bounded component stream. A pre-refresh peer transmits an empty list here.
         private Component column(int row, int column) {
@@ -96,6 +159,7 @@ public final class DiplomacyPackets {
         public Component geography(int row) { return column(row, 1); }
         public boolean libraryOpen() { return (libraryFlags & 1) != 0; }
         public boolean mayConfigureLibrary() { return (libraryFlags & 2) != 0; }
+        public List<Component> calendarNotices() { return calendarMessages; }
         @Override public Type<Response> type() { return TYPE; }
     }
 
@@ -179,17 +243,29 @@ public final class DiplomacyPackets {
                 | (com.bmf.bmfstown.town.ForeignVisits.canSetLibraryOpen(player, town.id()) ? 2 : 0);
         String progress = progress(world, town);
         if (request.foreignId().isPresent()) {
-            var page = ForeignDiplomacy.detail(world, town, request.extended(), request.foreignId().orElseThrow(), request.page());
+            // The existing alternate-view bit selects the calendar for a list, milestones for one town.
+            // Keep the request codec unchanged and apply exactly the same access checks to both detail views.
+            var id = request.foreignId().orElseThrow();
+            var page = request.calendar() ? ForeignDiplomacy.milestones(world, town, request.extended(), id, request.page())
+                    : ForeignDiplomacy.detail(world, town, request.extended(), id, request.page());
             if (page == null || page.totalPages() == 0) return new Response(request.token(), false, 1, 0, List.of(), List.of());
             return new Response(request.token(), true, Math.max(1, page.totalPages()), libraryFlags, List.of(), List.copyOf(page.lines()), progress);
         }
+        if (request.calendar()) {
+            var page = ForeignDiplomacy.calendarPage(world, town, request.page());
+            var rows = page.entries().stream()
+                    .map(row -> new CalendarRow(row.id(), row.name(), row.line())).toList();
+            return new Response(request.token(), true, Math.max(1, page.totalPages()), libraryFlags,
+                    List.of(), List.of(), progress, rows, page.messages());
+        }
         var neighbors = ForeignDiplomacy.neighbors(world, town, request.extended());
         int from = Math.min(neighbors.size(), request.page() * ROWS);
-        var rows = neighbors.subList(from, Math.min(neighbors.size(), from + ROWS)).stream()
+        var pageNeighbors = neighbors.subList(from, Math.min(neighbors.size(), from + ROWS));
+        var rows = pageNeighbors.stream()
                 .map(row -> new NeighborRow(row.id(), row.name(), row.blocks())).toList();
         var labels = new java.util.ArrayList<Component>(2 * rows.size());
-        for (var row : rows) {
-            var overview = ForeignDiplomacy.overview(world, town, request.extended(), row.id());
+        var overviews = ForeignDiplomacy.overviews(world, town, request.extended(), pageNeighbors);
+        for (var overview : overviews) {
             labels.add(overview.standing());
             labels.add(overview.geography());
         }

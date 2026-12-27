@@ -114,12 +114,12 @@ public class TownWandItem extends Item {
      * <p>两个点都没选时静默返回——按住右键会连发确认包，
      * 创建成功后的后续包不该刷"请先选点"。
      */
-    public static void confirm(ServerPlayer player) {
-        confirm(player, -1);
+    /** 旧版带年数的确认入口保留兼容；年数不再生效，旧包不能改年。 */
+    public static void confirm(ServerPlayer player, int prehistoryYears) {
+        confirm(player);
     }
 
-    /** 带首次建镇前史年数的确认入口；子区域与非城镇模式忽略年数。 */
-    public static void confirm(ServerPlayer player, int prehistoryYears) {
+    public static void confirm(ServerPlayer player) {
         ItemStack stack = player.getMainHandItem();
         if (!(stack.getItem() instanceof TownWandItem)) {
             return; // 确认包到达时魔杖可能已切走
@@ -140,15 +140,8 @@ public class TownWandItem extends Item {
                 "[BmfTown][确认] 模式 = {}，第1点 = {}，第2点 = {}",
                 mode, a.toShortString(), b.toShortString());
         if (mode == TownWandMode.TOWN) {
-            if (prehistoryYears < 0) {
-                var data = ForeignVisitsData.get(player.serverLevel());
-                if (data.world.chronicle.years == 0 && data.world.anchor == Long.MIN_VALUE && data.factions.isEmpty()) {
-                    net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player,
-                            new com.bmf.bmfstown.network.ModNetworking.ChooseHistoryPayload());
-                    return;
-                }
-            }
-            TownManager.tryCreateTown(player, a, b, Math.max(50, prehistoryYears));
+            // 选年界面入口已撤下（PrehistoryScreen 代码保留），前史年数改由首次吃完白色种子锁定。
+            TownManager.tryCreateTown(player, a, b);
         } else {
             TownManager.tryCreateZone(player, mode, a, b);
         }

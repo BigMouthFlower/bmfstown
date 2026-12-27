@@ -2,6 +2,7 @@ package com.bmf.bmfstown.town;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.entity.WorkMode;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -54,6 +55,39 @@ public final class TownResidentDirectory extends SavedData {
         return new Member(id, name == null || name.isBlank() ? id.toString() : name, profession);
     }
 
+    /** Missing row = legacy residence not yet observed. Present null zone = known unassigned. */
+    record Housing(UUID zone, long assignedAt, String skin, long arrival) {}
+    private final Map<UUID,Housing> housing = new HashMap<>();
+    Housing housing(UUID person) { return housing.get(person); }
+    private final Map<UUID,Integer> occupantsByHome=new HashMap<>();
+    private void removeHousing(UUID person) {
+        var prior=housing.remove(person);if(prior!=null && prior.zone()!=null)
+            occupantsByHome.computeIfPresent(prior.zone(),(k,n)->n==1?null:n-1);
+    }
+    void putHousing(UUID person,Housing entry) {
+        var prior=housing.get(person);if(entry.equals(prior))return;
+        removeHousing(person);housing.put(person,entry);
+        if(entry.zone()!=null)occupantsByHome.merge(entry.zone(),1,Integer::sum);
+        setDirty();
+    }
+    int occupancy(UUID zone) {
+        return occupantsByHome.getOrDefault(zone,0);
+    }
+    final Map<UUID,TownHousing.BedFacts> bedFacts = new HashMap<>();
+    void observeHousing(Resident r,Town town) {
+        UUID id=r.getUUID(); var identity=r.getIdentity(); var old=housing.get(id);
+        UUID zone=old==null?identity.housingZoneId():old.zone();
+        long at=old==null?identity.housingAssignedAt():old.assignedAt();
+        if(zone!=null && !hasHousingZone(town,zone)){zone=null;at=0;}
+        if(!java.util.Objects.equals(identity.housingZoneId(),zone)||identity.housingAssignedAt()!=at){
+            identity.setHousing(zone,at);r.syncClient();
+        }
+        putHousing(id,new Housing(zone,at,r.getSkinId(),identity.arrivalDay())); rememberMember(r);
+    }
+    private static boolean hasHousingZone(Town town,UUID zone) {
+        return town.zones(TownWandMode.HOUSING).stream().anyMatch(z->z.id().equals(zone));
+    }
+
     private void rememberMember(Resident resident) {
         UUID id = resident.getUUID();
         String name = resident.getName().getString();
@@ -62,6 +96,9 @@ public final class TownResidentDirectory extends SavedData {
 
     public record Warrior(UUID id, String skin, boolean dogRider) {}
     private final Map<UUID, Warrior> warriorCards = new HashMap<>();
+    String priorSkin(UUID person) {
+        var card=warriorCards.get(person);return card==null?"":card.skin();
+    }
 
     /** Includes unloaded warriors. Only a live entity can authorize an assignment. */
     public java.util.List<Warrior> warriors(UUID town) {
@@ -117,6 +154,13 @@ public final class TownResidentDirectory extends SavedData {
                 new Factory<>(TownResidentDirectory::new, TownResidentDirectory::load), "bmfstown_town_residents");
     }
 
+    /** Following already preserves formal town membership outside its native dimension.
+     * This does not grant remote work-station access or process queued squad orders there. */
+    private static boolean keepsTownWhileAway(Resident r,Town town) {
+        return town!=null && town.id().equals(r.getIdentity().townId()) && !r.getIdentity().isForeignVisitor()
+                && !r.getIdentity().isWanderer() && r.getWorkMode()==WorkMode.FOLLOW;
+    }
+
     /** 实体首次入图或所属镇/职业已经真实变更时调用。临时档案、快照和外镇来客不入表。 */
     public static void observe(Resident resident) {
         if (!(resident.level() instanceof ServerLevel level) || !level.getServer().isSameThread()
@@ -131,15 +175,16 @@ public final class TownResidentDirectory extends SavedData {
             GuardSquads.forget(level,townId,resident.getUUID());
         if (prev != null && (!prev.equals(townId) || identity.isForeignVisitor() || identity.isWanderer() || identity.profession()!=ProfessionType.WARRIOR))
             GuardSquads.forget(level, prev, resident.getUUID());
+        boolean atHome=town!=null && town.dimension().equals(level.dimension().location().toString());
         if (identity.isForeignVisitor() || identity.isWanderer() || town == null
-                || !town.dimension().equals(level.dimension().location().toString())) {
+                || (!atHome && !keepsTownWhileAway(resident,town))) {
             directory.forget(resident.getUUID());
         } else {
             directory.put(resident.getUUID(), town.id(), identity.profession());
-            directory.rememberMember(resident);
+            directory.observeHousing(resident,town);
             directory.rememberWarrior(resident);
             directory.rememberClerk(resident);
-            if (identity.profession()==ProfessionType.WARRIOR) GuardSquads.consume(level, town, resident);
+            if (atHome && identity.profession()==ProfessionType.WARRIOR) GuardSquads.consume(level, town, resident);
         }
     }
 
@@ -151,7 +196,13 @@ public final class TownResidentDirectory extends SavedData {
         }
     }
 
-    /** 只因真实销毁或迁往其他维度删除；正常卸载（包括服务器停止）保留。 */
+    @SubscribeEvent
+    public static void finalHousingObservation(net.neoforged.neoforge.event.level.ChunkEvent.Unload event) {
+        if(event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof net.minecraft.world.level.chunk.LevelChunk chunk)
+            TownHousing.onChunkLeaving(level,chunk);
+    }
+
+    /** 正常卸载及保留正式镇籍的跨维度跟随者保留住宅；死亡和真实离镇释放。 */
     @SubscribeEvent
     public static void onLeaveLevel(EntityLeaveLevelEvent event) {
         if (!(event.getEntity() instanceof Resident resident) || !(event.getLevel() instanceof ServerLevel level)) return;
@@ -160,7 +211,8 @@ public final class TownResidentDirectory extends SavedData {
         var directory = get(level);
         if (!reason.shouldDestroy() && reason != Entity.RemovalReason.CHANGED_DIMENSION) {
             if (directory.townByPerson.containsKey(resident.getUUID())) {
-                directory.rememberMember(resident);
+                var town=TownSaveData.get(level).findTown(directory.townByPerson.get(resident.getUUID()));
+                if(town!=null) directory.observeHousing(resident,town);
                 directory.rememberWarrior(resident);
                 directory.rememberClerk(resident);
             }
@@ -168,7 +220,13 @@ public final class TownResidentDirectory extends SavedData {
         }
         UUID townId = directory.townByPerson.get(resident.getUUID());
         var town = townId == null ? null : TownSaveData.get(level).findTown(townId);
-        if (town != null && town.dimension().equals(level.dimension().location().toString())) {
+        if(reason==Entity.RemovalReason.CHANGED_DIMENSION && keepsTownWhileAway(resident,town)) {
+            directory.observeHousing(resident,town);
+            directory.rememberWarrior(resident);
+            directory.rememberClerk(resident);
+            return;
+        }
+        if (town != null) {
             if (reason.shouldDestroy()) GuardSquads.forget(level,townId,resident.getUUID());
             directory.forget(resident.getUUID());
         }
@@ -185,6 +243,7 @@ public final class TownResidentDirectory extends SavedData {
     }
 
     void forgetTown(UUID town) {
+        if(bedFacts.values().removeIf(b -> b.town.equals(town))) setDirty();
         var members = peopleByTown.remove(town);
         if (members != null) {
             members.keySet().forEach(townByPerson::remove);
@@ -192,6 +251,7 @@ public final class TownResidentDirectory extends SavedData {
             members.keySet().forEach(clerks::remove);
             members.keySet().forEach(warriorNames::remove);
             members.keySet().forEach(memberNames::remove);
+            members.keySet().forEach(this::removeHousing);
             setDirty();
         }
     }
@@ -200,13 +260,14 @@ public final class TownResidentDirectory extends SavedData {
         if (job != ProfessionType.BOOKKEEPER) clerks.remove(person);
         if (job != ProfessionType.WARRIOR) {warriorCards.remove(person);warriorNames.remove(person);}
         var previousTown = townByPerson.put(person, town);
-        if (previousTown != null && !previousTown.equals(town)) unlink(person, previousTown);
+        if (previousTown != null && !previousTown.equals(town)) { unlink(person, previousTown); removeHousing(person); }
         var previousJob = peopleByTown.computeIfAbsent(town, ignored -> new HashMap<>()).put(person, job);
         if (!town.equals(previousTown) || previousJob != job) setDirty();
     }
 
     private void forget(UUID person) {
         memberNames.remove(person);
+        removeHousing(person);
         clerks.remove(person);
         warriorNames.remove(person);
         warriorCards.remove(person);
@@ -231,6 +292,12 @@ public final class TownResidentDirectory extends SavedData {
             row.putUUID("Town", town);
             row.putString("Profession", job.getSerializedName());
             if (memberNames.containsKey(person)) row.putString("Name", memberNames.get(person));
+            var h=housing.get(person);
+            if(h!=null) {
+                var home=new CompoundTag(); if(h.zone()!=null) home.putUUID("Zone",h.zone());
+                home.putLong("Time",h.assignedAt()); home.putString("Skin",h.skin()); home.putLong("Arrival",h.arrival());
+                row.put("Housing",home);
+            }
             var clerk = clerks.get(person);
             if (clerk != null) {row.putString("ClerkName",clerk.name());row.putInt("ClerkTier",clerk.tier());}
             var warrior = warriorCards.get(person);
@@ -242,6 +309,7 @@ public final class TownResidentDirectory extends SavedData {
             rows.add(row);
         }));
         tag.put("Members", rows);
+        var areas=new ListTag(); bedFacts.forEach((id,f)->areas.add(f.save(id))); tag.put("ObservedHousingBeds",areas);
         return tag;
     }
 
@@ -253,6 +321,11 @@ public final class TownResidentDirectory extends SavedData {
                 UUID id = row.getUUID("Resident");
                 var job = ProfessionType.byName(row.getString("Profession"));
                 result.put(id, row.getUUID("Town"), job);
+                if(row.contains("Housing",Tag.TAG_COMPOUND)) {
+                    var h=row.getCompound("Housing");
+                    result.putHousing(id,new Housing(h.hasUUID("Zone")?h.getUUID("Zone"):null,
+                            h.getLong("Time"),h.getString("Skin"),h.getLong("Arrival")));
+                }
                 if (row.contains("Name", Tag.TAG_STRING)) result.memberNames.put(id, row.getString("Name"));
                 if(job == ProfessionType.BOOKKEEPER && row.contains("ClerkName"))
                     result.clerks.put(id,new Clerk(id,row.getString("ClerkName"),row.getInt("ClerkTier")));
@@ -260,6 +333,10 @@ public final class TownResidentDirectory extends SavedData {
                 if (job == ProfessionType.WARRIOR && row.contains("WarriorSkin"))
                     result.warriorCards.put(id, new Warrior(id, row.getString("WarriorSkin"), row.getBoolean("DogRider")));
             }
+        }
+        for(Tag entry:tag.getList("ObservedHousingBeds",Tag.TAG_COMPOUND)) {
+            var n=(CompoundTag)entry;
+            if(n.hasUUID("Zone") && n.hasUUID("Town")) result.bedFacts.put(n.getUUID("Zone"),TownHousing.BedFacts.load(n));
         }
         result.setDirty(false);
         return result;

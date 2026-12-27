@@ -12,7 +12,7 @@ import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 
 /** The same server-authorized services are used from a resident, a handbook and a desk. */
 public final class BookkeepingDeskScreen extends Screen implements ResidentReturn.Source {
-    static final int STOCK=1,PRODUCTION=2,ARMORY=3,SQUADS=4;
+    static final int STOCK=1,PRODUCTION=2,ARMORY=3,SQUADS=4,HOUSING=5;
     private static java.lang.ref.WeakReference<Screen> waiting=new java.lang.ref.WeakReference<>(null);
     private static String ticket="";
     private static int destination;
@@ -59,6 +59,7 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
             case PRODUCTION -> TownProductionScreen.open(reply.handle());
             case ARMORY -> ArmoryScreen.open(reply.handle());
             case SQUADS -> ArmoryScreen.openSquads(reply.handle());
+            case HOUSING -> HousingDeskScreen.open(reply.handle());
         }
     }
 
@@ -106,15 +107,17 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
         addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.guards.manage"),
                 b -> ArmoryScreen.openSquads(desk.handle()))
                 .bounds(width / 2 - 93, height / 2 + 36, 186, 18).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.done"), b -> onClose())
+        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.housing_desk.title"), b -> HousingDeskScreen.open(desk.handle()))
                 .bounds(width / 2 - 93, height / 2 + 56, 186, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.done"), b -> onClose())
+                .bounds(width / 2 - 93, height / 2 + 76, 186, 18).build());
     }
 
     @Override
     public void renderBackground(GuiGraphics gfx, int mx, int my, float partial) {
         super.renderBackground(gfx, mx, my, partial);
         int x = width / 2, y = height / 2;
-        INVENTORY.frame(gfx, x - 104, y - 59, 208, 138);
+        INVENTORY.frame(gfx, x - 104, y - 59, 208, 158);
         String titleText = font.plainSubstrByWidth(title.getString() + " · " + desk.townName(), 186);
         gfx.drawString(font, titleText, x - font.width(titleText) / 2, y - 48, INVENTORY.title(), false);
         String name = font.plainSubstrByWidth(Component.translatable("gui.bmfstown.desk.staff", desk.name()).getString(), 186);
