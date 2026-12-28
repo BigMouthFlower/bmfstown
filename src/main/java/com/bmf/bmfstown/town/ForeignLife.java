@@ -177,15 +177,7 @@ final class ForeignLife {
                 return true;
             }
         }
-        ForeignVisitsData.Faction faction = data.factions.get(p.id);
-        if (faction != null && personId.equals(faction.personId())) {
-            for (ForeignVisitsData.Visit visit : data.visits.values()) {
-                if (p.id.equals(visit.route().factionId()) && visit.remaining().containsValue(true)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return data.visiting(personId);
     }
 
     private static void death(ForeignVisitsData data, ForeignWorld.Place p, UUID personId, long deathDay) {

@@ -862,7 +862,7 @@ final class ResidentWorkPage extends ResidentPage {
             Resident r = this.menu.getResident();
             if (r != null && minecraft != null) {
                 host.closeContainerBeforeSwitch();
-                minecraft.setScreen(new PracticeSelectScreen(r.getId(), practiceBook.professionId(), host.returnPoint()));
+                minecraft.setScreen(new PracticeSelectScreen(r.getId(), practiceBook.perkId(), host.returnPoint()));
             }
             return true;
         }

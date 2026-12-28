@@ -147,6 +147,7 @@ public class BookkeeperGoal extends Goal {
                 com.mojang.logging.LogUtils.getLogger().info(
                         "[BmfTown][簿记] {} 到达目标，开始标记", this.resident.getName().getString());
             }
+            com.bmf.bmfstown.entity.profile.HungerSystem.worked(this.resident);
             markTimer--;
             if (--this.particleCooldown <= 0) {
                 this.particleCooldown = PARTICLE_INTERVAL;
@@ -158,6 +159,7 @@ public class BookkeeperGoal extends Goal {
             if (markTimer <= 0) {
                 WorkIcon.FIND.set(resident, false);
                 WorkReasons.clear(this.resident);
+                com.bmf.bmfstown.book.KnowledgeWork.completed(resident,com.bmf.bmfstown.entity.profile.ProfessionType.BOOKKEEPER);
                 BookkeepingDesk.finish(resident, null);
                 this.resident.setBookkeeperFindTarget(null); // 差事完成
             }

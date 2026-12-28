@@ -88,7 +88,12 @@ public final class TownResidentDirectory extends SavedData {
         return town.zones(TownWandMode.HOUSING).stream().anyMatch(z->z.id().equals(zone));
     }
 
+    private final java.util.Set<UUID> observedExperts=new java.util.HashSet<>();
+    boolean observedExpert(UUID id){return observedExperts.contains(id);}
     private void rememberMember(Resident resident) {
+        var profession=resident.getIdentity().profession();
+        boolean expert=profession.isReal() && profession.mainSkill()!=null && resident.getGrowth().skillTier(profession.mainSkill())>=8;
+        if(expert ? observedExperts.add(resident.getUUID()) : observedExperts.remove(resident.getUUID()))setDirty();
         UUID id = resident.getUUID();
         String name = resident.getName().getString();
         if (!name.equals(memberNames.put(id, name))) setDirty();
@@ -251,6 +256,7 @@ public final class TownResidentDirectory extends SavedData {
             members.keySet().forEach(clerks::remove);
             members.keySet().forEach(warriorNames::remove);
             members.keySet().forEach(memberNames::remove);
+            members.keySet().forEach(observedExperts::remove);
             members.keySet().forEach(this::removeHousing);
             setDirty();
         }
@@ -267,6 +273,7 @@ public final class TownResidentDirectory extends SavedData {
 
     private void forget(UUID person) {
         memberNames.remove(person);
+        observedExperts.remove(person);
         removeHousing(person);
         clerks.remove(person);
         warriorNames.remove(person);
@@ -291,6 +298,7 @@ public final class TownResidentDirectory extends SavedData {
             row.putUUID("Resident", person);
             row.putUUID("Town", town);
             row.putString("Profession", job.getSerializedName());
+            if(observedExperts.contains(person))row.putBoolean("ExperiencedTutor",true);
             if (memberNames.containsKey(person)) row.putString("Name", memberNames.get(person));
             var h=housing.get(person);
             if(h!=null) {
@@ -321,6 +329,7 @@ public final class TownResidentDirectory extends SavedData {
                 UUID id = row.getUUID("Resident");
                 var job = ProfessionType.byName(row.getString("Profession"));
                 result.put(id, row.getUUID("Town"), job);
+                if(row.getBoolean("ExperiencedTutor"))result.observedExperts.add(id);
                 if(row.contains("Housing",Tag.TAG_COMPOUND)) {
                     var h=row.getCompound("Housing");
                     result.putHousing(id,new Housing(h.hasUUID("Zone")?h.getUUID("Zone"):null,

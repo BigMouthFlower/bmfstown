@@ -255,6 +255,10 @@ public class TavernVisitActivity implements LeisureActivity {
 
     /** 该镇民所属城镇的全部酒馆区。 */
     private static List<TownZone> tavernZones(ServerLevel level, Resident resident) {
+        if(resident.getIdentity().isForeignVisitor()){
+            var host=com.bmf.bmfstown.town.GuestStay.leisureHost(level,resident);
+            return host==null?List.of():host.zones(TownWandMode.TAVERN);
+        }
         UUID townId = resident.getIdentity().townId();
         if (townId == null) {
             return List.of();
@@ -457,6 +461,7 @@ public class TavernVisitActivity implements LeisureActivity {
         if (tavernZones(level, resident).isEmpty()) {
             return false;
         }
+        if(resident.getIdentity().isForeignVisitor())return !resident.isUnderThreat();
         if (requestedZone != null) {
             return !OutingDestination.nearbyBlocks(level, resident, pos -> {
                 if (!requestedZone.contains(pos)) return false;
@@ -581,12 +586,12 @@ public class TavernVisitActivity implements LeisureActivity {
         }
         if (this.seatTarget != null && closeEnough(resident, this.seatTarget)
                 && tryMount(resident)) {
-            placeOrder(resident, zone); // 坐下立即点单（+打铃）
+            receive(resident,level,zone); // 坐下立即点单（+打铃）
             return true;
         }
         if (this.seatTarget == null || this.goSeatTicks > GO_SEAT_TIMEOUT) {
             // 没座位 / 座位走不到：站着点单兜底（#66 口径保留）
-            placeOrder(resident, zone);
+            receive(resident,level,zone);
             return true;
         }
         if (resident.getNavigation().isDone()) {
@@ -629,6 +634,13 @@ public class TavernVisitActivity implements LeisureActivity {
     }
 
     /** 落单公共段：挂单 + 打铃唤醒酒保 → 坐着（或站着）等酒。 */
+    private void receive(Resident resident,ServerLevel level,TownZone zone){
+        if(!resident.getIdentity().isForeignVisitor()){placeOrder(resident,zone);return;}
+        // Visiting the public room is permitted; ordering drinks or drawing from the host cellar is not.
+        enjoyedAt=zone;
+        resident.getStatus().setLastTavernDay(Math.floorDiv(level.getDayTime(),24000L));
+        toLinger(resident,level);
+    }
     private void placeOrder(Resident resident, TownZone zone) {
         TavernOrders.place(resident, zone.min());
         this.waitTicksLeft = Config.TAVERN_ORDER_WAIT.get();
@@ -1011,7 +1023,8 @@ public class TavernVisitActivity implements LeisureActivity {
         // 每店一个主持人。若各人各扫六格，狭长酒馆的两端会分别抽取整场开场概率。
         var bounds = net.minecraft.world.phys.AABB.encapsulatingFullBlocks(zone.min(), zone.max()).inflate(0, 1, 0);
         var gathering = level.getEntitiesOfClass(Resident.class, bounds,
-                other -> (other == resident || Resident.isSameTown(resident, other))
+                other -> (other == resident || Resident.isSameTown(resident, other)
+                        || com.bmf.bmfstown.chronicle.Friendships.compatible(resident,other))
                         && other.getLeisureGoal().currentVisit() instanceof TavernVisitActivity visit
                         && visit.available(other) && zone.equals(conversationZone(level, other)));
         if (PlaceConversationHosts.choose(level, gathering, zone.id(),
@@ -1025,7 +1038,7 @@ public class TavernVisitActivity implements LeisureActivity {
 
     /** 进门、找座、等单、取酒和还杯都还不是共同消遣。 */
     TownZone afterDrink(Resident resident, ServerLevel level) {
-        return enjoyedAt != null && available(resident) && enjoyedAt.equals(conversationZone(level, resident))
+        return !resident.getIdentity().isForeignVisitor() && enjoyedAt != null && available(resident) && enjoyedAt.equals(conversationZone(level, resident))
                 ? enjoyedAt : null;
     }
 
@@ -1114,7 +1127,7 @@ public class TavernVisitActivity implements LeisureActivity {
         discardSeat();
         // 兜底（#66 堵滞留杯）：手里已经端着酒（酒保刚塞到手/自取刚拿起的
         // 瞬间被掐）——"点了就喝完"不分阶段：当场喝+还杯，绝不揣着杯走
-        if (this.drink.isEmpty() && isDrink(resident.getMainHandItem())) {
+        if (!resident.getIdentity().isForeignVisitor() && this.drink.isEmpty() && isDrink(resident.getMainHandItem())) {
             this.drink = resident.getMainHandItem().copy();
         }
         if (!this.drink.isEmpty()) {

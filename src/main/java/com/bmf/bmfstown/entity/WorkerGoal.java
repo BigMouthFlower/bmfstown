@@ -571,7 +571,7 @@ public class WorkerGoal extends Goal {
             this.phase = Phase.FETCH_GO; // 箱没了：重新规划
             return;
         }
-        takeFromChest(chest, this.craft);
+        if (takeFromChest(chest, this.craft)>0) CompulsiveChecks.noteContainer(this.resident,level,this.fetchTarget);
 
         int invSets = inventorySets(this.craft);
         if (invSets >= this.batchTarget || availableSets(level, this.craft) <= invSets) {
@@ -646,6 +646,7 @@ public class WorkerGoal extends Goal {
             this.resident.getInventory().addItem(com.bmf.bmfstown.workmanship.WorkCredit.produced(this.resident,
                     new ItemStack(this.craft.result(), count)));
         }
+        com.bmf.bmfstown.book.KnowledgeWork.completed(this.resident,com.bmf.bmfstown.entity.profile.ProfessionType.WORKER);
         this.resident.addSkillXp(ProfessionType.WORKER.mainSkill(), Config.CRAFT_XP_PER_ITEM.get());
         // 终身统计（2026-11-28）：按实际件数记（含开源 perk 多出的那一份）
         this.resident.getLedger().add(
@@ -719,20 +720,19 @@ public class WorkerGoal extends Goal {
         }
         if (this.townWork) {
             int delivered = unloadOrderCargo(output, this.resident.townOrderCargo());
+            if (delivered>0) CompulsiveChecks.noteContainer(this.resident,level,this.storeTarget);
             TownProduction.get(level).deliver(this.townOrder, this.resident.getUUID(), delivered);
             this.storeTarget = null;
             if (this.resident.townOrderCargo().isEmpty()) {
                 this.clearReason();
-                PracticeObserver.observe(level, this.resident, ProfessionType.WORKER);
                 releaseTownOrder(level);
             } else {
                 this.phase = Phase.STORE_GO;
             }
             return;
         }
-        moveAllFromInventory(output, this.craft.result());
+        if (moveAllFromInventory(output, this.craft.result())>0) CompulsiveChecks.noteContainer(this.resident,level,this.storeTarget);
         // 学者实践观察（v0.11）：跟随中的学者看到工人合成 → 书上计数 +1
-        PracticeObserver.observe(level, this.resident, ProfessionType.WORKER);
 
         // 没装下的成品留在背包 → 换下一个箱继续入库；全入库 → 规划下一批
         boolean leftover = false;
@@ -1226,8 +1226,9 @@ public class WorkerGoal extends Goal {
      * 每种原料只拿到"补齐 batchTarget 套缺口"为止，不囤货。
      * 背包装不下就地停手，靠背包优先语义恢复。
      */
-    private void takeFromChest(Container chest, WorkshopCraft order) {
+    private int takeFromChest(Container chest, WorkshopCraft order) {
         var inv = this.resident.getInventory();
+        int transferred=0;
         for (WorkshopCraft.Req req : order.requirements()) {
             int want = req.count() * this.batchTarget
                     - countMatching(inv, req.ingredient());
@@ -1238,12 +1239,14 @@ public class WorkerGoal extends Goal {
                 }
                 int take = Math.min(want, stack.getCount());
                 int moved = JobKit.takeIntoBag(this.resident, chest, i, take);
+                transferred+=moved;
                 want -= moved;
                 if (moved < take) {
-                    return; // 背包已满，余料留在原槽
+                    return transferred; // 背包已满，余料留在原槽
                 }
             }
         }
+        return transferred;
     }
 
     private boolean consumeFromInventory(WorkshopCraft craft, int sets) {
@@ -1271,18 +1274,22 @@ public class WorkerGoal extends Goal {
         return true;
     }
 
-    private void moveAllFromInventory(Container output, Item result) {
+    private int moveAllFromInventory(Container output, Item result) {
         var inv = this.resident.getInventory();
+        int transferred=0;
         for (int i = 0; i < inv.getContainerSize(); i++) {
             ItemStack stack = inv.getItem(i);
             if (!stack.is(result)) {
                 continue;
             }
+            int before=stack.getCount();
             storeItem(output, stack);
+            transferred+=before-stack.getCount();
             if (stack.isEmpty()) {
                 inv.setItem(i, ItemStack.EMPTY);
             }
         }
+        return transferred;
     }
 
     private void storeItem(Container container, ItemStack stack) {

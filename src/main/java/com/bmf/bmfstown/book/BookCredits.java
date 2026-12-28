@@ -101,6 +101,22 @@ public record BookCredits(List<UUID> authorIds, UUID scribeId, String scribe) {
         new Byline(names, new BookCredits(ids, UNKNOWN, "")).put(wip, book);
     }
 
+    /** Personal progression after exactly one actual finished volume. Discovery and settlement-wide
+     * recipe unlocks belong only to local publication, never to a guest's private writing. */
+    public static void creditWriter(Resident writer,BookContent content) {
+        var scholar=com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR;
+        int xp=content.draft() instanceof BookDraft.Idle ?
+                com.bmf.bmfstown.config.Config.SCHOLAR_XP_PER_IDLE_BOOK.get() :
+                com.bmf.bmfstown.config.Config.SCHOLAR_XP_PER_SPECIAL_BOOK.get();
+        KnowledgeWork.completed(writer,scholar);
+        writer.addSkillXp(scholar.mainSkill(),xp);
+        if(writer.hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT,"dialectics")
+                && content.draft() instanceof BookDraft.Perk perk) {
+            var profession=KnowledgeBooks.bestDiscipline(perk,writer);
+            if(profession.isReal() && profession.mainSkill()!=null)writer.addSkillXp(profession.mainSkill(),xp);
+        }
+    }
+
     /** 只在学者完整出版入口调用。不从槽位猜稿件类型，不在打开、读档或复制时重抽。 */
     public static ItemStack finish(ItemStack wip, ServerLevel level, Resident writer) {
         BookContent book = wip.get(ModDataComponents.BOOK_CONTENT.get());
@@ -122,6 +138,9 @@ public record BookCredits(List<UUID> authorIds, UUID scribeId, String scribe) {
             line = new Byline(names, new BookCredits(ids, UNKNOWN, ""));
         }
         line.put(finished, book);
+        if (line.credits().scribe().isEmpty() && !Boolean.TRUE.equals(wip.get(ModDataComponents.BOOK_COPIED.get())))
+            com.bmf.bmfstown.town.ForeignCulture.published(finished, level);
+        else com.bmf.bmfstown.town.ForeignCulture.finishedCopy(wip, finished, level);
         return finished;
     }
 }

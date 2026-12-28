@@ -57,7 +57,7 @@ public final class StandingClaims {
         var existing = current(level, spot);
         if (existing != null) {
             if (!existing.owner.equals(actor.getUUID())) return false;
-            if (station != null && station.equals(existing.station) && existing.endsAt - now > duration / 2) {
+            if (station != null && station.equals(existing.station) && existing.endsAt - now > duration / 2 && (duration <= 12 || existing.endsAt - now >= duration - 1)) {
                 return true;
             }
         }
@@ -76,7 +76,25 @@ public final class StandingClaims {
         if (lease != null && lease.matches(actor, station)) claims.remove(spot);
     }
 
-    static boolean inUse(ServerLevel level, BlockPos station, Resident actor) {
+    // Guests use the same occupied-feet check, interaction ray and exclusive station as local
+    // workers. GuestStay samples once per second, so renew through its next real heartbeat.
+    private static final Map<Resident, WorkPosition> GUEST_OPERATORS = new WeakHashMap<>();
+
+    public static NavOps.Nav approachVisitingWork(ServerLevel level, Resident actor, BlockPos station,
+                                                  double reach, double speed) {
+        if (actor.level()!=level || station==null || !level.hasChunkAt(station)) return NavOps.Nav.STUCK;
+        var operator=GUEST_OPERATORS.computeIfAbsent(actor, unused->new WorkPosition());
+        var result=operator.approach(actor, station, reach, speed);
+        if(result==NavOps.Nav.ARRIVED && !hold(level,actor,actor.blockPosition(),station,21)) return NavOps.Nav.MOVING;
+        return result;
+    }
+
+    public static void endVisitingWork(Resident actor) {
+        var operator=GUEST_OPERATORS.remove(actor);
+        if(operator!=null)operator.clear();
+    }
+
+    public static boolean inUse(ServerLevel level, BlockPos station, Resident actor) {
         var claims = SPOTS.get(level);
         if (claims == null) return false;
         long now = level.getGameTime();

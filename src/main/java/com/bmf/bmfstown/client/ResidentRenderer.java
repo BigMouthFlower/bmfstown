@@ -162,6 +162,12 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     protected void setupRotations(Resident entity, PoseStack poseStack,
             float bob, float yRot, float partialTicks, float scale) {
         super.setupRotations(entity, poseStack, bob, yRot, partialTicks, scale);
+        float stroke = entity.getSwimAmount(partialTicks);
+        if (!ResidentPortrait.rendering() && stroke > 0F && !entity.isPassenger() && !entity.isSleeping()) {
+            float pitch = net.minecraft.util.Mth.clamp(entity.getViewXRot(partialTicks), -35F, 35F);
+            poseStack.mulPose(com.mojang.math.Axis.XP.rotationDegrees(stroke * (-90F - (entity.isInWater() ? pitch : 0F))));
+            if (entity.isVisuallySwimming()) poseStack.translate(0D, -1D, 0.3D);
+        }
         if (entity.getVehicle() instanceof com.bmf.bmfstown.entity.SeatEntity) {
             poseStack.translate(0.0D, -0.7D, 0.0D);
         } else if (entity.getVehicle() instanceof net.minecraft.world.entity.animal.Wolf) {

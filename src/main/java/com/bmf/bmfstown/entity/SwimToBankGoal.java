@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /** A surface swimmer when ordinary ground navigation has stopped making progress.
- * FloatGoal still supplies buoyancy; this goal steers via ordinary MoveControl. */
+ * The shared swim controller follows each safe leg; vanilla travel still handles collisions. */
 final class SwimToBankGoal extends Goal {
     private final Resident r;
     private final ArrayDeque<BlockPos> route = new ArrayDeque<>(), frontier = new ArrayDeque<>();
@@ -41,14 +41,14 @@ final class SwimToBankGoal extends Goal {
         Vec3 d = Vec3.atBottomCenterOf(waypoint).subtract(r.position());
         double horizontal = Math.hypot(d.x, d.z);
         if (horizontal < 1.0e-5) return input;
-        double effort = Math.min(1.0, 2.0 * Math.hypot(input.x, input.z));
+        double effort = Math.min(1.0, Math.hypot(input.x, input.z));
         if (effort == 0) return input;
         double a = Math.toRadians(r.getYRot()), c = Math.cos(a), s = Math.sin(a);
         return new Vec3(effort * (d.x * c + d.z * s) / horizontal, input.y,
                 effort * (d.z * c - d.x * s) / horizontal);
     }
 
-    private boolean wet() { return r.isInWater() && !r.isPassenger() && !r.isNoAi(); }
+    private boolean wet() { return ResidentSwimControl.nearWater(r) && !r.isPassenger() && !r.isNoAi(); }
     @Override public boolean canUse() {
         if (!wet()) { sample=null; sampledNode=null; sampledPath=null; samples=0; return false; }
         if (!guideReported && r.level() instanceof net.minecraft.server.level.ServerLevel sl) {
@@ -57,9 +57,9 @@ final class SwimToBankGoal extends Goal {
         }
         if (sample==null) { takeSample(); return false; }
         if (r.tickCount-sampleTick<20) return false;
-        var nav=r.getNavigation(); var path=nav.getPath();
-        boolean advanced=!nav.isDone() && path!=null && path==sampledPath && path.getNextNodeIndex()>sampledIndex;
-        samples=!nav.isDone() && forwardProgress(sample,r.position(),sampledNode,advanced) ? 0 : samples+1;
+        var path=movementPath();
+        boolean advanced=path!=null && path==sampledPath && path.getNextNodeIndex()>sampledIndex;
+        samples=path!=null && forwardProgress(sample,r.position(),sampledNode,advanced) ? 0 : samples+1;
         takeSample();
         return samples>=2;
     }
@@ -70,8 +70,12 @@ final class SwimToBankGoal extends Goal {
         return Math.sqrt(previous.subtract(next).horizontalDistanceSqr())
                 -Math.sqrt(now.subtract(next).horizontalDistanceSqr())>=0.20;
     }
+    private net.minecraft.world.level.pathfinder.Path movementPath(){
+        var escort=ResidentSwimControl.escortPath(r);
+        return escort!=null ? escort : r.getNavigation().isDone() ? null : r.getNavigation().getPath();
+    }
     private void takeSample(){
-        sample=r.position();sampleTick=r.tickCount;sampledPath=r.getNavigation().getPath();
+        sample=r.position();sampleTick=r.tickCount;sampledPath=movementPath();
         sampledIndex=sampledPath==null ? -1 : sampledPath.getNextNodeIndex();
         sampledNode=sampledIndex<0 || sampledIndex>=sampledPath.getNodeCount() ? null
                 : Vec3.atBottomCenterOf(sampledPath.getNodePos(sampledIndex));
@@ -81,7 +85,7 @@ final class SwimToBankGoal extends Goal {
         bearingX=Math.cos(a);bearingZ=Math.sin(a);
         BlockPos target=r.getNavigation().getTargetPos();
         if(target!=null){Vec3 d=Vec3.atCenterOf(target).subtract(r.position()).multiply(1,0,1).normalize();if(d.lengthSqr()>0){bearingX=d.x;bearingZ=d.z;}}
-        r.getNavigation().stop(); resetSearch(); }
+        r.getNavigation().stop(); resetSearch(); ResidentSwimControl.requestStroke(r); }
     // Water contact can end while the feet overlap a dry lip by only a few centimetres.
     // Preserve this already-selected last move across the water/air transition. No land
     // travel multiplier: normal MoveControl finishes putting the centre above the bank.
@@ -140,6 +144,7 @@ final class SwimToBankGoal extends Goal {
     }
     @Override public void tick(){
         if (!wet() && !finishingLandfall()) return;
+        ResidentSwimControl.requestStroke(r);
         if (route.isEmpty()){
             if(origin.distToCenterSqr(r.position())>16) resetSearch();
             // Bound one search, and amortize it over ticks; never load additional chunks.

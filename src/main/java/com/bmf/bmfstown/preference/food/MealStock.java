@@ -12,22 +12,26 @@ import java.util.*;
 public final class MealStock {
     private MealStock(){}
     public static boolean hasUsableFood(Resident r,boolean allowWaste) {
-        var inv=r.getInventory();
-        for(int i=0;i<inv.getContainerSize();i++){
-            var s=inv.getItem(i);
-            if(HungerSystem.isMeal(s) && (allowWaste||r.getStatus().canEatWithoutWaste(s.get(DataComponents.FOOD).nutrition())))return true;
-        }
-        return false;
+        return HungerSystem.findFoodSlot(r.getInventory(),r,allowWaste)>=0;
     }
     /** Ranks at or beyond this boundary represent stock for a later, larger deficit. */
     public static final int FUTURE_ONLY=20000;
     public static int rank(Resident r,ItemStack s,boolean allowWaste) {
-        if(!HungerSystem.isMeal(s))return Integer.MAX_VALUE;
-        int nutrition=s.get(DataComponents.FOOD).nutrition();
-        boolean fit=allowWaste||r.getStatus().canEatWithoutWaste(nutrition);
-        int tier=fit?0:2;
-        if(FoodPreferenceIndex.likes(r,s))return tier*10000;
-        return (tier+1)*10000+Math.min(9999,nutrition);
+        if(s.isEmpty())return Integer.MAX_VALUE;
+        var food=s.getFoodProperties(r);
+        if(food==null || food.nutrition()<=0) return Integer.MAX_VALUE;
+        int missing=r.getStatus().hungerMissing();
+        int n=food.nutrition();
+        boolean fits=n<=missing, hurt=r.getHealth()<r.getMaxHealth();
+        boolean usable=missing>0 && (fits || allowWaste);
+        // Avoid a harmful meal when a safe choice is at hand. Do not starve with no alternative.
+        int risk=food.effects().stream().anyMatch(e->e.probability()>0 && e.effect().getEffect().value().getCategory()==net.minecraft.world.effect.MobEffectCategory.HARMFUL)?6000:0;
+        int loss=!fits && !hurt ? Math.min(5000,n-missing):0;
+        int liked=FoodPreferenceIndex.likes(r,s)?0:(hurt?5:500);
+        int utility=hurt ? 400-(int)Math.min(400,12D*Math.min(missing,n)
+                        +10D*Math.min(food.saturation(),20-r.getStatus().nutrition().getSaturationLevel()))
+                : Math.min(400,n);
+        return (usable?0:FUTURE_ONLY)+risk+Math.min(4000,loss*600)+liked+utility;
     }
     /** One decision for both departure and pickup. No mutation, even when the pack is full. */
     public record Offer(boolean hasFood, boolean suitable, int rank) {
@@ -71,7 +75,7 @@ public final class MealStock {
         for(var slot:slots){
             if(taken>=want)break;
             var stack=source.getItem(slot.slot());
-            if(!HungerSystem.isMeal(stack))continue;
+            if(!HungerSystem.isMeal(stack,r))continue;
             int n=Math.min(want-taken,stack.getCount());
             var left=r.getInventory().addItem(stack.copyWithCount(n));
             int accepted=n-left.getCount();

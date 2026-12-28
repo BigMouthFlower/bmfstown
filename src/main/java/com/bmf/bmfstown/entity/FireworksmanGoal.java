@@ -738,6 +738,7 @@ public class FireworksmanGoal extends Goal {
         }
         stampMark(rocket);
         this.townOrder.produce(level, rocket);
+        com.bmf.bmfstown.book.KnowledgeWork.completed(this.resident,com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN);
         this.resident.addSkillXp(ProfessionType.FIREWORKSMAN.mainSkill(),
                 Config.FIREWORK_XP_PER_ITEM.get());
         this.rocketRemaining--;
@@ -827,7 +828,6 @@ public class FireworksmanGoal extends Goal {
             this.phase = Phase.STORE_GO;
             if (!this.townOrder.hasCargo()) {
                 WorkReasons.clear(this.resident);
-                PracticeObserver.observe(level, this.resident, ProfessionType.FIREWORKSMAN);
                 this.shortageIdle = true;
             }
             return;
@@ -841,8 +841,6 @@ public class FireworksmanGoal extends Goal {
         moveAllFromInventory(output, Items.FIREWORK_STAR);
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.FIREWORKS_MADE, rockets);
-        com.bmf.bmfstown.entity.PracticeObserver.observe(level, this.resident,
-                ProfessionType.FIREWORKSMAN);
         this.storeTarget = null;
         // 理货铁律（决策 #39）：入库之后卸空背包——未消耗材料送回容器池
         if (inventoryHasItems()) {

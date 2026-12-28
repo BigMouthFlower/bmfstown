@@ -57,6 +57,10 @@ final class PlazaGatherActivity implements LeisureActivity {
         this.requestedZone = requestedZone;
     }
 
+    private static com.bmf.bmfstown.town.Town publicTown(Resident r,ServerLevel l){
+        return r.getIdentity().isForeignVisitor()?com.bmf.bmfstown.town.GuestStay.leisureHost(l,r):r.boundTown();
+    }
+
     private static boolean clearWeather(ServerLevel level) {
         return WeatherPref.current(level) == WeatherPref.CLEAR;
     }
@@ -67,7 +71,7 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     @Override
     public boolean canStart(Resident resident, ServerLevel level) {
-        var town = resident.boundTown();
+        var town = publicTown(resident,level);
         this.visitDay = TownCalendar.absoluteDay(level);
         if (town == null || !resident.getMainHandItem().isEmpty()
                 || !mayVisit(resident.getStatus().lastPlazaDay(), this.visitDay, clearWeather(level))) {
@@ -210,7 +214,7 @@ final class PlazaGatherActivity implements LeisureActivity {
 
     @Override
     public boolean tick(Resident resident, ServerLevel level) {
-        var town = resident.boundTown();
+        var town = publicTown(resident,level);
         if (town == null || !clearWeather(level) || TownCalendar.absoluteDay(level) != this.visitDay
                 || !town.zones(TownWandMode.PLAZA).contains(this.zone)) {
             traceTest(resident, "广场活动条件变动，取消");

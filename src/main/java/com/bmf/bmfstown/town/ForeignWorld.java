@@ -359,8 +359,14 @@ public final class ForeignWorld {
         markKnown(data, host, faction, now / DAY);
         // 最后一名重要人物留守时，只有普通队员抵达，不能把在家的领队写进来访史。
         // 获知同样要求队伍里真实有具名本人；匿名商队只让本镇知道该势力，不冒充认识领队。
-        UUID leader = party.remaining().containsValue(true) && !absent(data, faction) ? f.personId() : null;
-        if (leader != null) ForeignIntelligence.remember(data, host, leader, ForeignIntelligence.ARRIVAL, now / DAY);
+        UUID leader = party.remaining().containsValue(true) ? data.visitingPerson(party) : null;
+        if (leader != null) {
+            ForeignIntelligence.remember(data, host, leader, ForeignIntelligence.ARRIVAL, now / DAY);
+            var actor=data.world.people.get(leader);
+            var archive=actor!=null?actor.archive:f.person();
+            var job=archive.getCompound("Domains").getCompound("Identity").getString("Profession");
+            if(!job.isBlank())ForeignCulture.witness(data,host,leader,new ForeignCulture.Fact("employment",now/DAY,"",host,job));
+        }
         data.world.note(data, "arrival", now / DAY, faction, host, leader, visit, 0);
         ForeignLocalChronicle.contact(data, host, faction, now / DAY);
     }
@@ -714,6 +720,7 @@ public final class ForeignWorld {
         prepareLeader(data, p.id, day);
         for (Person person : residents(p.id)) {
             if (person.lastMonth >= p.month) continue;
+            if (ForeignLife.away(data,p,person.id)) {person.lastMonth=p.month;continue;}
             if (person.lastMonth != Long.MIN_VALUE)
                 practice(person.archive, p.month - person.lastMonth, p.population < POP_MIN[p.scale]);
             person.lastMonth = p.month;
@@ -763,7 +770,7 @@ public final class ForeignWorld {
     void replaceLeader(ForeignVisitsData data, Place p) {
         var current = data.factions.get(p.id);
         if (current == null || p.fallen || !absent(data, p.id) || data.personIsAway(p.id)) return;
-        var options = residents(p.id);
+        var options = residents(p.id).stream().filter(a->!ForeignLife.away(data,p,a.id) && !migrants.active.containsKey(a.id)).toList();
         if (options.isEmpty()) return;
         // Stable slot rotation for deterministic save/reload. An old person remains in archival access.
         Person next = options.stream().min(java.util.Comparator.comparing(person -> person.id)).orElseThrow();
@@ -813,12 +820,11 @@ public final class ForeignWorld {
 
     static Expedition startExpedition(ForeignVisitsData data, UUID faction, long day, boolean sendsImportant) {
         var p = data.world.places.get(faction);
-        if (p == null || p.fallen || p.expeditionToken != null || sendsImportant && data.personIsAway(faction)
-                || data.visits.values().stream().anyMatch(v -> faction.equals(v.route().factionId()) && v.remaining().containsValue(true))) return null;
+        if (p == null || p.fallen || p.expeditionToken != null || sendsImportant && data.personIsAway(faction)) return null;
         if (sendsImportant && !ForeignLife.beforeDeparture(data, faction, day)) return null;
         data.world.replaceLeader(data, p);
         var f = data.factions.get(faction);
-        if (f == null || sendsImportant && (absent(data, faction) || data.world.residents(faction).isEmpty()
+        if (f == null || sendsImportant && (absent(data, faction) || ForeignLife.away(data,p,f.personId()) || data.world.residents(faction).stream().noneMatch(a->!ForeignLife.away(data,p,a.id))
                 || p.population <= 1)) return null; // last important person stays behind
         if (sendsImportant) prepareLeader(data, faction, day);
         p.expeditionToken = UUID.randomUUID();
@@ -1000,6 +1006,7 @@ public final class ForeignWorld {
         var displaced=new java.util.ArrayList<>(residents(p.id));
         displaced.addAll(residentCommons(p.id));
         for (Person person : displaced) {
+            if(ForeignLife.away(data,p,person.id))continue;
             boolean taken = false;
             for (Place target : targets) {
                 if (target != other && move(data, person, p, target, day, true)) {
@@ -1008,7 +1015,8 @@ public final class ForeignWorld {
                 }
             }
             if (!taken) {
-                person.home = null;
+                person.home = null;person.seekingRefuge=true;
+                person.refugeDimension=p.geo.dimension();person.refugeX=p.geo.x();person.refugeZ=p.geo.z();
                 note(data, "exile", day, p.id, null, person.id, null, 0);
             }
         }

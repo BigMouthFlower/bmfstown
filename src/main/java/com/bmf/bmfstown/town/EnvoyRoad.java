@@ -63,7 +63,7 @@ final class EnvoyRoad {
             var target=candidates.get((state.cursor * 4 + j)%size);
             var path=envoy.getNavigation().createPath(target,0);
             if(path==null || path.isDone() || !path.canReach()) continue;
-            if (!envoy.getNavigation().moveTo(path,fleeing ? Speeds.hurry() : Speeds.normal())) continue;
+            if (!(fleeing ? com.bmf.bmfstown.entity.LandGait.route(envoy,path) : envoy.getNavigation().moveTo(path,Speeds.normal()))) continue;
             var next = path.getNextNodePos();
             var delta = next.getCenter().subtract(envoy.position());
             if(delta.horizontalDistanceSqr() > .01) {

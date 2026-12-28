@@ -47,6 +47,7 @@ public final class ForeignChronicle {
     private double secondsPerSeason;
     private boolean failed;
     private final Map<UUID, CompoundTag> ready = new LinkedHashMap<>();
+    ForeignCulture culture = new ForeignCulture();
     private ForeignCommerce commerce = new ForeignCommerce();
 
     public ForeignCommerce commerce() { return commerce; }
@@ -166,6 +167,8 @@ public final class ForeignChronicle {
         s.region = region;
         s.seed = seed;
         s.worldSeed = level.getSeed();
+        s.specialChance = Config.SCHOLAR_PERK_BOOK_CHANCE.get();
+        s.literacyCost = Config.LEISURE_LITERACY_COST.get();
         s.peaceful = level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL;
         s.mean = Config.LIFESPAN_MEAN_YEARS.get();
         s.sd = Config.LIFESPAN_SD_YEARS.get();
@@ -234,6 +237,10 @@ public final class ForeignChronicle {
         double mean, sd;
         int minimum, ageCap;
         List<Site> towns = new ArrayList<>();
+        ForeignCulture culture = new ForeignCulture();
+        int specialChance=30, literacyCost=5;
+        TreeMap<UUID,String> scholarNotes=new TreeMap<>();
+        TreeMap<UUID,String> names=new TreeMap<>();
         TreeMap<UUID, Long> recovering = new TreeMap<>();
         TreeMap<UUID, UUID> origins = new TreeMap<>();
         TreeMap<UUID, Transfer> transfers = new TreeMap<>();
@@ -355,14 +362,16 @@ public final class ForeignChronicle {
                 var resident = ForeignVisits.newResident(actual, BlockPos.ZERO, null);
                 if (resident == null) return;
                 resident.getIdentity().setProfession(BACKGROUND_PROFESSIONS[person.profession]);
+                String cultureName=s.names.get(person.id);
+                if(cultureName!=null&&!cultureName.isBlank())resident.setCustomName(net.minecraft.network.chat.Component.literal(cultureName));
+                String notes=s.scholarNotes.get(person.id);
+                if(notes!=null)resident.getKnowledge().loadFrom(ForeignCultureBridge.parseKnowledge(notes));
                 var archive = ForeignVisits.archive(resident);
                 var identity = archive.getCompound("Domains").getCompound("Identity");
                 identity.putLong("BirthDay", person.birth);
                 identity.putLong("LifespanDays", person.life);
                 identity.putLong("ArrivalDay", person.entry);
-                long slow = s.recovering.getOrDefault(person.id, 0L);
-                practice(archive, (s.end - person.entry) / MONTH - slow, false);
-                practice(archive, slow, true);
+                ForeignCareers.applyXp(s,person,archive);
                 ready.put(person.id, archive);
                 data.setDirty();
                 if (--budget == 0) return;
@@ -383,6 +392,8 @@ public final class ForeignChronicle {
     private void publish(ForeignVisitsData data, ServerLevel level, Simulation s) {
         ForeignWorld w = data.world;
         merge(s);
+        culture.shelves.putAll(s.culture.shelves);
+        culture.careers.putAll(s.culture.careers);
         for (Site t : s.towns) {
             var p = new Place(t.id, t.geo, s.date(t.start), t.scale, t.pop, (s.total - t.start) * 3);
             p.hostile = t.hostile;
@@ -433,6 +444,7 @@ public final class ForeignChronicle {
 
     void write(CompoundTag root) {
         villages.write(root);
+        if(!culture.shelves.isEmpty()||!culture.observed.isEmpty())root.putByteArray("Culture",JSON.toJson(culture).getBytes(StandardCharsets.UTF_8));
         root.putByteArray("SeasonalTrade", JSON.toJson(live).getBytes(StandardCharsets.UTF_8));
         root.putByteArray("Commerce", JSON.toJson(commerce).getBytes(StandardCharsets.UTF_8));
         if (years != 0) root.putInt("HistoryYears", years);
@@ -449,6 +461,7 @@ public final class ForeignChronicle {
 
     void read(CompoundTag root) {
         villages.read(root);
+        culture=root.contains("Culture")?JSON.fromJson(new String(root.getByteArray("Culture"),StandardCharsets.UTF_8),ForeignCulture.class):new ForeignCulture();
         if (root.contains("SeasonalTrade"))
             live = JSON.fromJson(new String(root.getByteArray("SeasonalTrade"), StandardCharsets.UTF_8), ForeignEconomy.WorldState.class);
         if (root.contains("Commerce")) {
@@ -559,6 +572,7 @@ public final class ForeignChronicle {
                 in.sites.add(new ForeignEconomy.SiteCandidate(geo.dimension(), geo.x(), geo.z(), geo.products()));
         }
         var out = ForeignEconomy.advance(s.market, in);
+        if(out.applied)ForeignCultureBridge.prehistory(s,out.events);
         for (var e : out.events) {
             switch (e.type()) {
                 case EXTERNAL_TOWN_FOUNDED -> {
@@ -717,7 +731,7 @@ public final class ForeignChronicle {
         var surveys = villages.survey(active, level);
         for (var p : active) {
             var jobs = new ArrayList<String>();
-            for (var person : w.residents(p.id)) jobs.add(profession(person.archive));
+            for (var person : w.residents(p.id)) if(ForeignCareers.present(data,p,person,day))jobs.add(profession(person.archive));
             if (!absent(data, p.id) && !data.personIsAway(p.id) && p.expeditionPerson == null)
                 jobs.add(profession(data.factions.get(p.id).person()));
             var row = sync(live, p.id, p.geo, p.population, jobs);
@@ -763,7 +777,10 @@ public final class ForeignChronicle {
         var returns = commerce.deliveredReturns();
         for (var manifest : returns) commerce.addReturnReceipts(manifest, in);
         var out = ForeignEconomy.advance(live, in);
-        if (out.applied) commerce.markSubmitted(returns);
+        if (out.applied) {
+            ForeignCultureBridge.current(culture,live,data,active,day,out.events);
+            commerce.markSubmitted(returns);
+        }
         if (commerce.normalize(live)) data.setDirty();
         for (var p : active) {
             var row = live.towns.get(p.id);
@@ -803,7 +820,7 @@ public final class ForeignChronicle {
         for (var p : active) {
             var r = migrationDraw(level.getSeed(), p.id, day);
             if (p.fallen) continue;
-            var locals = w.residents(p.id).stream().filter(a -> !moved.contains(a.id))
+            var locals = w.residents(p.id).stream().filter(a -> !moved.contains(a.id) && !ForeignLife.away(data,p,a.id))
                     .sorted(Comparator.comparing(a -> a.id)).toList();
             if (locals.isEmpty() || p.population <= POP_MIN[p.scale] || r.nextInt(live.towns.get(p.id).disruption > 0 ? 2 : 4) != 0) continue;
             var target = destination(active, p.geo, p.id, q -> q.id, q -> q.geo, q -> q.population,

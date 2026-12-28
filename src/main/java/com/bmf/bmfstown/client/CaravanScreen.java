@@ -145,8 +145,9 @@ public final class CaravanScreen extends Screen {
             return;
         }
         if (page.stock() >= 0) serviceButtons();
-        button(0, h - 64, w, t("settle"), page.settle(), () -> send(Action.SETTLE))
+        button(0, h - 64, page.settle() ? half : w, t("settle"), page.settle(), () -> send(Action.SETTLE))
                 .setTooltip(Tooltip.create(t(page.settle() ? "application" : "no_application")));
+        if(page.settle())button(half + 4,h - 64,half,t("decline_settlement"),true,() -> send(Action.DECLINE_SETTLEMENT));
         button(0, h - 20, half, t("leave"), true, this::onClose);
         button(half + 4, h - 20, half, t("refresh"), true, () -> send(Action.REFRESH));
     }

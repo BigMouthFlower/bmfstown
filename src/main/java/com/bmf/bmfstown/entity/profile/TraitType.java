@@ -37,10 +37,14 @@ public enum TraitType {
     EMPATHY("empathy", "同理心"),
     MERCIFUL("merciful", "仁慈"),
     CRUEL("cruel", "残暴"),
-    COMPARATIVE("comparative", "攀比");
+    COMPARATIVE("comparative", "攀比"),
+    MAN_IN_CASE("man_in_case", "装在套子里的人"),
+    OBSESSIVE("obsessive", "强迫症"),
+    FRANKENSTEIN("frankenstein", "弗兰肯斯坦的怪物"),
+    QUIXOTE("quixote", "堂吉诃德");
 
     private static final TraitType[] ACTIVE = java.util.Arrays.stream(values())
-            .filter(TraitType::isPrimary).toArray(TraitType[]::new);
+            .filter(TraitType::isCongenital).toArray(TraitType[]::new);
 
     /** 三个退休标识保留枚举序号与旧档迁移，不再进入抽取池、指令或效果分支。 */
     public boolean isRetiredPrimary() {
@@ -51,6 +55,9 @@ public enum TraitType {
     public boolean isPrimary() {
         return !isRetiredPrimary();
     }
+
+    /** Acquired traits are valid on a person, but never in the birth pool. */
+    public boolean isCongenital() { return isPrimary() && this != FRANKENSTEIN; }
 
     private final String id;
     private final String displayName;

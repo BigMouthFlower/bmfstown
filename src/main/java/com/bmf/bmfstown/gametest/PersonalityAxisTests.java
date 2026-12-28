@@ -299,15 +299,15 @@ public class PersonalityAxisTests {
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void allActiveTraitsShareOnePoolAndThreeAreIndividuallyGeneratable(GameTestHelper helper) {
         Checks c = new Checks();
-        c.eq(21, TraitType.values().length, "枚举总数稳定");
+        c.eq(25, TraitType.values().length, "枚举总数稳定");
         c.eq(14, TraitType.RAMBLER.ordinal(), "爱逛街序号稳定");
         c.eq(15, TraitType.REGULAR.ordinal(), "认地方序号稳定");
         c.eq(16, TraitType.STORY_LISTENER.ordinal(), "爱听故事序号稳定");
         c.eq(18, TraitType.MERCIFUL.ordinal(), "仁慈序号稳定");
         c.eq(19, TraitType.CRUEL.ordinal(), "残暴序号稳定");
         c.eq(20, TraitType.COMPARATIVE.ordinal(), "攀比序号稳定");
-        var active = java.util.Arrays.stream(TraitType.values()).filter(TraitType::isPrimary).toList();
-        c.eq(18, active.size(), "全部 18 项有效特性并列");
+        var active = java.util.Arrays.stream(TraitType.values()).filter(TraitType::isCongenital).toList();
+        c.eq(21, active.size(), "21 项先天特性并列，后天特性不抽");
         c.eq(List.of(TraitType.MERCIFUL, TraitType.CRUEL, TraitType.COMPARATIVE),
                 active.stream().filter(t -> t == TraitType.MERCIFUL
                         || t == TraitType.CRUEL || t == TraitType.COMPARATIVE).toList(),

@@ -28,6 +28,24 @@ public final class ForeignVisitsData extends SavedData {
     final Map<Route, Long> extraDue = new LinkedHashMap<>();
     final Map<Route, Integer> completedYear = new LinkedHashMap<>();
     final Map<UUID, Visit> visits = new LinkedHashMap<>();
+    // The archive belongs to the person, the physical entity to one dated visit.
+    final Map<UUID, UUID> namedTravelers = new LinkedHashMap<>();
+    final Map<UUID, PersonalJourneys.Booking> personalBookings = new LinkedHashMap<>();
+    final Map<UUID, Long> soloCheckedDay = new LinkedHashMap<>();
+    final java.util.Set<UUID> receivedExiles = new java.util.HashSet<>();
+    UUID visitingPerson(Visit visit) {
+        if (visit == null || !visit.remaining().containsValue(true)) return null;
+        UUID explicit = namedTravelers.get(visit.id());
+        if (explicit != null) return explicit;
+        Faction faction = factions.get(visit.route().factionId());
+        return faction == null ? null : faction.personId();
+    }
+
+    boolean visiting(UUID person) {
+        return person != null && visits.values().stream().anyMatch(v -> person.equals(visitingPerson(v)));
+    }
+
+    final JourneyHistory journeys = new JourneyHistory();
     final ForeignWorld world = new ForeignWorld();
     final Map<UUID, Long> hostDue = new LinkedHashMap<>();
     final Map<UUID, Integer> alerts = new LinkedHashMap<>();
@@ -51,8 +69,7 @@ public final class ForeignVisitsData extends SavedData {
         Boolean named = visit == null ? null : visit.remaining().get(guest.getUUID());
         if (named == null) return null;
         if (!named) return guest.getUUID();
-        Faction faction = factions.get(visit.route().factionId());
-        return faction == null ? null : faction.personId();
+        return visitingPerson(visit);
     }
 
     // 旧档离场者按已保存的长期编号查档。首次查询建立反向索引，其后不随历史行数扫描。
@@ -134,6 +151,9 @@ public final class ForeignVisitsData extends SavedData {
     void observeTime(long now) {
         if (this.lastClock != Long.MIN_VALUE && now < this.lastClock) {
             long delta = now - this.lastClock;
+            long shiftedDay=Math.floorDiv(now,ForeignVisits.DAY)-Math.floorDiv(lastClock,ForeignVisits.DAY);
+            journeys.readyDay.replaceAll((id,d)->d+shiftedDay);
+            soloCheckedDay.replaceAll((id,d)->d+shiftedDay);
             this.hostDue.replaceAll((host, due) -> due + delta);
             this.wandererDue.replaceAll((host, due) -> due + delta);
             this.exileDue.replaceAll((route, due) -> due + delta);
@@ -175,6 +195,16 @@ public final class ForeignVisitsData extends SavedData {
 
     void checkpoint(Visit visit, CompoundTag archive) {
         Faction faction = this.factions.get(visit.route().factionId());
+        UUID id = visitingPerson(visit);
+        if (archive != null && faction != null && id != null && !id.equals(faction.personId())) {
+            var record = world.people.get(id);
+            if (record != null) {
+                for (String key : java.util.List.copyOf(record.archive.getAllKeys())) record.archive.remove(key);
+                record.archive.merge(archive);
+                setDirty();
+            }
+            return;
+        }
         if (faction != null && archive != null) {
             this.factions.put(faction.id(), new Faction(faction.id(), faction.name(), faction.personId(),
                     archive, faction.deceased()));
@@ -189,9 +219,11 @@ public final class ForeignVisitsData extends SavedData {
 
     boolean personIsAway(UUID factionId) {
         var place = world.places.get(factionId);
+        Faction f = factions.get(factionId);
+        UUID leader = f == null ? null : f.personId();
         return world.returning.values().stream().anyMatch(r -> factionId.equals(r.contract().faction()) && r.contract().person() != null)
                 || (place != null && place.expeditionPerson != null) || this.visits.values().stream().anyMatch(
-                visit -> visit.route().factionId().equals(factionId) && visit.remaining().containsValue(true));
+                visit -> leader != null && visit.route().factionId().equals(factionId) && leader.equals(visitingPerson(visit)));
     }
 
     void returnMember(Visit visit, UUID entityId, CompoundTag archive, boolean died) {
@@ -199,14 +231,38 @@ public final class ForeignVisitsData extends SavedData {
     }
 
     void returnMember(Visit visit, UUID entityId, CompoundTag archive, boolean died, boolean returning) {
+        UUID traveler = visitingPerson(visit);
         Boolean named = visit.remaining().remove(entityId);
         if (named == null) {
             return;
         }
+        if (named) {
+            long time=chronicleLevel==null?lastClock:chronicleLevel.getDayTime();
+            journeys.returned(visit.id(),traveler,Math.floorDiv(time==Long.MIN_VALUE?visit.endsAt():time,ForeignVisits.DAY),died || !returning);
+        }
         if (returning && !died) survivingReturns.add(visit.id());
         if (named) {
             Faction faction = this.factions.get(visit.route().factionId());
-            if (faction != null) {
+            var local = traveler == null || faction == null || traveler.equals(faction.personId()) ? null : world.people.get(traveler);
+            if (local != null) {
+                if (archive != null) {
+                    for (String key : java.util.List.copyOf(local.archive.getAllKeys())) local.archive.remove(key);
+                    local.archive.merge(archive);
+                }
+                long time = chronicleLevel == null ? lastClock : chronicleLevel.getDayTime();
+                long day = Math.floorDiv(time == Long.MIN_VALUE ? visit.endsAt() : time, ForeignVisits.DAY);
+                var home = world.places.get(faction.id());
+                if (home != null && !home.fallen) local.lastMonth = Math.max(local.lastMonth, ForeignWorld.monthOf(home, day));
+                if (died || !returning || home == null || home.fallen) {
+                    if ((died || !returning) && home != null && !home.fallen && faction.id().equals(local.home)) ForeignWorld.decrement(home);
+                    local.home = null;
+                    if (!returning && !died) ForeignIntelligence.remember(this,visit.route().townId(),traveler,ForeignIntelligence.SETTLED,day);
+                    local.seekingRefuge = returning && !died && home != null && home.fallen;
+                    if (local.seekingRefuge) { local.refugeDimension=home.geo.dimension(); local.refugeX=home.geo.x(); local.refugeZ=home.geo.z(); }
+                }
+                String kind = died ? "death" : !returning ? "settled" : local.seekingRefuge ? "exile" : "return";
+                world.note(this, kind, day, faction.id(), visit.route().townId(), traveler, visit.id(), 0);
+            } else if (faction != null && (traveler == null || faction.personId().equals(traveler))) {
                 this.factions.put(faction.id(), new Faction(faction.id(), faction.name(), faction.personId(),
                         archive == null ? faction.person() : archive, died));
                 // Entity ticks can precede the clock observer after a sleep or time jump.
@@ -225,6 +281,7 @@ public final class ForeignVisitsData extends SavedData {
             ForeignCommerce.homecoming(this, visit, !survived, world.places.get(source), factions.get(source));
             ForeignLocalChronicle.completedVisit(this, visit, survived);
             this.visits.remove(visit.id());
+            namedTravelers.remove(visit.id());
         }
         setDirty();
     }
@@ -232,19 +289,29 @@ public final class ForeignVisitsData extends SavedData {
     @Override
     public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
         world.save(root);
+        journeys.save(root);
         ListTag hosts = new ListTag();
         var ids = new java.util.LinkedHashSet<>(hostDue.keySet());
         ids.addAll(libraries);
+        ids.addAll(soloCheckedDay.keySet());
         ids.addAll(alerts.keySet());
         for (UUID id : ids) {
             CompoundTag entry = new CompoundTag();
             entry.putUUID("Host", id);
             if (hostDue.containsKey(id)) entry.putLong("Next", hostDue.get(id));
+            if (soloCheckedDay.containsKey(id)) entry.putLong("LastPersonalDay", soloCheckedDay.get(id));
             if (alerts.containsKey(id)) entry.putInt("Warning", alerts.get(id));
             if (libraries.contains(id)) entry.putBoolean("Library", true);
             hosts.add(entry);
         }
         root.put("Receptions", hosts);
+        ListTag bookings = new ListTag();
+        for (var b:personalBookings.values()) {
+            CompoundTag row=new CompoundTag();
+            row.putUUID("Person",b.person()); row.putUUID("Source",b.source()); row.putUUID("Host",b.host());
+            row.putLong("Day",b.day()); bookings.add(row);
+        }
+        root.put("PersonalBookings",bookings);
         root.putLong("NextFounding", this.nextFounding);
         root.putLong("LastClock", this.lastClock);
         ListTag factionsTag = new ListTag();
@@ -258,6 +325,11 @@ public final class ForeignVisitsData extends SavedData {
             factionsTag.add(entry);
         }
         root.put("Factions", factionsTag);
+        ListTag received = new ListTag();
+        for (UUID id : receivedExiles) {
+            CompoundTag arrival = new CompoundTag(); arrival.putUUID("Source", id); received.add(arrival);
+        }
+        root.put("ReceivedExiles", received);
         ListTag routesTag = new ListTag();
         this.nextVisit.forEach((route, due) -> {
             CompoundTag entry = saveRoute(route);
@@ -315,6 +387,8 @@ public final class ForeignVisitsData extends SavedData {
             CompoundTag entry = saveRoute(visit.route());
             entry.putUUID("Id", visit.id());
             entry.putLong("EndsAt", visit.endsAt());
+            UUID traveler = namedTravelers.get(visit.id());
+            if (traveler != null) entry.putUUID("Traveler", traveler);
             entry.putBoolean("SurvivingReturn", survivingReturns.contains(visit.id()));
             ListTag members = new ListTag();
             visit.remaining().forEach((id, named) -> {
@@ -345,6 +419,7 @@ public final class ForeignVisitsData extends SavedData {
     public static ForeignVisitsData load(CompoundTag root, HolderLookup.Provider registries) {
         ForeignVisitsData data = new ForeignVisitsData();
         data.nextFounding = root.contains("NextFounding") ? root.getLong("NextFounding") : Long.MIN_VALUE;
+        data.journeys.load(root);
         data.lastClock = root.contains("LastClock") ? root.getLong("LastClock") : Long.MIN_VALUE;
         for (Tag item : root.getList("Factions", Tag.TAG_COMPOUND)) {
             CompoundTag tag = (CompoundTag) item;
@@ -439,6 +514,7 @@ public final class ForeignVisitsData extends SavedData {
             if (!members.isEmpty()) {
                 UUID id = tag.getUUID("Id");
                 data.visits.put(id, new Visit(id, route, tag.getLong("EndsAt"), members));
+                if (tag.hasUUID("Traveler")) data.namedTravelers.put(id,tag.getUUID("Traveler"));
                 if (tag.getBoolean("SurvivingReturn")) data.survivingReturns.add(id);
             }
         }
@@ -446,11 +522,35 @@ public final class ForeignVisitsData extends SavedData {
             CompoundTag entry = (CompoundTag) item;
             if (!entry.hasUUID("Host")) continue;
             UUID host = entry.getUUID("Host");
+            if (entry.contains("LastPersonalDay")) data.soloCheckedDay.put(host,entry.getLong("LastPersonalDay"));
             if (entry.contains("Next")) data.hostDue.put(host, entry.getLong("Next"));
             if (entry.contains("Warning")) data.alerts.put(host, Math.max(-1, entry.getInt("Warning")));
             if (entry.getBoolean("Library")) data.libraries.add(host);
         }
+        for (Tag t:root.getList("PersonalBookings",Tag.TAG_COMPOUND)) {
+            CompoundTag row=(CompoundTag)t;
+            if(row.hasUUID("Person") && row.hasUUID("Source") && row.hasUUID("Host")) {
+                UUID person=row.getUUID("Person");
+                data.personalBookings.put(person,new PersonalJourneys.Booking(person,row.getUUID("Source"),row.getUUID("Host"),row.getLong("Day")));
+            }
+        }
+        for (Tag t : root.getList("ReceivedExiles",Tag.TAG_COMPOUND)) {
+            CompoundTag row = (CompoundTag)t;
+            if (row.hasUUID("Source")) data.receivedExiles.add(row.getUUID("Source"));
+        }
         data.world.load(root);
+        // Only dated receipts for this exact living leader, after the recorded fall, establish
+        // a legacy refugee visit. A future scheduled exileDue did not mean anyone had arrived.
+        if (!root.contains("ReceivedExiles")) {
+            for (var place:data.world.places.values()) {
+                var faction=data.factions.get(place.id);
+                if(!place.fallen || faction==null || place.fallenDay<0)continue;
+                if(data.world.history.forTown(place.id).stream().anyMatch(f ->
+                        "arrival".equals(f.kind()) && f.day()>place.fallenDay && place.id.equals(f.from())
+                        && faction.personId().equals(f.person()) && f.to()!=null && !data.factions.containsKey(f.to())))
+                    data.receivedExiles.add(place.id);
+            }
+        }
         // Only actual visits and stored two-sided relations prove an old local town already met
         // a faction. Routes include prospective appointments and must not reveal undiscovered places.
         if (!root.getCompound("World").contains("Discovered")) {

@@ -38,7 +38,7 @@ public final class PracticeObserver {
                 && townId != null && townId.equals(mentor.getIdentity().townId())
                 && content != null && content.isStuck()
                 && content.draft() instanceof BookDraft.Perk perk
-                && perk.professionId().equals(mentor.getProfession().getSerializedName());
+                && com.bmf.bmfstown.book.KnowledgeBooks.supports(perk, mentor.getProfession());
     }
 
     /** 战士杀敌 / 工人合成等"对应职业行为"结算点调用。 */
@@ -57,7 +57,7 @@ public final class PracticeObserver {
             if (content == null
                     || !content.isStuck()
                     || !(content.draft() instanceof BookDraft.Perk perk)
-                    || !perk.professionId().equals(profession.getSerializedName())) {
+                    || !com.bmf.bmfstown.book.KnowledgeBooks.supports(perk, profession)) {
                 continue; // 学者手里的书不是这个职业的
             }
             boolean sharedPractice = isEligibleMentor(scholar, worker) && scholar.hasLineOfSight(worker);

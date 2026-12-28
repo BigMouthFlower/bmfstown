@@ -24,7 +24,7 @@ import java.util.UUID;
 public final class CaravanPackets {
     private CaravanPackets() {}
 
-    public enum Action { BEFORE, NEXT, EXCHANGE, HELP, PRESENT, ANIMAL, ROB, SETTLE, REFRESH, CHOOSE, ADD, REMOVE, CONFIRM, CANCEL }
+    public enum Action { BEFORE, NEXT, EXCHANGE, HELP, PRESENT, ANIMAL, ROB, SETTLE, REFRESH, CHOOSE, ADD, REMOVE, CONFIRM, CANCEL, DECLINE_SETTLEMENT }
 
     /** Display only: low four stock bits stay with the lot. No new field or action on the wire. */
     public enum Robbery {

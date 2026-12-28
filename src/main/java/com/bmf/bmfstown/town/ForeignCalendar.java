@@ -225,7 +225,7 @@ public final class ForeignCalendar {
             ForeignVisitsData.Route route = new ForeignVisitsData.Route(source, host.id());
             Appointment ap = data.pendingAppointment(route);
             boolean visiting = data.visits.values().stream()
-                    .anyMatch(v -> v.route().equals(route) && now < v.endsAt());
+                    .anyMatch(v -> v.route().equals(route) && !data.namedTravelers.containsKey(v.id()) && now < v.endsAt());
             int year, season, dayOfSeason;
             long startDay, endDay, due;
             State state;

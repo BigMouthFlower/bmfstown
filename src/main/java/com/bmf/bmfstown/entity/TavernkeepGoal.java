@@ -672,7 +672,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 // 上酒经验（#112 修订用户拍板 +10）：酒到客人手才算服务完成；
                 // 自我闭环分支（酒保自己就是客人）不算
                 int xp = Config.TAVERN_XP_PER_SERVE.get();
-                this.resident.addSkillXp(SkillType.COOKING, xp);
+                com.bmf.bmfstown.book.KnowledgeWork.completed(this.resident,com.bmf.bmfstown.entity.profile.ProfessionType.TAVERNKEEP);
+        this.resident.addSkillXp(SkillType.COOKING, xp);
                 // 终身统计（2026-11-28）：一杯算一次（与经验同一结算点、同一口径）
                 this.resident.getLedger().add(
                         com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.DRINKS_SERVED, 1);
@@ -1802,8 +1803,12 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             case ARRIVED -> {
             }
         }
-        com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.kegPos);
+        com.bmf.bmfstown.leisure.SharedPresence.attending(this.resident, this.kegPos);
         if (this.pourCooldown > 0) {
+            // Only count preparation for a real pour, not the pause after the last one.
+            if (this.pourIndex < this.brewPlan.extraSources() + this.brewPlan.extraIngredients().size()) {
+                com.bmf.bmfstown.entity.profile.HungerSystem.worked(this.resident);
+            }
             this.pourCooldown--;
             return;
         }
@@ -1825,6 +1830,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 backToScan();
                 return;
             }
+            com.bmf.bmfstown.entity.profile.HungerSystem.worked(this.resident);
             ItemStack rem = pourRemainder(src);
             cargo().set(this.pourIndex,
                     rem == null || rem.isEmpty() ? ItemStack.EMPTY : rem);
@@ -1849,6 +1855,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                 backToScan();
                 return;
             }
+            com.bmf.bmfstown.entity.profile.HungerSystem.worked(this.resident);
             cargo().set(sources + ing, ItemStack.EMPTY); // 原物件销账防复制回窖
             this.resident.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
             level.playSound(null, this.kegPos, net.minecraft.sounds.SoundEvents.ITEM_FRAME_ADD_ITEM,
@@ -3108,7 +3115,10 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
 
     /** 实例包装：取本酒保的烹调线效率（步进=劳动节奏）。 */
     private int brewStepTicks(int base, int floor) {
-        return ResidentEfficiency.acceleratedTicks(base, floor, cookEfficiencyOf(this.resident));
+        double factor=cookEfficiencyOf(this.resident);
+        return com.bmf.bmfstown.book.KnowledgeWork.adjustsWork(this.resident)
+                ? Math.max(floor,ResidentEfficiency.timed(base,factor))
+                : ResidentEfficiency.acceleratedTicks(base,floor,factor);
     }
 
     /**
@@ -3178,7 +3188,8 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
                     && level.getEntity(owner) instanceof Resident brewed) {
                 earner = brewed; // 归属投料人
             }
-            earner.addSkillXp(SkillType.COOKING, xp);
+            com.bmf.bmfstown.book.KnowledgeWork.completed(earner,com.bmf.bmfstown.entity.profile.ProfessionType.TAVERNKEEP);
+        earner.addSkillXp(SkillType.COOKING, xp);
             // 耗时全账（#112 终版）：投料劳动段 + 发酵实际耗时 vs 原速对照
             // （提速效果直接看两个数差；催熟会压短"实际"——对比效率请自然酿）。
             // 全部先格式化成字符串再进占位符——%.1f 吃 long 会崩 tick

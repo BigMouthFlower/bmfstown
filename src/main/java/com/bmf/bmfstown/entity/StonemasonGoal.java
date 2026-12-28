@@ -681,6 +681,7 @@ public class StonemasonGoal extends Goal {
             this.pending.add(stack);
             left -= stack.getCount();
         }
+        com.bmf.bmfstown.book.KnowledgeWork.completed(this.resident,com.bmf.bmfstown.entity.profile.ProfessionType.STONEMASON);
         this.resident.addSkillXp(ProfessionType.STONEMASON.mainSkill(), round.count() * Config.SALVAGE_XP_PER_UNIT.get());
         if (round.carved().isEmpty()) this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.MATERIALS_SAVED, round.count());

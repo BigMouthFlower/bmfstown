@@ -25,6 +25,10 @@ public final class Config {
 
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 
+    public static final ModConfigSpec.IntValue FOREIGN_PERSONAL_DAYS = BUILDER
+            .comment("Duration of independent visits, in game days").defineInRange("foreign.personalStayDays", 8, 1, Integer.MAX_VALUE);
+    public static final ModConfigSpec.IntValue FOREIGN_CARAVAN_DAYS = BUILDER
+            .comment("Duration of caravan visits, in game days").defineInRange("foreign.caravanStayDays", 3, 1, Integer.MAX_VALUE);
     public static final ModConfigSpec.BooleanValue FOREIGN_ALLOWED_HOSTILE = BUILDER
             .comment("允许敌对外镇派遣使者和来袭", "Allow hostile foreign envoys and raids")
             .define("foreign.allowedHostile", true);
@@ -48,29 +52,25 @@ public final class Config {
             .comment("镇民感知范围（方块）", "Resident follow range in blocks")
             .defineInRange("residentAttributes.followRange", 32.0D, 4.0D, 256.0D);
 
-    /**
-     * 领地内漫步速度 = <b>正常档</b>（0.6 = 村民步速的 60%）。
-     *
-     * <p>2026-11-27 用户拍板统一为三档（见 {@link Speeds}）：<b>日常一切走动都是这一档</b>
-     * ——漫步、睡觉、进酒馆、还杯、取书、送货、进镇、站岗。用户原话：
-     * <i>"其他的我觉得都应该是 0.6……别的就是你突然一个快走，就是很突兀很奇怪"</i>。
-     *
-     * <p>速度差现在只用来说明"他这会儿有事"：逃跑/回领地是急促档，
-     * 跟随是奔跑档。<b>不许再出现第四种日常速度。</b>
-     */
+    /** Common land gait baseline. */
     public static final ModConfigSpec.DoubleValue STROLL_SPEED = BUILDER
-            .comment("镇民日常走动速度（正常档，0.6 = 村民步速的六成）",
-                    "Resident normal-pace walk speed (0.6 = 60% of villager pace)")
+            .comment("镇民陆地步行基准（默认 0.6）；疾跑在同一基准上应用原版加成。","Resident land walking baseline (default 0.6); sprinting uses the vanilla modifier.")
             .defineInRange("residentAttributes.strollSpeed", 0.6D, 0.05D, 4.0D);
 
     // ==========================================================
     //  饥饿与进食
     // ==========================================================
 
-    /** 每掉 1 点饥饿需要的 tick 数（1200 = 1 分钟/点）。 */
+    /** 单位有效工时的食物消耗度；原版动作分别结算。 */
+    public static final ModConfigSpec.DoubleValue WORK_EXHAUSTION = BUILDER
+            .comment("Exhaustion per tick of actual occupation work; does not apply to waiting or movement.")
+            .defineInRange("hunger.workExhaustion", 0.0025D, 0D, 4D);
+
+    /** Legacy config key retained; idle time no longer consumes nutrition. */
+    @Deprecated
     public static final ModConfigSpec.IntValue HUNGER_TICKS_PER_POINT = BUILDER
-            .comment("每掉 1 点饥饿的 tick 数（1200 = 每分钟 1 点）",
-                    "Ticks per hunger point (1200 = 1 point per minute)")
+            .comment("旧版本固定饥饿间隔：为兼容旧配置保留，已不生效。",
+                    "Legacy passive hunger interval, retained for old configurations; no effect.")
             .defineInRange("hunger.ticksPerPoint", 1200, 20, 24000);
 
     /** 两口进食之间的最小间隔（tick）。 */
@@ -393,15 +393,9 @@ public final class Config {
             .comment("领地逃逸检查的频率（tick）", "Territory escape check interval (ticks)")
             .defineInRange("ai.townCheckIntervalTicks", 20, 1, 200);
 
-    /**
-     * <b>急促档</b>（1.15）：逃跑 / 逃逸后回领地 / 追击。
-     *
-     * <p>2026-11-27 起不再单独表示"回领地"，而是三档里"他这会儿有事"的那一档
-     * （见 {@link Speeds#hurry()}）。键名与配置路径保留（玩家的 toml 不断档）。
-     */
+    /** Legacy configuration; not a resident land gait. */
     public static final ModConfigSpec.DoubleValue RETURN_HOME_SPEED = BUILDER
-            .comment("急促档移速：逃跑 / 逃逸后回领地 / 追击（介于常速与奔跑之间）",
-                    "Hurry pace: fleeing, returning to territory, chasing (between normal and sprint)")
+            .comment("旧配置：保留非镇民单位的急行速度。镇民回镇和追击使用实际疾跑。","Legacy pace for non-resident mobs; residents use actual sprinting.")
             .defineInRange("ai.returnHomeSpeed", 1.15D, 0.05D, 4.0D);
 
     /** 觅食一次从箱子里拿几个食物。 */
@@ -473,16 +467,9 @@ public final class Config {
             .comment("站岗活动半径（格）", "Guard post patrol radius (blocks)")
             .defineInRange("warrior.guardRadius", 10, 2, 64);
 
-    /**
-     * <b>奔跑档</b>（1.3 ≈ 玩家疾跑）：<b>只给跟随</b>。
-     *
-     * <p>跟的是会动的东西，慢一档就永远追不上（战士跟随玩家、学者跟随同行、
-     * 追击敌对生物都读这一档，见 {@link Speeds#follow()}）。键名保留历史名，
-     * 玩家已有 toml 不受影响。
-     */
+    /** Legacy configuration; not a resident land gait. */
     public static final ModConfigSpec.DoubleValue WARRIOR_FOLLOW_SPEED = BUILDER
-            .comment("奔跑档移速：跟随玩家 / 跟随同行 / 追击生物（1.3 ≈ 玩家疾跑）",
-                    "Sprint pace: following a player or resident, chasing mobs (1.3 ~ player sprint)")
+            .comment("旧配置：保留非镇民单位的跟随速度。镇民追赶时使用实际疾跑。","Legacy follow pace for non-resident mobs; residents use actual sprinting.")
             .defineInRange("warrior.followSpeed", 1.3D, 0.05D, 4.0D);
 
     // 站岗巡逻移速已归入正常档（2026-11-27 用户拍板"站岗 0.6 也够了"），

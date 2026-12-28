@@ -29,6 +29,114 @@ public final class ForeignWorldTests {
     private static final long DAY = 24_000L;
     private static final long START = 100 * DAY;
 
+    @GameTest(template=TEMPLATE,batch="foreignCulture")
+    public static void paidPublicationDeliveryAndReplay(GameTestHelper h) {
+        UUID a=new UUID(1,3), b=new UUID(2,4), writer=new UUID(3,5);
+        var econ=new ForeignEconomy.WorldState();
+        var supply=new java.util.EnumMap<ForeignEconomy.Good,Integer>(ForeignEconomy.Good.class);
+        for(var id:List.of(a,b)){var t=new ForeignEconomy.TownState();t.id=id;t.population=24;
+            t.remainingSupply.put(1L,id.equals(a)?supply:new java.util.EnumMap<>(ForeignEconomy.Good.class));econ.towns.put(id,t);}
+        var state=new com.bmf.bmfstown.entity.domain.KnowledgeState();
+        var scholar=new ForeignCulture.Actor(writer,"Test",ProfessionType.SCHOLAR,3500,()->state,k->{});
+        var origin=new ForeignCulture.Community(a,List.of("minecraft:plains"),List.of(scholar));
+        var recipient=new ForeignCulture.Community(b,List.of(),List.of());
+        var culture=new ForeignCulture();
+        for(int q=0;q<16;q++)culture.advance(econ,List.of(origin,recipient),List.of(),q*24L,0,5);
+        h.assertTrue(culture.shelves.get(a).volumes.isEmpty(),"books appeared without material");
+        supply.put(ForeignEconomy.Good.WOOD,64);
+        for(int q=16;q<216;q++) {
+            var trade=new ForeignEconomy.Event(ForeignEconomy.EventType.GOODS_ARRIVED,q,b,a,ForeignEconomy.Good.WOOD,1,"shipment="+q,"");
+            culture.advance(econ,List.of(recipient,origin),List.of(trade),q*24L,0,5);
+            int balance=supply.get(ForeignEconomy.Good.WOOD);
+            culture.advance(econ,List.of(origin,recipient),List.of(trade),q*24L,0,5);
+            culture.advance(econ,List.of(origin,recipient),List.of(),(q-1)*24L,0,5);
+            h.assertTrue(supply.get(ForeignEconomy.Good.WOOD)==balance,"repeated season spent the materials twice");
+        }
+        var src=culture.shelves.get(a);var dst=culture.shelves.get(b);
+        h.assertTrue(src.authored>0&&dst.received>0&&src.learned>0,"no actual writing, study or manuscript transfer");
+        h.assertTrue(src.authored+src.transcribed==64-supply.get(ForeignEconomy.Good.WOOD),"writing cost does not match actual outputs");
+        for(var v:dst.volumes.values()) h.assertTrue(v.scribe().equals(writer)&&src.volumes.values().stream().anyMatch(o->
+            o.work().equals(v.work())&&!o.id().equals(v.id())&&o.author().equals(v.author())),"copies changed author/work or removed original");
+        var gson=new com.google.gson.GsonBuilder().enableComplexMapKeySerialization().create();
+        var clone=gson.fromJson(gson.toJson(culture),ForeignCulture.class);
+        h.assertTrue(gson.toJson(culture).equals(gson.toJson(clone)),"culture snapshot failed to roundtrip");
+        var lost=new ForeignEconomy.Event(ForeignEconomy.EventType.TOWN_COLLAPSED,217,a,null,null,0,"","");
+        culture.advance(econ,List.of(),List.of(lost),217*24L,0,5);
+        h.assertTrue(src.volumes.isEmpty()&&!dst.volumes.isEmpty(),"collapse erased another town's independent copies");
+        h.succeed();
+    }
+    @GameTest(template=TEMPLATE,batch="foreignCulture")
+    public static void matureScholarsWriteRegionalBooksAfterGeneralShelvesFill(GameTestHelper h){
+        var c=new ForeignCulture();var market=new ForeignEconomy.WorldState();UUID town=new UUID(61,91);
+        var row=new ForeignEconomy.TownState();row.id=town;row.population=12;market.towns.put(town,row);
+        var goods=new java.util.EnumMap<ForeignEconomy.Good,Integer>(ForeignEconomy.Good.class);goods.put(ForeignEconomy.Good.WOOD,1000);row.remainingSupply.put(1L,goods);
+        var state=new com.bmf.bmfstown.entity.domain.KnowledgeState();
+        var author=new ForeignCulture.Actor(new UUID(18,8),"Writer",ProfessionType.SCHOLAR,4000,()->state,k->{});
+        var rookie=new ForeignCulture.Actor(new UUID(22,1),"Fighter",ProfessionType.WARRIOR,249,()->state,k->{});
+        var master=new ForeignCulture.Actor(rookie.id(),rookie.name(),rookie.job(),7500,()->state,k->{});
+        var novices=new ForeignCulture.Community(town,List.of("minecraft:snowy_plains"),List.of(author,rookie));
+        for(int q=0;q<180;q++)c.advance(market,List.of(novices),List.of(),24L*q,0,5);
+        var shelf=c.shelves.get(town);int before=shelf.volumes.size();
+        h.assertTrue(before==ForeignCulture.room(row),"general shelf did not fill for the regression fixture");
+        var experts=new ForeignCulture.Community(town,novices.biomes(),List.of(author,master));
+        for(int q=180;q<380;q++)c.advance(market,List.of(experts),List.of(),24L*q,100,5);
+        h.assertTrue(shelf.volumes.values().stream().anyMatch(v->"snow_steps".equals(v.special())&&v.author().equals(author.id())&&v.origin().equals(town)),
+              "an eligible home author and legend at a full snowy-town library could not publish the snow title");
+        h.assertTrue(shelf.volumes.values().stream().noneMatch(v->"poison_field_guide".equals(v.special())||"wilderness_survival".equals(v.special())),"wrong biome or reserved profession original");
+        h.assertTrue(shelf.volumes.size()<=before+com.bmf.bmfstown.book.SpecialBookRegistry.allRegistered().size()&&shelf.authored==1000-goods.get(ForeignEconomy.Good.WOOD),"unbounded or unpaid special volumes");
+        h.succeed();
+    }
+    @GameTest(template=TEMPLATE,batch="foreignCulture")
+    public static void actualCareerChangeKeepsEarlierExperience(GameTestHelper h){
+        var s=new ForeignChronicle.Simulation();s.total=20;s.end=480;
+        var town=new UUID(5,9);var site=new ForeignChronicle.Site();site.id=town;
+        site.geo=new ForeignGeography("minecraft:overworld",0,0,List.of(),List.of("minecraft:oak_log","minecraft:stone"));
+        var row=new ForeignEconomy.TownState();row.id=town;row.population=28;s.market.towns.put(town,row);
+        int warrior=java.util.Arrays.asList(ForeignWorld.BACKGROUND_PROFESSIONS).indexOf(ProfessionType.WARRIOR);
+        for(int i=0;i<5;i++)site.roster.add(new ForeignChronicle.Career(new UUID(10,i),0,-1000,20000,warrior));
+        for(long d=96;d<96*32;d+=96)ForeignCareers.prehistory(s,site,d);
+        h.assertTrue(!s.culture.careers.isEmpty()&&!s.culture.careers.containsKey(site.roster.getFirst().id()),"missing actual labor vacancy or reassigned leader");
+        var record=site.roster.stream().filter(c->s.culture.careers.containsKey(c.id())).findFirst().orElseThrow();
+        long last=s.culture.careers.get(record.id()).getLast().day();long[] total={0};var skills=new java.util.HashSet<ProfessionType>();
+        ForeignCareers.periods(s,record,last+8,(job,months,slow)->{skills.add(job); total[0]+=months;});
+        h.assertTrue(skills.size()>=2 && total[0]==(last+8)/8,"professional change reset old work or credited old work to new job");
+        h.succeed();
+    }
+    @GameTest(template=TEMPLATE,batch="foreignCulture")
+    public static void cultureCannotSpendMerchantCommitments(GameTestHelper h) {
+        var d=new ForeignVisitsData();var e=d.world.chronicle.liveEconomy();var commerce=d.world.chronicle.commerce();
+        var row=new ForeignEconomy.TownState();row.id=UUID.randomUUID();row.population=20;e.towns.put(row.id,row);
+        var g=ForeignEconomy.Good.WOOD;var goods=new java.util.EnumMap<ForeignEconomy.Good,Integer>(ForeignEconomy.Good.class);
+        goods.put(g,2);row.remainingSupply.put(41L,goods);var visit=UUID.randomUUID();
+        h.assertTrue(commerce.reserve(d,visit,row.id,41L,Map.of(g,1)).get(g)==1,"no merchant reservation");
+        h.assertTrue(commerce.consumeBatch(d,null,row.id,41L,g,1),"valid sale blocked");
+        h.assertTrue(!ForeignCulture.material(row,d),"paid or reserved stock became a free writing kit");
+        h.assertTrue(commerce.consumeBatch(d,visit,row.id,41L,g,1),"scholar consumed a contracted trade");
+        h.assertTrue(commerce.availableSupply(d,row.id,41L).get(g)==0&&!ForeignCulture.material(row,d),"already delivered stock spent again");
+        var job=ProfessionType.WARRIOR;var n=new com.bmf.bmfstown.entity.domain.KnowledgeState();
+        var novice=new ForeignCulture.Actor(new UUID(4,5),"A",job,1200,()->n,k->{});
+        var legend=new ForeignCulture.Actor(new UUID(4,5),"A",job,SkillTiers.floorXp(SkillTiers.MAX_TIER),()->n,k->{});
+        var book=com.bmf.bmfstown.book.SpecialBookRegistry.byId("warrior_missile_guard").draft();
+        h.assertTrue(!ForeignCulture.supported(book,List.of(novice))&&ForeignCulture.supported(book,List.of(legend)),"skill book bypassed legend/practice requirement");
+        h.succeed();
+    }
+    @GameTest(template=TEMPLATE,batch="foreignCulture")
+    public static void copyDistinguishesWorkFromVolume(GameTestHelper h){
+        UUID home=new UUID(3,7), writer=new UUID(4,8), work=new UUID(9,13), volume=new UUID(10,14);
+        var original=ForeignCulture.item(h.getLevel(),new ForeignCulture.Volume(volume,work,writer,"Test",home,-20,"",31,null,"",-20,""));
+        var draft=new net.minecraft.world.item.ItemStack(com.bmf.bmfstown.ModItems.WRITING_BOOK.get());
+        ForeignCulture.copyIdentity(original,draft);
+        var out=original.copy();
+        ForeignCulture.copyIdentity(draft,out);
+        var a=original.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("BmfWork");
+        var b=draft.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("BmfWork");
+        var c=out.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("BmfWork");
+        h.assertTrue(a.getUUID("Work").equals(b.getUUID("Work"))&&!a.getUUID("Volume").equals(b.getUUID("Volume"))&&b.equals(c),"work/copy identity lost at binding");
+        h.assertTrue(c.getLong("Written")==-20&&c.getUUID("Origin").equals(home),"historical authoring lost");
+        h.assertTrue(!ForeignCulture.allowed("unlock.alchemy.nausea")&&!ForeignCulture.allowed("wilderness_survival"),"restricted title in publication pool");
+        h.succeed();
+    }
+
     private static Town host(ServerLevel level, int x) {
         return new Town(UUID.randomUUID(), "Test", "Tester", level.dimension().location().toString(),
                 new BlockPos(x - 9, 10, -9), new BlockPos(x + 9, 20, 9));

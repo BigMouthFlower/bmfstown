@@ -73,7 +73,7 @@ final class HazardEscapeGoal extends Goal {
         // 擦边时中心格已安全，原版会判断「已到达」。仍需向格心挪开这几厘米。
         if (NavOps.isStandable(level, from)) {
             navigation.stop();
-            resident.getMoveControl().setWantedPosition(from.getX() + .5, from.getY(), from.getZ() + .5, Speeds.hurry());
+            ResidentSwimControl.steerUrgently(resident,from.getX()+.5,from.getY(),from.getZ()+.5);
             return;
         }
         if (!resident.onGround() && !resident.isInLiquid() && !resident.isInPowderSnow) return;
@@ -87,7 +87,7 @@ final class HazardEscapeGoal extends Goal {
         navigation.stop();
         if (exits.isEmpty()) return;
         var path = navigation.createPath(exits, 0);
-        if (path != null && path.canReach()) navigation.moveTo(path, Speeds.hurry());
+        if (path != null && path.canReach()) LandGait.route(resident,path);
     }
 
     @Override

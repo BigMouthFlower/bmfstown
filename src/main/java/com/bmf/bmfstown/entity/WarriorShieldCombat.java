@@ -598,6 +598,7 @@ final class WarriorShieldCombat {
                 }
             }
             super.tick();
+            LandGait.path(resident, true);
         }
 
         private boolean guardAlly(Resident r) {
@@ -626,6 +627,7 @@ final class WarriorShieldCombat {
             } else if (now >= nextEscortPath) {
                 nextEscortPath = now + 10;
                 r.getNavigation().moveTo(ward, guardSpeed);
+                LandGait.follow(r, ward);
             }
             return true;
         }

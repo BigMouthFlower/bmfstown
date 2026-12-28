@@ -165,18 +165,18 @@ public final class LibraryReturns {
         if (town == null || !town.dimension().equals(level.dimension().location().toString())) {
             return List.of();
         }
-        List<BlockPos> shelves = new ArrayList<>();
-        for (TownZone zone : town.zones(TownWandMode.WORK)) {
-            for (BlockPos pos : TownZone.iterate(zone)) {
-                if (!level.hasChunkAt(pos)) {
-                    continue;
+        // Shelves are block entities; do not probe each air block in large/tall rooms or load a chunk.
+        var shelves = new java.util.LinkedHashSet<BlockPos>();
+        for (TownZone z : town.zones(TownWandMode.WORK)) {
+            for (int x=z.min().getX() >> 4; x <= (z.max().getX() >> 4); x++)
+                for (int cz=z.min().getZ() >> 4; cz <= (z.max().getZ() >> 4); cz++) {
+                    var chunk=level.getChunkSource().getChunkNow(x,cz);
+                    if(chunk!=null)for(var entry:chunk.getBlockEntities().entrySet())
+                        if(z.contains(entry.getKey()) && entry.getValue() instanceof ChiseledBookShelfBlockEntity)
+                            shelves.add(entry.getKey().immutable());
                 }
-                if (level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity) {
-                    shelves.add(pos.immutable());
-                }
-            }
         }
-        return shelves;
+        return shelves.stream().sorted(java.util.Comparator.comparingLong(BlockPos::asLong)).toList();
     }
 
     private static int firstEmptySlot(ChiseledBookShelfBlockEntity shelf) {
@@ -231,18 +231,14 @@ public final class LibraryReturns {
      * 失败时原堆原样保留（仍带标记），绝不丢失或重复。
      */
     public static boolean tryShelve(ServerLevel level, Resident resident, ItemStack stack) {
-        if (level == null || resident == null || !isEligibleBook(stack) || !isPendingReturn(stack)) {
-            return false;
-        }
-        if (!stack.is(ItemTags.BOOKSHELF_BOOKS)) {
-            return false;
-        }
-        UUID townId = resident.getIdentity().townId();
-        if (townId == null) {
-            return false;
-        }
+        return resident != null && tryShelve(level, resident.getIdentity().townId(), resident.blockPosition(), stack);
+    }
+
+    /** Visitors return a real loan to the host library, never to a guessed home town. */
+    public static boolean tryShelve(ServerLevel level, UUID townId, BlockPos from, ItemStack stack) {
+        if (level == null || townId == null || from == null || !isEligibleBook(stack)
+                || !isPendingReturn(stack) || !stack.is(ItemTags.BOOKSHELF_BOOKS)) return false;
         List<BlockPos> shelves = new ArrayList<>(loadedWorkShelves(level, townId));
-        BlockPos from = resident.blockPosition();
         shelves.sort(Comparator.comparingDouble(pos -> from.distSqr(pos)));
         for (BlockPos pos : shelves) {
             if (!level.hasChunkAt(pos)

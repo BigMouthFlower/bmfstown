@@ -70,6 +70,34 @@ public final class WaterEscapeTests {
             h.assertTrue(r.isAlive() && !r.isInWater() && r.onGround() && r.getY()>=shore.getY()-.1 && r.position().subtract(start).horizontalDistanceSqr()>25,"must traverse pool and reach dry bank");
         });
     }
+    /** The compact collision body must accompany actual water travel, not just a visual flag. */
+    @GameTest(template=ROOM,timeoutTicks=760)
+    public static void strokesSurfaceBreatheAndResumeStanding(GameTestHelper h) {
+        for (int x=0;x<=12;x++) for (int z=0;z<=10;z++) {
+            h.setBlock(x,0,z,Blocks.STONE);
+            boolean edge=x==0 || x==12 || z==0 || z==10;
+            for (int y=1;y<=5;y++) h.setBlock(x,y,z,edge?Blocks.GLASS:
+                    y<=3 ? x>=10?Blocks.STONE:Blocks.WATER : Blocks.AIR);
+        }
+        var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,1,5));
+        r.setAirSupply(100);
+        final double[] first={Double.NaN,0}; final boolean[] breaths={false};
+        var shore=h.absolutePos(new BlockPos(10,4,5));
+        h.succeedWhen(()->{
+            if (r.isAlive() && r.isInWater() && r.isSwimming()
+                    && r.hasPose(net.minecraft.world.entity.Pose.SWIMMING)
+                    && r.getBbHeight()<0.75 && r.getEyeHeight()<0.55) {
+                if (Double.isNaN(first[0])) first[0]=r.getX();
+                first[1]=Math.max(first[1],r.getX()-first[0]);
+                if (!r.isEyeInFluid(net.minecraft.tags.FluidTags.WATER) && r.getAirSupply()>100) breaths[0]=true;
+            }
+            h.assertTrue(first[1]>1.25 && breaths[0] && r.isAlive() && r.onGround() && !r.isInWater()
+                    && r.hasPose(net.minecraft.world.entity.Pose.STANDING) && r.getBbHeight()>1.4
+                    && r.getBlockX()>=shore.getX() && r.getY()>=shore.getY()-.04,
+                    "swim, breathe, then complete supported landfall with standing body; swimX="+first[1]
+                    +" air="+r.getAirSupply()+" breathed="+breaths[0]+" pose="+r.getPose()+" box="+r.getBbHeight());
+        });
+    }
     @GameTest(template=ROOM,timeoutTicks=115)
     public static void residentLeavesTwoLitChargesBeforeDetonation(GameTestHelper h){
         for(int x=0;x<=12;x++)for(int z=0;z<=10;z++){

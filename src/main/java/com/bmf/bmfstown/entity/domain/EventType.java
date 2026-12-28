@@ -128,7 +128,9 @@ public enum EventType implements SpeakTrigger {
     WORK_NOTICED,
     COMBAT_RESCUE_THANKS,
     COMBAT_RESCUE_HELPED,
-    WORK_REFINED_RECOGNIZED;
+    WORK_REFINED_RECOGNIZED,
+    QUIXOTE_ADVENTURE,
+    CASE_CAUTION;
 
 
     @Override

@@ -144,6 +144,8 @@ public class AlchemistGoal extends Goal {
     @Nullable
     private Need pendingNeed;
     private int brewStallTicks;
+    private static final int HANDLING_TICKS = 8;
+    private int handlingTicks;
     /** 连续"收走重装"失败计数（起酿成功即清零）。 */
     private int stallRetries;
 
@@ -440,6 +442,7 @@ public class AlchemistGoal extends Goal {
 
     @Override
     public void stop() {
+        handlingTicks = 0;
         this.workstation.reset();
         this.running = false;
         WorkIcon.BREW.workshop(this.resident, false);
@@ -533,10 +536,12 @@ public class AlchemistGoal extends Goal {
         String orderKey = this.townOrder.key();
         if (!this.townOrder.active() && !orderKey.equals(this.currentOrderKey)) {
             this.currentOrderKey = orderKey;
+            handlingTicks = 0;
             onOrderChanged(level);
         }
         if ((this.phase == Phase.LOAD || this.phase == Phase.BREW || this.phase == Phase.TAKE)
                 && !reachStand()) {
+            handlingTicks = 0;
             WorkIcon.BREW.workshop(this.resident, false);
             return;
         }
@@ -1372,9 +1377,19 @@ public class AlchemistGoal extends Goal {
     }
 
     /** 把货列里的料装进酿造台（瓶 0-2、地狱疣 3、烈焰粉 4 若空；#84 料在货列）。 */
+    // Each batch has one handling interval. Only the final tick moves items.
+    private boolean finishedHandling() {
+        if (handlingTicks == 0) resident.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        com.bmf.bmfstown.entity.profile.HungerSystem.worked(resident);
+        if (++handlingTicks < HANDLING_TICKS) return false;
+        handlingTicks = 0;
+        return true;
+    }
+
     private void tickLoad(ServerLevel level) {
         BrewingStandBlockEntity stand = standAt(level);
         if (stand == null) {
+            handlingTicks = 0;
             Component reason = WorkReasons.reason("station", WorkReasons.block(Blocks.BREWING_STAND));
             WorkReasons.set(this.resident, reason);
             if (this.townOrder.active()) {
@@ -1387,6 +1402,16 @@ public class AlchemistGoal extends Goal {
         WorkReasons.clear(this.resident);
         if (this.townOrder.active()) {
             this.townOrder.clearReport(level);
+        }
+        boolean hasBottles = (stand.getItem(0).isEmpty() || stand.getItem(1).isEmpty() || stand.getItem(2).isEmpty())
+                && findCargo(waterBottleTest()) >= 0;
+        boolean hasFuel = stand.getItem(4).isEmpty() && findCargo(stack -> stack.is(Items.BLAZE_POWDER)) >= 0;
+        boolean hasIngredient = stand.getItem(3).isEmpty() && stepIndex < steps.size()
+                && findCargo(stack -> stack.is(steps.get(stepIndex))) >= 0;
+        if (hasBottles || hasFuel || hasIngredient) {
+            if (!finishedHandling()) return;
+        } else {
+            handlingTicks = 0;
         }
         int loaded = 0;
         for (int slot = 0; slot < 3 && loaded < 3; slot++) {
@@ -1453,7 +1478,7 @@ public class AlchemistGoal extends Goal {
         int brewTime = ((com.bmf.bmfstown.mixin.BrewingStandBlockEntityAccessor)
                 (Object) stand).bmfstown$getBrewTime();
         if (!stand.getItem(3).isEmpty() && brewTime > 0) {
-            com.bmf.bmfstown.leisure.SharedPresence.worked(this.resident, this.standPos);
+            com.bmf.bmfstown.leisure.SharedPresence.attending(this.resident, this.standPos);
             this.brewStallTicks = 0; // 正在酿，安静等
             return;
         }
@@ -1511,6 +1536,7 @@ public class AlchemistGoal extends Goal {
     private void tickTake(ServerLevel level) {
         BrewingStandBlockEntity stand = standAt(level);
         if (stand == null) {
+            handlingTicks = 0;
             this.retryCooldown = IDLE_RETRY_TICKS;
             this.phase = Phase.GO_POST;
             return;
@@ -1518,12 +1544,14 @@ public class AlchemistGoal extends Goal {
         Holder<Potion> expected = expectedAfterStep(this.steps.size() - 1);
         if (expected == null || !bottlesMatch(stand,
                 containerAfterSteps(this.steps, this.steps.size() - 1), expected)) {
+            handlingTicks = 0;
             salvageStand(stand);
             this.stepIndex = 0;
             this.retryCooldown = IDLE_RETRY_TICKS;
             this.phase = Phase.FETCH_GO;
             return;
         }
+        if (!finishedHandling()) return;
         int bottles = 0;
         for (int slot = 0; slot < 3; slot++) {
             ItemStack potion = stand.removeItem(slot, 1);
@@ -1549,7 +1577,7 @@ public class AlchemistGoal extends Goal {
         // （一次投料 3 瓶同时酿），一批只付一次——批经验 = 步数 × 每步经验，不乘瓶数
         int xp = Config.CRAFT_XP_PER_BREW_STEP.get() * this.steps.size();
         this.resident.addSkillXp(ProfessionType.ALCHEMIST.mainSkill(), xp);
-        PracticeObserver.observe(level, this.resident, ProfessionType.ALCHEMIST);
+        com.bmf.bmfstown.book.KnowledgeWork.completed(this.resident, ProfessionType.ALCHEMIST);
         // 终身统计（2026-11-28）：按实际出瓶数记（含手艺补的第 4 瓶）
         this.resident.getLedger().add(
                 com.bmf.bmfstown.entity.domain.ResidentLedger.Keys.POTIONS_BREWED, bottles);

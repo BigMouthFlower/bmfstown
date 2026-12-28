@@ -311,10 +311,31 @@ public final class ForeignDiplomacy {
     }
 
     /** 仅当存在真实的获知来源与日期时补充，旧占位或未知来源不臆造。 */
+    private static Component cultureSubject(String key) {
+        if (key.startsWith("idle:")) {
+            try { return com.bmf.bmfstown.book.BookLexicon.title(Long.parseLong(key.substring(5))); }
+            catch (NumberFormatException ignored) { return line("unspecified"); }
+        }
+        if (com.bmf.bmfstown.book.SpecialBookRegistry.byId(key) != null)
+            return Component.translatable("book.bmfstown.special." + key + ".name");
+        return key.isBlank() ? line("unspecified") : Component.literal(key);
+    }
+
     private static void addKnownRecord(List<Component> summary, ForeignVisitsData data, Town host,
                                        UUID person, long epoch) {
         var known = ForeignIntelligence.known(data, host.id(), person);
-        if (known == null || known.day() == Long.MIN_VALUE) return;
+        if (known == null) return;
+        for (var fact : ForeignCulture.knownFacts(data, host.id(), person)) {
+            if (privateTown(data, host, fact.place()) || !visibleParty(data, host, fact.place())) continue;
+            Component subject = cultureSubject(fact.subject());
+            if ("employment".equals(fact.kind())) {
+                if (!fact.profession().isBlank()) summary.add(line("culture.employment", date(epoch,fact.day()),
+                        Component.translatable("profession.bmfstown." + fact.profession())));
+            } else if (java.util.Set.of("carried","studied","copied").contains(fact.kind())) {
+                summary.add(line("culture." + fact.kind(), date(epoch,fact.day()), subject));
+            }
+        }
+        if (known.day() == Long.MIN_VALUE) return;
         String source = known.source() == null ? "" : known.source();
         String key = switch (source) {
             case ForeignIntelligence.ARRIVAL -> "known_source.arrival";

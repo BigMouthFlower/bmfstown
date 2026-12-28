@@ -164,6 +164,7 @@ public class BindingGoal extends Goal {
         }
         boolean processed = BindingOrders.processNext(level, town, this.resident);
         if (processed) {
+            com.bmf.bmfstown.book.KnowledgeWork.completed(resident,com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
             WorkReasons.clear(resident);
             this.nextWorkAt = now + WORK_INTERVAL_TICKS;
         } else {

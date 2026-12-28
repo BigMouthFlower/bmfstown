@@ -197,6 +197,13 @@ public class Resident extends PathfinderMob {
             SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.ITEM_STACK);
     private static final EntityDataAccessor<BlockPos> DATA_SMITH_POS =
             SynchedEntityData.defineId(Resident.class, net.minecraft.network.syncher.EntityDataSerializers.BLOCK_POS);
+    private static final EntityDataAccessor<Integer> DATA_NUTRITION =
+            SynchedEntityData.defineId(Resident.class,net.minecraft.network.syncher.EntityDataSerializers.INT);
+    public int nutritionDisplay() { return entityData.get(DATA_NUTRITION); }
+    private void syncNutrition() {
+        var food=getStatus().nutrition();
+        entityData.set(DATA_NUTRITION,(Math.round(food.getSaturationLevel()*10)<<9)|Math.round(food.getExhaustionLevel()*10));
+    }
     private long smithLastCue = Long.MIN_VALUE;
     boolean smithCueReady(long now) {
         if (smithLastCue != Long.MIN_VALUE && now >= smithLastCue && now - smithLastCue < 6) return false;
@@ -277,8 +284,6 @@ public class Resident extends PathfinderMob {
     }
 
 
-    /** 距离上次饥饿结算累积的 tick 数。 */
-    private int hungerTickAccumulator = 0;
 
     /**
      * 城镇归属检查的倒计时（tick）。
@@ -527,37 +532,6 @@ public class Resident extends PathfinderMob {
     // 同步值存在实体同步数据 DATA_WORK 上（见 getWorkMode）；
     // 互斥由 setWorkMode 保证：设置一种时另一种（连同旧数据）一并清除。
 
-    /**
-     * 距离上一次回血累积的 tick 数。
-     *
-     * <p>详见 {@link #tickRegeneration()}。饥饿跌破回血门槛时会清零，
-     * 这样"重新吃饱"要重新等满一个间隔，不会立刻跳出一颗心。
-     */
-    private int regenTickAccumulator = 0;
-
-    /**
-     * 回血门槛：饥饿值达到这个数才自然回血。
-     *
-     * <p>取 18 是沿用原版玩家的判据（原版 {@code FoodData.tick} 里
-     * {@code hunger >= 18} 才进入回血分支）。20 太苛刻——镇民每分钟掉 1 点，
-     * 刚喂满到 20，下一分钟跌到 19 就断，玩家会陷入反复喂的疲劳。
-     * 18 留出 2 点缓冲，喂一次能维持一阵。
-     */
-    /** 回血门槛已配置化：{@link com.bmf.bmfstown.config.Config#REGEN_HUNGER_THRESHOLD}。 */
-
-    /**
-     * 回血间隔（tick）。80 tick = 4 秒 = 半颗心。
-     *
-     * <p>这个数值直接取自原版 {@code FoodData.tick} 的"无饱和度"分支。
-     * 我们没有饱和度（刻意的设计决定：饱和度会让生食在数值上天然吃亏，
-     * 从而毁掉"食物偏好"这个特色），所以取原版的无饱和档速。
-     * 20 点血从空回满约 80 秒。
-     */
-    /** 回血间隔已配置化：{@link com.bmf.bmfstown.config.Config#REGEN_INTERVAL}。 */
-
-    /** 每次回多少血。1.0 = 半颗心，与原版一致。 */
-    /** 回血量已配置化：{@link com.bmf.bmfstown.config.Config#REGEN_AMOUNT}。 */
-
     // ==========================================================
     //  进食（原子操作：一口 = 一次完整的对调-吃-换回）
     // ==========================================================
@@ -662,6 +636,7 @@ public class Resident extends PathfinderMob {
      */
     public Resident(EntityType<? extends Resident> type, Level level) {
         super(type, level);
+        this.moveControl = new ResidentSwimControl(this);
         // 原版把火伤格视为高代价但可通行。仅禁实际火伤节点，保留相邻 DANGER_FIRE。
         this.setPathfindingMalus(PathType.DAMAGE_FIRE, -1.0F);
         // 阻止自然消失：原版生物离玩家太远会被清除，镇民不该这样
@@ -751,7 +726,7 @@ public class Resident extends PathfinderMob {
     @Override
     protected void registerGoals() {
         // 优先级 0：掉水里先浮上来。几乎所有陆地生物都有这条
-        this.goalSelector.addGoal(0, new FloatGoal(this));
+        this.goalSelector.addGoal(0, new ResidentSwimControl.FallbackFloat(this));
         this.hazardEscape = new HazardEscapeGoal(this);
         this.goalSelector.addGoal(0, this.hazardEscape);
         this.goalSelector.addGoal(0, this.litChargeEscape = new LitChargeEscapeGoal(this));
@@ -759,12 +734,14 @@ public class Resident extends PathfinderMob {
 
         // 优先级 1：面板被玩家查看时面向玩家站定（原版村民同款）。
         // 占 MOVE+LOOK 旗标，压过漫步(5)与战斗移动(3/4)——有人开着面板时他不干活
+        this.goalSelector.addGoal(2, new BookRetreatGoal(this));
         this.goalSelector.addGoal(1, new FaceInteractingPlayerGoal());
 
         // 优先级 5：随便溜达（避开水面，免得走进去淹死）。
         // 有城镇归属时，漫步目标会被限制在城镇长方体内（见 TownBoundedStrollGoal）
         this.strollGoal = new TownBoundedStrollGoal(this, Config.STROLL_SPEED.get());
         this.goalSelector.addGoal(4, new com.bmf.bmfstown.town.MigrantArrivalGoal(this));
+        this.goalSelector.addGoal(5, new CompulsiveChecks.ReturnLook(this));
         this.goalSelector.addGoal(5, this.strollGoal);
 
         // 优先级 6：看向附近的玩家
@@ -776,10 +753,9 @@ public class Resident extends PathfinderMob {
         // ---- 战士工作（只在 workMode 对应时激活，见 WarriorGoals） ----
         // 移动战（近战攻击）优先级 3，能打断漫步；
         // 跟随/站岗两个移动 Goal 优先级 4，由 workMode 互斥，同时只活一个。
-        // 追击敌对生物：目标是动的，跟"跟随"同一档（1.3）。
-        // 改前这里裸写 1.0，比目标的移动还慢，容易永远追不上。
+        // Pursuit intent is carried by the active melee path, not a second speed multiplier.
         this.goalSelector.addGoal(3, new WarriorShieldCombat.ShieldAwareMeleeAttackGoal(this,
-                com.bmf.bmfstown.config.Speeds.follow(), true));
+                com.bmf.bmfstown.config.Speeds.normal(), true));
         // 只有玩家确实远离战场时才能抢占近战；普通随行仍让位给近战与盾牌。
         this.goalSelector.addGoal(2, new WarriorGoals.FollowPlayerGoal(this, true));
         this.goalSelector.addGoal(4, new WarriorGoals.FollowPlayerGoal(this, false));
@@ -828,7 +804,7 @@ public class Resident extends PathfinderMob {
         // DoorInteractGoal 系不占 MOVE/LOOK 旗标（构造器无 setFlags，已核对字节码）：
         // 寻路撞上关闭的木门时它并行启动——开门、等走过、再关门。
         // 铁门照旧进不去（村民同款）；栅栏门不管（村民也不管）。
-        this.goalSelector.addGoal(2, new OpenDoorGoal(this, true));
+        this.goalSelector.addGoal(2, new TraitDoorGoal(this));
         // 勇气轴逃跑（v0.14）：仅非战士且轴值<50；敌对生物逼近即逃，压过工作/漫步。
         this.goalSelector.addGoal(1, new CourageGoals.CourageFleeGoal(this));
         this.mountGoal = new com.bmf.bmfstown.mount.MountGoal(this);
@@ -870,6 +846,7 @@ public class Resident extends PathfinderMob {
         builder.define(DATA_SMITH_PIECE, ItemStack.EMPTY);
         builder.define(DATA_SMITH_POS, BlockPos.ZERO);
         builder.define(DATA_ENVOY_FACTION, "");
+        builder.define(DATA_NUTRITION,50<<9);
     }
 
     /**
@@ -909,7 +886,7 @@ public class Resident extends PathfinderMob {
                         this.identity.arrivalDay()),
                 com.bmf.bmfstown.town.ForeignVisits.origin(this), this.jobState.takesTownOrders(), this.getMood(), displayPreferences((ServerLevel) this.level()),
                 com.bmf.bmfstown.preference.PreferenceMasquerade.applies(this),
-                homeTown == null ? null : homeTown.name()));
+                homeTown == null ? null : homeTown.name(), this.status.effectiveAxesView(this)));
         // 武器偏好（读档后域对象可能带档位而实体通道还是初值——顺路校正；
         // SynchedEntityData diff 推送，无变化零流量）
         this.entityData.set(DATA_WEAPONPREF_SYNC, this.jobState.weaponPref().ordinal());
@@ -1288,9 +1265,83 @@ public class Resident extends PathfinderMob {
         com.bmf.bmfstown.book.SecondAuthors.observe(this);
     }
 
+    /** Only travel owned by the resident counts as a sprint. Keep external pushes away
+     * from the movement meter without changing their real collision or velocity. */
+    private Vec3 unmeteredImpulse = Vec3.ZERO;
+
+    @Override public void push(double x, double y, double z) {
+        super.push(x,y,z);
+        if (!level().isClientSide() && (x!=0 || y!=0 || z!=0))
+            unmeteredImpulse = unmeteredImpulse.add(x,y,z);
+    }
+
+    @Override public void knockback(double strength, double x, double z) {
+        Vec3 before = getDeltaMovement();
+        super.knockback(strength,x,z);
+        if (!level().isClientSide())
+            unmeteredImpulse = unmeteredImpulse.add(getDeltaMovement().subtract(before));
+    }
+
+    private static double meteredAxis(double actual, double impulse) {
+        // Never fabricate reverse travel if the push was clipped against a wall.
+        if (actual*impulse<=0) return actual;
+        return Math.copySign(Math.max(0,Math.abs(actual)-Math.abs(impulse)),actual);
+    }
+
+    @Override protected float getFlyingSpeed() {
+        // Player's survival air control; the initial sprint jump impulse remains vanilla.
+        return !isPassenger() && isSprinting() && !isInLiquid() ? 0.025999999F : super.getFlyingSpeed();
+    }
+
     @Override
     public void travel(Vec3 input) {
-        super.travel(this.isEffectiveAi() && this.swimToBank != null ? this.swimToBank.swimInput(input) : input);
+        double x=getX(),y=getY(),z=getZ();
+        if (!level().isClientSide() && isSprinting() && !LandGait.eligible(this)) setSprinting(false);
+        Vec3 drive=this.isEffectiveAi() && this.swimToBank != null ? this.swimToBank.swimInput(input) : input;
+        Vec3 impulse = unmeteredImpulse;
+        double decay = 0;
+        if (impulse != Vec3.ZERO) {
+            var below=getBlockPosBelowThatAffectsMyMovement();
+            decay=isInWater() ? 0.96 : onGround() ? .91*level().getBlockState(below).getFriction(level(),below,this) : .91;
+        }
+        super.travel(drive);
+        double dx=getX()-x, dy=getY()-y, dz=getZ()-z;
+        if (impulse != Vec3.ZERO) {
+            double ax=meteredAxis(dx,impulse.x), ay=meteredAxis(dy,impulse.y), az=meteredAxis(dz,impulse.z);
+            // Vanilla cancels the corresponding velocity on collision, even if
+            // we travelled a short distance before touching the wall. An impulse
+            // that has already been absorbed must not exempt a later real stride.
+            Vec3 after=getDeltaMovement();
+            Vec3 rest=new Vec3(dx==0 || after.x==0?0:impulse.x*decay,
+                    dy==0 || after.y==0?0:impulse.y*.98,
+                    dz==0 || after.z==0?0:impulse.z*decay);
+            unmeteredImpulse=rest.lengthSqr()<1E-6?Vec3.ZERO:rest;
+            dx=ax;dy=ay;dz=az;
+        }
+        HungerSystem.movement(this,dx,dy,dz,drive);
+    }
+
+    @Override
+    public void updateSwimming() {
+        ResidentSwimControl.updatePose(this);
+    }
+
+    @Override
+    protected net.minecraft.world.entity.EntityDimensions getDefaultDimensions(net.minecraft.world.entity.Pose pose) {
+        return pose==net.minecraft.world.entity.Pose.SWIMMING
+                ? ResidentSwimControl.DIMENSIONS.scale(getAgeScale()) : super.getDefaultDimensions(pose);
+    }
+
+    @Override
+    public void jumpFromGround() {
+        boolean grounded=onGround();
+        super.jumpFromGround();
+        if(!level().isClientSide() && grounded && getDeltaMovement().y>0) {
+            var nav=getNavigation();
+            var path=nav.isDone()?null:nav.getPath();
+            if(status.chargeJump(path==null?null:path.getTarget(),getX(),getY(),getZ()))
+                HungerSystem.exhaust(this,HungerSystem.running(this)?.2F:.05F);
+        }
     }
     @Override
     public void aiStep() {
@@ -1654,17 +1705,8 @@ public class Resident extends PathfinderMob {
         this.syncClient();
     }
 
-    /**
-     * "回血优先"进食放宽：血没满、且当前饥饿够不到回血线。
-     *
-     * <p>此时宁可让饥饿溢出（浪费一点营养）也要吃——否则会出现
-     * "饥饿 16、拿着牛排(8)，因溢出永远不吃 → 永远卡在回血线(18)
-     * 下面 → 一滴血都回不上"的死锁。正常场合（满血或已过回血线）
-     * 仍严格遵守"吃了不浪费"。
-     */
     private boolean wantsMedicalEat() {
-        return this.getHealth() < this.getMaxHealth()
-                && this.getArchive().hunger() < Config.REGEN_HUNGER_THRESHOLD.get();
+        return HungerSystem.allowOverflow(this);
     }
 
     /** 背包（仅服务端有意义）。 */
@@ -1800,6 +1842,7 @@ public class Resident extends PathfinderMob {
             return false;
         }
         this.interactingPlayer = player;
+        syncNutrition();
         return true;
     }
 
@@ -2275,13 +2318,8 @@ public class Resident extends PathfinderMob {
             }
         }
 
-        // ---- 1. 推进饥饿 ----
-        this.hungerTickAccumulator++;
-        int ticksPerPoint = Config.HUNGER_TICKS_PER_POINT.get();
-        if (this.hungerTickAccumulator >= ticksPerPoint) {
-            this.hungerTickAccumulator = 0;
-            HungerSystem.tickHunger(this, ticksPerPoint);
-        }
+        HungerSystem.tick(this);
+        if (this.interactingPlayer != null && (this.tickCount % 10)==0) syncNutrition();
 
         // ---- 2. 进食 ----
         this.tickEating();
@@ -2305,8 +2343,6 @@ public class Resident extends PathfinderMob {
             com.bmf.bmfstown.town.ScanScheduler.tick(moodLevel);
         }
 
-        // ---- 3. 回血 ----
-        this.tickRegeneration();
 
         // ---- 3.5 perk 主动技能（坚盾/追猎：战斗中自动施放，30 秒冷却） ----
         this.tickActivePerks();
@@ -2500,8 +2536,7 @@ public class Resident extends PathfinderMob {
             this.returnLogTarget = null;
             return;
         }
-        NavOps.Nav nav = NavOps.approach(this, center, 2.0D,
-                com.bmf.bmfstown.config.Speeds.hurry());
+        NavOps.Nav nav = LandGait.returnTo(this, center, 2.0D);
         switch (nav) {
             case ARRIVED -> this.returnLogTarget = null; // 到了，下轮 contains 会放行
             case MOVING -> {
@@ -2515,8 +2550,7 @@ public class Resident extends PathfinderMob {
             case STUCK -> {
                 BlockPos alt = randomStandableInTown(serverLevel, town);
                 if (alt != null
-                        && NavOps.approach(this, alt, 2.0D,
-                                com.bmf.bmfstown.config.Speeds.hurry()) != NavOps.Nav.STUCK) {
+                        && LandGait.returnTo(this, alt, 2.0D) != NavOps.Nav.STUCK) {
                     this.returnLogTarget = alt;
                     LOGGER.debug("[BmfTown] {} 回城目标 {} 到不了，换点 ({})",
                             this.getName().getString(), center.toShortString(),
@@ -2615,8 +2649,16 @@ public class Resident extends PathfinderMob {
                     nav.isDone(),
                     path == null ? 0 : path.getNodeCount()));
             if (path != null && !path.isDone()) {
-                sb.append(" 下一点 {}");
+                sb.append(" 下一点 {} index={}/{} canReach={} end={} position={} width={} inWater={} swimming={}");
                 args.add(path.getNextNodePos().toShortString());
+                args.add(path.getNextNodeIndex());
+                args.add(path.getNodeCount());
+                args.add(path.canReach());
+                args.add(path.getEndNode()==null?"无":path.getEndNode().asBlockPos().toShortString());
+                args.add(this.position());
+                args.add(this.getBbWidth());
+                args.add(this.isInWater());
+                args.add(this.isSwimming());
             }
             sb.append(" | 脚下方块 {} onGround={}");
             args.add(this.level().getBlockState(below).getBlock().getName().getString());
@@ -3359,6 +3401,7 @@ public class Resident extends PathfinderMob {
         int taken = MealStock.take(this, container, want, medical);
         if (taken == 0 || !MealStock.hasUsableFood(this, medical)) this.forageRetryCooldown = Config.FORAGE_RETRY_TICKS.get();
         if (taken > 0) {
+            CompulsiveChecks.noteContainer(this,level,chest,0);
             LOGGER.debug("[BmfTown][觅食] {} 从 {} 拿了 {} 个食物（背包现有食物 {} 个）",
                     this.getName().getString(), chest.toShortString(), taken,
                     countBackpackFood());
@@ -3408,6 +3451,7 @@ public class Resident extends PathfinderMob {
         }
         var state = level.getBlockState(pos);
         var block = state.getBlock();
+        if(CompulsiveChecks.chestFx(this,level,pos,open)) return;
         if (block instanceof net.minecraft.world.level.block.ChestBlock
                 || block instanceof net.minecraft.world.level.block.BarrelBlock) {
             level.blockEvent(pos, block, 1, open ? 1 : 0);
@@ -3444,9 +3488,11 @@ public class Resident extends PathfinderMob {
      */
     public void containerFxOpenThenClose(net.minecraft.server.level.ServerLevel level,
             BlockPos pos, int closeDelayTicks) {
+        if(this.pendingLidClose!=null) containerFx(level,this.pendingLidClose,false);
         containerFx(level, pos, true);
         this.pendingLidClose = pos.immutable();
         this.pendingLidCloseTicks = Math.max(1, closeDelayTicks);
+        CompulsiveChecks.noteContainer(this,level,pos,closeDelayTicks);
     }
 
     // ---- 收尾归还待办（#72） ----
@@ -3515,7 +3561,7 @@ public class Resident extends PathfinderMob {
         int count = 0;
         for (int i = 0; i < this.inventory.getContainerSize(); i++) {
             ItemStack stack = this.inventory.getItem(i);
-            if (HungerSystem.isMeal(stack)) {
+            if (HungerSystem.isMeal(stack,this)) {
                 count += stack.getCount();
             }
         }
@@ -3525,7 +3571,7 @@ public class Resident extends PathfinderMob {
     private boolean hasAnyFood() {
         for (int i = 0; i < this.inventory.getContainerSize(); i++) {
             ItemStack stack = this.inventory.getItem(i);
-            if (HungerSystem.isMeal(stack)) {
+            if (HungerSystem.isMeal(stack,this)) {
                 return true;
             }
         }
@@ -4150,62 +4196,6 @@ public class Resident extends PathfinderMob {
         return !this.level().hasChunkAt(target) || NavOps.hazardousColumn(this.level(), target) ? null : Vec3.atBottomCenterOf(target);
     }
 
-    /**
-     * 自然回血。饥饿够高就慢慢回，饿了就停。
-     *
-     * <h2>为什么单开一个方法，而不是塞进进食流程</h2>
-     * <b>吃就是吃，回血就是回血。</b>吃饭只负责改变饥饿值，回血只负责看饥饿值。
-     * 两件事完全解耦，理由：
-     * <ul>
-     *   <li>原版玩家的回血本来就不在吃饭流程里，而在 {@code FoodData.tick}
-     *       的持续判断里。我们照这个模型走，行为一致，玩家不用学新规则。</li>
-     *   <li>解耦之后"食物偏好"才能只影响心情和台词，不影响任何数值。
-     *       否则喂他爱吃的生胡萝卜 = 回血慢，偏好就成了纯劣势。</li>
-     *   <li>以后要调回血节奏只改这里的参数，碰不到进食状态机。</li>
-     * </ul>
-     *
-     * <h2>为什么没有饱和度</h2>
-     * 这是刻意的设计决定，不是偷懒。原版饱和度会让熟食在"耐饿"上
-     * 严格优于生食，那样"喜欢吃生食的镇民"就永远吃亏。
-     * 去掉饱和度后，生食只是营养低（多吃几个），而不是被双重惩罚。
-     *
-     * <h2>饿到 0 不掉血</h2>
-     * 与原版玩家不同（原版饥饿 0 且血量 > 10 时会缓慢掉血）。
-     * 镇民是玩家的居民，不是需要一直盯着照顾的宠物——
-     * 饿着他只是不回血、状态差，不该以死亡收场。
-     * 真要惩罚，用心情下降更温和。这条留待以后再说。
-     */
-    private void tickRegeneration() {
-        // 没吃饱：清零计时器，一点都不攒。
-        // 清零而不是"暂停"是有意的：饥饿跌破 18 → 再喂回 18，
-        // 必须重新等满一个完整间隔，不能立刻跳出一颗心。
-        if (this.status.hunger() < Config.REGEN_HUNGER_THRESHOLD.get()) {
-            this.regenTickAccumulator = 0;
-            return;
-        }
-        // 血是满的：也没必要攒，省点判断
-        if (this.getHealth() >= this.getMaxHealth()) {
-            this.regenTickAccumulator = 0;
-            return;
-        }
-
-        this.regenTickAccumulator++;
-        if (this.regenTickAccumulator < Config.REGEN_INTERVAL.get()) {
-            return;
-        }
-        this.regenTickAccumulator = 0;
-        float before = this.getHealth();
-        // 精通"再生"分支：恢复量 ×倍率（默认 1.5，可配置）。血量是 float，小数无压力
-        float amount = Config.REGEN_AMOUNT.get().floatValue();
-        if (hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_ADEPT, "regen")) {
-            amount *= Config.PERK_REGEN_MULTIPLIER.get().floatValue();
-        }
-        this.heal(amount);
-        LOGGER.debug("[BmfTown] {} 自然回血 0.5 心，血量 {} → {}，饥饿 {}",
-                this.getName().getString(), before, this.getHealth(),
-                this.status.hunger());
-    }
-
     // ==========================================================
     //  perk 主动技能（大师节点：坚盾 / 追猎）
     // ==========================================================
@@ -4422,10 +4412,29 @@ public class Resident extends PathfinderMob {
         if (!eaten.isEmpty() && eatingSlot>=0) finishBite(eaten);
     }
 
+    // LivingEntity consumes the food and applies its effects; only Player implements
+    // FoodProperties.usingConvertsTo. Honor the very same component for a resident.
+    @Override
+    public ItemStack eat(net.minecraft.world.level.Level level,ItemStack stack, FoodProperties props) {
+        ItemStack left=super.eat(level,stack,props);
+        if(level.isClientSide()) return left;
+        var container=props.usingConvertsTo();
+        if(container.isEmpty()) return left;
+        ItemStack vessel=container.get().copy();
+        if(left.isEmpty()) return vessel;
+        returnMealContainer(vessel);
+        return left;
+    }
+
+    private void returnMealContainer(ItemStack vessel) {
+        ItemStack overflow=this.inventory.addItem(vessel);
+        if(!overflow.isEmpty()) spawnAtLocation(overflow);
+    }
+
     private ItemStack completedBite = ItemStack.EMPTY;
     /** Called only by NeoForge's completed-use (not release/cancel) event on the server. */
     public void observeFoodUseFinished(ItemStack original) {
-        if (eatingSlot>=0 && getUsedItemHand()==InteractionHand.MAIN_HAND && HungerSystem.isMeal(original)) {
+        if (eatingSlot>=0 && getUsedItemHand()==InteractionHand.MAIN_HAND && HungerSystem.isMeal(original,this)) {
             completedBite=original.copyWithCount(1);
         }
     }
@@ -4475,7 +4484,7 @@ public class Resident extends PathfinderMob {
         //   原版已经把那个对象消耗成"空气"，get(DataComponents.FOOD)
         //   只会返回 null —— 这正是"每一口都被判定为没有食物属性、
         //   无限重复吃、饥饿不涨"的根因。
-        FoodProperties foodProps = food.get(DataComponents.FOOD);
+        FoodProperties foodProps = food.getFoodProperties(this);
         if (foodProps == null) {
             // findFoodSlot 已经过滤过，走到这里说明背包在两次读取之间被改了
             return;
@@ -4584,7 +4593,14 @@ public class Resident extends PathfinderMob {
         this.eatingFood = this.getItemBySlot(EquipmentSlot.MAINHAND);
 
         // 3. 涨饱食度。nutrition 与玩家吃同一份食物得到的完全一致。
-        this.status.setHunger(beforeHunger + nutrition);
+        FoodProperties eaten=consumed.getFoodProperties(this);
+        if(eaten!=null) this.status.nutrition().eat(eaten);
+        // HoneyBottleItem returns its final bottle itself; the stacked-use case returns a
+        // separate bottle to Players only. Only compensate that exact remaining-honey case.
+        if(consumed.is(net.minecraft.world.item.Items.HONEY_BOTTLE)
+                && this.eatingFood.is(net.minecraft.world.item.Items.HONEY_BOTTLE)
+                && eaten!=null && eaten.usingConvertsTo().isEmpty())
+            returnMealContainer(new ItemStack(net.minecraft.world.item.Items.GLASS_BOTTLE));
         if (this.level() instanceof ServerLevel server) {
             this.status.noteFed(this, server);
             com.bmf.bmfstown.leisure.LifeStories.ate(server, this, consumed);
@@ -4613,7 +4629,7 @@ public class Resident extends PathfinderMob {
         boolean hasMore = !this.eatingFood.isEmpty() && ItemStack.isSameItemSameComponents(consumed, this.eatingFood);
         // 续吃判据与挑食物一致：不浪费就吃；或者"回血优先"（血没满且
         // 够不到回血线时，溢出也吃——见 startBite 的 wantsMedicalEat）
-        boolean nextBiteWanted = hasMore
+        boolean nextBiteWanted = stillHungry && hasMore
                 && (this.status.canEatWithoutWaste(nutrition) || this.wantsMedicalEat());
 
         if (nextBiteWanted) {
@@ -4771,7 +4787,9 @@ public class Resident extends PathfinderMob {
         if (damage.getBlockedDamage() > 0.0F && amount <= 0.0F) {
             this.fullyBlockedFeedback = damage;
         }
+        float healthBefore=getHealth();
         super.actuallyHurt(source, amount);
+        if(getHealth()<healthBefore) HungerSystem.exhaust(this,source.getFoodExhaustion());
     }
 
     @Override
@@ -4968,6 +4986,7 @@ public class Resident extends PathfinderMob {
         try {
             attempt.hit = mountGoal.strike(target, () ->
                     execution == null ? super.doHurtTarget(target) : target.hurt(execution, 1000.0F));
+            if(attempt.hit) HungerSystem.exhaust(this,.1F);
             return attempt;
         } finally {
             activeMelee = previous; // 反伤、第三方嵌套攻击或异常都不能污染下一击。

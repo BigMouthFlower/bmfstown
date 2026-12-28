@@ -33,6 +33,14 @@ public abstract class LivingDeathMixin implements DeathReceipt {
 
     @Inject(method = "die", at = @At(value = "FIELD",
             target = "Lnet/minecraft/world/entity/LivingEntity;dead:Z",
+            opcode = Opcodes.PUTFIELD, shift = At.Shift.BEFORE), cancellable = true, require = 1, allow = 1)
+    private void bmfstown$beforeDeathClaim(DamageSource source, CallbackInfo ci) {
+        if ((Object)this instanceof com.bmf.bmfstown.entity.Resident resident
+                && com.bmf.bmfstown.entity.AdditionalTraits.reviveBeforeClaim(resident)) ci.cancel();
+    }
+
+    @Inject(method = "die", at = @At(value = "FIELD",
+            target = "Lnet/minecraft/world/entity/LivingEntity;dead:Z",
             opcode = Opcodes.PUTFIELD, shift = At.Shift.AFTER), require = 1, allow = 1)
     private void bmfstown$onDeathAccepted(DamageSource source, CallbackInfo ci) {
         DeathCompletion.accepted((LivingEntity) (Object) this, source);

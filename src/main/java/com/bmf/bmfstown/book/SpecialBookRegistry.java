@@ -69,6 +69,8 @@ public final class SpecialBookRegistry {
         define(book, false);
     }
 
+    static void defineOutsideLocalPool(SpecialBook book) { define(book, false); }
+
     private static void define(SpecialBook book, boolean publishable) {
         if (byId(book.id()) != null) {
             throw new IllegalStateException("特殊书重复登记: " + book.id());
@@ -103,6 +105,7 @@ public final class SpecialBookRegistry {
     /** 书目登记点（启动时调用一次）。 */
     public static void bootstrap() {
         // 保留旧手稿、成书、已学知识和管理员命令的解析，不再参与自然出版。
+        KnowledgeBooks.register();
         defineDebugOnly(warriorSkillBook("test_warrior", SpecialBookEffect.Type.MELEE_DAMAGE, 15));
 
         // 正常出版：三本盾牌书复用试炼之卷的写作见习及普通技能书研读规则。

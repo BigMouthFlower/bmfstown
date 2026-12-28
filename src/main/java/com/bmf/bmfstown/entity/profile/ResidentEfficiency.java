@@ -50,7 +50,7 @@ public final class ResidentEfficiency {
             }
             case SCHOLAR -> {
                 if (book != null && book.draft() instanceof BookDraft.Perk p && r.hasPerk(Perks.NODE_S_ADEPT, "dialectics")) {
-                    var discipline = ProfessionType.byName(p.professionId());
+                    var discipline = com.bmf.bmfstown.book.KnowledgeBooks.bestDiscipline(p,r);
                     if (discipline.isReal() && discipline.mainSkill() != null) {
                         c.apply(MULTIPLY, K+"dialectics", explain ? "profession.bmfstown."+discipline.getSerializedName() : "",
                                 EfficiencyMath.total(r.getGrowth().activeXp(discipline.mainSkill()), mood, false, grit, focus));
@@ -78,6 +78,7 @@ public final class ResidentEfficiency {
             }
             default -> {}
         }
+        com.bmf.bmfstown.book.KnowledgeWork.apply(c,r,job);
         return c;
     }
     // Duration rules are applied at the consumer, not to the efficiency shown in the menu.

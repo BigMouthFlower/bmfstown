@@ -272,7 +272,12 @@ public final class ForeignVisitsTests {
                     && visit.remaining().containsKey(first.getUUID()), "取消死亡不得归档或释放活动访客");
             first.setHealth(first.getMaxHealth());
             first.invulnerableTime = 0;
+            // Ordinary mortality is this fixture's premise; unrelated random acquisition
+            // of the rare posthumous trait must not make the test nondeterministic.
+            first.getRandom().setSeed(4096L);
             first.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
+            helper.assertTrue(!first.isAlive(),
+                    "fixture must reach actual death; a genuine revival cannot be archived as death");
             helper.assertTrue(data.factions.get(route.factionId()).deceased(), "现场死亡必须留在人物档案");
             helper.assertTrue(!visit.remaining().containsKey(first.getUUID()), "死者不能占用出访名额");
             first.discard();
@@ -291,6 +296,32 @@ public final class ForeignVisitsTests {
             data.setDirty();
         }
         helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void revivedNamedGuestRemainsAwayUntilActualDeath(GameTestHelper h) {
+        ServerLevel level=h.getLevel(); var data=ForeignVisitsData.get(level); var host=town(h); plaza(h,host);
+        var template=data(h).factions.values().iterator().next();
+        var route=new ForeignVisitsData.Route(template.id(),host.id()); data.factions.put(template.id(),template);
+        float rain=level.rainLevel,oldRain=level.oRainLevel,thunder=level.thunderLevel,oldThunder=level.oThunderLevel;
+        try {
+            var visit=start(h,data,host,route,START); var guest=namedGuest(level,visit);
+            guest.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.FRANKENSTEIN);
+            level.rainLevel=level.oRainLevel=level.thunderLevel=level.oThunderLevel=1;
+            guest.setHealth(0F);guest.die(level.damageSources().genericKill());
+            h.assertTrue(guest.isAlive() && data.visiting(template.personId()) && !data.factions.get(template.id()).deceased()
+                    && visit.remaining().containsKey(guest.getUUID()),"a revived traveler remains the original living person in transit");
+            level.rainLevel=level.oRainLevel=level.thunderLevel=level.oThunderLevel=0;
+            guest.setHealth(0F);guest.die(level.damageSources().genericKill());
+            h.assertTrue(!guest.isAlive() && data.factions.get(template.id()).deceased()
+                    && !visit.remaining().containsKey(guest.getUUID()),"subsequent actual death terminates the trip");
+            guest.discard();discard(level,visit);
+        }finally {
+            level.rainLevel=rain;level.oRainLevel=oldRain;level.thunderLevel=thunder;level.oThunderLevel=oldThunder;
+            data.visits.values().removeIf(v->v.route().equals(route));
+            data.factions.remove(template.id());data.nextVisit.remove(route);data.setDirty();
+        }
+        h.succeed();
     }
 
     @GameTest(template = TEMPLATE)
@@ -314,15 +345,12 @@ public final class ForeignVisitsTests {
         discard(level, visit);
         ForeignVisits.expireVisits(data, level, START + ForeignVisits.STAY);
         var wandering = new ForeignVisitsData.Route(ForeignVisits.WANDERER, host.id());
-        helper.assertTrue(!ForeignVisits.beginVisit(data, level, host, wandering, START + ForeignVisits.STAY, 1),
-                "另一来源也必须服从接待镇冷却");
-        data = reload(data, level);
-        helper.assertTrue(ForeignVisits.beginVisit(data, level, host, wandering, data.hostDue.get(host.id()), 1),
-                "冷却后流浪者可来访");
-        visit = data.visits.values().iterator().next();
-        helper.assertTrue(reload(data, level).visits.containsKey(visit.id()) && !visit.remaining().containsValue(true),
-                "无籍流浪者存读后仍保留本趟身份，不虚构外镇");
-        discard(level, visit);
+        helper.assertTrue(!ForeignVisits.beginVisit(data,level,host,wandering,START+300*ForeignVisits.DAY,1),
+                "未登记来源不能从广场独立刷入；过客迁入有自己的入口");
+        // Old saved living guests retain a visit lease even though no new source-less plaza visit is produced.
+        var oldId=UUID.randomUUID(); var oldBody=UUID.randomUUID();
+        data.visits.put(oldId,new ForeignVisitsData.Visit(oldId,wandering,START+ForeignVisits.STAY,new LinkedHashMap<>(Map.of(oldBody,false))));
+        helper.assertTrue(reload(data,level).visits.get(oldId).remaining().containsKey(oldBody),"旧档在访人不因移除生成器而消失");
         helper.succeed();
     }
 
@@ -341,11 +369,83 @@ public final class ForeignVisitsTests {
         helper.assertTrue(data.alerts.get(host.id()) == 72000, "全员离开应留足三个模拟日");
         ForeignVisits.warning(data, level, host, false);
         helper.assertTrue(!data.alerts.containsKey(host.id()), "敌意解除应清除待办");
-        var id = new UUID(123, 456);
-        var kinds = new java.util.HashSet<Integer>();
-        for (int i = 0; i < 50; i++) kinds.add(ForeignVisits.partyKind(id, START + i * ForeignVisits.DAY));
-        helper.assertTrue(kinds.size() == 8, "按整天递增的预约不得锁死队伍种类");
+        // No route-wide random visit type. Real attractors are additive for the actual traveller.
+        helper.assertTrue(JourneyRules.chancePerThousand(false,false,false,0)==0
+                && JourneyRules.chancePerThousand(true,false,false,0)==10
+                && JourneyRules.chancePerThousand(true,true,true,5)==90,"personal motives require real evidence");
         helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void personalRelationshipAndPetitionReceipts(GameTestHelper h) {
+        int[] bonuses={0,10,15,20,30,40};
+        for(int i=0;i<bonuses.length;i++)h.assertTrue(JourneyRules.chancePerThousand(true,true,true,i)==50+bonuses[i],"daily additive chances");
+        h.assertTrue(PersonalJourneys.rank(null,0)==0 && PersonalJourneys.rank(null,1)==1 && PersonalJourneys.rank(null,3)==2,"temporary familiarity is not a friendship");
+        h.assertTrue(JourneyRules.petitionPerTenThousand(4,24*24000L,3,0,false,false,2,false)==8
+                && JourneyRules.petitionPerTenThousand(3,24*24000L,3,0,false,false,2,false)==0
+                && JourneyRules.petitionPerTenThousand(4,24*24000L-1,3,0,false,false,2,false)==0
+                && JourneyRules.petitionPerTenThousand(4,24*24000L,2,0,false,false,2,false)==0
+                && JourneyRules.petitionPerTenThousand(4,24*24000L,3,3,false,false,2,false)==0
+                && JourneyRules.petitionPerTenThousand(4,24*24000L,5,0,true,false,8,false)==0
+                && JourneyRules.petitionPerTenThousand(4,24*24000L,4,0,false,true,8,false)==0
+                && JourneyRules.petitionPerTenThousand(4,24*24000L,3,0,false,false,1,false)==0,
+                "confirmed visits, observed days and relationships; protect hometown");
+        var d=new ForeignVisitsData();
+        var person=UUID.randomUUID();var host=UUID.randomUUID();var visit=UUID.randomUUID();
+        d.journeys.arrive(visit,person,host);d.journeys.arrive(visit,person,host);
+        var key=new JourneyHistory.Key(person,host);
+        d.journeys.history.get(key).present=540L;
+        var stay=d.journeys.active.get(visit);stay.decided=true;stay.offered=true;stay.lastPulse=999;
+        var copy=reload(d,h.getLevel());
+        h.assertTrue(copy.journeys.history.get(key).arrivals==1 && copy.journeys.history.get(key).present==540L
+                && copy.journeys.offered(visit) && copy.journeys.active.get(visit).lastPulse==Long.MIN_VALUE,"save/load preserves decision without credit for unloaded time");
+        copy.journeys.returned(visit,person,130,false);
+        copy=reload(copy,h.getLevel());
+        h.assertTrue(copy.journeys.resting(person,130) && copy.journeys.resting(person,131) && !copy.journeys.resting(person,132),"short rest survives restart");
+        copy.journeys.arrive(UUID.randomUUID(),person,host);
+        h.assertTrue(!copy.journeys.offered(visit) && copy.journeys.history.get(key).arrivals==2,"return preserves life history but never recycles applications");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void historicPetitionApproveDeclineAndReturn(GameTestHelper h) {
+        var level=h.getLevel(); var d=ForeignVisitsData.get(level);var host=town(h);plaza(h,host);
+        var src=UUID.randomUUID();dataWithPlace(d,level,host,src,40,false);
+        var route=new ForeignVisitsData.Route(src,host.id());var a=extraPerson(d,src);var b=extraPerson(d,src);
+        var towns=TownSaveData.get(level);towns.add(host);
+        long now=level.getServer().overworld().getDayTime();
+        try {
+            h.assertTrue(ForeignVisits.beginForPerson(d,level,host,route,now,1,true,a),"first named visitor arrives");
+            var first=d.visits.values().stream().filter(v->a.equals(d.visitingPerson(v))).findFirst().orElseThrow();
+            var guest=namedGuest(level,first);var player=viewer(level,guest.blockPosition());
+            h.assertTrue(!ForeignVisits.canSettle(guest),"a visitor is not an applicant");
+            // Approval/decline boundary: an already-issued request is the fixture, not proof of a natural draw.
+            var offered=d.journeys.active.get(first.id());offered.decided=true;offered.offered=true;
+            host.addMember(UUID.randomUUID(),"Owner");
+            h.assertTrue(!ForeignVisits.declineSettlement(player,guest),"unrelated players cannot decide");
+            host.addMember(player.getUUID(),"Member");
+            h.assertTrue(ForeignVisits.declineSettlement(player,guest) && !ForeignVisits.canSettle(guest)
+                    && !ForeignVisits.settle(player,guest),"decline cannot be replayed into approval");
+            ForeignVisits.tickGuest(d,guest,level,first.endsAt());
+            h.assertTrue(src.equals(d.world.people.get(a).home) && d.world.places.get(src).population==40
+                && !d.visiting(a),"declined guest goes home with no population loss");
+            h.assertTrue(ForeignVisits.beginForPerson(d,level,host,route,now,1,true,b),"second independent arrival");
+            var second=d.visits.values().stream().filter(v->b.equals(d.visitingPerson(v))).findFirst().orElseThrow();
+            var g=namedGuest(level,second);var st=d.journeys.active.get(second.id());st.decided=true;st.offered=true;
+            g.getInventory().setItem(4,new ItemStack(Items.EMERALD,3));
+            h.assertTrue(ForeignVisits.settle(player,g) && !ForeignVisits.settle(player,g),"grant actual citizenship only once");
+            var resident=(Resident)level.getEntity(b);
+            h.assertTrue(resident!=null && host.id().equals(resident.getIdentity().townId()) && !resident.getIdentity().isForeignVisitor()
+                && resident.getInventory().getItem(4).getCount()==3 && d.world.people.get(b).home==null
+                && d.world.places.get(src).population==39 && !d.visiting(b) && TownResidentDirectory.get(level).resident(host.id(),b)!=null
+                && reload(d,level).journeys.history.get(new JourneyHistory.Key(b,host.id())).arrivals==1,
+                "stable ID, local roster, private goods and foreign population after a successful petition");
+            resident.discard();
+        } finally {
+            for(var v:List.copyOf(d.visits.values()))if(v.route().equals(route)){discard(level,v);d.visits.remove(v.id());d.namedTravelers.remove(v.id());}
+            towns.remove(host.id().toString(),null);d.world.people.remove(a);d.world.people.remove(b);d.world.places.remove(src);d.factions.remove(src);
+        }
+        h.succeed();
     }
 
     @GameTest(template = TEMPLATE)
@@ -427,21 +527,314 @@ public final class ForeignVisitsTests {
     @GameTest(template = TEMPLATE)
     public static void guestBooksAreClosedByDefault(GameTestHelper helper) {
         ItemStack stack = new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
-        helper.assertTrue(!GuestStay.idle(stack) && !GuestStay.idle(new ItemStack(Items.BOOK)), "未知书拒绝");
+        helper.assertTrue(!ForeignCulture.valid(stack) && !ForeignCulture.valid(new ItemStack(Items.BOOK)), "未知书拒绝");
         var key = com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
         stack.set(key, com.bmf.bmfstown.book.BookContent.startWriting(UUID.randomUUID(), "Test",
                 new com.bmf.bmfstown.book.BookDraft.Unlock("test"), 1).withProgressAdded(1));
-        helper.assertTrue(!GuestStay.idle(stack), "解锁书不允许带走");
+        helper.assertTrue(!ForeignCulture.valid(stack), "未知解锁编号拒绝");
         stack.set(key, com.bmf.bmfstown.book.BookContent.startWriting(UUID.randomUUID(), "Test",
                 new com.bmf.bmfstown.book.BookDraft.Perk("test","test",0,0), 1).withProgressAdded(1));
-        helper.assertTrue(!GuestStay.idle(stack), "技能或秘传书不允许带走");
+        helper.assertTrue(!ForeignCulture.valid(stack), "未登记的技能编号拒绝");
         var idle = com.bmf.bmfstown.book.BookContent.startWriting(UUID.randomUUID(), "Test",
                 new com.bmf.bmfstown.book.BookDraft.Idle(123), 1);
         stack.set(key, idle);
-        helper.assertTrue(!GuestStay.idle(stack), "未完成的书稿不允许带走");
+        helper.assertTrue(!ForeignCulture.valid(stack), "未完成的书稿不允许带走");
         stack.set(key, idle.withProgressAdded(1));
-        helper.assertTrue(GuestStay.idle(stack), "完成的闲书可交换");
+        helper.assertTrue(ForeignCulture.valid(stack), "完成的普通书可交流");
         helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void guestLibraryOneOriginalTwoReadersAndFullShelf(GameTestHelper h) {
+        var l=h.getLevel();var t=town(h);plaza(h,t);
+        t.addZone(TownWandMode.WORK,new TownZone(UUID.randomUUID(),"Library",t.min(),t.max()));
+        var store=TownSaveData.get(l);store.add(t);var data=ForeignVisitsData.get(l);
+        var p=new BlockPos(1,1,1);h.setBlock(p,Blocks.CHISELED_BOOKSHELF);
+        var shelf=(net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)l.getBlockEntity(h.absolutePos(p));
+        long seed=790132L;var key=com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
+        var book=new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
+        book.set(key,com.bmf.bmfstown.book.BookContent.startWriting(t.id(),"L",new com.bmf.bmfstown.book.BookDraft.Idle(seed),1).withProgressAdded(1));
+        shelf.setItem(0,book.copy());data.libraries.add(t.id());
+        try {
+            var first=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(1,1,0));
+            var other=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(0,1,1));
+            for(var r:List.of(first,other)){
+                r.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+                r.getIdentity().markForeignVisit(UUID.randomUUID(),t.id());
+            }
+            var s=new CompoundTag();first.getPersistentData().put(GuestStay.KEY,s);
+            GuestStay.study(l,first,t,s);
+            GuestStay.study(l,other,t,new CompoundTag());
+            h.assertTrue(shelf.getItem(0).isEmpty() && GuestStay.requiresPhysicalReturn(ForeignVisits.archive(first))
+                    && !GuestStay.requiresPhysicalReturn(ForeignVisits.archive(other)),"一册只能被一人借出；在途实物不能从过期快照远程退场");
+            for(int i=0;i<6;i++)shelf.setItem(i,new ItemStack(Items.BOOK));
+            data.libraries.remove(t.id());
+            GuestStay.study(l,first,t,s);
+            h.assertTrue(first.getInventory().getItems().stream().anyMatch(com.bmf.bmfstown.book.LibraryReturns::isPendingReturn),
+                    "撤回准入而馆藏已满，不能吞掉尚未归还的原书");
+            GuestStay.beforeReturn(l,first);GuestStay.beforeReturn(l,first);
+            long n=l.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,first.getBoundingBox().inflate(3)).stream()
+                    .map(net.minecraft.world.entity.item.ItemEntity::getItem).filter(i->book.get(key).equals(i.get(key))).mapToLong(ItemStack::getCount).sum();
+            h.assertTrue(n==1 && !GuestStay.requiresPhysicalReturn(ForeignVisits.archive(first))
+                    && first.getInventory().getItems().stream().noneMatch(com.bmf.bmfstown.book.LibraryReturns::isPendingReturn),
+                    "离开前满架原件仅在接待镇实物落地一次，不能进入返乡行囊或重复补出");
+        } finally {data.libraries.remove(t.id());store.remove(t.id().toString(),null);}
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE)
+    public static void guestRecipeReadingIsPersonal(GameTestHelper h) {
+        var l=h.getLevel();var t=town(h);plaza(h,t);
+        t.addZone(TownWandMode.WORK,new TownZone(UUID.randomUUID(),"Library",t.min(),t.max()));
+        var store=TownSaveData.get(l);store.add(t);var data=ForeignVisitsData.get(l);data.libraries.add(t.id());
+        try {
+            var p=new BlockPos(1,1,1);h.setBlock(p,Blocks.CHISELED_BOOKSHELF);
+            var shelf=(net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)l.getBlockEntity(h.absolutePos(p));
+            var guest=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(1,1,0));
+            guest.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+            guest.getIdentity().markForeignVisit(UUID.randomUUID(),t.id());
+            String id="unlock.alchemy.haste";var def=com.bmf.bmfstown.book.SpecialBookRegistry.byId(id);
+            var key=com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
+            var v=new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
+            v.set(key,com.bmf.bmfstown.book.BookContent.startWriting(t.id(),"L",def.draft(),1).withProgressAdded(1));
+            shelf.setItem(0,v.copy());var s=new CompoundTag();guest.getPersistentData().put(GuestStay.KEY,s);
+            GuestStay.study(l,guest,t,s);
+            h.assertTrue(!shelf.getItem(0).isEmpty(),"无学识且无抄写材料，不动用秘方底本");
+            int cost=com.bmf.bmfstown.config.Config.LEISURE_LITERACY_COST.get();
+            for(int i=0;i<cost;i++)guest.getKnowledge().onIdleBookFinished(i+9900);
+            guest.getKnowledge().progressSkillBook(id,def.learnTicks()-1);s.remove("FindAfter");
+            boolean before=com.bmf.bmfstown.unlock.UnlockState.get(l).isUnlocked(t.id(),id);
+            GuestStay.study(l,guest,t,s);GuestStay.study(l,guest,t,s);GuestStay.study(l,guest,t,s);
+            h.assertTrue(guest.getKnowledge().isLearned(id) && guest.getKnowledge().literacy()==0
+                    && guest.getKnowledge().totalBooksRead()==cost+1 && ItemStack.matches(shelf.getItem(0),v),
+                    "真正读完且只扣一次学识，秘方归还接待馆");
+            h.assertTrue(com.bmf.bmfstown.unlock.UnlockState.get(l).isUnlocked(t.id(),id)==before
+                    && !s.getBoolean("Applied"),"客人研读不替本镇解锁，也不能凭仅读书定居");
+        } finally {data.libraries.remove(t.id());store.remove(t.id().toString(),null);}
+        h.succeed();
+    }
+    @GameTest(template=TEMPLATE)
+    public static void visitingScholarCanFinishTwoDifferentWorks(GameTestHelper h){
+        var level=h.getLevel();var host=town(h);plaza(h,host);
+        host.addZone(TownWandMode.WORK,new TownZone(UUID.randomUUID(),"Library",host.min(),host.max()));
+        var towns=TownSaveData.get(level);towns.add(host);
+        var data=ForeignVisitsData.get(level);data.libraries.add(host.id());
+        try{
+            var shelfPos=new BlockPos(1,1,1);h.setBlock(shelfPos,Blocks.CHISELED_BOOKSHELF);
+            var shelf=(net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)level.getBlockEntity(h.absolutePos(shelfPos));
+            var reader=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(1,1,0));
+            reader.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+            reader.getIdentity().markForeignVisit(UUID.randomUUID(),host.id());
+            var state=new CompoundTag();reader.getPersistentData().put(GuestStay.KEY,state);
+            state.putBoolean("Written",true);state.putBoolean("Applied",true); // legacy trip state must not freeze activity
+            var books=new ItemStack[]{visitingSample(host.id(),9121),visitingSample(host.id(),9122)};
+            for(int i=0;i<2;i++)shelf.setItem(i,books[i].copy());
+            for(int i=0;i<2;i++){
+                state.remove("FindAfter");GuestStay.study(level,reader,host,state);
+                h.assertTrue(shelf.getItem(i).isEmpty(),"second physical loan must still run");
+                state.putInt("ReadTicks",com.bmf.bmfstown.config.Config.LEISURE_IDLE_BOOK_READ.get()-1);
+                state.remove("LastRead");GuestStay.study(level,reader,host,state);GuestStay.study(level,reader,host,state);
+                h.assertTrue(reader.getKnowledge().hasReadSeed(9121+i)&&ItemStack.matches(books[i],shelf.getItem(i)),
+                        "real reading awards knowledge and returns both separate host originals");
+            }
+            state.remove("FindAfter");GuestStay.study(level,reader,host,state);
+            h.assertTrue(reader.getKnowledge().totalBooksRead()==2 && !GuestStay.requiresPhysicalReturn(ForeignVisits.archive(reader)),
+                    "no material, no taking a previously read work a second time");
+        }finally{data.libraries.remove(host.id());towns.remove(host.id().toString(),null);}
+        h.succeed();
+    }
+
+    @GameTest(template=TEMPLATE)
+    public static void twoPaidCopiesReturnToTheActualForeignCollection(GameTestHelper h){
+        var level=h.getLevel();var host=town(h);plaza(h,host);
+        host.addZone(TownWandMode.WORK,new TownZone(UUID.randomUUID(),"Library",host.min(),host.max()));
+        var towns=TownSaveData.get(level);towns.add(host);
+        var data=ForeignVisitsData.get(level);data.libraries.add(host.id());
+        UUID home=UUID.randomUUID(),who=UUID.randomUUID();
+        var market=data.world.chronicle.liveEconomy();var origin=new ForeignEconomy.TownState();
+        origin.id=home;origin.active=true;origin.population=10;market.towns.put(home,origin);
+        try{
+            var pos=new BlockPos(1,1,1);h.setBlock(pos,Blocks.CHISELED_BOOKSHELF);h.setBlock(new BlockPos(2,1,0),Blocks.LECTERN);
+            var shelf=(net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)level.getBlockEntity(h.absolutePos(pos));
+            var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(1,1,0));r.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+            r.getIdentity().markForeignVisit(UUID.randomUUID(),host.id());
+            var state=new CompoundTag();state.putUUID("Home",home);state.putUUID("Scholar",who);
+            state.putBoolean("Written",true);state.putBoolean("Applied",true);r.getPersistentData().put(GuestStay.KEY,state);
+            r.getInventory().addItem(new ItemStack(Items.BOOK,2));r.getInventory().addItem(new ItemStack(Items.INK_SAC,2));
+            var originals=new ItemStack[]{visitingSample(host.id(),81901),visitingSample(host.id(),81902)};
+            var key=com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
+            for(int i=0;i<2;i++){
+                ForeignCulture.published(originals[i],level);shelf.setItem(i,originals[i].copy());
+                r.getKnowledge().onIdleBookFinished(81901+i); // already read: copying must not award knowledge
+            }
+            for(int i=0;i<2;i++){
+                state.remove("FindAfter");
+                GuestStay.study(level,r,host,state);GuestStay.study(level,r,host,state);GuestStay.study(level,r,host,state);
+                var wip=r.getInventory().getItems().stream().filter(b->b.is(com.bmf.bmfstown.ModItems.WRITING_BOOK.get())).findFirst().orElseThrow();
+                var work=wip.get(key);wip.set(key,work.withProgressAdded(work.target()-1));state.putDouble("Fraction",0.99999);
+                var skill=com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR.mainSkill();
+                int beforeXp=r.getGrowth().skillXp(skill);
+                GuestStay.study(level,r,host,state);
+                h.assertTrue(r.getGrowth().skillXp(skill)>beforeXp,"a genuine completed copy advances the scholar's own career");
+                h.assertTrue(ItemStack.matches(shelf.getItem(i),originals[i]),"the exact source volume returns, including signature and provenance");
+            }
+            h.assertTrue(r.getKnowledge().totalBooksRead()==2 && r.getInventory().getItems().stream().noneMatch(b->b.is(Items.BOOK)||b.is(Items.INK_SAC)),
+                    "two real projects paid for; copying did not teach the writer twice");
+            var skill=com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR.mainSkill();
+            int xpAfterWriting=r.getGrowth().skillXp(skill);
+            GuestStay.beforeReturn(level,r);GuestStay.beforeReturn(level,r);
+            h.assertTrue(r.getGrowth().skillXp(skill)==xpAfterWriting,"neither return, deposit nor repeat callback awards completion XP");
+            var library=ForeignCulture.live(data).shelves.get(home);
+            h.assertTrue(library!=null && library.volumes.size()==2 && library.volumes.values().stream().allMatch(v->
+                    who.equals(v.scribe()) && host.id().equals(v.origin()) && !v.id().equals(v.work()))
+                    && library.volumes.values().stream().map(ForeignCulture.Volume::work).distinct().count()==2,
+                    "two different works deposited once into origin culture, with separate physical copy IDs and true scribe");
+            h.assertTrue(!GuestStay.requiresPhysicalReturn(ForeignVisits.archive(r)), "nothing duplicated in travel inventory");
+            // A checked-out home volume may be one of its physical copies: custody, not author name,
+            // determines if the visit can finish. A missing receiving archive is not a witnessed fall.
+            var checked=ForeignCulture.checkout(level,home,who);
+            h.assertTrue(!checked.isEmpty() && library.volumes.size()==1,"real checkout removed one physical volume");
+            net.minecraft.world.item.component.CustomData.update(net.minecraft.core.component.DataComponents.CUSTOM_DATA,checked,
+                    tag->tag.putString("bmfstown:visitor_volume","home"));
+            r.getInventory().addItem(checked.copy());
+            origin.active=false;
+            h.assertTrue(!GuestStay.beforeSettlement(level,r) && library.loans.containsValue(who)
+                    && r.getInventory().getItems().stream().anyMatch(i->ItemStack.matches(i,checked)),
+                    "failed receipt must neither privatize a public original nor erase its checked-out identity");
+            origin.active=true;
+            h.assertTrue(GuestStay.beforeSettlement(level,r) && library.loans.isEmpty() && library.volumes.size()==2
+                    && r.getInventory().getItems().stream().noneMatch(i->ItemStack.matches(i,checked)),
+                    "once the original really returns the identity conversion can proceed");
+
+        }finally{market.towns.remove(home);ForeignCulture.live(data).shelves.remove(home);data.libraries.remove(host.id());towns.remove(host.id().toString(),null);}
+        h.succeed();
+    }
+
+    @GameTest(template=TEMPLATE)
+    public static void namedVisitorUsesPublicTavernWithoutOrderingOrTakingStock(GameTestHelper h){
+        var level=h.getLevel();var host=town(h);plaza(h,host);
+        host.addZone(TownWandMode.TAVERN,new TownZone(UUID.randomUUID(),"Inn",host.min(),host.max()));
+        var towns=TownSaveData.get(level);towns.add(host);
+        var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(1,1,0));
+        var data=ForeignVisitsData.get(level);var trip=UUID.randomUUID();var person=UUID.randomUUID();
+        var route=new ForeignVisitsData.Route(UUID.randomUUID(),host.id());
+        var clock=level.getServer().overworld().getDayTime();
+        var visit=new ForeignVisitsData.Visit(trip,route,clock+8*24000L,Map.of(r.getUUID(),true));
+        r.getIdentity().markForeignVisit(trip,host.id());r.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND,ItemStack.EMPTY);
+        data.visits.put(trip,visit);
+        var pub=new com.bmf.bmfstown.leisure.TavernVisitActivity();
+        try{
+            h.assertTrue(GuestStay.leisureHost(level,r)==null && !pub.canStart(r,level),"not every member of a caravan is a personal visitor");
+            data.namedTravelers.put(trip,person);
+            h.assertTrue(GuestStay.leisureHost(level,r)==host && pub.canStart(r,level) && pub.start(r,level),
+                    "a real personal visit permits the public room even without a stocked cellar");
+            var pos=new BlockPos(1,1,1);h.setBlock(pos,Blocks.BARREL);
+            var chest=(net.minecraft.world.Container)level.getBlockEntity(h.absolutePos(pos));
+            chest.setItem(0,new ItemStack(Items.HONEY_BOTTLE,2));
+            pub.tick(r,level);pub.tick(r,level);
+            h.assertTrue(r.getStatus().lastTavernDay()==level.getDayTime()/24000L && r.getMainHandItem().isEmpty()
+                    && chest.getItem(0).getCount()==2 && r.getIdentity().townId()==null,
+                    "physically arriving starts a social visit, not a drink order, membership or access to stock");
+            pub.abort(r,level);
+            data.visits.remove(trip);
+            h.assertTrue(GuestStay.leisureHost(level,r)==null && !pub.canStart(r,level),"stale visitor identity has no access");
+        }finally{data.visits.remove(trip);data.namedTravelers.remove(trip);towns.remove(host.id().toString(),null);}
+        h.succeed();
+    }
+
+    private static ItemStack visitingSample(UUID town,long seed){
+        var result=new ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
+        result.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(),
+                com.bmf.bmfstown.book.BookContent.startWriting(town,"Reader",new com.bmf.bmfstown.book.BookDraft.Idle(seed),1).withProgressAdded(1));
+        return result;
+    }
+
+    @GameTest(template=TEMPLATE)
+    public static void visitingGiftStagingRequiresItsRealLibraryAndFreeSlot(GameTestHelper h){
+        var level=h.getLevel();var host=town(h);plaza(h,host);
+        var zone=new TownZone(UUID.randomUUID(),"Library",host.min(),host.max());host.addZone(TownWandMode.WORK,zone);
+        var shelfPos=new BlockPos(1,1,1);var chestPos=new BlockPos(0,1,1);var readerPos=new BlockPos(1,1,0);
+        h.setBlock(shelfPos,Blocks.CHISELED_BOOKSHELF);h.setBlock(chestPos,Blocks.BARREL);
+        var shelf=(net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity)level.getBlockEntity(h.absolutePos(shelfPos));
+        var chest=(net.minecraft.world.Container)level.getBlockEntity(h.absolutePos(chestPos));
+        for(int n=0;n<shelf.getContainerSize();n++)shelf.setItem(n,new ItemStack(Items.BOOK));
+        var r=h.spawn(ModEntities.RESIDENT.get(),readerPos);
+        r.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+        r.getIdentity().markForeignVisit(UUID.randomUUID(),host.id());
+        var state=new CompoundTag();state.putUUID("OutputLibrary",zone.id());
+        UUID home=UUID.randomUUID(),who=UUID.randomUUID();
+        state.putUUID("Home",home);state.putUUID("Scholar",who);r.getPersistentData().put(GuestStay.KEY,state);
+        var gift=visitingSample(host.id(),719);
+        gift.set(com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get(),true);
+        var expectedGift=gift.copy();
+        var data=ForeignVisitsData.get(level);data.libraries.add(host.id());
+        var market=data.world.chronicle.liveEconomy();var origin=new ForeignEconomy.TownState();
+        origin.id=home;origin.active=true;origin.population=12;market.towns.put(home,origin);
+        try{
+            net.minecraft.world.item.component.CustomData.update(net.minecraft.core.component.DataComponents.CUSTOM_DATA,gift,
+                    tag->tag.putString("bmfstown:visitor_volume","donate"));
+            r.getInventory().addItem(gift.copy());
+            for(int n=0;n<chest.getContainerSize();n++)chest.setItem(n,new ItemStack(Items.STICK));
+            h.assertTrue(!GuestStay.study(level,r,host,state)&&r.getInventory().getItems().stream().anyMatch(i->ItemStack.matches(i,gift)),
+                    "full shelf and full supply crate retain the actual paid book");
+            chest.setItem(0,ItemStack.EMPTY);
+            state.putUUID("OutputLibrary",UUID.randomUUID());state.remove("OutputAfter");
+            h.assertTrue(!GuestStay.study(level,r,host,state)&&chest.getItem(0).isEmpty(),"no delivery to another library");
+            state.putUUID("OutputLibrary",zone.id());state.remove("OutputAfter");GuestStay.study(level,r,host,state);
+            h.assertTrue(ItemStack.matches(chest.getItem(0),expectedGift) && !r.getKnowledge().hasReadSeed(719),
+                    "unmarked physical item in supply crate, not learned by shelving nor retained in bag");
+            h.assertTrue(r.getInventory().getItems().stream().noneMatch(i->ItemStack.matches(i,gift)),"one transfer only");
+            state.remove("FindAfter");state.remove("DeskAfter");
+            h.setBlock(new BlockPos(2,1,0),Blocks.LECTERN);
+            r.getInventory().addItem(new ItemStack(Items.BOOK));r.getInventory().addItem(new ItemStack(Items.INK_SAC));
+            var skill=com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR.mainSkill();
+            int xpBefore=r.getGrowth().skillXp(skill);
+            GuestStay.study(level,r,host,state);
+            var key=com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get();
+            var wip=r.getInventory().getItems().stream().filter(i->i.is(com.bmf.bmfstown.ModItems.WRITING_BOOK.get())).findFirst().orElseThrow();
+            var work=wip.get(key);wip.set(key,work.withProgressAdded(work.target()-1));state.putDouble("Fraction",0.99999);
+            h.assertTrue(r.getGrowth().skillXp(skill)==xpBefore,"material purchase and beginning uncredited");
+            GuestStay.study(level,r,host,state);
+            int xpAfter=r.getGrowth().skillXp(skill);
+            h.assertTrue(xpAfter>xpBefore,"a newly authored volume gives personal XP even while its shelf is full");
+            var authored=r.getInventory().getItems().stream().filter(i->i.is(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get())).findFirst().orElseThrow();
+            var authoredWork=ForeignCulture.workIdentity(authored);
+            h.assertTrue(!Boolean.TRUE.equals(authored.get(com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get())),
+                    "new authoring produces an authentic original");
+            var provenance=authored.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("BmfWork");
+            chest.setItem(1,ItemStack.EMPTY);
+            GuestStay.study(level,r,host,state);GuestStay.study(level,r,host,state);
+            h.assertTrue(r.getGrowth().skillXp(skill)==xpAfter && chest.getItem(1).isEmpty()
+                    && !authored.isEmpty(),"even a free shelf/crate cannot receive the original or award repeat XP");
+            // The next physical copy consumes its own paper and ink and has a new volume identity.
+            r.getInventory().addItem(new ItemStack(Items.BOOK));r.getInventory().addItem(new ItemStack(Items.INK_SAC));
+            state.remove("FindAfter");GuestStay.study(level,r,host,state);
+            var copyWip=r.getInventory().getItems().stream().filter(i->i.is(com.bmf.bmfstown.ModItems.WRITING_BOOK.get())).findFirst().orElseThrow();
+            var copyContent=copyWip.get(key);
+            h.assertTrue(Boolean.TRUE.equals(copyWip.get(com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get()))
+                    && authoredWork.equals(ForeignCulture.workIdentity(copyWip))
+                    && r.getInventory().getItems().stream().noneMatch(i->i.is(Items.BOOK)||i.is(Items.INK_SAC)),
+                    "gifting a new work is a separate paid copy project");
+            copyWip.set(key,copyContent.withProgressAdded(copyContent.target()-1));state.putDouble("Fraction",0.99999);
+            GuestStay.study(level,r,host,state);
+            GuestStay.study(level,r,host,state);
+            var donated=chest.getItem(1);var copiedStamp=donated.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("BmfWork");
+            h.assertTrue(!donated.isEmpty() && Boolean.TRUE.equals(donated.get(com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get()))
+                    && authoredWork.equals(ForeignCulture.workIdentity(donated)) && !authored.isEmpty()
+                    && !copiedStamp.getUUID("Volume").equals(provenance.getUUID("Volume")),
+                    "only a distinctly stamped physical copy reaches the host");
+            h.assertTrue(!ForeignCulture.depositAuthored(level,home,UUID.randomUUID(),authored.copy()),
+                    "a false author cannot deposit a new original");
+            GuestStay.beforeReturn(level,r);GuestStay.beforeReturn(level,r);
+            var archive=ForeignCulture.live(data).shelves.get(home);
+            h.assertTrue(archive!=null&&archive.authored==1&&archive.volumes.size()==1
+                    && archive.volumes.containsKey(provenance.getUUID("Volume")) && authored.isEmpty(),
+                    "the original reaches the actual home collection once");
+            h.assertTrue(chest.getItem(0).getCount()==1 && !r.getKnowledge().hasReadSeed(719),"unlisted copy cannot be read from a crate");
+        }finally{data.libraries.remove(host.id());market.towns.remove(home);ForeignCulture.live(data).shelves.remove(home);}
+        h.succeed();
     }
 
     private static net.neoforged.neoforge.common.util.FakePlayer viewer(ServerLevel level, BlockPos pos) {
@@ -525,7 +918,7 @@ public final class ForeignVisitsTests {
         var idle = com.bmf.bmfstown.book.BookContent.startWriting(host.id(), "Test",
                 new com.bmf.bmfstown.book.BookDraft.Idle(1234), 1).withProgressAdded(1);
         sample.set(key, idle);
-        shelf.setItem(0, sample);
+        shelf.setItem(0, sample.copy());
         var guest = helper.spawn(ModEntities.RESIDENT.get(), new BlockPos(1, 1, 0));
         guest.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
         guest.getIdentity().markForeignVisit(UUID.randomUUID(), host.id());
@@ -536,16 +929,40 @@ public final class ForeignVisitsTests {
             helper.assertTrue(!GuestStay.study(level, guest, host, state), "默认不开放");
             helper.assertTrue(ForeignVisits.setLibraryOpen(player, host.id(), true)
                     && reload(ForeignVisitsData.get(level), level).libraries.contains(host.id()), "图书馆开关须持久");
-            for (int i=0; i<29; i++) GuestStay.study(level, guest, host, state);
-            helper.assertTrue(!guest.getKnowledge().hasReadSeed(1234L), "不提前学成");
-            GuestStay.study(level, guest, host, state);
-            helper.assertTrue(guest.getKnowledge().hasReadSeed(1234L) && !state.getBoolean("Applied"), "读完不等于写完");
-            for (int i=0; i<60; i++) GuestStay.study(level, guest, host, state);
-            helper.assertTrue(state.getBoolean("Applied") && GuestStay.idle(shelf.getItem(0))
-                    && !shelf.getItem(0).get(key).equals(idle)
-                    && guest.getInventory().getItems().stream().anyMatch(i -> idle.equals(i.get(key))), "留下一册新作，带走读过的闲书");
-            helper.assertTrue(!GuestStay.study(level, guest, host, state) && guest.getKnowledge().totalBooksRead()==1,
-                    "同次活动不能重复结算");
+            helper.assertTrue(GuestStay.study(level,guest,host,state) && shelf.getItem(0).isEmpty(),
+                    "借出才从书架移除实物");
+            helper.assertTrue(!guest.getKnowledge().hasReadSeed(1234L) && guest.getInventory().getItems().stream()
+                    .anyMatch(i -> idle.equals(i.get(key)) && com.bmf.bmfstown.book.LibraryReturns.isPendingReturn(i)),
+                    "真正的待还底本属于接待馆，借出不是读完");
+            GuestStay.study(level,guest,host,state);
+            int first=state.getInt("ReadTicks");
+            GuestStay.study(level,guest,host,state);
+            helper.assertTrue(state.getInt("ReadTicks")==first && first>0,"同一游戏刻重入不能增加进度");
+            // Resume just before completing actual reading, without forcing any knowledge/reward.
+            state.putInt("ReadTicks",com.bmf.bmfstown.config.Config.LEISURE_IDLE_BOOK_READ.get()-1);
+            state.remove("LastRead");
+            GuestStay.study(level,guest,host,state);
+            helper.assertTrue(guest.getKnowledge().hasReadSeed(1234L) && !state.getBoolean("Applied"),
+                    "读完给个人学识，不凭空申请定居");
+            helper.setBlock(new BlockPos(2,1,0),Blocks.LECTERN);
+            guest.getInventory().addItem(new ItemStack(Items.BOOK));
+            guest.getInventory().addItem(new ItemStack(Items.INK_SAC));
+            GuestStay.study(level,guest,host,state);
+            var wip=guest.getInventory().getItems().stream()
+                    .filter(i->i.is(com.bmf.bmfstown.ModItems.WRITING_BOOK.get())).findFirst().orElseThrow();
+            helper.assertTrue(guest.getInventory().getItems().stream().noneMatch(i->i.is(Items.BOOK)||i.is(Items.INK_SAC))
+                    && !state.getBoolean("Applied"),"一本空书和一份墨真实投入实物稿件，不按开工结算");
+            var partial=wip.get(key);
+            wip.set(key,partial.withProgressAdded(partial.target()-1));state.putDouble("Fraction",0.99999);
+            GuestStay.study(level,guest,host,state);
+            helper.assertTrue(!state.getBoolean("Applied") && state.getBoolean("HostStudied") && state.getBoolean("Written") && ItemStack.matches(shelf.getItem(0),sample)
+                    && guest.getInventory().getItems().stream().filter(i->i.is(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get()))
+                    .count()==1 && guest.getInventory().getItems().stream().anyMatch(i->Boolean.TRUE.equals(i.get(
+                    com.bmf.bmfstown.ModDataComponents.BOOK_COPIED.get())) && i.get(key).draft().equals(idle.draft())),
+                    "原著原样归架，只带走抄本；未向接待馆贡献作品，不授予定居资格");
+            GuestStay.study(level,guest,host,state);
+            helper.assertTrue(guest.getKnowledge().totalBooksRead()==1 && ItemStack.matches(shelf.getItem(0),sample),
+                    "同一作品不重复获得学识，不借走原件");
         } finally {
             ForeignVisits.setLibraryOpen(player, host.id(), false);
             towns.remove(host.id().toString(), null);
@@ -747,13 +1164,13 @@ public final class ForeignVisitsTests {
             var firstAp = data.pendingAppointment(first);
             var secondAp = data.pendingAppointment(second);
             helper.assertTrue(firstAp.state() == ForeignCalendar.State.LANDING_FAILED
-                            && secondAp.state() == ForeignCalendar.State.SCHEDULED
+                            && secondAp.state() == ForeignCalendar.State.LANDING_FAILED
                             && data.nextVisit.get(first) == START && data.nextVisit.get(second) == START,
                     "落脚失败后重试同一预约，不重抽也不切换另一条商路");
             long firstDue = firstAp.due();
             ForeignVisits.schedule(data, level, List.of(host), START);
             helper.assertTrue(data.pendingAppointment(first).due() == firstDue
-                            && data.pendingAppointment(second).state() == ForeignCalendar.State.SCHEDULED,
+                            && data.pendingAppointment(second).state() == ForeignCalendar.State.LANDING_FAILED,
                     "连续重试仍锁定原来源与窗口");
             // 让第一名领队在外，即使广场恢复也只能等待同一领队，不得改派别人。
             UUID blocker = UUID.randomUUID();
@@ -915,7 +1332,7 @@ public final class ForeignVisitsTests {
         ServerLevel level = helper.getLevel();
         ForeignVisitsData data = new ForeignVisitsData();
         addFaction(data, level, new UUID(0x300L, 3L), "Route");
-        Town host = townWithId(helper, hostWithPartyKindZero(START));
+        Town host = townWithId(helper, new UUID(0x2271L, 0x82L));
         plaza(helper, host);
         var route = route(data, host);
         long annualDue = START + 200 * ForeignVisits.DAY;
@@ -933,13 +1350,9 @@ public final class ForeignVisitsTests {
                                     Math.floorDiv(annualDue, ForeignVisits.DAY)))).state()
                             == ForeignCalendar.State.SCHEDULED,
                     "独行客不封存年度商路纪年");
-            helper.assertTrue(data.visits.values().stream().anyMatch(v ->
-                            ForeignVisits.WANDERER.equals(v.route().factionId())),
-                    "独行客按独立节奏出现");
-            long nextWanderer = data.wandererDue.get(host.id());
-            helper.assertTrue(nextWanderer >= START + ForeignVisits.STAY + 15 * ForeignVisits.DAY
-                            && nextWanderer <= START + ForeignVisits.STAY + 25 * ForeignVisits.DAY,
-                    "独行客保留原随机间隔频率");
+            helper.assertTrue(data.visits.isEmpty(),"独立广场白板生成应已取消");
+            ForeignVisits.schedule(data,level,List.of(host),START+ForeignVisits.DAY);
+            helper.assertTrue(data.visits.isEmpty() && data.nextVisit.get(route)==annualDue,"没有个人来访动机时不会打乱年度商约");
         } finally {
             for (var visit : List.copyOf(data.visits.values())) discard(level, visit);
             level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
@@ -1150,167 +1563,92 @@ public final class ForeignVisitsTests {
     }
 
     @GameTest(template = TEMPLATE)
-    public static void extraNamedSoloFollowsWandererChanceWithoutTouchingAnnual(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        Town host = townWithId(helper, hostWithPartyKind(1, START));
-        plaza(helper, host);
-        UUID source = sourceWithSeason(1, 41);
-        ForeignVisitsData data = dataWithPlace(level, host, source, 4, false);
-        var route = new ForeignVisitsData.Route(source, host.id());
-        long annualDue = START + 200 * ForeignVisits.DAY;
-        data.nextVisit.put(route, annualDue);
-        data.hostDue.put(host.id(), START);
-        data.wandererDue.put(host.id(), START);
-        var player = viewer(level, host.min().above());
-        level.addNewPlayer(player);
+    public static void personalVisitorKeepsOwnIdentityAndDoesNotTakeAnnualBooking(GameTestHelper helper) {
+        var level=helper.getLevel(); var host=town(helper); plaza(helper,host);
+        UUID source=UUID.randomUUID();
+        var data=dataWithPlace(level,host,source,16,false); var route=new ForeignVisitsData.Route(source,host.id());
+        var person=extraPerson(data,source); var initialLeader=data.factions.get(source).person().copy();
+        long due=START+60*ForeignVisits.DAY; data.nextVisit.put(route,due);
+        helper.assertTrue(ForeignVisits.beginForPerson(data,level,host,route,START,1,true,person),"真实非领队人物可出访");
+        var v=data.visits.values().iterator().next(); Resident guest=namedGuest(level,v);
         try {
-            ForeignVisits.schedule(data, level, List.of(host), START);
-            var visit = data.visits.values().stream()
-                    .filter(v -> v.route().factionId().equals(source)).findFirst().orElse(null);
-            helper.assertTrue(visit != null && visit.remaining().size() == 1
-                            && !ForeignVisits.WANDERER.equals(visit.route().factionId()),
-                    "独行客机会为 1/2 且存在合格已知来源时触发额外具名独自拜会");
-            helper.assertTrue(visit != null && visit.remaining().containsValue(true)
-                            && ForeignWorld.knownPerson(data, host, data.factions.get(source).personId()),
-                    "额外拜会沿用同一位具名领队，本镇仍认识此人");
-            helper.assertTrue(data.personIsAway(source), "额外拜会占用同一位领队");
-            helper.assertTrue(data.nextVisit.get(route) == annualDue
-                            && data.pendingAppointment(route) != null
-                            && data.pendingAppointment(route).due() == annualDue
-                            && data.calendar.values().stream().noneMatch(ap ->
-                                    ap.key().sourceId().equals(source)
-                                            && ap.state() == ForeignCalendar.State.ARRIVED),
-                    "额外拜会不占年度也不改原年度预约");
-            helper.assertTrue(data.extraDue.isEmpty(), "成功抵达后清除额外预约");
-            long next = data.wandererDue.get(host.id());
-            helper.assertTrue(next >= START + ForeignVisits.STAY + 15 * ForeignVisits.DAY
-                            && next <= START + ForeignVisits.STAY + 25 * ForeignVisits.DAY,
-                    "额外拜会沿用原有独行客间隔，不新增频率");
-        } finally {
-            for (var visit : List.copyOf(data.visits.values())) discard(level, visit);
-            level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
-        }
+            helper.assertTrue(person.equals(data.visitingPerson(v)) && ForeignWorld.knownPerson(data,host,person)
+                    && initialLeader.equals(data.factions.get(source).person())
+                    && !data.personIsAway(source) && data.visiting(person) && v.endsAt()==START+8*ForeignVisits.DAY
+                    && !ForeignVisits.beginForPerson(data,level,host,route,START,1,true,person)
+                    && data.nextVisit.get(route)==due,"独行八日、本人唯一，不占用领队或商约");
+            var restored=reload(data,level);var loaded=restored.visits.get(v.id());
+            var snapshot=ForeignVisits.archive(guest);snapshot.putString("P3IdentityProof","actualVisitor");
+            restored.returnMember(loaded,guest.getUUID(),snapshot,false,true);
+            helper.assertTrue(!restored.visiting(person) && restored.world.people.get(person).archive.getString("P3IdentityProof").equals("actualVisitor")
+                    && !restored.factions.get(source).person().contains("P3IdentityProof")
+                    && restored.world.people.get(person).home.equals(source),"归途回写真实人物而不覆写领队");
+        } finally {discard(level,v);}
         helper.succeed();
     }
 
     @GameTest(template = TEMPLATE)
-    public static void extraNamedSoloLandingRetryPersistsSource(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        Town host = townWithId(helper, hostWithPartyKind(2, START));
-        plaza(helper, host);
-        UUID first = sourceWithSeason(0, 43);
-        UUID second = sourceWithSeason(1, 47);
-        ForeignVisitsData data = dataWithPlace(level, host, first, 4, false);
-        addFaction(data, level, second, "Second");
-        var geo = new ForeignGeography(host.dimension(), host.min().getX() + 3100, host.min().getZ(),
-                List.of(), List.of());
-        data.world.places.put(second, new ForeignWorld.Place(second, geo, 0, 0, 4, 0));
-        ForeignWorld.markKnown(data, host.id(), second, START);
-        data.hostDue.put(host.id(), START);
-        data.wandererDue.put(host.id(), START);
-        for (int x = 0; x < 3; x++) for (int z = 0; z < 3; z++) {
-            helper.setBlock(new BlockPos(x, 0, z), Blocks.MAGMA_BLOCK);
-        }
-        var player = viewer(level, host.min().offset(5, 1, 0));
-        level.addNewPlayer(player);
-        try {
-            ForeignVisits.schedule(data, level, List.of(host), START);
-            var booked = data.extraRoute(host.id());
-            long bookedDue = booked == null ? Long.MIN_VALUE : data.extraDue.get(booked);
-            helper.assertTrue(booked != null && data.visits.isEmpty()
-                            && data.wandererDue.get(host.id()) == START,
-                    "落脚失败保留额外预约，等待同来源重试");
-            data = reload(data, level);
-            helper.assertTrue(booked.equals(data.extraRoute(host.id()))
-                            && data.extraDue.get(booked) == bookedDue,
-                    "额外预约来源与约期须随存档持久化");
-            UUID blocker = UUID.randomUUID();
-            data.visits.put(blocker, new ForeignVisitsData.Visit(blocker,
-                    new ForeignVisitsData.Route(booked.factionId(), UUID.randomUUID()),
-                    START + ForeignVisits.STAY,
-                    new LinkedHashMap<>(Map.of(UUID.randomUUID(), true))));
-            helper.setBlock(new BlockPos(1, 0, 1), Blocks.STONE);
-            ForeignVisits.schedule(data, level, List.of(host), START);
-            helper.assertTrue(data.extraRoute(host.id()).equals(booked)
-                            && data.visits.values().stream().noneMatch(v -> v.route().townId().equals(host.id()))
-                            && data.extraDue.get(booked) == bookedDue,
-                    "同领队被占时仍等待原额外预约，不改选其他来源");
-            data.visits.remove(blocker);
-            ForeignVisits.schedule(data, level, List.of(host), START);
-            var visit = data.visits.values().stream()
-                    .filter(v -> v.route().townId().equals(host.id())).findFirst().orElse(null);
-            helper.assertTrue(visit != null && visit.remaining().size() == 1
-                            && visit.route().factionId().equals(booked.factionId())
-                            && data.extraDue.isEmpty(),
-                    "落脚恢复后按原额外预约来源抵达，不重抽来源");
-        } finally {
-            for (var visit : List.copyOf(data.visits.values())) discard(level, visit);
-            level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
-        }
+    public static void personalLandingRetryPersistsActualPerson(GameTestHelper helper) {
+        var level=helper.getLevel(); var host=town(helper); plaza(helper,host);UUID source=UUID.randomUUID();
+        var data=dataWithPlace(level,host,source,16,false);var route=new ForeignVisitsData.Route(source,host.id());
+        UUID person=extraPerson(data,source);
+        for(int x=0;x<3;x++)for(int z=0;z<3;z++)helper.setBlock(new BlockPos(x,0,z),Blocks.MAGMA_BLOCK);
+        var booking=new PersonalJourneys.Booking(person,source,host.id(),START/ForeignVisits.DAY);
+        data.personalBookings.put(person,booking);
+        PersonalJourneys.consider(data,level,host,List.of(route),START);
+        helper.assertTrue(data.visits.isEmpty() && data.personalBookings.containsKey(person),"落脚未成功不能进入或扣除人物");
+        data=reload(data,level);
+        helper.assertTrue(booking.equals(data.personalBookings.get(person)),"重载保留具体人物及接待镇");
+        helper.setBlock(new BlockPos(1,0,1),Blocks.STONE);
+        PersonalJourneys.consider(data,level,host,List.of(route),START);
+        var visit=data.visits.values().iterator().next();
+        try {helper.assertTrue(visit.route().equals(route) && person.equals(data.visitingPerson(visit))
+                && data.personalBookings.isEmpty(),"迁入点恢复后仍按同一人物预约入场");}
+        finally {discard(level,visit);}
         helper.succeed();
     }
 
     @GameTest(template = TEMPLATE)
-    public static void annualPriorityKeepsSoloAppointmentAndLegacyCooldownDoesNotStack(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        Town host = townWithId(helper, hostWithPartyKind(2, START));
-        plaza(helper, host);
-        UUID source = sourceWithSeason(2, 53);
-        ForeignVisitsData data = dataWithPlace(level, host, source, 4, false);
-        var route = new ForeignVisitsData.Route(source, host.id());
-        data.nextVisit.put(route, START);
-        data.hostDue.put(host.id(), START);
-        data.wandererDue.put(host.id(), START);
-        var player = viewer(level, host.min().above());
-        level.addNewPlayer(player);
+    public static void annualAndDifferentSoloTravelersCoexist(GameTestHelper helper) {
+        var level=helper.getLevel();var host=town(helper);plaza(helper,host);UUID source=UUID.randomUUID();
+        var data=dataWithPlace(level,host,source,24,false);UUID a=extraPerson(data,source),b=extraPerson(data,source);
+        var route=new ForeignVisitsData.Route(source,host.id());data.nextVisit.put(route,START);
+        var at=START/ForeignVisits.DAY;data.personalBookings.put(a,new PersonalJourneys.Booking(a,source,host.id(),at));
+        data.personalBookings.put(b,new PersonalJourneys.Booking(b,source,host.id(),at));
+        // Keep a third actual caretaker at home while the leader, two visitors and caravan escorts travel.
+        extraPerson(data,source);
+        var player=viewer(level,host.min().offset(5,1,0));level.addNewPlayer(player);
         try {
-            ForeignVisits.schedule(data, level, List.of(host), START);
-            var annual = data.visits.values().stream().filter(v -> v.route().equals(route))
-                    .findFirst().orElse(null);
-            helper.assertTrue(annual != null && annual.remaining().size() == 3
-                            && data.extraDue.isEmpty() && data.wandererDue.get(host.id()) == START,
-                    "年度到访优先且不得重置或拖延独行预约");
-            long nextAnnual = data.nextVisit.get(route);
-            for (UUID member : Set.copyOf(annual.remaining().keySet())) {
-                Resident guest = (Resident) level.getEntity(member);
-                if (guest != null) ForeignVisits.tickGuest(data, guest, level, START + ForeignVisits.STAY);
-            }
-            long cooldown = data.hostDue.get(host.id());
-            ForeignVisits.schedule(data, level, List.of(host), cooldown);
-            var extra = data.visits.values().stream().filter(v -> v.route().equals(route))
-                    .findFirst().orElse(null);
-            helper.assertTrue(extra != null && extra.remaining().size() == 1
-                            && extra.remaining().containsValue(true)
-                            && data.nextVisit.get(route) == nextAnnual
-                            && data.pendingAppointment(route) != null
-                            && data.pendingAppointment(route).due() == nextAnnual,
-                    "等待后的额外拜会不占年度、不改原年度预约");
-            helper.assertTrue(data.extraDue.isEmpty()
-                            && data.wandererDue.get(host.id()) >= cooldown + ForeignVisits.STAY + 15 * ForeignVisits.DAY
-                            && data.wandererDue.get(host.id()) <= cooldown + ForeignVisits.STAY + 25 * ForeignVisits.DAY,
-                    "额外拜会只推进一次原有独行间隔");
-            for (var visit : List.copyOf(data.visits.values())) discard(level, visit);
-
-            // 旧档已有冷却不叠加：约期当刻按原节奏抵达，不再多加一轮间隔。
-            UUID legacy = sourceWithSeason(0, 59);
-            long legacyDue = START + 30 * ForeignVisits.DAY;
-            Town legacyHost = townWithId(helper, hostWithPartyKind(2, legacyDue));
-            plaza(helper, legacyHost);
-            ForeignVisitsData old = dataWithPlace(level, legacyHost, legacy, 4, false);
-            old.wandererDue.put(legacyHost.id(), legacyDue);
-            old.hostDue.put(legacyHost.id(), legacyDue);
-            ForeignVisits.schedule(old, level, List.of(legacyHost), legacyDue);
-            helper.assertTrue(old.visits.values().stream().anyMatch(v ->
-                                    v.route().factionId().equals(legacy) && v.remaining().size() == 1)
-                            && old.wandererDue.get(legacyHost.id()) >= legacyDue + ForeignVisits.STAY + 15 * ForeignVisits.DAY
-                            && old.wandererDue.get(legacyHost.id()) <= legacyDue + ForeignVisits.STAY + 25 * ForeignVisits.DAY,
-                    "旧档冷却不叠加，额外拜会在原约期抵达");
-            for (var visit : List.copyOf(old.visits.values())) discard(level, visit);
-        } finally {
-            for (var visit : List.copyOf(data.visits.values())) discard(level, visit);
-            level.removePlayerImmediately(player, Entity.RemovalReason.DISCARDED);
-        }
+            ForeignVisits.schedule(data,level,List.of(host),START);
+            helper.assertTrue(data.visits.size()==3 && data.visiting(a) && data.visiting(b) && data.personIsAway(source),
+                "年度队伍与两个独立人物在同镇并存");
+            var loaded=reload(data,level);
+            helper.assertTrue(loaded.visits.size()==3 && loaded.visiting(a) && loaded.visiting(b)
+                && loaded.namedTravelers.size()==2 && loaded.nextVisit.get(route)>START,"重载后身份不混合，商期只推进一次");
+            ForeignVisits.schedule(loaded,level,List.of(host),START);
+            helper.assertTrue(loaded.visits.size()==3,"同日重入不新增访团");
+        }finally{for(var v:List.copyOf(data.visits.values()))discard(level,v);level.removePlayerImmediately(player,Entity.RemovalReason.DISCARDED);}
         helper.succeed();
+    }
+
+    private static UUID extraPerson(ForeignVisitsData data,UUID source) {
+        UUID id=UUID.randomUUID();
+        data.world.people.put(id,new ForeignWorld.Person(id,source,"Roving Scholar",data.factions.get(source).person().copy(),source));
+        return id;
+    }
+
+    @GameTest(template=TEMPLATE)
+    public static void readinessUsesRealLossesAndProtectsRecovery(GameTestHelper h) {
+        long rich=HostileReadiness.restDays(180,150,0,100,20,0);
+        long poor=HostileReadiness.restDays(20,5,10,50,20,0);
+        long lost=HostileReadiness.restDays(20,5,10,50,20,17);
+        h.assertTrue(rich>=24 && poor<=96 && poor>rich && lost>96,"兵力短缺延长休养，重损后超过一年");
+        var ledger=new HostileEncountersData(); UUID source=UUID.randomUUID();
+        ledger.observeDay(25);ledger.nextActionDay.put(source,80L);
+        ledger.observeDay(10);
+        var restored=HostileEncountersData.load(ledger.save(new CompoundTag(),h.getLevel().registryAccess()),h.getLevel().registryAccess());
+        h.assertTrue(restored.nextActionDay.get(source)==65L && restored.observedDay==10,"回拨、重载保留剩余冷却");
+        h.succeed();
     }
 
     private static ForeignVisitsData dataWithPlace(ServerLevel level, Town host, UUID source,
@@ -1352,19 +1690,6 @@ public final class ForeignVisitsTests {
             if (ForeignCalendar.staggerDay(id) == day) return id;
         }
         throw new IllegalStateException("no stagger uuid");
-    }
-
-    private static UUID hostWithPartyKindZero(long due) {
-        return hostWithPartyKind(0, due);
-    }
-
-    private static UUID hostWithPartyKind(int kind, long due) {
-        java.util.Random random = new java.util.Random(0x70A58L);
-        for (int i = 0; i < 10_000; i++) {
-            UUID id = new UUID(random.nextLong(), random.nextLong());
-            if (ForeignVisits.partyKind(id, due) == kind) return id;
-        }
-        throw new IllegalStateException("no solo host uuid");
     }
 
     private static Town townWithId(GameTestHelper helper, UUID id) {

@@ -420,6 +420,7 @@ public class ScholarGoal extends Goal {
                 long target = Math.max(200L, Math.round(
                         BookDrafting.copyTargetTicks() * (annotatedCopy ? 1.5D : 1.0D)));
                 content = BookCredits.beginCopy(stack, source, this.resident, target, annotatedCopy);
+                com.bmf.bmfstown.town.ForeignCulture.copyIdentity(source, stack);
             } else {
                 // ---- 写书：奖池/闲书抽奖（原有链路） ----
                 if (!consumeSupplies()) {
@@ -465,7 +466,7 @@ public class ScholarGoal extends Goal {
         // ---- 50% 卡点（仅 perk 书）：传奇判定 + 自动跟随实践 ----
         if (content.isStuck() && !legendPresent(level, content)) {
             if (content.draft() instanceof BookDraft.Perk perk)
-                WorkReasons.set(resident, ScholarPlans.message("practice", ProfessionType.byName(perk.professionId()).displayName()));
+                WorkReasons.set(resident, ScholarPlans.message("practice", com.bmf.bmfstown.book.KnowledgeBooks.disciplineNames(perk)));
             sayStuckOnce(level);
             pickPracticeTarget(level, content);
             return false; // 本 Goal 让位给 ScholarFollowGoal
@@ -808,28 +809,7 @@ public class ScholarGoal extends Goal {
         if (!(content.draft() instanceof BookDraft.Perk perk)) {
             return true;
         }
-        var profession = ProfessionType.byName(perk.professionId());
-        UUID townId = this.resident.getIdentity().townId();
-        var skill = profession.mainSkill();
-        if (skill == null) {
-            return false;
-        }
-        if (this.resident.getGrowth().skillTier(skill) >= SkillTiers.MAX_TIER) {
-            return true;
-        }
-        for (var other : level.getEntitiesOfClass(Resident.class,
-                this.resident.getBoundingBox().inflate(16.0D))) {
-            if (other == this.resident || !other.isAlive() || other.getProfession() != profession) {
-                continue;
-            }
-            if (townId != null && !townId.equals(other.getIdentity().townId())) {
-                continue;
-            }
-            if (other.getGrowth().skillTier(skill) >= SkillTiers.MAX_TIER) {
-                return true; // 传奇在场口述，学者代笔
-            }
-        }
-        return false;
+        return com.bmf.bmfstown.book.KnowledgeBooks.legendPresent(this.resident,level,perk);
     }
 
     /** 卡点自动选实践目标：优先同镇该职业传奇，否则该职业任意从业者。 */
@@ -838,7 +818,7 @@ public class ScholarGoal extends Goal {
                 || !(content.draft() instanceof BookDraft.Perk perk)) {
             return;
         }
-        var skill = ProfessionType.byName(perk.professionId()).mainSkill();
+
         Resident legend = null;
         Resident anyone = null;
         for (var other : level.getEntitiesOfClass(Resident.class,
@@ -846,6 +826,7 @@ public class ScholarGoal extends Goal {
             if (!PracticeObserver.isEligibleMentor(this.resident, other)) {
                 continue;
             }
+            var skill = other.getProfession().mainSkill();
             if (legend == null && skill != null
                     && other.getGrowth().skillTier(skill) >= SkillTiers.MAX_TIER) {
                 legend = other;
@@ -887,17 +868,7 @@ public class ScholarGoal extends Goal {
             com.bmf.bmfstown.book.BookBroadcast.discovered(
                     level, content.townId(), p.perkId());
         }
-        int xp = content.draft() instanceof BookDraft.Idle
-                ? Config.SCHOLAR_XP_PER_IDLE_BOOK.get()
-                : Config.SCHOLAR_XP_PER_SPECIAL_BOOK.get();
-        this.resident.addSkillXp(ProfessionType.SCHOLAR.mainSkill(), xp);
-        if (this.resident.hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_S_ADEPT, "dialectics")
-                && content.draft() instanceof BookDraft.Perk p) {
-            var prof = com.bmf.bmfstown.entity.profile.ProfessionType.byName(p.professionId());
-            if (prof.isReal() && prof.mainSkill() != null) {
-                this.resident.addSkillXp(prof.mainSkill(), xp);
-            }
-        }
+        BookCredits.creditWriter(this.resident,content);
         // 隐藏解锁书：写成即触发该镇解锁广播（UnlockBootstrap 同名定义）
         if (content.draft() instanceof BookDraft.Unlock u) {
             com.bmf.bmfstown.unlock.UnlockState.get(level).unlockIfNew(

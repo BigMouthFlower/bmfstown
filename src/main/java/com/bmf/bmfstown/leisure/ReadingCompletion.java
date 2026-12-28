@@ -30,6 +30,8 @@ public final class ReadingCompletion {
         Events.happen(reader, level, EventType.LEARNED, null, "book:" + bookId);
         LifeStories.witnessed(level, reader, LifeStories.Kind.STUDY);
         rememberBook(level, reader, bookId);
+        // A visiting reader learns personally; this is neither local publication nor a server unlock.
+        if (reader.getIdentity().isForeignVisitor()) return true;
         // 兜底首见（如管理员生成的书），再发读者本次学成通知；首见不能作为学成条件。
         BookBroadcast.discovered(level, reader.getIdentity().townId(), bookId);
         BookBroadcast.learned(level, reader.getIdentity().townId(), reader.getName().getString(), bookId);
@@ -55,7 +57,7 @@ public final class ReadingCompletion {
 
     /** 闲书完成后先按批注折算的基准结算想法，再记读过、学识和总阅读数。 */
     @Occurrence("reading.idle")
-    static boolean finishIdleBook(Resident reader, ServerLevel level, long seed, int moodGain) {
+    public static boolean finishIdleBook(Resident reader, ServerLevel level, long seed, int moodGain) {
         if (reader.getKnowledge().hasReadSeed(seed)) return false;
         Events.happen(reader, level, EventType.READING, (double) moodGain, "idle:" + seed);
         reader.getKnowledge().onIdleBookFinished(seed);

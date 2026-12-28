@@ -325,6 +325,16 @@ final class ResidentProfilePage extends ResidentPage {
 
     @Override
     void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
+        double localX=host.panelX(mouseX)-host.leftPos(),localY=host.panelY(mouseY)-host.topPos();
+        int foodY=ResidentMenu.STATS_Y+ResidentMenu.INFO_LINE;
+        if(menu.getResident()!=null && localX>=imageWidth/2+2 && localX<imageWidth-ResidentMenu.PANEL_X
+                && localY>=foodY && localY<foodY+ResidentMenu.INFO_LINE) {
+            int packed=menu.getResident().nutritionDisplay();
+            var tip=Component.translatable("gui.bmfstown.resident.nutrition.detail",
+                    (packed>>>9)/10.0F,(packed&511)/10.0F);
+            gfx.renderTooltip(font,font.split(tip,Math.min(220,host.width-40)),mouseX,mouseY);
+            return;
+        }
         int townY = host.topPos() + ResidentMenu.STATS_Y + ResidentMenu.INFO_LINE * 3;
         if (menu.getResident() != null && host.panelY(mouseY) >= townY - 1 && host.panelY(mouseY) < townY + 10
                 && host.panelX(mouseX) >= host.leftPos() && host.panelX(mouseX) < host.leftPos() + imageWidth) {

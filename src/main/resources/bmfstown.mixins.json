@@ -26,6 +26,8 @@
     "StonecutterResultSlotMixin",
     "SmithStackMixin",
     "SmithLivingMixin",
+    "KnowledgeSnowMixin",
+    "KnowledgeBreathingMixin",
     "SmithOrbMixin",
     "FriendlySweepMixin"
   ],

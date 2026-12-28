@@ -299,6 +299,9 @@ public final class CaravanTrade {
                     }
                 }
             }
+            case DECLINE_SETTLEMENT -> {
+                message = key(ForeignVisits.declineSettlement(player,guest) ? "settlement_declined" : "rejected");
+            }
             case SETTLE -> {
                 if (ForeignVisits.canSettle(guest) && ForeignVisits.settle(player, guest)) return close(s, "settled");
                 message = key("rejected");

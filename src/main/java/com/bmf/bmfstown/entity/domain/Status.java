@@ -191,7 +191,30 @@ public final class Status {
 
     // ---- 当下数值 ----
 
-    private int hunger = MAX_HUNGER;
+    private final net.minecraft.world.food.FoodData nutrition = new net.minecraft.world.food.FoodData();
+    private int regenerationTimer;
+    private long lastWorkTick = Long.MIN_VALUE;
+    private net.minecraft.core.BlockPos lastNavJumpTarget;
+    private double lastNavJumpX,lastNavJumpY,lastNavJumpZ;
+
+    /** Repeated path retries from the same take-off point are one obstacle attempt, not a new journey. */
+    public boolean chargeJump(net.minecraft.core.BlockPos routeTarget,double x,double y,double z) {
+        if(routeTarget==null) {lastNavJumpTarget=null;return true;}
+        double dx=x-lastNavJumpX,dz=z-lastNavJumpZ;
+        if(routeTarget.equals(lastNavJumpTarget) && Math.abs(y-lastNavJumpY)<.0625 && dx*dx+dz*dz<.0625)
+            return false;
+        lastNavJumpTarget=routeTarget.immutable();lastNavJumpX=x;lastNavJumpY=y;lastNavJumpZ=z;return true;
+    }
+    public net.minecraft.world.food.FoodData nutrition() { return nutrition; }
+    public int advanceRegenTimer() { return ++regenerationTimer; }
+    public void resetRegenTimer() { regenerationTimer=0; }
+    public int claimWorkTicks(long now,int elapsed) {
+        if(elapsed<=0 || lastWorkTick==now) return 0;
+        long count=lastWorkTick==Long.MIN_VALUE?elapsed
+                :now<lastWorkTick?1:Math.min((long)elapsed,now-lastWorkTick);
+        lastWorkTick=now;
+        return (int)count;
+    }
     private int mood = Config.INITIAL_MOOD.get();
     // 短时可察觉证据，只有接受事件且实际结算负心情才写入。重开世界不感知旧事。
     private long lastMoodLoss = Long.MIN_VALUE;
@@ -268,7 +291,7 @@ public final class Status {
     // ==========================================================
 
     public int hunger() {
-        return this.hunger;
+        return nutrition.getFoodLevel();
     }
 
     int baseMood() {
@@ -295,12 +318,12 @@ public final class Status {
 
     /** 缺口：距离吃饱还差多少点。 */
     public int hungerMissing() {
-        return MAX_HUNGER - this.hunger;
+        return MAX_HUNGER - hunger();
     }
 
     /** 能不能吃下某个营养值的食物而不浪费（核心规则：只吃吃了不溢出的）。 */
     public boolean canEatWithoutWaste(int nutrition) {
-        return this.hunger + nutrition <= MAX_HUNGER;
+        return hunger() + nutrition <= MAX_HUNGER;
     }
 
     /** 心情分档。 */
@@ -319,7 +342,7 @@ public final class Status {
     public int axis(Resident resident, ServerLevel level, PersonalityAxis axis) {
         if (!axis.isActive()) return PersonalityAxis.NEUTRAL;
         ensureAxes(resident);
-        return this.axes[axis.ordinal()];
+        return com.bmf.bmfstown.entity.AdditionalTraits.effectiveAxis(resident,axis,this.axes[axis.ordinal()]);
     }
 
     /** 全轴快照（ResidentSnapshot 打包用；未生成返回 null）。 */
@@ -327,6 +350,13 @@ public final class Status {
         if (this.axes == null) return;
         this.axes[PersonalityAxis.CRUELTY.ordinal()] = PersonalityAxis.NEUTRAL;
         this.axes[PersonalityAxis.ENVY.ordinal()] = PersonalityAxis.NEUTRAL;
+    }
+
+    public int[] effectiveAxesView(Resident resident) {
+        int[] view=axesView();
+        if(view!=null) for(PersonalityAxis a:PersonalityAxis.values())
+            if(a.isActive()) view[a.ordinal()]=com.bmf.bmfstown.entity.AdditionalTraits.effectiveAxis(resident,a,view[a.ordinal()]);
+        return view;
     }
 
     public int[] axesView() {
@@ -357,7 +387,8 @@ public final class Status {
     // ==========================================================
 
     public void setHunger(int value) {
-        this.hunger = Math.max(0, Math.min(MAX_HUNGER, value));
+        nutrition.setFoodLevel(Math.clamp(value, 0, MAX_HUNGER));
+        nutrition.setSaturation(Math.clamp(nutrition.getSaturationLevel(), 0F, (float)hunger()));
     }
 
     public void setMood(int value) {
@@ -1155,7 +1186,7 @@ public final class Status {
     @Occurrence(value="tavern.refreshment", topic="tavern.drink")
     public void drankAtTavern(Resident resident, ServerLevel level, int moodGain, int foodGain, ItemStack drink) {
         if (foodGain > 0) {
-            this.hunger = Math.min(MAX_HUNGER, this.hunger + foodGain);
+            setHunger(hunger()+foodGain);
         }
         Events.happen(resident, level, EventType.TAVERN, (double) moodGain, ThoughtText.item(drink));
     }
@@ -1178,7 +1209,11 @@ public final class Status {
 
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
-        tag.putInt("Hunger", this.hunger);
+        tag.putInt("Hunger", hunger());
+        tag.putFloat("Saturation",nutrition.getSaturationLevel());
+        tag.putFloat("Exhaustion",nutrition.getExhaustionLevel());
+        tag.putInt("NutritionTimer",regenerationTimer);
+        if(lastWorkTick!=Long.MIN_VALUE) tag.putLong("LastNutritionWork",lastWorkTick);
         tag.putInt("Mood", this.mood);
         tag.putInt("LastSettledDay", this.lastSettledDay);
         tag.putInt("SettleOffset", this.settleOffset);
@@ -1253,9 +1288,15 @@ public final class Status {
         // Hunger/Mood：先读新格式键（六域 v0.9 起写入），读不到再回退 v0.8 老标签，
         // 最后兜底默认——⚠ v0.9.3 修复：此前只读 legacy 标签，新格式档永远
         // 读不到，导致每次重进世界饥饿回满/心情回初始（实测踩坑）
-        s.hunger = tag.contains("Hunger") ? tag.getInt("Hunger")
+        s.setHunger(tag.contains("Hunger") ? tag.getInt("Hunger")
                 : (legacyProfileTag != null && legacyProfileTag.contains("Hunger")
-                        ? legacyProfileTag.getInt("Hunger") : MAX_HUNGER);
+                        ? legacyProfileTag.getInt("Hunger") : MAX_HUNGER));
+        float sat=tag.contains("Saturation")?tag.getFloat("Saturation"):5F;
+        float ex=tag.getFloat("Exhaustion");
+        s.nutrition.setSaturation(Float.isFinite(sat)?Math.clamp(sat,0F,(float)s.hunger()):0F);
+        s.nutrition.setExhaustion(Float.isFinite(ex)?Math.clamp(ex,0F,40F):0F);
+        s.regenerationTimer=Math.clamp(tag.getInt("NutritionTimer"),0,24000);
+        if(tag.contains("LastNutritionWork",net.minecraft.nbt.Tag.TAG_LONG)) s.lastWorkTick=tag.getLong("LastNutritionWork");
         s.mood = tag.contains("Mood") ? tag.getInt("Mood")
                 : (legacyProfileTag != null && legacyProfileTag.contains("Mood")
                         ? legacyProfileTag.getInt("Mood") : Config.INITIAL_MOOD.get());
@@ -1345,7 +1386,11 @@ public final class Status {
 
     /** 从另一个 Status 实例复制全部字段（老档迁移用）。 */
     public void loadFrom(Status other) {
-        this.hunger = other.hunger;
+        nutrition.setFoodLevel(other.hunger());
+        nutrition.setSaturation(other.nutrition.getSaturationLevel());
+        nutrition.setExhaustion(other.nutrition.getExhaustionLevel());
+        regenerationTimer=other.regenerationTimer;
+        lastWorkTick=other.lastWorkTick;
         this.mood = other.mood;
         this.lastMoodLoss = Long.MIN_VALUE;
         this.lastSettledDay = other.lastSettledDay;

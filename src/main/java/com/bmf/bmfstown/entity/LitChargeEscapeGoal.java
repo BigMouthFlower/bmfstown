@@ -58,7 +58,7 @@ final class LitChargeEscapeGoal extends Goal {
             if(path==null || path.getNodeCount()<2)continue;
             double value=score(path,here);if(value>gain){gain=value;best=path;}
         }
-        if(best!=null)nav.moveTo(best,Speeds.hurry());else nav.stop();
+        if(best!=null)LandGait.route(r,best);else nav.stop();
     }
     private double score(Path path,double here){
         double low=here, last=here;

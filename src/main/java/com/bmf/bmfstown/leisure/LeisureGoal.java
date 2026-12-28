@@ -146,12 +146,21 @@ public class LeisureGoal extends Goal {
     public boolean canUse() {
         if (com.bmf.bmfstown.entity.WarriorDuty.active(this.resident)) return false;
         // 城外回城期间挂起（2026-11-19 #91b）：散步等活动会跟回城抢导航
-        if (this.resident.getIdentity().isForeignVisitor() || this.resident.jobSuspended()) {
+        if (this.resident.jobSuspended()) {
             return false;
         }
         ServerLevel level = this.resident.level() instanceof ServerLevel sl ? sl : null;
         if (level == null) {
             return false;
+        }
+        if (resident.getIdentity().isForeignVisitor()) {
+            if (!guestFree(level))return false;
+            if (breakCooldown>0){breakCooldown--;return false;}
+            if (current!=null){current.abort(resident,level);current=null;}
+            // Use the ordinary choice order, personality bias, cooldown and activity implementations.
+            // tryStart's visitor filter gates activities before any local library/cellar/estate is queried.
+            if(!choose(resident.axisValue(PersonalityAxis.SOCIAL),random,c->c.start().test(this,level)))breakCooldown=randomBreak();
+            return current!=null;
         }
         if (queuedOuting != null) {
             var outing = queuedOuting;
@@ -217,8 +226,18 @@ public class LeisureGoal extends Goal {
         return pick(level);
     }
 
+    private boolean guestFree(ServerLevel level){
+        var host=com.bmf.bmfstown.town.GuestStay.leisureHost(level,resident);
+        return host!=null && host.containsEntity(resident.blockPosition()) && !resident.isSleeping()
+                && !resident.isUsingItem() && !resident.isUnderThreat() && windowOpen(level)
+                && !(com.bmf.bmfstown.town.GuestStay.scholarlyShift(level,resident)
+                         && com.bmf.bmfstown.town.ForeignVisits.libraryOpen(level,host.id())
+                         && !host.zones(TownWandMode.WORK).isEmpty());
+    }
+
     @Override
     public boolean canContinueToUse() {
+        if(resident.getIdentity().isForeignVisitor() && (!(resident.level() instanceof ServerLevel level)||!guestFree(level)))return false;
         if (startedOnWorkBreak && (!(this.resident.level() instanceof ServerLevel level)
                 || !this.resident.isGoofingOff(level))) return false;
         if (com.bmf.bmfstown.entity.WarriorDuty.active(this.resident)) return false;
@@ -613,6 +632,9 @@ public class LeisureGoal extends Goal {
                     && goal.tryStart(new QuietObservation(), level)));
 
     private boolean pick(ServerLevel level) {
+        // Preserve the old choice distribution and RNG stream for everyone without this book.
+        if (com.bmf.bmfstown.book.KnowledgeBooks.equipped(resident,com.bmf.bmfstown.book.KnowledgeBooks.PRACTICE)
+                && random.nextInt(4)==0 && tryStart(new SkillPracticeActivity(),level)) return true;
         if (level.getGameTime() >= nextOuting) {
             if (FriendOuting.seek(resident, level)) return true;
             nextOuting = level.getGameTime() + FriendOuting.SEARCH_INTERVAL;
@@ -665,6 +687,7 @@ public class LeisureGoal extends Goal {
     }
 
     private boolean tryStart(LeisureActivity activity, ServerLevel level) {
+        if(resident.getIdentity().isForeignVisitor() && !(activity instanceof PlazaGatherActivity || activity instanceof TavernVisitActivity))return false;
         if (!activity.canStart(this.resident, level) || !activity.start(this.resident, level)) {
             return false;
         }
@@ -675,6 +698,9 @@ public class LeisureGoal extends Goal {
 
     /** 闲逛一段：定长度（{@code LEISURE_WANDER_*}，与段间冷却分开）+ 掷随机事件。 */
     private boolean wanderOff(ServerLevel level) {
+        if(resident.getIdentity().isForeignVisitor()){
+            breakCooldown=randomWander();return true; // existing guest stroll; no resident-only wander events
+        }
         if (level.isRaining() && tryStart(new RainShelter(), level)) return true;
         this.breakCooldown = this.randomWander();
         this.wanderSegmentStarted = level.getGameTime();

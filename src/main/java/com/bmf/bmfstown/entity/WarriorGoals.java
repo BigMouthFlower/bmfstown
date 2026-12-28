@@ -180,6 +180,7 @@ public final class WarriorGoals {
         public void stop() {
             WorkIcon.PATROL.set(resident, false);
             clearReason(resident);
+            ResidentSwimControl.endEscort(resident);
             resident.getNavigation().stop();
             moving = false;
             destination = null;
@@ -203,6 +204,7 @@ public final class WarriorGoals {
             boolean needsMove = shouldMove(moving, resident.distanceToSqr(player));
             if (!needsMove && (!moving && resident.tickCount < nextPlan
                     || !hazardous(resident,resident.blockPosition()))) {
+                ResidentSwimControl.endEscort(resident);
                 if (moving) resident.getNavigation().stop();
                 if (resident.tickCount >= nextPlan) nextPlan = resident.tickCount + REPATH_TICKS;
                 moving = false;
@@ -211,6 +213,12 @@ public final class WarriorGoals {
                 return;
             }
             moving = true;
+            if (ResidentSwimControl.follow(resident, player)) {
+                destination = null;
+                clearReason(resident);
+                return;
+            }
+            LandGait.follow(resident, player);
             if (resident.tickCount < nextPlan) return;
             nextPlan = resident.tickCount + REPATH_TICKS;
             if (emergency && far(resident, player) && tryTeleport(resident, player)) {
@@ -314,7 +322,9 @@ public final class WarriorGoals {
             if (route == null || route.getEndNode() == null || !routeSafe(route,Integer.MAX_VALUE)) return false;
             BlockPos last = route.getEndNode().asBlockPos();
             if (!safeSlot(resident,last) || resident.distanceToSqr(Vec3.atBottomCenterOf(last)) < 0.5) return false;
-            if (!resident.getNavigation().moveTo(route,com.bmf.bmfstown.config.Speeds.follow())) return false;
+            boolean sprint = LandGait.followSprint(resident.isSprinting(), resident.distanceToSqr(owner));
+            if (!resident.getNavigation().moveTo(route,com.bmf.bmfstown.config.Speeds.normal())) return false;
+            LandGait.path(resident, sprint);
             destination = last;
             plannedOwner = owner.blockPosition();
             clearReason(resident);

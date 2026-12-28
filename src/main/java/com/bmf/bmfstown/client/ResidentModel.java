@@ -52,7 +52,7 @@ public class ResidentModel extends HumanoidModel<Resident> {
     public void setupAnim(Resident entity, float limbSwing, float limbSwingAmount,
                           float ageInTicks, float netHeadYaw, float headPitch) {
         super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
-        if (ResidentPortrait.rendering() || !entity.isAlive() || entity.isPassenger()
+        if (ResidentPortrait.rendering() || entity.getSwimAmount(1F) > 0F || !entity.isAlive() || entity.isPassenger()
                 || entity.isSleeping() || entity.hurtTime > 0 || entity.isUsingItem()
                 || entity.isWorkerVisual() || entity.isScholarVisual()) return;
         int aim = entity.lifeGestureAim();

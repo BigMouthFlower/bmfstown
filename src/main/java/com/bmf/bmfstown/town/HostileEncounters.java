@@ -66,7 +66,7 @@ public final class HostileEncounters {
     private static final String AUX = "BmfHostileSummon";
     private static final String TOWN = "BmfHostileTown", TOKEN = "BmfHostileTicket";
     private static final long DAY = 24_000L, NORMAL_WARNING = 3 * DAY, MURDER_WARNING = DAY;
-    private static final int REST_DAYS = 12;
+
     private static final int ENGAGEMENT_RANGE = 80;
     private HostileEncounters() {}
 
@@ -288,6 +288,7 @@ public final class HostileEncounters {
     private static void discoverTowns(ServerLevel level, HostileEncountersData data) {
         long day = today(level);
         var world = ForeignVisitsData.get(level);
+        data.observeDay(day);
         for (Town town : TownSaveData.get(level).allTowns()) {
             if (!site(level, town)) continue;
             if (data.firstGameDay.putIfAbsent(town.id(), day) == null) data.setDirty();
@@ -296,8 +297,17 @@ public final class HostileEncounters {
                     || presenting(level, town).isEmpty()) continue;
             for (UUID faction : world.factions.keySet()) {
                 var rate = data.terms.get(new HostileEncountersData.Route(town.id(), faction));
-                if ((rate == null || day >= rate.dueDay()) && ForeignWorld.raidEligible(level, town, faction)
-                        && open(level, town, faction)) break;
+                if (!ForeignWorld.raidEligible(level,town,faction)) continue;
+                Long sourceDue=data.nextActionDay.get(faction);
+                if (sourceDue==null) {
+                    // Existing negotiated deadlines take precedence over computing an initial delay on upgrade.
+                    long due=data.terms.entrySet().stream().filter(e->e.getKey().faction().equals(faction))
+                            .mapToLong(e->e.getValue().dueDay()).max().orElseGet(()->day+HostileReadiness.days(world,faction,0,0));
+                    data.nextActionDay.put(faction,due); data.setDirty(); sourceDue=due;
+                }
+                if (day>=sourceDue && (rate==null || day>=rate.dueDay())
+                        && data.tickets.values().stream().noneMatch(t->t.route.faction().equals(faction))
+                        && open(level,town,faction)) break;
             }
         }
     }
@@ -472,7 +482,7 @@ public final class HostileEncounters {
         if (level.getDifficulty() == net.minecraft.world.Difficulty.PEACEFUL) return;
         if (t.phase != Phase.WARNING && t.phase != Phase.BATTLE) return;
         if (t.initial == 0) {
-            var forces = ForeignWorld.raidForces(level, t.route.faction());
+            var forces = HostileReadiness.supply(ForeignWorld.raidForces(level, t.route.faction()),ForeignVisitsData.get(level),t.route.faction());
             var lease = forces.hired() == 0 ? null : ForeignWorld.startExpedition(level,t.route.faction(),true);
             if (lease == null && forces.hired() > 0) lease = ForeignWorld.startExpedition(level,t.route.faction(),false);
             if (lease == null) { failedPass(level,data,town,t); return; }
@@ -710,23 +720,23 @@ public final class HostileEncounters {
                 if (actor.distanceToSqr(target) < 36) {
                     var away = actor.position().subtract(target.position()).normalize().scale(6).add(actor.position());
                     var pos = BlockPos.containing(away);
-                    if (level.isPositionEntityTicking(pos)) actor.getNavigation().moveTo(pos.getX() + .5, pos.getY(), pos.getZ() + .5, Speeds.hurry());
+                    if (level.isPositionEntityTicking(pos)) com.bmf.bmfstown.entity.LandGait.to(actor, pos.getX() + .5, pos.getY(), pos.getZ() + .5);
                 }
                 continue;
             }
             if (target == null) {
                 actor.setTarget(null);
-                actor.getNavigation().moveTo(t.rally.getX() + .5, t.rally.getY(), t.rally.getZ() + .5, Speeds.hurry());
+                com.bmf.bmfstown.entity.LandGait.to(actor, t.rally.getX() + .5, t.rally.getY(), t.rally.getZ() + .5);
                 continue;
             }
             actor.setTarget(target);
             if (actor.getType() == EntityType.EVOKER && (!actor.hasLineOfSight(target) || actor.distanceToSqr(target) > 144)) {
                 // 原版唤魔者没有追击 Goal，且尖牙可能穿墙；先寻路取得视野。
-                actor.getNavigation().moveTo(target, Speeds.hurry());
+                com.bmf.bmfstown.entity.LandGait.to(actor, target);
             } else if (actor instanceof Resident) {
                 actor.getLookControl().setLookAt(target);
                 if (actor.distanceToSqr(target) <= 6.25 && actor.hasLineOfSight(target)) actor.doHurtTarget(target);
-                else actor.getNavigation().moveTo(target, Speeds.hurry());
+                else com.bmf.bmfstown.entity.LandGait.to(actor, target);
             }
         }
     }
@@ -793,7 +803,7 @@ public final class HostileEncounters {
                 var direction = actor.position().subtract(Vec3.atCenterOf(t.rally)).normalize();
                 var away = actor.position().add(direction.scale(9));
                 var pos = BlockPos.containing(away);
-                if (level.hasChunkAt(pos)) actor.getNavigation().moveTo(away.x, away.y, away.z, Speeds.hurry());
+                if (level.hasChunkAt(pos)) com.bmf.bmfstown.entity.LandGait.to(actor, away.x, away.y, away.z);
                 actor.setTarget(null);
             }
         }
@@ -803,7 +813,10 @@ public final class HostileEncounters {
         for (UUID id : List.copyOf(t.actors.keySet())) removeActor(level, t, id, false);
         finishExpedition(level, t, null, false);
         data.tickets.remove(t.route.town(), t);
-        if (streak >= 0) data.terms.put(t.route, new Terms(streak, today(level) + REST_DAYS));
+        if (streak >= 0) {
+            long due=today(level)+HostileReadiness.days(ForeignVisitsData.get(level),t.route.faction(),Math.max(0,t.initial-t.undeployed),t.casualties);
+            data.terms.put(t.route,new Terms(streak,due)); data.nextActionDay.put(t.route.faction(),due);
+        }
         data.setDirty();
     }
 

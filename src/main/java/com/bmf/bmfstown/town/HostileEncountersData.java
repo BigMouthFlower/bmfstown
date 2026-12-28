@@ -58,6 +58,18 @@ final class HostileEncountersData extends SavedData {
     record Outcome(UUID town, String townName, String faction, String result, long until) {}
     final Map<UUID, Outcome> outcomes = new LinkedHashMap<>();
     final Map<UUID, Ticket> tickets = new LinkedHashMap<>();
+    final Map<UUID,Long> nextActionDay=new LinkedHashMap<>();
+    long observedDay=Long.MIN_VALUE;
+    void observeDay(long day) {
+        if(observedDay==day)return;
+        if(observedDay!=Long.MIN_VALUE && day<observedDay) {
+            long delta=day-observedDay;
+            terms.replaceAll((route,rate)->new Terms(rate.consecutive(),rate.dueDay()+delta));
+            nextActionDay.replaceAll((id,due)->due+delta);
+            firstGameDay.replaceAll((id,first)->first+delta);
+        }
+        observedDay=day;setDirty();
+    }
     final Map<Route, Terms> terms = new LinkedHashMap<>();
     final Map<UUID, Long> firstGameDay = new LinkedHashMap<>();
 
@@ -68,6 +80,11 @@ final class HostileEncountersData extends SavedData {
 
     static HostileEncountersData load(CompoundTag root, HolderLookup.Provider registries) {
         var data = new HostileEncountersData();
+        if(root.contains("ObservedDay"))data.observedDay=root.getLong("ObservedDay");
+        for(Tag item:root.getList("NextActions",Tag.TAG_COMPOUND)){
+            var row=(CompoundTag)item;
+            if(row.hasUUID("Source") && row.contains("Due"))data.nextActionDay.put(row.getUUID("Source"),row.getLong("Due"));
+        }
         for(Tag item:root.getList("HudOutcomes", Tag.TAG_COMPOUND)){
             var row=(CompoundTag)item;
             if(row.hasUUID("Id") && row.hasUUID("Town") && java.util.Set.of("paid","failed","won","withdrew").contains(row.getString("Result")))
@@ -134,6 +151,10 @@ final class HostileEncountersData extends SavedData {
             row.putLong("Until",e.until());endings.add(row);
         });
         root.put("HudOutcomes",endings);
+        root.putLong("ObservedDay",observedDay);
+        var actions=new ListTag();
+        nextActionDay.forEach((id,due)->{var row=new CompoundTag();row.putUUID("Source",id);row.putLong("Due",due);actions.add(row);});
+        root.put("NextActions",actions);
         var ages = new ListTag();
         firstGameDay.forEach((town, day) -> {
             var row = new CompoundTag();

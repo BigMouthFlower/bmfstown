@@ -84,7 +84,11 @@ public final class BookDrafting {
      * 十份模型的选门-揭示-换门模拟（闭式中签率 9s/80）。
      */
     private static boolean montySpecialRoll(RandomSource random, int chance, Resident scholar) {
-        boolean monty = scholar != null && scholar.hasPerk(Perks.NODE_S_LEGEND, "monty");
+        return specialRoll(random,chance,scholar != null && scholar.hasPerk(Perks.NODE_S_LEGEND, "monty"));
+    }
+
+    /** Same selection rule for resident and archived scholar; no world access or global unlock. */
+    public static boolean specialRoll(RandomSource random,int chance,boolean monty) {
         if (!monty) {
             return random.nextInt(100) < chance;
         }

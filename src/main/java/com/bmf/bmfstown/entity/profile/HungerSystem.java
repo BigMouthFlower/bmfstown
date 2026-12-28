@@ -1,159 +1,144 @@
 package com.bmf.bmfstown.entity.profile;
 
-import com.bmf.bmfstown.preference.food.FoodPreferenceIndex;
 import com.bmf.bmfstown.config.Config;
 import com.bmf.bmfstown.entity.Resident;
-import com.bmf.bmfstown.entity.domain.Status;
+import com.bmf.bmfstown.preference.food.MealStock;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.phys.Vec3;
 
-/**
- * 饥饿推进逻辑。
- *
- * <h2>规则（全部由用户定义）</h2>
- * <ol>
- *   <li><b>消耗</b>：按真实时间，每 3 分钟掉 3 点（= 每分钟 1 点）。</li>
- *   <li><b>补充</b>：与玩家吃下去完全一致，用食物的 {@code nutrition}。</li>
- *   <li>在营养合适的食物中优先喜好，再优先较小营养值；不合适时回退普通食物。</li>
- *   <li><b>何时吃</b>：只有当他"吃下去不会溢出"时才吃。
- *       即 {@code hunger + nutrition <= MAX_HUNGER}。</li>
- *   <li><b>吃不下时</b>：什么都不做，继续饿着。</li>
- * </ol>
- *
- * <h2>为什么触发条件不设阈值</h2>
- * 用户的原话是"饥饿掉到能吃低营养了且吃了不浪费就吃"。
- * 这意味着<b>没有"低于 80% 才吃"这种阈值</b>——触发条件就是
- * "缺口 ≥ 最低营养值"。饥饿 20 时缺口 0，什么都不吃；
- * 饥饿 18 时缺口 2，可以吃曲奇(2)。
- *
- * <h2>为什么"最低营养优先"能保证不浪费</h2>
- * 因为他永远从最小的开始吃，缺口只会被最小步长填补。
- * 唯一"吃不下"的情况是背包里最小的一份都比缺口大，
- * 那时他会等——等缺口涨到够为止，而不是硬塞。
- */
+/** Actual activity drives exhaustion; idle entities have no background food drain. */
 public final class HungerSystem {
+    private HungerSystem() {}
 
-    /** 掉饥饿速度已配置化：{@link com.bmf.bmfstown.config.Config#HUNGER_TICKS_PER_POINT}。 */
-
-    /**
-     * 两次进食之间的最小间隔（tick）。
-     *
-     * <p>没有这个间隔的话，一个 {@code hunger=0} 的镇民会在同一 tick 内
-     * 把背包里的 5 个胡萝卜全部吃掉（因为每吃完一个又会立刻满足条件）。
-     * 20 tick = 1 秒，视觉上能看到"他一口一口吃"。
-     */
-    /** 进食间隔已配置化：{@link com.bmf.bmfstown.config.Config#EAT_COOLDOWN}。 */
-
-    private HungerSystem() {
+    public static void exhaust(Resident r,float amount) {
+        if (!(amount>0) || r.level().isClientSide() || !r.isAlive() || r.isInvulnerable()) return;
+        r.getStatus().nutrition().addExhaustion(amount);
     }
 
-    /**
-     * 推进饥饿计时（六域重构后直接读写 Resident 的 Status/Growth/Identity 域）。
-     *
-     * @param elapsedTicks 上次检查到现在经过的 tick 数
-     */
-    public static void tickHunger(Resident resident, int elapsedTicks) {
-        int ticksPerPoint = Config.HUNGER_TICKS_PER_POINT.get();
-        if (elapsedTicks < ticksPerPoint) {
+    /** A single actual work pulse regardless of how many subsystems observed it. */
+    public static void worked(Resident r) {
+        worked(r,1);
+    }
+    /** Elapsed only counts uninterrupted work at the station, never retrospective travel or unload time. */
+    public static void worked(Resident r,int elapsed) {
+        int active=r.getStatus().claimWorkTicks(r.level().getGameTime(),elapsed);
+        if(active==0) return;
+        float scale=1F;
+        if(r.getIdentity().profession()==ProfessionType.WORKER) {
+            String choice=r.getGrowth().perkChoice(ProfessionType.WORKER,Perks.NODE_W_ADEPT);
+            if("efficiency".equals(choice)) scale=1.5F;
+            else if("frugal".equals(choice)) scale=.5F;
+        }
+        exhaust(r,active*Config.WORK_EXHAUSTION.get().floatValue()*scale);
+        com.bmf.bmfstown.book.KnowledgeWork.active(r);
+    }
+
+    public static boolean running(Resident r) { return r.isSprinting(); }
+
+    /** Only self-propelled travel participates; callers pass the actual travel input, not a path speed. */
+    public static void movement(Resident r,double dx,double dy,double dz,Vec3 input) {
+        if(input.lengthSqr()<1e-9 || r.isPassenger() || r.isSleeping()) return;
+        movement(r,dx,dy,dz);
+    }
+
+    /** Account measured voluntary displacement supplied by travel. */
+    public static void movement(Resident r,double dx,double dy,double dz) {
+        if(r.isPassenger() || r.level().isClientSide() || !(dx!=0 || dy!=0 || dz!=0)) return;
+        boolean submerged=r.isSwimming() || r.isEyeInFluid(FluidTags.WATER);
+        boolean water=submerged || r.isInWater();
+        if(!water && (!r.onGround() || r.onClimbable() || r.isInLava())) return;
+        double squared=dx*dx+dz*dz+(submerged?dy*dy:0);
+        if (!water && !running(r)) {
+            exhaust(r, (float)(Math.sqrt(squared) * 0.005D));
             return;
         }
-        int points = elapsedTicks / ticksPerPoint;
-        // 工人'效率/节能'分支的饥饿速度修正（效率饿得快 ×1.5 / 节能省粮 ×0.5）
-        points = applyWorkerHungerTrait(resident, points);
-        Status status = resident.getStatus();
-        // 0 是下限，已经饿到底就不再往下掉
-        int newHunger = Math.max(0, status.hunger() - points);
-        if (newHunger != status.hunger()) {
-            status.setHunger(newHunger);
-            resident.syncClient();
-        }
+        int cm=(int)Math.round(Math.sqrt(squared)*100);
+        if(cm>0) exhaust(r,(water?.01F:.1F)*cm*.01F);
     }
 
-    /**
-     * 工人精通分支的饥饿速度修正（v0.8.1）。
-     * 效率：饿得快（×1.5，力量换饭量）；节能：省粮（×0.5，慢工出细活）。
-     */
-    private static int applyWorkerHungerTrait(Resident resident, int points) {
-        if (resident.getIdentity().profession() != ProfessionType.WORKER) {
-            return points;
-        }
-        String choice = resident.getGrowth().perkChoice(ProfessionType.WORKER, Perks.NODE_W_ADEPT);
-        if ("efficiency".equals(choice)) {
-            return Math.max(1, points * 3 / 2);
-        }
-        if ("frugal".equals(choice)) {
-            return Math.max(1, points / 2);
-        }
-        return points;
-    }
-
-    /**
-     * 在背包里找"该吃的那个"。
-     *
-     * <p>规则：爱吃组优先、组内看营养，且 {@code canEatWithoutWaste} 通过。
-     *
-     * @return 背包槽位索引；没有能吃的就返回 {@code -1}
-     */
-    public static int findFoodSlot(ResidentInventory inventory, Resident resident) {
-        return findFoodSlot(inventory, resident, false);
-    }
-
-    /**
-     * 在背包里找"该吃的那个"（带"回血优先"放宽）。
-     *
-     * <p>{@code allowWaste} 为 true 时跳过"不浪费"门槛——用于
-     * "血没满且饥饿够不到回血线"的场合：这时哪怕撑溢出也要吃，
-     * 否则饥饿 16 拿着牛排(8)的镇民会因为"溢出"永远不开口，
-     * 卡在回血线（18）下面，一点点血都回不上。
-     *
-     */
-    public static int findFoodSlot(ResidentInventory inventory, Resident resident,
-                                   boolean allowWaste) {
-        int best = -1, bestNutrition = Integer.MAX_VALUE;
-        boolean bestLiked = false;
-        for (int i=0; i<inventory.getContainerSize(); i++) {
-            ItemStack stack=inventory.getItem(i);
-            if (!isMeal(stack)) continue;
-            int n=stack.get(DataComponents.FOOD).nutrition();
-            if (!allowWaste && !resident.getStatus().canEatWithoutWaste(n)) continue;
-            boolean liked=FoodPreferenceIndex.likes(resident, stack);
-            if (best<0 || (liked&&!bestLiked) || (liked==bestLiked && n<bestNutrition)) {
-                best=i; bestNutrition=n; bestLiked=liked;
+    public static void tick(Resident r) {
+        if(!r.isAlive() || r.level().isClientSide()) return;
+        var status=r.getStatus(); var food=status.nutrition();
+        var effect=r.getEffect(MobEffects.HUNGER);
+        if(effect!=null) exhaust(r,.005F*(effect.getAmplifier()+1));
+        if(food.getExhaustionLevel()>4F) {
+            food.setExhaustion(food.getExhaustionLevel()-4F);
+            if(food.getSaturationLevel()>0) food.setSaturation(Math.max(0F,food.getSaturationLevel()-1F));
+            else if(r.level().getDifficulty()!=Difficulty.PEACEFUL && status.hunger()>0) {
+                status.setHunger(status.hunger()-1);r.syncClient();
             }
+        }
+        boolean natural=r.level().getGameRules().getBoolean(GameRules.RULE_NATURAL_REGENERATION);
+        // Player.aiStep supplements FoodData.tick in Peaceful. This only changes resident state.
+        if(natural && r.level().getDifficulty()==Difficulty.PEACEFUL && r.isAlive()) {
+            if(r.tickCount%20==0) {
+                if(r.getHealth()<r.getMaxHealth()) r.heal(1F);
+                if(food.getSaturationLevel()<20F) food.setSaturation(food.getSaturationLevel()+1F);
+            }
+            if(r.tickCount%10==0 && food.needsFood()) {
+                food.setFoodLevel(food.getFoodLevel()+1);
+                r.syncClient();
+            }
+        }
+        // Empty stomach and natural regeneration are mutually exclusive, even for legacy
+        // custom thresholds of zero. Damage goes through the normal hurt/death pipeline.
+        if(status.hunger()==0) {
+            if(status.advanceRegenTimer()>=80) {
+                status.resetRegenTimer();
+                float floor=switch(r.level().getDifficulty()) {
+                    case EASY -> 10F;
+                    case NORMAL -> 1F;
+                    case HARD -> 0F;
+                    case PEACEFUL -> Float.POSITIVE_INFINITY;
+                };
+                float damage=Math.min(1F,r.getHealth()-floor);
+                if(damage>0) r.hurt(r.damageSources().starve(),damage);
+            }
+            return;
+        }
+        boolean regen=natural && r.getHealth()>0 && r.getHealth()<r.getMaxHealth();
+        boolean fast=regen && status.hunger()==20 && food.getSaturationLevel()>0F;
+        if(!fast && !(regen && status.hunger()>=Config.REGEN_HUNGER_THRESHOLD.get())) {
+            status.resetRegenTimer(); return;
+        }
+        if(status.advanceRegenTimer() < (fast?10:Config.REGEN_INTERVAL.get())) return;
+        status.resetRegenTimer();
+        float cost=fast?Math.min(6F,food.getSaturationLevel()):6F;
+        float amount=Config.REGEN_AMOUNT.get().floatValue()*(cost/6F);
+        if(r.hasPerk(Perks.NODE_ADEPT,"regen")) amount*=Config.PERK_REGEN_MULTIPLIER.get().floatValue();
+        r.heal(amount);
+        food.addExhaustion(cost);
+    }
+
+    public static boolean allowOverflow(Resident r) {
+        int hunger=r.getStatus().hunger();
+        return hunger<20 && (hunger<=16 || r.getHealth()<r.getMaxHealth());
+    }
+    public static int findFoodSlot(ResidentInventory inv, Resident r) {
+        return findFoodSlot(inv,r,allowOverflow(r));
+    }
+    public static int findFoodSlot(ResidentInventory inv, Resident r,boolean overflow) {
+        if(r.getStatus().hunger()>=20) return -1;
+        int best=-1,rank=MealStock.FUTURE_ONLY;
+        for(int i=0;i<inv.getContainerSize();i++) {
+            int candidate=MealStock.rank(r,inv.getItem(i),overflow);
+            if(candidate<rank) {best=i;rank=candidate;}
         }
         return best;
     }
-
-    /** A beverage with zero nutrition does not satisfy the meal request. */
-    public static boolean isMeal(ItemStack stack) {
-        FoodProperties f=stack.get(DataComponents.FOOD);
-        return !stack.isEmpty() && f!=null && f.nutrition()>0;
+    public static boolean isMeal(ItemStack s,Resident eater) {
+        if(s.isEmpty()) return false;
+        FoodProperties f=s.getFoodProperties(eater);
+        return f!=null && f.nutrition()>0;
     }
-
-    /**
-     * 执行一次进食。调用前应先 {@link #findFoodSlot} 确认有得吃。
-     *
-     * @return 进食后的饥饿值；没能吃则返回 {@code -1}
-     */
-    public static int eat(Resident resident, ResidentInventory inventory, int slot) {
-        ItemStack stack = inventory.getItem(slot);
-        if (stack.isEmpty()) {
-            return -1;
-        }
-        FoodProperties food = stack.get(DataComponents.FOOD);
-        if (food == null) {
-            return -1;
-        }
-        int nutrition = food.nutrition();
-        Status status = resident.getStatus();
-        if (!status.canEatWithoutWaste(nutrition)) {
-            return -1;
-        }
-
-        inventory.extractOne(slot);
-        status.setHunger(status.hunger() + nutrition);
-        resident.syncClient();
-        return status.hunger();
+    public static boolean isMeal(ItemStack s) {
+        FoodProperties f=s.get(DataComponents.FOOD);
+        return !s.isEmpty() && f!=null && f.nutrition()>0;
     }
 }

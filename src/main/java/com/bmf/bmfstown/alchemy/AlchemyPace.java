@@ -36,6 +36,8 @@ public final class AlchemyPace {
     public static int brewStartTicks(int original, net.minecraft.world.level.Level level,
             net.minecraft.core.BlockPos pos, BrewingStandBlockEntity stand) {
         double factor = speedFactor(stand);
+        if(com.bmf.bmfstown.book.KnowledgeWork.adjustsWork(AlchemistGoal.claimedResidentAt(pos)))
+            return Math.max(100,ResidentEfficiency.timed(original,factor));
         return ResidentEfficiency.acceleratedTicks(original, 100, factor);
     }
 

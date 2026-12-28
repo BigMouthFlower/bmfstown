@@ -74,6 +74,7 @@ public final class SmithWork {
         };
     }
     public static void awardCompletion(Resident smith, Op op) {
+        com.bmf.bmfstown.book.KnowledgeWork.completed(smith,com.bmf.bmfstown.entity.profile.ProfessionType.BLACKSMITH);
         smith.addSkillXp(SkillType.SMITHING, baseSeconds(op));
     }
     public static int ticks(Op op,ItemStack item,Resident smith) {

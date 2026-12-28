@@ -280,6 +280,14 @@ public final class ResidentSnapshot {
             Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
             int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
             int effectiveMood, List<PreferenceView> preferenceViews, boolean hideLegacyPreferences, String townName) {
+        return of(identity, growth, prefs, status, knowledge, writingPercent, copyingPercent, ageYears, daysInTown,
+                foreignOrigin, takesTownOrders, effectiveMood, preferenceViews, hideLegacyPreferences, townName, status.axesView());
+    }
+
+    public static ResidentSnapshot of(Identity identity, Growth growth,
+            Prefs prefs, Status status, KnowledgeState knowledge, int writingPercent,
+            int copyingPercent, int ageYears, int daysInTown, String foreignOrigin, boolean takesTownOrders,
+            int effectiveMood, List<PreferenceView> preferenceViews, boolean hideLegacyPreferences, String townName, int[] effectiveAxes) {
         var snapshot = new ResidentSnapshot(
                 status.hunger(), effectiveMood,
                 identity.profession(), identity.townId(), identity.homePos(),
@@ -293,7 +301,7 @@ public final class ResidentSnapshot {
                 !hideLegacyPreferences && prefs.likesMusic(),
                 hideLegacyPreferences ? null : prefs.dislikedWeather(),
                 hideLegacyPreferences ? null : prefs.dislikedMob(),
-                status.axesView(),
+                effectiveAxes,
                 knowledge.equippedBookId(), knowledge.learnedSorted(),
                 knowledge.progressView(),
                 writingPercent, copyingPercent,

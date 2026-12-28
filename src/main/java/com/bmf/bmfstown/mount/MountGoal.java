@@ -275,7 +275,7 @@ public final class MountGoal extends Goal {
                 board(mount);
                 deadline = 0;
             }
-        } else if (owner.tickCount % 10 == 0 && !owner.getNavigation().moveTo(mount, Speeds.hurry())) deadline = 0;
+        } else if (owner.tickCount % 10 == 0 && !com.bmf.bmfstown.entity.LandGait.to(owner,mount)) deadline = 0;
     }
 
     @Override

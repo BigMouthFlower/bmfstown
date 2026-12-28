@@ -247,13 +247,14 @@ public final class GuideTests {
                     && entry.titleKey().equals(trait.displayName()),
                     "每个生效特性必须有稳定收藏项并沿用特性名称：" + trait.id());
         }
-        h.assertTrue(activeTraits == 18, "特性收藏应覆盖全部 18 项有效特性（含仁慈残暴攀比）");
+        h.assertTrue(activeTraits == 22, "特性收藏应覆盖全部 22 项有效特性（含后天转化）");
         h.assertTrue(activeTraits == GuideCollection.total(GuideCollection.Group.TRAIT),
                 "特性收藏数量必须与生效特性枚举完全对应");
 
         int registeredBooks = 0;
-        for (var book : SpecialBookRegistry.all().values()) {
+        for (var book : SpecialBookRegistry.allRegistered().values()) {
             if (!(book.draft() instanceof BookDraft.Perk)) continue;
+            if (!SpecialBookRegistry.all().containsKey(book.id()) && !com.bmf.bmfstown.book.KnowledgeBooks.isRegional(book.id())) continue;
             registeredBooks++;
             GuideCollection.Entry entry = GuideCollection.entry(GuideCollection.bookEntryId(book.id()));
             h.assertTrue(entry != null && entry.group() == GuideCollection.Group.BOOK

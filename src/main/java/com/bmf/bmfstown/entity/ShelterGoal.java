@@ -323,7 +323,7 @@ final class ShelterGoal extends Goal {
         // checkpoint before installing the verified path; block updates must not
         // send this resident back toward a stale work/leisure target.
         boolean bound = legEnd.equals(nav.getTargetPos()) || nav.createPath(legEnd, 0, LEG_RANGE) != null;
-        if ((!bound || !nav.moveTo(leg, Speeds.hurry())) && resident.level() instanceof ServerLevel level)
+        if ((!bound || !LandGait.route(resident,leg)) && resident.level() instanceof ServerLevel level)
             abandonLeg(level);
         leg = null;
     }

@@ -72,8 +72,16 @@ public final class SharedPresence {
 
     /** 生产 Goal 已在工作位实际操作。断刻、换工作位或卸载使本段工时失效。 */
     public static void worked(Resident resident, BlockPos station) {
+        record(resident,station,true);
+    }
+
+    /** Sitting with an active batch can count as working together, not as bodily labour. */
+    public static void attending(Resident resident,BlockPos station) { record(resident,station,false); }
+
+    private static void record(Resident resident,BlockPos station,boolean productive) {
         if (station == null || !(resident.level() instanceof ServerLevel level)
                 || !resident.blockPosition().closerThan(station, 4) || !level.hasChunkAt(station)) return;
+        if(productive) com.bmf.bmfstown.entity.profile.HungerSystem.worked(resident);
         var state = ACTIVE.computeIfAbsent(level, ignored -> new SharedPresence());
         long now = level.getGameTime();
         UUID id = resident.getUUID();

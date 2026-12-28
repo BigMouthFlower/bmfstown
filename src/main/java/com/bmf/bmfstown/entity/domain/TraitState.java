@@ -189,6 +189,16 @@ public final class TraitState {
         this.unknownTraitId = "";
     }
 
+    /** A real conversion supersedes temporary mimicry and previous trait state. */
+    public void becomeFrankenstein(Resident resident) {
+        if (isMimicking()) restoreMimic(resident);
+        this.trait = TraitType.FRANKENSTEIN;
+        this.unknownTraitId = "";
+        for (String key : java.util.Set.copyOf(data.getAllKeys())) data.remove(key);
+        this.flightyTimer = 0;
+        this.enderstepLastPath = null;
+    }
+
     /**
      * 特性补抽：老档特性键缺失时靠每 tick 的 null 判断补抽（幂等、廉价）。
      */
@@ -241,6 +251,10 @@ public final class TraitState {
             }
         } else if (this.trait == TraitType.ENDERSTEP) {
             tickEnderstep(resident);
+        }
+        if (resident.level() instanceof ServerLevel level) {
+            com.bmf.bmfstown.entity.AdditionalTraits.tick(resident, level);
+            com.bmf.bmfstown.entity.CompulsiveChecks.tick(resident, level);
         }
     }
 
@@ -312,6 +326,8 @@ public final class TraitState {
         snap.put("Prefs", self.getPrefs().save());
         CompoundTag st = new CompoundTag();
         st.putInt("Hunger", self.getStatus().hunger());
+        st.putFloat("Saturation", self.getStatus().nutrition().getSaturationLevel());
+        st.putFloat("Exhaustion", self.getStatus().nutrition().getExhaustionLevel());
         st.putInt("Mood", self.getStatus().baseMood());
         snap.put("StatusLite", st);
         snap.putString("Name", self.getName().getString());
@@ -322,6 +338,8 @@ public final class TraitState {
         self.getGrowth().copyFrom(target.getGrowth());
         self.getPrefs().copyFrom(target.getPrefs());
         self.getStatus().setHunger(target.getStatus().hunger());
+        self.getStatus().nutrition().setSaturation(target.getStatus().nutrition().getSaturationLevel());
+        self.getStatus().nutrition().setExhaustion(target.getStatus().nutrition().getExhaustionLevel());
         self.getStatus().setMood(target.getStatus().baseMood());
         // 特性复制并生效
         this.mimicTraitId = target.getTraitState().trait() == null
@@ -350,6 +368,8 @@ public final class TraitState {
             self.getPrefs().restoreChoices(snap.getCompound("Prefs"));
             CompoundTag st = snap.getCompound("StatusLite");
             self.getStatus().setHunger(st.contains("Hunger") ? st.getInt("Hunger") : Status.MAX_HUNGER);
+            self.getStatus().nutrition().setSaturation(st.contains("Saturation") ? st.getFloat("Saturation") : Math.min(5, self.getStatus().hunger()));
+            self.getStatus().nutrition().setExhaustion(st.contains("Exhaustion") ? st.getFloat("Exhaustion") : 0);
             self.getStatus().setMood(st.contains("Mood") ? st.getInt("Mood") : 50);
             if (snap.contains("Name")) {
                 self.setCustomName(net.minecraft.network.chat.Component.literal(snap.getString("Name")));

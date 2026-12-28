@@ -207,7 +207,7 @@ public final class ForeignIntelligence {
             String status = documented || !archived.seekingRefuge && p != null && p.fallen ? "exile" : "unknown";
             return new PersonView(person, name, origin, null, origin, false, true, status, k.day(), k.source());
         }
-        String status = origin != null && origin.equals(home) ? "home" : "moved";
+        String status = data.visiting(person) ? "travelling" : origin != null && origin.equals(home) ? "home" : "moved";
         return new PersonView(person, name, origin, home, home, false, true, status, k.day(), k.source());
     }
 
