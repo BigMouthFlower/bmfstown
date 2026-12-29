@@ -366,7 +366,12 @@ public final class SocialActivityTests {
             helper.assertTrue(resident.getStatus().mood() == 13, "没有走事件声明的围火心情结算");
             helper.assertTrue(resident.getStatus().thoughts().stream().anyMatch(thought ->
                     thought.key().equals(Events.THOUGHT_KEY_PREFIX + "campfire_rest")), "落座没有留下围火想法");
-            goal.stop();
+            var seatEntity = resident.getVehicle();
+            goal.interruptCampfire();
+            helper.assertTrue(!resident.isPassenger() && seatEntity.isRemoved() && !goal.hasCurrent(),
+                    "中断围火后应当起身并回收座位");
+            goal.interruptCampfire();
+            helper.assertTrue(resident.getStatus().mood() == 13, "中断围火不应重复结算或撤销已获得的心情");
         } finally {
             level.setDayTime(time);
         }

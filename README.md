@@ -1,6 +1,6 @@
 # BMF's Town —— BMF 的城镇
 
-当前开发版本：**v0.20.12**。适用 Minecraft Java 版 1.21.1、NeoForge 21.1.x。此版本同步源码与玩家 Wiki，不提供 GitHub Release 或公开 JAR。
+当前开发版本：**v0.20.13**。适用 Minecraft Java 版 1.21.1、NeoForge 21.1.x。此版本同步源码与玩家 Wiki，不提供 GitHub Release 或公开 JAR。
 
 外镇学者可以来访、研读馆藏、留下抄本，也会把在本镇抄写的书带回故乡。镇民的步行、疾跑、游泳和劳动都会增加消耗度，困难难度下长期缺粮可能饿死。
 
@@ -19,12 +19,12 @@ BMF’s Town 是一个镇民生活模组。玩家划定城镇、接纳过客、�
 
 ## 本版内容
 
-- 在主世界白天输入 `/bmfstown eclipse start` 可预览日食。动物、镇民和村民会先后抬头望向太阳。
-- 输入 `/bmfstown exile enter` 可进入独立的命令方块空间。两项预览均需权限等级 2，不推进城镇手记。
-- 所有玩家都可以用 `/bmfstown smithorders` 查看自己的铁匠委托。旧命令 `/smithorders` 已停用。
-- 修复启用 Iris 光影时，食用白色种子后光性角膜炎的白雾显示异常的问题。
+- 酒馆演唱自带前奏、领唱和合唱录音，默认无需另装资源包。
+- 镇民观察建筑时，有机会提醒玩家留意刷怪和雷击隐患。管理员可用 `/bmfstown buildingperception view` 查看勘察结果。
+- 主世界中的玩家能共同观看日食预览。参与仰望的镇民会停步，正在烤火的镇民会起身。管理员可用 `/bmfstown eclipse start` 和 `/bmfstown eclipse stop` 控制预览。
+- 镇民落水后能尝试潜过桥面下方的水道，寻找可上岸的位置。
 
-本版沿用 v0.21.11 的功能，版本号调整为 v0.20.12。详见[完整更新日志](https://github.com/BigMouthFlower/bmfstown/wiki/更新日志#v02012)。
+详见[完整更新日志](https://github.com/BigMouthFlower/bmfstown/wiki/更新日志#v02013)。
 
 更新已有世界前建议备份。联机时请让客户端与服务端使用同一版模组。
 

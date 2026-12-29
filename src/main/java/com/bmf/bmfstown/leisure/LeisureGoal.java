@@ -560,6 +560,12 @@ public class LeisureGoal extends Goal {
                 && activity.takeSeat(this.resident, level, minTicks, maxTicks);
     }
 
+    public void interruptCampfire() {
+        if (this.current instanceof CampfireRestActivity) {
+            stop();
+        }
+    }
+
     @Override
     public boolean requiresUpdateEveryTick() {
         return true;

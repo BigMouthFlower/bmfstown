@@ -1,9 +1,10 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.eerie.Eclipse;
+import com.bmf.bmfstown.network.EclipseSync;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.commands.Commands;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
@@ -12,46 +13,45 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
-import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 import net.neoforged.neoforge.client.event.sound.PlaySoundEvent;
 import org.joml.Vector3f;
 
-/** Local rehearsal. The private integrated server can pause bystanders without saving a new AI state. */
+import java.util.HashSet;
+import java.util.Set;
+
+/** The server clock and actual stopped mobs drive all local visual and sound effects. */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
 public final class EclipsePreview {
     private static ClientLevel world;
-    private static int age;
+    private static long start;
+    private static final Set<Integer> watching = new HashSet<>();
 
     private EclipsePreview() {}
 
-    @SubscribeEvent
-    public static void register(RegisterClientCommandsEvent event) {
-        var eclipse = Commands.literal("eclipse")
-                .requires(source -> source.hasPermission(2))
-                .then(Commands.literal("start").executes(context -> {
-                    var level = Minecraft.getInstance().level;
-                    if (level == null || level.dimension() != Level.OVERWORLD) return 0;
-                    stop();
-                    world = level;
-                    age = 0;
-                    return 1;
-                }))
-                .then(Commands.literal("stop").executes(context -> {
-                    stop();
-                    return 1;
-                }));
-        event.getDispatcher().register(Commands.literal(BmfTown.MOD_ID).then(eclipse));
+    public static void sync(EclipseSync update) {
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null || level.dimension() != Level.OVERWORLD || update.start() < 0) {
+            stop();
+            return;
+        }
+        if (world != level || start != update.start()) {
+            stop();
+            world = level;
+            start = update.start();
+        }
+        if (update.entityId() < 0) return;
+        if (update.watching()) watching.add(update.entityId());
+        else watching.remove(update.entityId());
+    }
+
+    static boolean watching(int id) {
+        return watching.contains(id);
     }
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
-        if (world == null) return;
-        var mc = Minecraft.getInstance();
-        if (mc.level != world || mc.player == null || (!mc.isPaused() && ++age >= 1200)) {
-            stop();
-            return;
-        }
-        EclipseGaze.update(mc.getSingleplayerServer(), age / 20f, sun(world.getSunAngle(0), IrisBridge.sunTilt()).y);
+        if (world != null && (Minecraft.getInstance().level != world
+                || world.getGameTime() - start >= Eclipse.DURATION * 20)) stop();
     }
 
     @SubscribeEvent
@@ -61,6 +61,7 @@ public final class EclipsePreview {
 
     private static void stop() {
         world = null;
+        watching.clear();
         EclipseGaze.release();
     }
 
@@ -69,12 +70,14 @@ public final class EclipsePreview {
     }
 
     static float seconds(ClientLevel level, float partial) {
-        return world != null && level == world ? (age + partial) / 20f : -1;
+        return world != null && level == world ? (Math.max(0L, level.getGameTime() - start) + partial) / 20f : -1;
     }
 
     @SubscribeEvent
     public static void hush(PlaySoundEvent event) {
-        if (world == null || age < 260 || age >= 840 || event.getSound() == null) return;
+        if (world == null) return;
+        long age = world.getGameTime() - start;
+        if (age < 260 || age >= 840 || event.getSound() == null) return;
         var source = event.getSound().getSource();
         if (source == SoundSource.NEUTRAL || (age >= 400 && source == SoundSource.BLOCKS))
             event.setSound(null);

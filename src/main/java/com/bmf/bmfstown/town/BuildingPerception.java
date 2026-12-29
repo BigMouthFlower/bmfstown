@@ -52,7 +52,7 @@ public final class BuildingPerception extends SavedData {
     private static final int OBSERVE_RADIUS = 8;
     private static final double BUILDING_CHANCE = 0.10;
 
-    enum Kind { STRUCTURE, DOOR, SEAT }
+    enum Kind { STRUCTURE, DOOR, SEAT, ROOM }
 
     record Edit(Block baseline, Block current, boolean solid, long time, long operation) {}
     record Pending(ServerLevel level, BlockState before, long time, long operation) {}
@@ -60,6 +60,80 @@ public final class BuildingPerception extends SavedData {
     record Anchor(BlockPos pos, Kind kind) {}
     record Visit(BlockPos stand, BlockPos feature) {}
     public record Observation(UUID place, BlockPos stand, BlockPos feature) {}
+
+    /** A measured floor and its first overhead collision surface. Not a bounding box. */
+    public record SurfaceCell(UUID place, BlockPos floor, BlockPos roof) {}
+
+    /** Observed geometry, not a quality score; room and pavilion describe shape, not ownership or use. */
+    public record SpaceFeature(String type, int floorArea, int perimeter, int wallEdges, int straightSideMask,
+                               int floorY, int highestRoof, int minX, int maxX, int minZ, int maxZ) {}
+    public Map<UUID,SpaceFeature> spaceFeatures(UUID townId) {
+        var town=towns.get(townId); return town==null?Map.of():town.rooms.result().features();
+    }
+
+    /** Stable, read-only snapshot. Missing cells are unknown, not safe or outdoors by implication. */
+    public List<SurfaceCell> surfaceCells(UUID townId) {
+        var town = towns.get(townId);
+        return town == null ? List.of() : town.rooms.result().cells();
+    }
+
+    /** Derived debug geometry. These are observations, not entity paths or persistent building identities. */
+    public record SpaceAnalysis(PerceptionSpaceGraph.Snapshot graph, Set<BlockPos> connectionEnds,
+                                Map<Long,List<SurfaceCell>> byColumn) {
+        /** Chunk buckets from the same immutable input; callers still apply their true 3D display distance. */
+        public List<SurfaceCell> nearby(BlockPos origin, int radius) {
+            var result = new ArrayList<SurfaceCell>();
+            for (int x=(origin.getX()-radius)>>4;x<=(origin.getX()+radius)>>4;x++)
+                for (int z=(origin.getZ()-radius)>>4;z<=(origin.getZ()+radius)>>4;z++)
+                    result.addAll(byColumn.getOrDefault(ChunkPos.asLong(x,z),List.of()));
+            return result;
+        }
+        public static SpaceAnalysis analyze(List<SurfaceCell> snapshot) {
+            var graph = PerceptionSpaceGraph.analyze(snapshot);
+            var ends = new HashSet<BlockPos>();
+            for (var link : graph.links()) ends.addAll(link.path());
+            var buckets = new HashMap<Long,List<SurfaceCell>>();
+            for (var cell : snapshot) buckets.computeIfAbsent(ChunkPos.asLong(cell.floor()),k->new ArrayList<>()).add(cell);
+            buckets.replaceAll((k,v)->List.copyOf(v));
+            return new SpaceAnalysis(graph, Set.copyOf(ends), Map.copyOf(buckets));
+        }
+    }
+
+    public record Inspection(UUID place, List<SurfaceCell> cells, Map<BlockPos,PerceptionAppearance.Material> materials) {
+        public Inspection { cells = List.copyOf(cells); materials = Map.copyOf(materials); }
+    }
+
+    /** One bounded debug sample per town, not resident memory or a persistent wall edit log. */
+    public Inspection rememberInspection(UUID townId, Inspection current) {
+        var data = towns.get(townId);
+        if (data == null) return null;
+        var previous = data.inspection;
+        data.inspection = current;
+        return previous != null && previous.place().equals(current.place()) ? previous : null;
+    }
+
+    public SpaceAnalysis currentSpaceAnalysis(UUID townId) {
+        var data = towns.get(townId);
+        return data == null || data.analysisInput != data.rooms.result().cells() ? null : data.analysis;
+    }
+
+    /** Called only on the server thread, after the pure computation has completed. */
+    public boolean publishSpaceAnalysis(UUID townId, List<SurfaceCell> input, SpaceAnalysis analysis) {
+        var data = towns.get(townId);
+        if (data == null || data.rooms.result().cells() != input) return false;
+        data.analysisInput = input;
+        data.analysis = analysis;
+        return true;
+    }
+
+    /** Confirmed recent construction anchors, without inventing a roof above unfinished works. */
+    public List<SurfaceCell> constructionCells(UUID townId) {
+        var town = towns.get(townId);
+        if (town == null) return List.of();
+        if (town.constructionSnapshot == null)
+            town.constructionSnapshot = town.construction.values().stream().flatMap(List::stream).toList();
+        return town.constructionSnapshot;
+    }
 
     static final class Place {
         final UUID id;
@@ -74,6 +148,8 @@ public final class BuildingPerception extends SavedData {
         long missingSince = -1;
         long nextCheck;
         int standCursor;
+        int interiorCursor;
+        BlockPos roomFacade;
 
         Place(UUID id) {
             this.id = id;
@@ -92,10 +168,24 @@ public final class BuildingPerception extends SavedData {
         void reconsider() {
             nextCheck = 0;
             standCursor = 0;
+            interiorCursor = 0;
         }
     }
 
     static final class TownPlaces {
+        final PerceptionRoomSurvey rooms = new PerceptionRoomSurvey();
+        final Map<UUID,List<SurfaceCell>> construction = new HashMap<>();
+        List<SurfaceCell> constructionSnapshot;
+        List<SurfaceCell> analysisInput;
+        SpaceAnalysis analysis;
+        Inspection inspection;
+
+        void invalidateAnalysis() {
+            if (analysisInput != rooms.result().cells()) {
+                analysisInput = null;
+                analysis = null;
+            }
+        }
         final Map<UUID, Place> places = new LinkedHashMap<>();
         final Map<Long, Set<Place>> byChunk = new HashMap<>();
         final LinkedHashSet<Place> checks = new LinkedHashSet<>();
@@ -144,6 +234,7 @@ public final class BuildingPerception extends SavedData {
             checks.remove(place);
             destinations.remove(place);
             places.remove(place.id);
+            if (construction.remove(place.id) != null) constructionSnapshot = null;
         }
 
         void enqueueCheck(Place place) {
@@ -231,7 +322,7 @@ public final class BuildingPerception extends SavedData {
             TownPlaces data = towns.get(town.id());
             ServerLevel level = levelFor(server, town);
             if (data != null && level != null
-                    && (!data.checks.isEmpty() || !data.surveys.isEmpty() || !data.boundsToSurvey.isEmpty())) {
+                    && (!data.checks.isEmpty() || !data.surveys.isEmpty() || !data.boundsToSurvey.isEmpty() || data.rooms.busy() || data.rooms.due(now))) {
                 tickTown(level, town, data, now);
                 break;
             }
@@ -262,6 +353,7 @@ public final class BuildingPerception extends SavedData {
             data.boundsToSurvey.addAll(bounds);
             data.surveys.clear();
             data.surveyed.clear();
+            data.rooms.reset();
             data.places.values().forEach(place -> {
                 place.invalidate();
                 data.enqueueCheck(place);
@@ -276,12 +368,25 @@ public final class BuildingPerception extends SavedData {
                 continue;
             }
             TownPlaces data = towns.computeIfAbsent(town.id(), ignored -> new TownPlaces());
+            data.rooms.enqueue(key);
+            data.rooms.edgeChanged(chunk);
             if (!data.surveyed.contains(key)) {
                 data.surveys.putIfAbsent(key, 0);
             }
             for (Place place : data.byChunk.getOrDefault(key, Set.of())) {
                 place.nextCheck = 0;
                 data.enqueueCheck(place);
+            }
+        }
+    }
+
+    void chunkUnloaded(ServerLevel level, ChunkPos chunk) {
+        for (Town town : TownSaveData.get(level).allTowns()) {
+            if (!town.dimension().equals(dimension(level)) || !intersects(town,chunk)) continue;
+            TownPlaces data = towns.get(town.id());
+            if (data != null) {
+                data.rooms.invalidate(chunk.toLong(),false);
+                data.rooms.edgeChanged(chunk);
             }
         }
     }
@@ -300,6 +405,7 @@ public final class BuildingPerception extends SavedData {
 
     void apply(ServerLevel level, Town town, BlockPos pos, BlockState before, BlockState after, long now, long operation) {
         TownPlaces data = towns.computeIfAbsent(town.id(), ignored -> new TownPlaces());
+        data.rooms.touch(pos);
         for (Place place : data.near(pos, OBSERVE_RADIUS + 2)) {
             if (distance(place, pos) <= OBSERVE_RADIUS + 2) {
                 place.reconsider();
@@ -483,6 +589,7 @@ public final class BuildingPerception extends SavedData {
             if (level.getChunkSource().getChunkNow(bounds.x(), bounds.z()) != null
                     && !data.surveyed.contains(chunk)) {
                 data.surveys.putIfAbsent(chunk, 0);
+                data.rooms.enqueue(chunk);
             }
             ChunkRange next = bounds.next();
             if (next != null) {
@@ -490,6 +597,33 @@ public final class BuildingPerception extends SavedData {
             }
         }
         survey(level, town, data);
+        data.rooms.periodic(now);
+        var measured = data.rooms.tick(level,town);
+        data.invalidateAnalysis();
+        if (measured != null) {
+            for (var entry : measured.anchors().entrySet()) {
+                var place = data.places.computeIfAbsent(entry.getKey(), Place::new);
+                Anchor anchor = new Anchor(entry.getValue(), Kind.ROOM);
+                data.rooms.hint(entry.getValue(),place.id);
+                // A street-side resident can see a wall, even when the interior floor is hidden.
+                // This is only a candidate; stand, line of sight and real pathing are still required.
+                place.roomFacade=null;
+                for (Direction dir: Direction.Plane.HORIZONTAL) {
+                    BlockPos face=entry.getValue().relative(dir).above();
+                    if (town.contains(face) && level.hasChunkAt(face) &&
+                            PerceptionRoomSurvey.barrier(level.getBlockState(face))
+                            && PerceptionRoomSurvey.barrier(level.getBlockState(face.above()))) {
+                        place.roomFacade=face; break;
+                    }
+                }
+                if (place.anchors.add(anchor)) {
+                    setDirty();
+                    data.index(place);
+                    place.nextCheck=0;
+                    data.enqueueCheck(place);
+                }
+            }
+        }
         int checks = Math.min(PLACE_CHECKS, data.checks.size());
         for (int i = 0; i < checks; i++) {
             Place place = data.checks.removeFirst();
@@ -591,14 +725,23 @@ public final class BuildingPerception extends SavedData {
                 case STRUCTURE -> solid(level, anchor.pos(), state);
                 case DOOR -> isDoor(state);
                 case SEAT -> SeatBlocks.isSeat(state);
+                case ROOM -> data.rooms.result().anchors().containsKey(place.id);
             };
             if (exists) {
                 standingStructure = true;
-                observed.add(anchor);
+                observed.add(anchor.kind()==Kind.ROOM && place.roomFacade!=null
+                        ? new Anchor(place.roomFacade,Kind.ROOM) : anchor);
             } else {
                 place.visits.removeIf(visit -> visit.feature().equals(anchor.pos()));
                 place.seats.remove(anchor.pos());
             }
+        }
+        var activeAnchors = observed.stream().filter(a -> a.kind() == Kind.STRUCTURE && place.heat(now)>0)
+                .map(a -> new SurfaceCell(place.id,a.pos(),a.pos())).toList();
+        if (activeAnchors.isEmpty()) {
+            if (data.construction.remove(place.id)!=null) data.constructionSnapshot=null;
+        } else if (!activeAnchors.equals(data.construction.put(place.id,activeAnchors))) {
+            data.constructionSnapshot=null;
         }
         if (!standingStructure && !place.anchors.isEmpty()) {
             place.visits.clear();
@@ -648,10 +791,24 @@ public final class BuildingPerception extends SavedData {
             // Cycle through viable features when the first one has no line of sight.
             BlockPos feature = observed.get((place.standCursor / 16) % observed.size()).pos();
             updateStands(level, town, place, feature);
-            if (place.visits.size() < 3 && place.standCursor < STAND_OFFSETS.size()) {
+            boolean indoorPending = false;
+            if (place.visits.isEmpty() && place.standCursor >= STAND_OFFSETS.size() && place.heat(now) == 0) {
+                // Interior fallback only: do not replace exterior/changed-block visits or change selection odds.
+                var cells = data.rooms.result().groups().getOrDefault(place.id,List.of());
+                for (int i=0;i<STANDS_PER_CHECK && place.interiorCursor<cells.size();i++) {
+                    var candidate = interiorWitness(level,town,cells.get(place.interiorCursor++));
+                    if (candidate != null) {
+                        place.visits.add(candidate);
+                        break;
+                    }
+                }
+                indoorPending = place.visits.isEmpty() && place.interiorCursor<cells.size();
+            }
+            if (indoorPending || place.visits.size() < 3 && place.standCursor < STAND_OFFSETS.size()) {
                 place.nextCheck = now + 1;
             } else if (place.standCursor >= STAND_OFFSETS.size()) {
                 place.standCursor = 0;
+                place.interiorCursor = 0;
             }
         }
         if (place.visits.isEmpty()) {
@@ -706,6 +863,15 @@ public final class BuildingPerception extends SavedData {
     private static boolean solid(ServerLevel level, BlockPos pos, BlockState state) {
         return !state.isAir() && state.getFluidState().isEmpty()
                 && !state.getCollisionShape(level, pos).isEmpty();
+    }
+
+    static Visit interiorWitness(ServerLevel level, Town town, SurfaceCell measured) {
+        BlockPos floor = measured.floor(), roof = measured.roof();
+        if (floor.getX()!=roof.getX() || floor.getZ()!=roof.getZ() || roof.getY()-floor.getY()<3
+                || !town.contains(roof)) return null;
+        var feet = floor.above();
+        return canStand(level,town,feet) && canSee(level,Vec3.atBottomCenterOf(feet).add(0,1.5,0),roof)
+                ? new Visit(feet,roof) : null;
     }
 
     private static boolean canStand(ServerLevel level, Town town, BlockPos feet) {
@@ -826,6 +992,12 @@ public final class BuildingPerception extends SavedData {
     }
 
     @Nullable
+    private static boolean currentSpace(TownPlaces data, Place p) {
+        // A construction/door/seat is independently observed; a room-only destination needs current geometry.
+        return p.anchors.isEmpty() || p.anchors.stream().anyMatch(a -> a.kind()!=Kind.ROOM)
+                || data.rooms.result().anchors().containsKey(p.id);
+    }
+
     public Observation choose(ServerLevel level, Town town, BlockPos from, UUID resident,
                               @Nullable UUID recent, RandomSource random, Sightseeing preference) {
         TownPlaces data = towns.get(town.id());
@@ -837,7 +1009,7 @@ public final class BuildingPerception extends SavedData {
         Place chosen = null;
         double total = 0;
         for (Place place : data.destinations) {
-            if (place.visits.isEmpty()) {
+            if (place.visits.isEmpty() || !currentSpace(data,place)) {
                 continue;
             }
             double distance = Math.sqrt(place.visits.getFirst().stand().distSqr(from));
@@ -873,7 +1045,7 @@ public final class BuildingPerception extends SavedData {
     public boolean observed(ServerLevel level, Town town, Observation goal, Vec3 eyes) {
         TownPlaces data = towns.get(town.id());
         Place place = data == null ? null : data.places.get(goal.place());
-        if (place == null || !canStand(level, town, goal.stand()) || !canSee(level, eyes, goal.feature())) {
+        if (place == null || !currentSpace(data,place) || !canStand(level, town, goal.stand()) || !canSee(level, eyes, goal.feature())) {
             return false;
         }
         if (place.anchors.isEmpty() && town.contains(goal.feature())) {
@@ -917,6 +1089,7 @@ public final class BuildingPerception extends SavedData {
                         entry.putString("Kind", anchor.kind().name());
                         anchors.add(entry);
                     }
+                    if (anchors.isEmpty()) return;
                     tag.put("Anchors", anchors);
                     places.add(tag);
                 }));
@@ -944,6 +1117,7 @@ public final class BuildingPerception extends SavedData {
             if (!place.anchors.isEmpty()) {
                 TownPlaces data = result.towns.computeIfAbsent(tag.getUUID("Town"), ignored -> new TownPlaces());
                 data.places.put(place.id, place);
+                for (Anchor a:place.anchors) if (a.kind()==Kind.ROOM) data.rooms.hint(a.pos(),place.id);
                 data.index(place);
                 data.enqueueCheck(place);
             }

@@ -3,66 +3,33 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.Resident;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.server.IntegratedServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
-import net.minecraft.world.entity.animal.Animal;
-import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.npc.AbstractVillager;
-import net.minecraft.world.level.Level;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
-import net.neoforged.neoforge.event.tick.EntityTickEvent;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
 
-/** The local renderer owns the pose. Only a private single-player rehearsal may suspend simulation. */
+/** Pose only the bystanders that the server actually stopped. */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
 public final class EclipseGaze {
     private EclipseGaze() {}
 
-    private record Hold(IntegratedServer server, boolean people) {}
-    private static volatile Hold hold;
     private static final Map<LivingEntity, Pose> poses = new IdentityHashMap<>();
 
-    static void update(IntegratedServer server, float seconds, float elevation) {
-        hold = server != null && elevation > 0 && EclipseTiming.gaze(seconds, false) > 0
-                ? new Hold(server, EclipseTiming.gaze(seconds, true) > 0) : null;
-    }
-
     static void release() {
-        hold = null;
         restoreAll();
     }
 
     private static boolean person(Mob mob) {
         return mob instanceof Resident || mob instanceof AbstractVillager;
-    }
-
-    private static boolean bystander(Mob mob) {
-        return (person(mob) || mob instanceof Animal) && !(mob instanceof Enemy)
-                && mob.isAlive() && !mob.isSleeping() && !mob.isPassenger() && !mob.isVehicle()
-                && !mob.isInWaterOrBubble() && !mob.isInLava() && !mob.isOnFire()
-                && !mob.isInPowderSnow && mob.hurtTime == 0 && mob.getTarget() == null;
-    }
-
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
-    public static void pause(EntityTickEvent.Pre event) {
-        Hold active = hold;
-        if (active == null || !(event.getEntity() instanceof Mob mob)
-                || !(mob.level() instanceof ServerLevel level) || level.dimension() != Level.OVERWORLD
-                || level.getServer() != active.server || active.server.isPublished()
-                || active.server.getPlayerCount() != 1 || !mob.onGround() || !bystander(mob)
-                || (person(mob) && !active.people) || mob.getLastHurtByMob() != null) return;
-        // Preserve the current navigation, goals and NoAI flag for the first subsequent normal tick.
-        event.setCanceled(true);
     }
 
     private record Pose(float body, float oldBody, float head, float oldHead, float pitch, float oldPitch) {
@@ -89,7 +56,8 @@ public final class EclipseGaze {
         if (!(event.getEntity() instanceof Mob mob) || !(mob.level() instanceof ClientLevel level)) return;
         float partial = event.getPartialTick();
         float seconds = EclipsePreview.seconds(level, partial);
-        if (seconds < 0 || ResidentPortrait.rendering() || !bystander(mob)) return;
+        if (seconds < 0 || ResidentPortrait.rendering() || !EclipsePreview.watching(mob.getId())
+                || !mob.isAlive() || mob.isPassenger() || mob.hurtTime > 0) return;
         float mix = EclipseTiming.gaze(seconds, person(mob));
         if (mix <= 0) return;
         var sun = EclipsePreview.sun(level.getSunAngle(partial), IrisBridge.sunTilt());

@@ -39,6 +39,13 @@ public final class TownCommandTests {
         h.assertTrue(exile.getChild("enter") != null, "exile must expose enter");
         h.assertTrue(exile.getChild("leave") != null, "exile must expose leave");
 
+        var eclipse = town.getChild("eclipse");
+        h.assertTrue(eclipse != null, "bmfstown must expose eclipse");
+        h.assertTrue(eclipse.getChild("start") != null, "eclipse must expose start");
+        h.assertTrue(eclipse.getChild("stop") != null, "eclipse must expose stop");
+        h.assertTrue(root.getChild("bmfeclipse") == null,
+                "root must not expose the legacy bmfeclipse command");
+
         h.assertTrue(town.getChild("hunger") != null, "bmfstown must expose hunger");
 
         for (var child : town.getChildren()) {

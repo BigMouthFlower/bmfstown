@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.eerie.Eclipse;
+
 final class EclipseTiming {
     private EclipseTiming() {}
 
@@ -10,13 +12,13 @@ final class EclipseTiming {
 
     static float cover(float s) {
         if (s <= 24f) return smooth(0f, 24f, s);
-        return 1f - smooth(38f, 60f, s);
+        return 1f - smooth(38f, Eclipse.DURATION, s);
     }
 
     static float darkness(float s) {
         if (s <= 4f) return 0.22f * smooth(0f, 4f, s);
         if (s <= 24f) return Math.min(1f, 0.22f + 0.78f * smooth(4f, 24f, s));
-        return 1f - smooth(38f, 60f, s);
+        return 1f - smooth(38f, Eclipse.DURATION, s);
     }
 
     static float corona(float s) {
@@ -25,9 +27,9 @@ final class EclipseTiming {
     }
 
     static float gaze(float seconds, boolean person) {
-        float start = person ? 16f : 11f;
+        float start = person ? Eclipse.PEOPLE : Eclipse.ANIMALS;
         float end = person ? 20f : 15f;
         if (seconds <= end) return smooth(start, end, seconds);
-        return 1f - smooth(40f, 44f, seconds);
+        return 1f - smooth(40f, Eclipse.RELEASE, seconds);
     }
 }

@@ -3711,6 +3711,7 @@ public final class ModNetworking {
         // 履历请求和响应增加经历分页，旧客户端不能解码新版字段。
         PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
+        EclipseSync.register(registrar);
         TownProductionNetwork.register(registrar);
         BindingNetwork.register(registrar);
         ArmoryNetwork.register(registrar);
@@ -3723,6 +3724,7 @@ public final class ModNetworking {
         StablePackets.register(registrar);
         TributePackets.register(registrar);
         RaidHudPackets.register(registrar);
+        PerceptionOverlayPackets.register(registrar);
         SparringNotice.register(registrar);
         TavernBeatPayload.register(registrar);
         StoryPackets.register(registrar);

@@ -23,6 +23,7 @@ public final class BuildingAttention {
 
     @Occurrence("life.building.attention")
     public static void onObserved(ServerLevel level, Resident resident, BuildingPerception.Observation source) {
+        TownBuildingHazards.observed(level,resident,source);
         UUID town = resident.getIdentity().townId();
         long now = level.getGameTime();
         if (town == null || unavailable(resident, now)

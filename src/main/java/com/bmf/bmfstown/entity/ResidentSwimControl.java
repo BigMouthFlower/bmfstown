@@ -20,6 +20,13 @@ final class ResidentSwimControl extends MoveControl {
     private final Resident resident;
     private WaterBoundPathNavigation escort;
     private int urgentSteerTick = -1;
+    private int diveTick = -1;
+    private double diveY;
+
+    void underpass(int waterY) {
+        diveTick = resident.tickCount;
+        diveY = waterY + (1.0 - DIMENSIONS.height()) * 0.5;
+    }
 
     static void steerUrgently(Resident r, double x, double y, double z) {
         r.getMoveControl().setWantedPosition(x, y, z, com.bmf.bmfstown.config.Speeds.normal());
@@ -187,7 +194,7 @@ final class ResidentSwimControl extends MoveControl {
         resident.setXxa(0F);
         resident.setZza(Mth.clamp(speed * 3.2F, 0F, 1F));
         balanceDepth();
-        if (resident.horizontalCollision && wantedY > resident.getY() + 0.12D)
+        if (diveTick != resident.tickCount && resident.horizontalCollision && wantedY > resident.getY() + 0.12D)
             resident.getJumpControl().jump();
     }
 
@@ -205,7 +212,9 @@ final class ResidentSwimControl extends MoveControl {
         BlockPos feet = resident.blockPosition();
         BlockPos above = feet.above();
         double rise;
-        if (resident.level().getFluidState(above).is(FluidTags.WATER))
+        if (diveTick == resident.tickCount)
+            rise = Mth.clamp((diveY - resident.getY()) * 0.55D, -0.14D, 0.10D);
+        else if (resident.level().getFluidState(above).is(FluidTags.WATER))
             rise = resident.getAirSupply() < 60 ? 0.14D : 0.10D;
         else {
             var f = resident.level().getFluidState(feet);

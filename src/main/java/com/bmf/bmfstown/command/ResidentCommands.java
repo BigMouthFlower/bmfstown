@@ -2,6 +2,7 @@ package com.bmf.bmfstown.command;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.eerie.ExilePreview;
+import com.bmf.bmfstown.eerie.Eclipse;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.network.SmithOrderNetwork;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -78,8 +79,17 @@ public final class ResidentCommands {
             return 1;
         }));
         root.then(ExilePreview.command());
+        root.then(admin("eclipse")
+                .then(Commands.literal("start").executes(ctx -> Eclipse.start(ctx.getSource().getLevel())))
+                .then(Commands.literal("stop").executes(ctx -> Eclipse.stop(ctx.getSource().getServer().overworld()))));
 
-        root.then(admin("buildingperception").executes(ctx -> inspectBuildings(ctx.getSource())));
+        root.then(admin("buildingperception").executes(ctx -> inspectBuildings(ctx.getSource()))
+                .then(Commands.literal("view").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.show(ctx.getSource(), false))
+                        .then(Commands.literal("rooms").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.showAnalysis(ctx.getSource(), "rooms")))
+                        .then(Commands.literal("levels").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.showAnalysis(ctx.getSource(), "levels")))
+                        .then(Commands.literal("connections").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.showAnalysis(ctx.getSource(), "connections")))
+                        .then(Commands.literal("details").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.showAnalysis(ctx.getSource(), "details"))))
+                .then(Commands.literal("clear").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.show(ctx.getSource(), true))));
 
         var socialTest = admin("socialtest");
         for (var test : com.bmf.bmfstown.leisure.LeisureGoal.SocialTest.values()) {

@@ -22,6 +22,7 @@ public final class BuildingPerceptionEvents {
             return;
         }
         BuildingPerception data = BuildingPerception.get(level);
+        TownBuildingHazards.changed(level,event.getPos(),true);
         long operation = data.operation();
         if (event instanceof BlockEvent.EntityMultiPlaceEvent multiple) {
             multiple.getReplacedBlockSnapshots().forEach(snapshot ->
@@ -38,6 +39,7 @@ public final class BuildingPerceptionEvents {
             return;
         }
         BuildingPerception data = BuildingPerception.get(level);
+        TownBuildingHazards.changed(level,event.getPos(),true);
         data.capture(level, event.getPos(), event.getState(), data.operation());
     }
 
@@ -50,8 +52,17 @@ public final class BuildingPerceptionEvents {
     }
 
     @SubscribeEvent
+    public static void onChunkUnloaded(ChunkEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level && event.getChunk() instanceof LevelChunk && level.getServer().overworld()!=null) {
+            BuildingPerception.get(level).chunkUnloaded(level,event.getChunk().getPos());
+            TownBuildingHazards.unloaded(level,event.getChunk().getPos());
+        }
+    }
+
+    @SubscribeEvent
     public static void onTick(ServerTickEvent.Post event) {
         var server = event.getServer();
         BuildingPerception.get(server.overworld()).tick(server);
+        TownBuildingHazards.tick(server);
     }
 }

@@ -111,4 +111,99 @@ public final class WaterEscapeTests {
             h.assertTrue(r.isAlive() && a.isAlive() && b.isAlive() && Math.min(r.distanceToSqr(a),r.distanceToSqr(b))>d+22,"increase clearance from both while fuses still burn");
         });
     }
+
+    private static void fencedBridge(GameTestHelper h, boolean sealed) {
+        for(int x=0;x<=12;x++)for(int z=0;z<=10;z++){
+            h.setBlock(x,0,z,Blocks.STONE);
+            boolean edge=x==0||x==12||z==0||z==10;
+            for(int y=1;y<=5;y++)h.setBlock(x,y,z,edge?Blocks.GLASS:Blocks.AIR);
+        }
+        for(int x=1;x<=4;x++)for(int z=1;z<=9;z++){
+            boolean bank=z==1||z==9;
+            for(int y=1;y<=2;y++)h.setBlock(x,y,z,bank?Blocks.STONE:Blocks.WATER);
+            if(bank)h.setBlock(x,3,z,x==1||x==4?Blocks.OAK_LOG:Blocks.OAK_FENCE);
+        }
+        for(int x=5;x<=8;x++)for(int z=1;z<=9;z++){
+            h.setBlock(x,1,z,sealed?Blocks.STONE:Blocks.WATER);
+            h.setBlock(x,2,z,Blocks.OAK_PLANKS);
+            if(x==5||x==8)h.setBlock(x,3,z,Blocks.OAK_FENCE);
+        }
+        for(int z=1;z<=9;z++){
+            h.setBlock(9,1,z,Blocks.WATER);
+            h.setBlock(9,2,z,Blocks.WATER);
+            for(int x=10;x<=11;x++){
+                h.setBlock(x,1,z,Blocks.STONE);
+                h.setBlock(x,2,z,Blocks.STONE);
+            }
+        }
+    }
+
+    @GameTest(template=ROOM,timeoutTicks=900)
+    public static void swimsUnderFencedBridgeThroughSingleCellChannelToFarBank(GameTestHelper h){
+        fencedBridge(h,false);
+        var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,2,5));
+        var origin=h.absolutePos(new BlockPos(0,0,0));
+        var shore=h.absolutePos(new BlockPos(10,3,5));
+        final boolean[] under={false};
+        h.succeedWhen(()->{
+            if(r.isAlive()){
+                var bb=r.getBoundingBox();
+                int relX=r.getBlockX()-origin.getX();
+                int relZ=r.getBlockZ()-origin.getZ();
+                boolean beneathDeck=relX>=5 && relX<=8 && relZ>=1 && relZ<=9
+                        && r.getBlockY()-origin.getY()==1
+                        && bb.minX-origin.getX()>=4.98 && bb.maxX-origin.getX()<=9.02
+                        && bb.minY-origin.getY()>=0.98 && bb.maxY-origin.getY()<=2.02
+                        && r.isInWater()
+                        && h.getLevel().getBlockState(new BlockPos(r.getBlockX(),origin.getY()+1,r.getBlockZ())).is(Blocks.WATER)
+                        && h.getLevel().getBlockState(new BlockPos(r.getBlockX(),origin.getY()+2,r.getBlockZ())).is(Blocks.OAK_PLANKS);
+                if(beneathDeck)under[0]=true;
+            }
+            int relX=r.getBlockX()-origin.getX();
+            boolean onFarBank=r.isAlive() && !r.isInWater() && r.onGround()
+                    && r.getY()>=shore.getY()-.05 && r.getX()-origin.getX()>=10.0
+                    && relX>=10
+                    && h.getLevel().getBlockState(new BlockPos(r.getBlockX(),r.getBlockY()-1,r.getBlockZ())).is(Blocks.STONE);
+            h.assertTrue(under[0] && onFarBank,
+                    "must actually pass under the fenced bridge at Y1 then stand on the far bank; under="+under[0]
+                    +" pos="+(r.getX()-origin.getX())+","+(r.getY()-origin.getY())+","+(r.getZ()-origin.getZ())
+                    +" inWater="+r.isInWater()+" onGround="+r.onGround());
+        });
+    }
+    @GameTest(template=ROOM,timeoutTicks=160)
+    public static void sealedBridgeBottomCannotBeCrossedOrFencePenetrated(GameTestHelper h){
+        fencedBridge(h,true);
+        var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,2,5));
+        var origin=h.absolutePos(new BlockPos(0,0,0));
+        final double[] furthest={Double.NEGATIVE_INFINITY};
+        h.succeedWhen(()->{
+            furthest[0]=Math.max(furthest[0],r.getBoundingBox().maxX-origin.getX());
+            h.assertTrue(h.getTick()>=120 && r.isAlive() && furthest[0]<=5.0001,
+                    "sealed deck must not be crossed; furthest X="+furthest[0]);
+        });
+    }
+
+    /** Two isolated end posts leave enough room across the diagonal. */
+    @GameTest(template=ROOM,timeoutTicks=320)
+    public static void swimsDiagonallyBetweenPostsOntoPlanks(GameTestHelper h) {
+        for(int x=2;x<=8;x++)for(int z=2;z<=8;z++){
+            boolean pool=x<=4 && z<=4;
+            boolean exit=x>=5 && z>=5;
+            h.setBlock(x,0,z,Blocks.STONE);
+            for(int y=1;y<=5;y++){
+                var block=y<=2 ? (pool?Blocks.WATER:Blocks.SPRUCE_PLANKS) : Blocks.AIR;
+                if(x==2||z==2||x==8||z==8||(!pool&&!exit))block=Blocks.GLASS;
+                h.setBlock(x,y,z,block);
+            }
+        }
+        for(int y=3;y<=5;y++){
+            h.setBlock(4,y,5,y==3?Blocks.OAK_FENCE:Blocks.AIR);
+            h.setBlock(5,y,4,y==3?Blocks.OAK_FENCE:Blocks.AIR);
+        }
+        var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(4,2,4));
+        var bank=h.absolutePos(new BlockPos(5,3,5));
+        h.succeedWhen(()->h.assertTrue(r.isAlive() && r.onGround() && !r.isInWater()
+                && r.getY()>=bank.getY()-.01 && r.getX()>=bank.getX() && r.getZ()>=bank.getZ(),
+                "swimmer must clear both posts and reach the planks; pos="+r.position()));
+    }
 }
