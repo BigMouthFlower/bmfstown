@@ -7,7 +7,6 @@ import com.bmf.bmfstown.smithing.SmithOrders;
 import com.bmf.bmfstown.town.TownResidentDirectory;
 import com.bmf.bmfstown.town.TownSaveData;
 import io.netty.buffer.ByteBuf;
-import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.*;
 import net.minecraft.network.chat.Component;
@@ -21,7 +20,6 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
@@ -58,7 +56,6 @@ public final class SmithOrderNetwork {
         r.playToServer(Request.TYPE,ByteBufCodecs.COMPOUND_TAG.map(Request::new,Request::data),(m,c)->c.enqueueWork(()->{if(c.player() instanceof ServerPlayer p)handle(p,m.data());}));
         r.playToClient(View.TYPE,ByteBufCodecs.COMPOUND_TAG.map(View::new,View::data),(m,c)->c.enqueueWork(()->com.bmf.bmfstown.client.SmithOrderScreen.receive(m.data())));
     }
-    @SubscribeEvent public static void cmd(RegisterCommandsEvent e){e.getDispatcher().register(Commands.literal("smithorders").executes(c->{open(c.getSource().getPlayerOrException(),null,null);return 1;}));}
     @SubscribeEvent public static void entity(PlayerInteractEvent.EntityInteractSpecific e){
         if(e.getHand()!=InteractionHand.MAIN_HAND||!e.getEntity().isShiftKeyDown()||!e.getItemStack().isEmpty()||!(e.getTarget() instanceof Resident s)||s.getProfession()!=ProfessionType.BLACKSMITH)return;
         if(e.getEntity() instanceof ServerPlayer p&&s.boundTown()!=null&&p.canInteractWithEntity(s,0))open(p,s,null);

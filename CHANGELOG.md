@@ -1,5 +1,19 @@
 # BMF Town 更新日志
 
+## v0.20.12：日食与流放地预览
+
+本版接续 v0.21.11，保留外镇访学和镇民生活等功能。
+
+### 新增
+
+- 管理员可在主世界用 `/bmfstown eclipse start` 预览日食，用 `/bmfstown eclipse stop` 提前结束。日食期间，动物先抬头，镇民和村民随后望向太阳。
+- 管理员可用 `/bmfstown exile enter` 进入独立的命令方块空间，用 `/bmfstown exile leave` 返回。两项预览均不影响正常的手记与应验进度。
+- 模组命令统一到 `/bmfstown` 下。普通玩家用 `/bmfstown smithorders` 查看个人铁匠委托，旧命令 `/smithorders` 已停用。
+
+### 修复
+
+- 修复使用 Iris 光影时，食用白色种子获得光性角膜炎后白雾缺失或显示异常的问题。
+
 ## v0.20.10：外镇物产、商路与迁居
 
 ### 新增

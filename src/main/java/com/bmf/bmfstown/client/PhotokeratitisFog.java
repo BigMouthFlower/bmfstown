@@ -20,16 +20,21 @@ import net.neoforged.neoforge.client.event.ViewportEvent;
 public final class PhotokeratitisFog {
     private PhotokeratitisFog() {}
 
-    private static MobEffectInstance effect(Entity entity) {
+    static MobEffectInstance effect(Entity entity) {
         if (entity instanceof LivingEntity living) {
             return living.getEffect(ModEffects.PHOTOKERATITIS);
         }
         return null;
     }
 
+    static float endDistance(MobEffectInstance instance, float originalFar) {
+        return instance.isInfiniteDuration() ? 5.0F
+                : Mth.lerp(Math.min(1.0F, instance.getDuration() / 20.0F), originalFar, 5.0F);
+    }
+
     @SubscribeEvent
     public static void fogColor(ViewportEvent.ComputeFogColor event) {
-        if (effect(event.getCamera().getEntity()) == null) return;
+        if (effect(event.getCamera().getEntity()) == null || IrisBridge.active()) return;
         event.setRed(1.0F);
         event.setGreen(1.0F);
         event.setBlue(1.0F);
@@ -38,10 +43,8 @@ public final class PhotokeratitisFog {
     @SubscribeEvent
     public static void fogDistance(ViewportEvent.RenderFog event) {
         var instance = effect(event.getCamera().getEntity());
-        if (instance == null) return;
-        float originalFar = event.getFarPlaneDistance();
-        float end = instance.isInfiniteDuration() ? 5.0F
-                : Mth.lerp(Math.min(1.0F, instance.getDuration() / 20.0F), originalFar, 5.0F);
+        if (instance == null || IrisBridge.active()) return;
+        float end = endDistance(instance, event.getFarPlaneDistance());
         if (event.getMode() == FogRenderer.FogMode.FOG_SKY) {
             event.setNearPlaneDistance(0.0F);
             event.setFarPlaneDistance(end * 0.8F);

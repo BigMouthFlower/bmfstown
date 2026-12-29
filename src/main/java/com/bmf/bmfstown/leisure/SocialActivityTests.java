@@ -345,8 +345,11 @@ public final class SocialActivityTests {
             resident.moveTo(seat.getBottomCenter());
             source = source.withPosition(resident.position());
             String command = "bmfstown socialtest campfire";
-            helper.assertTrue(commands.getDispatcher().parse(command, source.withPermission(0))
-                    .getContext().getNodes().isEmpty(), "普通玩家可以执行管理员测试命令");
+            var denied = commands.getDispatcher().parse(command, source.withPermission(0)).getContext();
+            helper.assertTrue(denied.getNodes().size() == 1
+                            && "bmfstown".equals(denied.getNodes().getFirst().getNode().getName())
+                            && denied.getCommand() == null,
+                    "普通玩家只能解析到公共根命令，不能进入 socialtest");
             helper.assertTrue(goal.requestSocialTest(LeisureGoal.SocialTest.SPAR, level)
                     == LeisureGoal.TestResult.CONDITIONS, "未在广场聚集却开始比武");
             commands.performPrefixedCommand(source.withPermission(2), command);

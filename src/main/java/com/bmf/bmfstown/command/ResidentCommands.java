@@ -1,6 +1,10 @@
 package com.bmf.bmfstown.command;
 
+import com.bmf.bmfstown.BmfTown;
+import com.bmf.bmfstown.eerie.ExilePreview;
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.network.SmithOrderNetwork;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.bmf.bmfstown.entity.domain.Status;
 import com.mojang.brigadier.CommandDispatcher;
 import com.bmf.bmfstown.book.BookContent;
@@ -57,18 +61,27 @@ public final class ResidentCommands {
     private ResidentCommands() {
     }
 
+    // The root also serves ordinary players. Gate each administrative branch before Brigadier parses its arguments.
+    private static LiteralArgumentBuilder<CommandSourceStack> admin(String name) {
+        return Commands.literal(name).requires(source -> source.hasPermission(2));
+    }
+
     /**
      * 注册入口。由 {@code RegisterCommandsEvent} 调用（见 {@code BmfTown}）。
      */
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         // 每条子命令独立 then() 再统一注册，避免一条超长链式调用里
         // 数不清的右括号（之前连续两次"需要';'"就是这么来的）。
-        var root = Commands.literal("bmfstown")
-                .requires(source -> source.hasPermission(2));
+        var root = Commands.literal(BmfTown.MOD_ID);
+        root.then(Commands.literal("smithorders").executes(ctx -> {
+            SmithOrderNetwork.open(ctx.getSource().getPlayerOrException(), null, null);
+            return 1;
+        }));
+        root.then(ExilePreview.command());
 
-        root.then(Commands.literal("buildingperception").executes(ctx -> inspectBuildings(ctx.getSource())));
+        root.then(admin("buildingperception").executes(ctx -> inspectBuildings(ctx.getSource())));
 
-        var socialTest = Commands.literal("socialtest");
+        var socialTest = admin("socialtest");
         for (var test : com.bmf.bmfstown.leisure.LeisureGoal.SocialTest.values()) {
             String name = test.name().toLowerCase(java.util.Locale.ROOT);
             socialTest.then(Commands.literal(name)
@@ -80,7 +93,7 @@ public final class ResidentCommands {
         root.then(socialTest);
 
         // ---- /bmfstown hunger <目标> <0-20> ----
-        root.then(Commands.literal("hunger")
+        root.then(admin("hunger")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("value", IntegerArgumentType.integer(0, Status.MAX_HUNGER))
                                 .executes(ctx -> setHunger(
@@ -91,7 +104,7 @@ public final class ResidentCommands {
         // ---- /bmfstown bookprogress <目标> <0-100> ----
         // 学者调试：直接设置写作中书的研究进度（百分比）。走 gameTime 的
         // 在岗累计用 /time 快进不了——测试全靠这个命令。
-        root.then(Commands.literal("bookprogress")
+        root.then(admin("bookprogress")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("percent", IntegerArgumentType.integer(0, 100))
                                 .executes(ctx -> setBookProgress(
@@ -101,7 +114,7 @@ public final class ResidentCommands {
         // ---- /bmfstown booklearn <目标> <书id> ----
         // 学者调试：直接把一本登记的特殊书标记为"已学并装备"——读书系统
         // 重设计挂起期间，习得效果的测试通路。
-        root.then(Commands.literal("booklearn")
+        root.then(admin("booklearn")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("book", StringArgumentType.string())
                                 .executes(ctx -> learnBook(
@@ -111,7 +124,7 @@ public final class ResidentCommands {
 
         // ---- /bmfstown alchorder <目标> <药水注册名> [none|long|strong|clear] ----
         // 炼金调试：给炼金术士下酿造订单（面板订单 UI 实装前的测试通路）。
-        root.then(Commands.literal("alchorder")
+        root.then(admin("alchorder")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("potion", StringArgumentType.string())
                                 .then(Commands.argument("mod", StringArgumentType.word())
@@ -122,7 +135,7 @@ public final class ResidentCommands {
                                                 StringArgumentType.getString(ctx, "mod")))))));
 
         // ---- /bmfstown mood <目标> <0-100> ----
-        root.then(Commands.literal("mood")
+        root.then(admin("mood")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("value", IntegerArgumentType.integer(0, Status.MAX_MOOD))
                                 .executes(ctx -> setMood(
@@ -132,7 +145,7 @@ public final class ResidentCommands {
 
         // ---- /bmfstown skillxp <目标> <0-7500> ----
         // 设置目标当前职业主技能的累计经验（调试用，只动主技能条）
-        root.then(Commands.literal("skillxp")
+        root.then(admin("skillxp")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("value", IntegerArgumentType.integer(
                                         0, com.bmf.bmfstown.entity.profile.SkillTiers
@@ -146,7 +159,7 @@ public final class ResidentCommands {
         // 重摇目标镇民的 v0.8 偏好与性格（测试专用：建材/动物/颜色/音乐各 1/2、
         // 天气 1/3、生物 1/4、性格 7 选 1，手刷几十个镇民凑不齐组合）。
         // 抽取结果落 NBT，客户端重开面板即可看到（想法/偏好的同步时机是打开面板）。
-        root.then(Commands.literal("reroll")
+        root.then(admin("reroll")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .executes(ctx -> rerollPrefs(
                                 ctx,
@@ -154,7 +167,7 @@ public final class ResidentCommands {
 
         // ---- /bmfstown skin reroll <目标> | skin set <目标> <皮肤id> ----
         // 皮肤调试/管理（v0.15）：重抽或指定镇民皮肤（id 全局唯一，格式 包名/皮肤id）。
-        root.then(Commands.literal("skin")
+        root.then(admin("skin")
                 .then(Commands.literal("reroll")
                         .then(Commands.argument("targets", EntityArgument.entities())
                                 .executes(ctx -> skinReroll(
@@ -170,7 +183,7 @@ public final class ResidentCommands {
 
         // ---- /bmfstown say <文字> ----
         // 台词调试命令：让最近的镇民头顶显示这句原文（验证展示链路用）。
-        root.then(Commands.literal("say")
+        root.then(admin("say")
                 .then(Commands.argument("text", StringArgumentType.greedyString())
                         .executes(ctx -> sayNearest(
                                 ctx, StringArgumentType.getString(ctx, "text")))));
@@ -179,7 +192,7 @@ public final class ResidentCommands {
         // 坐姿调试命令（#67 实测悬空后加）：改全局坐高并立即重放视野内
         // 所有座位——乘客位置下 tick 自动跟随，不用换实体不断续坐。
         // 调到满意后把值焊死进 SeatEntity.yOffset。
-        root.then(Commands.literal("seat")
+        root.then(admin("seat")
                 .then(Commands.argument("offset", DoubleArgumentType.doubleArg(-1.0D, 2.0D))
                         .executes(ctx -> {
                             double v = DoubleArgumentType.getDouble(ctx, "offset");
@@ -204,12 +217,12 @@ public final class ResidentCommands {
 
         // ---- /bmfstown date ----
         // 历法调试命令：报当前公元日期（年/月/日/月相）。
-        root.then(Commands.literal("date")
+        root.then(admin("date")
                 .executes(ResidentCommands::showDate));
 
         // ---- /bmfstown timespeed <倍率> ----
         // 昼夜流速：0=冻结，1=原版，>1 加速，<1 减速——睡觉跳夜任何倍率下都可用。
-        root.then(Commands.literal("timespeed")
+        root.then(admin("timespeed")
                 .then(Commands.argument("multiplier",
                                 DoubleArgumentType.doubleArg(0.0,
                                         com.bmf.bmfstown.calendar.TownCalendar.MAX_SPEED))
@@ -228,7 +241,7 @@ public final class ResidentCommands {
         // ---- /bmfstown unlock|lock|unlocks：解锁系统调试 ----
         // 访问空间 = 城镇（用户定稿）。<城镇> 可省略 → 按玩家站立位置解析；
         // 显式给出 → 接受城镇名（忽略大小写，须唯一）或 UUID。
-        root.then(Commands.literal("unlock")
+        root.then(admin("unlock")
                 .then(Commands.argument("id", StringArgumentType.string())
                         .executes(ctx -> doUnlock(ctx.getSource(), null,
                                 StringArgumentType.getString(ctx, "id"))))
@@ -237,7 +250,7 @@ public final class ResidentCommands {
                                 .executes(ctx -> doUnlock(ctx.getSource(),
                                         StringArgumentType.getString(ctx, "城镇"),
                                         StringArgumentType.getString(ctx, "id"))))));
-        root.then(Commands.literal("lock")
+        root.then(admin("lock")
                 .then(Commands.argument("id", StringArgumentType.string())
                         .executes(ctx -> doLock(ctx.getSource(), null,
                                 StringArgumentType.getString(ctx, "id"))))
@@ -248,7 +261,7 @@ public final class ResidentCommands {
                                         StringArgumentType.getString(ctx, "id"))))));
         // ---- /bmfstown horror：恐怖线进度（只读，2026-11-25 决策 #129）----
         // 验收用：一条命令看清"锁了哪条线/写到第几格/解锁没/哪天应验"。
-        root.then(Commands.literal("horror")
+        root.then(admin("horror")
                 .executes(ctx -> showHorror(ctx.getSource(), null))
                 .then(Commands.argument("城镇", StringArgumentType.string())
                         .executes(ctx -> showHorror(ctx.getSource(),
@@ -272,7 +285,7 @@ public final class ResidentCommands {
                                                 StringArgumentType.getString(ctx, "线")))))
                         .then(Commands.literal("reset")
                                 .executes(ResidentCommands::horrorReset))));
-        root.then(Commands.literal("unlocks")
+        root.then(admin("unlocks")
                 .executes(ctx -> doUnlocks(ctx.getSource(), null))
                 .then(Commands.argument("城镇", StringArgumentType.string())
                         .executes(ctx -> doUnlocks(ctx.getSource(),
@@ -280,7 +293,7 @@ public final class ResidentCommands {
         // ---- /bmfstown grave：死者名册（只读，2026-11-28）----
         // 验收用：看"谁死了、有碑没碑、在镇多久、一辈子干了多少"。
         // 刻碑交互（蹲下右键）还没做时，这条是唯一能确认名册写没写对的路。
-        root.then(Commands.literal("grave")
+        root.then(admin("grave")
                 .executes(ctx -> showGrave(ctx.getSource(), null))
                 .then(Commands.argument("城镇", StringArgumentType.string())
                         .executes(ctx -> showGrave(ctx.getSource(),
@@ -288,7 +301,7 @@ public final class ResidentCommands {
         // ---- /bmfstown town add|remove|list|leave|disband ----
         // 领地权限（v0.11.1）：成员白名单。城镇按**站位**解析（沿用 unlocks
         // 的惯例）；add 走 GameProfileArgument（离线玩家名也能解析）。
-        root.then(Commands.literal("town")
+        root.then(admin("town")
                 .then(Commands.literal("add")
                         .then(Commands.argument("玩家", net.minecraft.commands.arguments.GameProfileArgument.gameProfile())
                                 .executes(ctx -> townAdd(ctx.getSource(),
@@ -307,7 +320,7 @@ public final class ResidentCommands {
 
         // ---- /bmfstown snowfall <秒> [半径] ----
         // 魔法降雪调试命令：以玩家为中心限时局部下雪（任何群系）。
-        root.then(Commands.literal("snowfall")
+        root.then(admin("snowfall")
                 .then(Commands.argument("seconds", IntegerArgumentType.integer(1, 600))
                         .executes(ctx -> startSnowfall(
                                 ctx, IntegerArgumentType.getInteger(ctx, "seconds"), 32))
@@ -320,7 +333,7 @@ public final class ResidentCommands {
         // 直接指定目标镇民的唯一特性（调试用；全部 18 项有效特性并列互斥，含仁慈/残暴/攀比）。
         // "random" = 按统一权重池重抽；id 见 lang 里 trait.bmfstown.*（如 walrus、merciful）。
         // （可用 id 列表：random 或全部 18 项有效特性）
-        root.then(Commands.literal("trait")
+        root.then(admin("trait")
                 .then(Commands.argument("targets", EntityArgument.entities())
                         .then(Commands.argument("trait", StringArgumentType.word())
                                 .executes(ctx -> setTrait(
@@ -331,7 +344,7 @@ public final class ResidentCommands {
         // ---- /bmfstown brewskip ----
         // 酿酒测试加速：对准在酿的酒桶把发酵进度拉到底——BAC 按 tick 推进，
         // /time 快进不了它；下一 tick 自动完成出料（温度不满足会原地待命）。
-        root.then(Commands.literal("brewskip")
+        root.then(admin("brewskip")
                 .executes(ResidentCommands::brewSkip));
 
         // ---- /bmfstown tavernmenu [物品] [数量|off] / list / clear ----
@@ -339,7 +352,7 @@ public final class ResidentCommands {
         // +肉干等酿造原料通吃）、各维护几个。未配置=不维护（有什么上什么，不
         // 自行开新批次）；配置后严格按菜单（排产/在途入账/播报都只认菜单内）。
         // 物品 id 形如 brewinandchewin:mead。
-        root.then(Commands.literal("tavernmenu")
+        root.then(admin("tavernmenu")
                 .executes(ctx -> tavernMenuList(ctx.getSource()))
                 .then(Commands.literal("list")
                         .executes(ctx -> tavernMenuList(ctx.getSource())))
