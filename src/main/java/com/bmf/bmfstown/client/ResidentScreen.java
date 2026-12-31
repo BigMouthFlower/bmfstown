@@ -317,11 +317,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
 
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
+        super.renderTransparentBackground(gfx);
         boolean inside = paper.paper(mouseX,mouseY);
-        gfx.enableScissor(paper.x,paper.y,paper.x+paper.w,paper.y+paper.h);
+        boolean clipped = paper.compact();
+        if (clipped) gfx.enableScissor(paper.x,paper.y,paper.x+paper.w,paper.y+paper.h);
         try {
             super.render(gfx,inside ? mouseX : -10000,inside ? mouseY : -10000,partialTick);
-        } finally { gfx.disableScissor(); }
+        } finally { if (clipped) gfx.disableScissor(); }
         compactBar(gfx,mouseX,mouseY);
         if (inside && !active().modal()) renderTooltip(gfx,mouseX,mouseY);
     }
@@ -329,7 +331,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     /** 透明底幕和 tooltip 按真实屏幕绘制，不随容器缩小。 */
     @Override
     public void renderTransparentBackground(GuiGraphics gfx) {
-        super.renderTransparentBackground(gfx);
+        // Already drawn before the page scissor; a second pass would darken only the paper bounds.
     }
 
     void restoreScreenPose(GuiGraphics gfx) {

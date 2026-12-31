@@ -116,22 +116,35 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
         clamp();buttons();
     }
     @Override protected void init(){
-        int pw=Math.min(width-4,448),ph=Math.min(height-4,260);
-        w=pw-33;h=ph-20;l=(width-pw)/2+21;t=(height-ph)/2+8;
+        int pw=RegisterArt.bodyWidth(width),ph=Math.min(height-4,260);
+        w=pw-33;h=ph-20;l=RegisterArt.bodyX(width,pw)+21;t=RegisterArt.bodyY(height,ph)+8;
         leftWidth=(w-20)/2;
         search=new EditBox(font,l+10,controlY()+5,Math.max(35,leftWidth-62),13,label("search"));
         search.setBordered(false);search.setTextColor(PAPER.ink());search.setMaxLength(128);search.setValue(query);
         search.setResponder(v->{query=v;ps=0;refilter();});addRenderableWidget(search);
         filterButton=button(l+leftWidth-46,controlY(),53,19,label("filter.0"),()->{filter=(filter+1)%4;ps=0;refilter();});
         occupants=button(l+leftWidth+11,controlY(),w-leftWidth-18,19,label("occupants"),()->{occupantsOnly=!occupantsOnly;ps=0;refilter();});
-        int gap=3,backW=Math.clamp((w-14)/6,38,60),unit=(w-14-backW-4*gap)/4,y=t+h-24;
-        button(l+7,y,backW,18,Component.translatable("gui.back"),this::onClose);
-        int start=l+7+backW+gap;
-        assign=button(start,y,unit,18,label("assign"),()->change("assign"));
-        release=button(start+unit+gap,y,unit,18,label("release"),()->change("release"));
-        swap=button(start+2*(unit+gap),y,unit,18,label("swap"),()->change("swap"));
-        int last=start+3*(unit+gap);
-        refresh=button(last,y,l+w-7-last,18,label("refresh"),()->{waiting=true;buttons();send("read",new CompoundTag());});
+        int gap=3,y=t+h-24;
+        Component[] labels={Component.translatable("gui.back"),label("assign"),label("release"),label("swap"),label("refresh")};
+        int available=w-14-4*gap,total=0;
+        int[] widths=new int[labels.length];
+        for(int i=0;i<widths.length;i++)total+=widths[i]=Math.max(30,font.width(labels[i])+8);
+        int extra=Math.max(0,available-total),leftover=available,x=l+7;
+        for(int i=0;i<widths.length;i++){
+            int n=i==widths.length-1?leftover:total<=available?widths[i]+extra/widths.length:
+                    Math.min(leftover-(widths.length-1-i)*20,Math.max(20,available*widths[i]/total));
+            widths[i]=n;leftover-=n;
+        }
+        if(width>=480){
+            widths[0]=Math.clamp((w-14)/6,38,60);
+            widths[1]=widths[2]=widths[3]=(available-widths[0])/4;
+            widths[4]=available-widths[0]-3*widths[1];
+        }
+        button(x,y,widths[0],18,labels[0],this::onClose);
+        x+=widths[0]+gap;assign=button(x,y,widths[1],18,labels[1],()->change("assign"));
+        x+=widths[1]+gap;release=button(x,y,widths[2],18,labels[2],()->change("release"));
+        x+=widths[2]+gap;swap=button(x,y,widths[3],18,labels[3],()->change("swap"));
+        x+=widths[3]+gap;refresh=button(x,y,widths[4],18,labels[4],()->{waiting=true;buttons();send("read",new CompoundTag());});
         refilter();
     }
     @Override protected void setInitialFocus(){} // Search activates only on explicit player input.

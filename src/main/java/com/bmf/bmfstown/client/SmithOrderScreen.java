@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.Art08;
 import com.bmf.bmfstown.client.ui.UiButton;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiScroll;
@@ -30,31 +31,44 @@ import net.minecraft.world.item.Items;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /** A personal commission ledger. Every quote and withdrawal is decided on the server. */
-public final class SmithOrderScreen extends Screen implements UiNavigation.LocalCloseControl, ResidentReturn.Source {
+public final class SmithOrderScreen extends Screen implements UiNavigation.PaperNavigation, ResidentReturn.Source {
     private static final UiTheme THEME = UiTheme.PAPER;
 
     private static final int TAB_CHOOSE = 0;
     private static final int TAB_COLLECT = 1;
-    private static final int TAB_Y = 22;
-    private static final int TAB_H = 18;
-    private static final int CONTENT_TOP = 44;
-
-    private static final int GRID_X = 8;
-    private static final int GRID_TOP = 44;
+    private static final String PLATE = "plates/smith";
     private static final int GRID_COLS = 5;
-    private static final int GRID_ROWS = 6;
-    private static final int CELL_W = 28;
-    private static final int CELL_H = 23;
-    private static final int GRID_SCROLL_X = 149;
+    private static final int CELL_H = 20;
+    private static final int SERVICE_ROW_H = 21;
+    private int gridX, gridTop, rowsVisible, cellW, gridScrollX, paperX, paperRight;
+    private int tabY, actionY, contentBottom, serviceTop, headY, pageSize;
+    private boolean fullPlate, compactVise;
+    private int quoteOffset;
+    private int mouseAtX, mouseAtY;
 
-    private static final int RIGHT_X = 156;
-    private static final int SERVICE_HEAD_Y = 45;
-    private static final int SERVICE_TOP = 58;
-    private static final int SERVICE_ROW_H = 22;
-    private static final int NAME_OFFSET = 42;
+    private void layoutBench() {
+        w = Math.min(432, width - 4);
+        h = Math.min(288, height - 4);
+        fullPlate = w == 432 && h == 288;
+        x = (width - w) / 2;
+        y = (height - h) / 2;
+        gridX = fullPlate ? 48 : 14;
+        cellW = fullPlate ? 24 : 20;
+        gridScrollX = gridX + GRID_COLS * cellW;
+        paperX = fullPlate ? 195 : gridScrollX + 15;
+        paperRight = fullPlate ? 378 : w - 14;
+        tabY = fullPlate ? 61 : 30;
+        gridTop = fullPlate ? 80 : 51;
+        actionY = fullPlate ? 225 : h - 35;
+        contentBottom = fullPlate ? 215 : actionY - 7;
+        headY = gridTop + 7;
+        serviceTop = headY + 13;
+        compactVise = !fullPlate && w >= 342 && h >= 216;
+        int leftBottom = compactVise ? h-86 : contentBottom;
+        rowsVisible = Math.clamp((leftBottom-gridTop)/CELL_H,1,6);
+        pageSize = Math.clamp((leftBottom-gridTop)/29,1,4);
+    }
 
-    private static final int PANEL_MAX_W = 312;
-    private static final int PANEL_MAX_H = 230;
 
     private static java.lang.ref.WeakReference<Screen> opener = new java.lang.ref.WeakReference<>(null);
 
@@ -153,6 +167,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
             screen.feedback = view.getString("Feedback");
             if (view.hasUUID("Quote")) {
                 screen.quote = view;
+                screen.quoteOffset = 0;
             } else {
                 screen.quote = null;
                 if ("submitted".equals(screen.feedback)) {
@@ -289,42 +304,29 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         return hasDamagedEquipment();
     }
 
-    private int rightWidth() {
-        return w - RIGHT_X - 8;
+    private int rightWidth() { return paperRight-paperX; }
+    private int tabX(int index) { return index == 0 ? gridX : paperRight - tabWidth(1); }
+    private int tabWidth(int index) {
+        return index == 0 ? cellW*5-4 : Math.min(90, rightWidth()/2+10);
     }
-
-    private int tabWidth() {
-        return (w - 16) / 2;
-    }
-
     private boolean showCycle() {
         return view.getBoolean("Cycle") && quote == null && cancel == null && !waiting;
     }
-
-    private int cycleWidth() {
-        return Math.min(170, w - 118);
-    }
-
-    private int cycleX() {
-        return w - 30 - cycleWidth();
-    }
-
     private boolean showNameField() {
         return selected.size() == 1 && availableServices().contains("rename");
     }
-
+    private int serviceCols() { return rightWidth()>=156 ? 2 : 1; }
+    private int serviceRows(int total) { return (total+serviceCols()-1)/serviceCols(); }
     private int serviceVisible() {
-        int bottom = showNameField() ? h - 48 : h - 26;
-        return Math.max(1, (bottom - SERVICE_TOP) / SERVICE_ROW_H);
+        int end=contentBottom - (showNameField()?22:0);
+        return Math.max(1,(end-serviceTop)/SERVICE_ROW_H);
     }
-
     private UiScroll serviceBar(int total) {
         int visible = serviceVisible();
-        return UiScroll.of(y + SERVICE_TOP, visible * SERVICE_ROW_H, visible, total, serviceOffset);
+        return UiScroll.of(y+serviceTop,visible*SERVICE_ROW_H,visible,serviceRows(total),serviceOffset);
     }
-
     private UiScroll gridBar(int totalRows) {
-        return UiScroll.of(y + GRID_TOP, GRID_ROWS * CELL_H, GRID_ROWS, totalRows, gridOffset);
+        return UiScroll.of(y+gridTop,rowsVisible*CELL_H,rowsVisible,totalRows,gridOffset);
     }
 
     private int[] selectedSlots() {
@@ -378,85 +380,49 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         }
         clearWidgets();
         clearFocus();
-        w = Math.min(PANEL_MAX_W, width - 8);
-        h = Math.min(PANEL_MAX_H, height - 8);
-        x = (width - w) / 2;
-        y = (height - h) / 2;
-
+        layoutBench();
         if (showCycle()) {
-            String smithName=view.getString("SmithName");
-            if (smithName.isEmpty()) smithName=t("choose_smith").getString();
-            var picker=button(cycleX(), 2, cycleWidth(), 16,
-                    Component.literal("‹ " + font.plainSubstrByWidth(smithName, Math.max(1,cycleWidth()-24)) + " ›"),
-                    this::cycleSmith);
-            if (view.getBoolean("Planning")) picker.setTooltip(net.minecraft.client.gui.components.Tooltip.create(
-                    t("switch_smith",smithName)));
+            String name = view.getString("SmithName");
+            if (name.isEmpty()) name=t("choose_smith").getString();
+            int sx=fullPlate?217:w/2, sw=fullPlate?106:w/2-12;
+            var picker = button(sx,fullPlate?28:6,sw,17,Component.literal("‹ "+name+" ›"),this::cycleSmith);
+            picker.setTooltip(net.minecraft.client.gui.components.Tooltip.create(t("switch_smith",name)));
         }
-        button(w - 22, 2, 18, 16, Component.literal("×"),
-                () -> UiNavigation.closeAll(this));
-
-        if (waiting) {
+        int bx=fullPlate?160:compactVise?115:10, bw=fullPlate?81:Math.min(85,w/3);
+        button(bx,actionY,bw,17,t("back"),this::onClose);
+        if (waiting) return;
+        int aw=Math.min(108,rightWidth()), ax=paperRight-aw;
+        if (quote!=null || cancel!=null) {
+            button(ax,actionY,aw,17,t(quote!=null?"submit":"confirm"),quote!=null?this::submitQuote:this::confirmCancel);
             return;
         }
-        int half = (w - 24) / 2;
-        if (quote != null) {
-            button(8, h - 44, half, 18, t("back"), () -> {
-                quote = null;
-                waiting = false;
-                batchRepair = false;
-                feedback = "";
-                redraw();
-            });
-            button(8 + half + 8, h - 44, half, 18, t("submit"), this::submitQuote);
-            return;
-        }
-        if (cancel != null) {
-            button(8, h - 44, half, 18, t("back"), () -> {
-                cancel = null;
-                feedback = "";
-                redraw();
-            });
-            button(8 + half + 8, h - 44, half, 18, t("confirm"), this::confirmCancel);
-            return;
-        }
-        if (tab == TAB_CHOOSE) {
-            Button repairAll = button(8, h - 44, 140, 18, t("allRepair"), this::repairAll);
-            repairAll.active = canRepairAll();
+        if (tab==TAB_CHOOSE) {
+            button(ax,actionY,aw,17,t("allRepair"),this::repairAll).active=canRepairAll();
             if (showNameField()) {
-                nameEdit = addRenderableWidget(new EditBox(font, x + RIGHT_X, y + h - NAME_OFFSET,
-                        rightWidth(), 16, t("name")));
+                nameEdit=addRenderableWidget(new EditBox(font,x+paperX+2,y+contentBottom-18,rightWidth()-4,16,t("name")));
                 nameEdit.setMaxLength(50);
                 nameEdit.setValue(label);
                 nameEdit.setHint(t("name"));
             }
             return;
         }
-        var rows = view.getList("Orders", Tag.TAG_COMPOUND);
-        int pages = Math.max(1, (rows.size() + 3) / 4);
-        page = Math.clamp(page, 0, pages - 1);
-        for (int i = 0; i < 4 && page * 4 + i < rows.size(); i++) {
-            var row = rows.getCompound(page * 4 + i);
-            int rowY = 45 + i * 29;
-            boolean done = row.getBoolean("Done");
-            button(w - 72, rowY, 64, 18, t(done ? "claim" : "cancel"), () -> {
-                if (done) {
-                    send("claim", row.getUUID("Id"));
-                } else {
-                    cancel = row.getUUID("Id");
-                    redraw();
-                }
+        var orders=view.getList("Orders",Tag.TAG_COMPOUND);
+        int pages=Math.max(1,(orders.size()+pageSize-1)/pageSize);
+        page=Math.clamp(page,0,pages-1);
+        for(int i=0;i<pageSize && page*pageSize+i<orders.size();i++){
+            var order=orders.getCompound(page*pageSize+i);
+            boolean done=order.getBoolean("Done");
+            button(paperRight-49,gridTop+3+i*29,49,18,t(done?"claim":"cancel"),()->{
+                if(done) send("claim",order.getUUID("Id")); else { cancel=order.getUUID("Id"); redraw(); }
             });
         }
-        button(8, h - 44, 22, 18, Component.literal("‹"), () -> {
-            page--;
-            redraw();
-        }).active = page > 0;
-        button(78, h - 44, 22, 18, Component.literal("›"), () -> {
-            page++;
-            redraw();
-        }).active = page + 1 < pages;
-        button(w - 106, h - 44, 98, 18, t("claimAll"), () -> send("claimAll", null));
+        if(pages>1) {
+            button(paperX,tabY,15,16,Component.literal("‹"),()->{page--;redraw();}).active=page>0;
+            button(paperX+51,tabY,15,16,Component.literal("›"),()->{page++;redraw();}).active=page+1<pages;
+        }
+        button(ax,actionY,aw,17,t("claimAll"),()->send("claimAll",null));
     }
+
 
     private void cycleSmith() {
         feedback = "";
@@ -679,132 +645,111 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         }
     }
 
+    private static void artPart(GuiGraphics g,int dx,int dy,int u,int v,int ww,int hh) {
+        if(ww>0 && hh>0) Art08.slice(g,PLATE,dx,dy,u,v,ww,hh,432,288);
+    }
+
+    /** Compact layout samples the actual leather and paper, never the labels or example items. */
+    private void renderBench(GuiGraphics g) {
+        if(fullPlate) { Art08.draw(g,PLATE,x,y,432,288);return; }
+        g.fill(x+2,y+3,x+w-2,y+h-1,0xff33201b);
+        for(int yy=5;yy<h-2;yy+=19) for(int xx=4;xx<w-3;xx+=100)
+            artPart(g,x+xx,y+yy,131,19,Math.min(100,w-3-xx),Math.min(19,h-2-yy));
+        panel(g,gridX-5,tabY-4,gridScrollX-gridX+11,contentBottom-tabY+7,35,59,0xff633e35);
+        panel(g,paperX-5,tabY-4,rightWidth()+10,contentBottom-tabY+7,192,63,0xffc3af92);
+        if(compactVise) Art08.draw(g,"sprites/vise",x+8,y+h-86,102,86);
+    }
+    private void panel(GuiGraphics g,int l,int top,int width,int height,int u,int v,int edge){
+        g.fill(x+l-1,y+top-1,x+l+width+1,y+top+height+2,0xff4b332a);
+        g.fill(x+l,y+top,x+l+width,y+top+height,edge);
+        for(int yy=2;yy<height-2;yy+=16) for(int xx=2;xx<width-2;xx+=95)
+            artPart(g,x+l+xx,y+top+yy,u,v,Math.min(95,width-2-xx),Math.min(16,height-2-yy));
+    }
+
     private void renderHeader(GuiGraphics g) {
-        int maxWidth = showCycle() ? cycleX() - 12 : w - 40;
-        String shown = font.plainSubstrByWidth(title.getString(), Math.max(20, maxWidth));
-        g.drawString(font, shown, x + 8, y + 7, THEME.title(), false);
-    }
-
-    private void renderTabs(GuiGraphics g, int mx, int my) {
-        int tabW = tabWidth();
-        for (int i = 0; i < 2; i++) {
-            int tx = x + 8 + i * tabW;
-            boolean active = tab == i;
-            boolean over = inRect(mx, my, tx, y + TAB_Y, tabW, TAB_H);
-            THEME.tab(g, tx, y + TAB_Y, tabW, TAB_H, over && !active, active);
-            Component label = t(i == 0 ? "choose" : "collect_page");
-            String shown = font.plainSubstrByWidth(label.getString(), Math.max(1, tabW - 8));
-            int textY = y + TAB_Y + (TAB_H - font.lineHeight) / 2 + 1;
-            int color = active ? THEME.accent() : over ? THEME.ink() : THEME.muted();
-            g.drawString(font, shown, tx + (tabW - font.width(shown)) / 2, textY, color, false);
-            if (active) {
-                g.fill(tx + 3, y + TAB_Y + TAB_H - 3,
-                        tx + tabW - 3, y + TAB_Y + TAB_H - 1, THEME.accent());
-            }
+        int l=fullPlate?130:12,top=fullPlate?28:6,ww=fullPlate?80:w/2-20;
+        g.fill(x+l,y+top,x+l+ww,y+top+17,0xff493127);
+        g.fill(x+l+1,y+top+1,x+l+ww-1,y+top+15,0xffd1a06b);
+        textAt(g,title,l+3,top+5,ww-6,THEME.ink());
+        if(!showCycle() && !view.getString("SmithName").isEmpty()) {
+            int sx=fullPlate?217:w/2,sw=fullPlate?106:w/2-12;
+            g.fill(x+sx,y+top,x+sx+sw,y+top+17,0xff335947);
+            textAt(g,Component.literal(view.getString("SmithName")),sx+4,top+5,sw-8,0xfff6eacb);
         }
     }
 
+    private void textAt(GuiGraphics g,Component text,int relX,int relY,int width,int color) {
+        txt(g,text,relX,relY,width,color);
+        if(font.width(text)>width && inRect(mouseAtX,mouseAtY,x+relX,y+relY,width,10))
+            tipLines=font.split(text,Math.max(60,Math.min(236,this.width-32)));
+    }
+    private void renderTabs(GuiGraphics g,int mx,int my) {
+        for(int i=0;i<2;i++) {
+            int xx=tabX(i),ww=tabWidth(i);
+            boolean active=tab==i,over=inRect(mx,my,x+xx,y+tabY,ww,16);
+            Component caption=t(i==0?"choose":"collect_page");
+            if(!active) THEME.tab(g,x+xx,y+tabY,ww,16,over,false);
+            int tw=Math.min(font.width(caption),ww-6);
+            textAt(g,caption,xx+(ww-tw)/2,tabY+4,ww-6,
+                    active && i==0?0xffffedc9:THEME.ink());
+        }
+        int count=quote==null ? selected.size() : quote.getInt("Count");
+        if (tab==TAB_CHOOSE && count>0)
+            textAt(g,t("batch",count),paperX,tabY+4,Math.max(1,tabX(1)-paperX-2),THEME.positive());
+    }
     private void renderWaiting(GuiGraphics g) {
-        Component text = t("waiting");
-        String shown = font.plainSubstrByWidth(text.getString(), w - 24);
-        g.drawString(font, shown, x + (w - font.width(shown)) / 2, y + CONTENT_TOP + 58,
-                THEME.muted(), false);
+        drawMessageWell(g,t("waiting"),x+paperX,y+serviceTop,rightWidth(),36);
     }
-
     private void renderCancel(GuiGraphics g) {
-        int lineY = y + 74;
-        for (var line : font.split(t("cancelHint"), Math.max(1, w - 16))) {
-            if (lineY + 9 > y + h - 48) {
-                break;
-            }
-            g.drawString(font, line, x + 8, lineY, THEME.ink(), false);
-            lineY += 10;
+        drawMessageWell(g,t("cancelHint"),x+paperX,y+serviceTop,rightWidth(),Math.max(24,contentBottom-serviceTop));
+    }
+    private void renderGrid(GuiGraphics g,int mx,int my,boolean interactive) {
+        var slots=gridSlots();
+        int totalRows=(slots.size()+GRID_COLS-1)/GRID_COLS;
+        gridOffset=Math.clamp(gridOffset,0,Math.max(0,totalRows-rowsVisible));
+        boolean allQuoted=quote!=null && batchRepair;
+        boolean verifiedCount=allQuoted && quoteInputStacks().size()==quote.getInt("Count");
+        for(int cell=0;cell<rowsVisible*GRID_COLS;cell++) {
+            int i=gridOffset*GRID_COLS+cell, cx=x+gridX+cell%GRID_COLS*cellW, cy=y+gridTop+cell/GRID_COLS*CELL_H;
+            boolean over=interactive && inRect(mx,my,cx,cy,18,18);
+            var stack=i<slots.size()?stackAt(slots.get(i)):ItemStack.EMPTY;
+            boolean chosen=i<slots.size() && (allQuoted
+                    ? verifiedCount && stack.getCount()==1 && stack.isDamaged()
+                    : selected.contains(slots.get(i)));
+            THEME.well(g,cx,cy,18,18);
+            if (i>=slots.size()) continue;
+            if(over || chosen) g.renderOutline(cx,cy,18,18,chosen?0xff397356:0xffffd480);
+            g.renderItem(stack,cx+1,cy+1);g.renderItemDecorations(font,stack,cx+1,cy+1);
+            if(chosen){g.fill(cx+12,cy-1,cx+20,cy+6,0xff365d47);g.fill(cx+13,cy+2,cx+15,cy+4,-1);
+                g.fill(cx+15,cy+3,cx+17,cy+5,-1);g.fill(cx+17,cy+1,cx+19,cy+3,-1);}
+            if(inRect(mx,my,cx,cy,18,18)) tipStack=stack;
         }
+        if(totalRows>rowsVisible) THEME.scroll(g,x+gridScrollX,3,gridBar(totalRows));
+    }
+    private int serviceCellW() {return (rightWidth()-6)/serviceCols();}
+    private void renderServices(GuiGraphics g,int mx,int my) {
+        textAt(g,t("services"),paperX,headY,rightWidth(),THEME.muted());
+        var services=availableServices();
+        if(services.isEmpty()){
+            drawMessageWell(g,t(selected.isEmpty()?"select_help":"no_service"),x+paperX,y+serviceTop,rightWidth(),
+                    Math.min(42,Math.max(21,contentBottom-serviceTop)));return;
+        }
+        var bar=serviceBar(services.size());
+        serviceOffset=Math.clamp(serviceOffset,0,bar.maximum());
+        int cols=serviceCols(),cw=serviceCellW();
+        for(int cell=0;cell<serviceVisible()*cols;cell++) {
+            int idx=serviceOffset*cols+cell;
+            if(idx>=services.size()) break;
+            String action=services.get(idx);
+            int xx=paperX+cell%cols*cw, yy=serviceTop+cell/cols*SERVICE_ROW_H;
+            boolean over=inRect(mx,my,x+xx,y+yy,cw-2,18);
+            THEME.button(g,x+xx,y+yy,cw-2,18,over,true);
+            g.renderItem(serviceIcon(action),x+xx+1,y+yy+1);
+            textAt(g,t("op."+action),xx+19,yy+5,cw-23,THEME.ink());
+        }
+        if(bar.maximum()>0)THEME.scroll(g,x+paperRight-4,4,bar);
     }
 
-    private void renderChoose(GuiGraphics g, int mx, int my) {
-        renderGrid(g, mx, my);
-        renderServices(g, mx, my);
-    }
-
-    private void renderGrid(GuiGraphics g, int mx, int my) {
-        var slots = gridSlots();
-        int totalRows = (slots.size() + GRID_COLS - 1) / GRID_COLS;
-        int maxOffset = Math.max(0, totalRows - GRID_ROWS);
-        gridOffset = Math.clamp(gridOffset, 0, maxOffset);
-
-        int firstIndex = gridOffset * GRID_COLS;
-        for (int cell = 0; cell < GRID_ROWS * GRID_COLS; cell++) {
-            int index = firstIndex + cell;
-            if (index >= slots.size()) {
-                break;
-            }
-            int slot = slots.get(index);
-            int col = cell % GRID_COLS;
-            int row = cell / GRID_COLS;
-            int cx = x + GRID_X + col * CELL_W;
-            int cy = y + GRID_TOP + row * CELL_H;
-            var stack = stackAt(slot);
-            if (stack.isEmpty()) {
-                continue;
-            }
-            boolean chosen = selected.contains(slot);
-            boolean over = inRect(mx, my, cx, cy, CELL_W, CELL_H - 1);
-            THEME.row(g, cx, cy, CELL_W - 1, CELL_H - 1, over, chosen);
-            UiTheme.checkBox(g, cx + 1, cy + 6, chosen);
-            int iconX = cx + 11;
-            int iconY = cy + 3;
-            g.renderItem(stack, iconX, iconY);
-            g.renderItemDecorations(font, stack, iconX, iconY);
-            if (over) {
-                tipStack = stack;
-            }
-        }
-        if (totalRows > GRID_ROWS) {
-            THEME.scroll(g, x + GRID_SCROLL_X, 3, gridBar(totalRows));
-        }
-    }
-
-    private void renderServices(GuiGraphics g, int mx, int my) {
-        int rx = x + RIGHT_X;
-        int rw = rightWidth();
-        g.drawString(font, t("services"), rx, y + SERVICE_HEAD_Y, THEME.muted(), false);
-        if (selected.size() > 1) {
-            Component batch = t("batch", selected.size());
-            String batchText = batch.getString();
-            int headingWidth = font.width(t("services"));
-            if (headingWidth + font.width(batchText) + 8 <= rw) {
-                g.drawString(font, batchText, rx + rw - font.width(batchText),
-                        y + SERVICE_HEAD_Y, THEME.accent(), false);
-            }
-        }
-
-        var services = availableServices();
-        if (selected.isEmpty()) {
-            drawMessageWell(g, t("select_help"), rx, y + SERVICE_TOP, rw, 52);
-            return;
-        }
-        if (services.isEmpty()) {
-            drawMessageWell(g, t("no_service"), rx, y + SERVICE_TOP, rw, 52);
-            return;
-        }
-        int visible = serviceVisible();
-        serviceOffset = Math.clamp(serviceOffset, 0, Math.max(0, services.size() - visible));
-        int rowW = rw - 5;
-        for (int i = 0; i < visible && serviceOffset + i < services.size(); i++) {
-            String action = services.get(serviceOffset + i);
-            int rowY = y + SERVICE_TOP + i * SERVICE_ROW_H;
-            boolean over = inRect(mx, my, rx, rowY, rowW, SERVICE_ROW_H - 1);
-            THEME.row(g, rx, rowY, rowW, SERVICE_ROW_H - 1, over, false);
-            g.renderItem(serviceIcon(action), rx + 3, rowY + 2);
-            Component serviceName = t("op." + action);
-            String shown = font.plainSubstrByWidth(serviceName.getString(), Math.max(1, rowW - 25));
-            g.drawString(font, shown, rx + 23, rowY + 6, THEME.ink(), false);
-        }
-        if (services.size() > visible) {
-            THEME.scroll(g, rx + rw - 4, 4, serviceBar(services.size()));
-        }
-    }
 
     private String localName(CompoundTag row, String jsonKey, String fallback) {
         if (!row.contains(jsonKey, Tag.TAG_STRING) || minecraft.level == null) return fallback;
@@ -812,127 +757,77 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         return name == null ? fallback : name.getString();
     }
 
-    private void renderQuote(GuiGraphics g, int mx, int my) {
-        int boxY = y + 46;
-        int boxH = 30;
-        int inX = x + 8;
-        int inW = 112;
-        int outX = x + 140;
-        int outW = w - 148;
-
-        THEME.well(g, inX, boxY, inW, boxH);
-        THEME.well(g, outX, boxY, outW, boxH);
-
-        var inputs = quoteInputStacks();
-        int iconY = boxY + (boxH - 16) / 2;
-        int maxIcons = 5;
-        boolean more = inputs.size() > maxIcons;
-        int shownIcons = more ? maxIcons - 1 : inputs.size();
-        for (int i = 0; i < shownIcons; i++) {
-            var stack = inputs.get(i);
-            int iconX = inX + 4 + i * 18;
-            g.renderItem(stack, iconX, iconY);
-            g.renderItemDecorations(font, stack, iconX, iconY);
-            if (inRect(mx, my, iconX, iconY, 16, 16)) {
-                tipStack = stack;
-            }
+    private Component costLine() {
+        var costs=new StringJoiner(", ");
+        var rows=quote.getList("MaterialRows",Tag.TAG_COMPOUND);
+        if(rows.isEmpty()){
+            for(Tag material:quote.getList("Materials",Tag.TAG_STRING)) costs.add(material.getAsString());
+        }else for(Tag value:rows){
+            var row=(CompoundTag)value;
+            costs.add(localName(row,"NameJson","?")+" ×"+row.getInt("Required")+" / "+row.getInt("Have"));
         }
-        if (more) {
-            String extra = "+" + (inputs.size() - shownIcons);
-            g.drawString(font, extra, inX + 4 + shownIcons * 18, iconY + 4,
-                    THEME.muted(), false);
+        return t("cost",costs.length()==0?"0":costs.toString());
+    }
+    private void renderQuote(GuiGraphics g,int mx,int my) {
+        int lw=rightWidth(), half=lw/2, sy=gridTop+17;
+        textAt(g,t("result"),paperX,gridTop+2,lw,THEME.muted());
+        var inputs=quoteInputStacks();
+        if(inputs.size()!=quote.getInt("Count")) inputs=List.of();
+        int available=Math.max(1,(half-16)/18);
+        int shown=Math.min(available,inputs.size());
+        for(int i=0;i<shown;i++){
+            var stack=inputs.get(i);
+            int xx=x+paperX+i*18, yy=y+sy;
+            g.renderItem(stack,xx,yy);g.renderItemDecorations(font,stack,xx,yy);
+            if(inRect(mx,my,xx,yy,16,16)) tipStack=stack;
         }
-
-        String arrow = "→";
-        int arrowX = inX + inW + (outX - (inX + inW) - font.width(arrow)) / 2;
-        g.drawString(font, arrow, arrowX, boxY + (boxH - 8) / 2, THEME.muted(), false);
-
-        g.drawString(font, t("result"), outX + 4, boxY + 3, THEME.muted(), false);
-        var preview = previewStack();
-        ItemStack outputIcon = preview.isEmpty() ? serviceIcon(op()) : preview;
-        int outIconY = boxY + 14;
-        g.renderItem(outputIcon, outX + 4, outIconY);
-        g.renderItemDecorations(font, outputIcon, outX + 4, outIconY);
-        if (inRect(mx, my, outX + 4, outIconY, 16, 16)) {
-            tipStack = outputIcon;
+        if(inputs.size()>shown) textAt(g,Component.literal("+"+(inputs.size()-shown)),
+                paperX+shown*18,sy+3,Math.max(15,half-shown*18+3),THEME.muted());
+        int toX=paperX+half+9;
+        txt(g,Component.literal("→"),paperX+half-3,sy+4,12);
+        var preview=previewStack();
+        if(!preview.isEmpty()) {
+            g.renderItem(preview,x+toX,y+sy);g.renderItemDecorations(font,preview,x+toX,y+sy);
+            if(inRect(mx,my,x+toX,y+sy,16,16)) tipStack=preview;
+            toX+=18;
         }
-        String outputText = t("op." + op()).getString();
-        g.drawString(font, font.plainSubstrByWidth(outputText, Math.max(1, outW - 28)),
-                outX + 24, outIconY + 4, THEME.ink(), false);
-
-        int cursorY = y + 82;
-        int count = quote.getInt("Count");
-        if (count > 1) {
-            g.drawString(font, t("batch", count).getString(), x + 8, cursorY,
-                    THEME.accent(), false);
-            cursorY += 11;
-        }
-        int seconds = (quote.getInt("Ticks") + 19) / 20;
-        txt(g, t("estimate", count, seconds), 8, cursorY - y, w - 16);
-        cursorY += 12;
-
-        var materials = quote.getList("Materials", Tag.TAG_STRING);
-        var joiner = new StringJoiner(", ");
-        var rows = quote.getList("MaterialRows", Tag.TAG_COMPOUND);
-        if (rows.isEmpty()) {
-            for (Tag material : materials) joiner.add(material.getAsString());
-        } else {
-            for (int i = 0; i < rows.size(); i++) {
-                var row = rows.getCompound(i);
-                joiner.add(localName(row, "NameJson", "?") + " ×" + row.getInt("Required") + " / " + row.getInt("Have"));
-            }
-        }
-        Component cost = t("cost", joiner.length() == 0 ? "0" : joiner.toString());
-        int buttonTop = y + h - 44;
-        int maxLines = Math.max(1, (buttonTop - cursorY - 2) / 9);
-        int line = 0;
-        for (var part : font.split(cost, Math.max(1, w - 16))) {
-            if (line >= maxLines) {
-                break;
-            }
-            g.drawString(font, part, x + 8, cursorY + line * 9, THEME.ink(), false);
-            line++;
-        }
+        textAt(g,t("op."+op()),toX,sy+4,paperRight-toX-1,THEME.ink());
+        int cursorY=sy+23;
+        // Keep the full server quote reachable even with long names and uncommon materials.
+        var lines=new ArrayList<FormattedCharSequence>();
+        lines.addAll(font.split(t("estimate",quote.getInt("Count"),(quote.getInt("Ticks")+19)/20),lw-7));
+        lines.addAll(font.split(costLine(),lw-7));
+        int visible=Math.max(1,(contentBottom-cursorY)/10);
+        quoteOffset=Math.clamp(quoteOffset,0,Math.max(0,lines.size()-visible));
+        for(int i=0;i<visible && quoteOffset+i<lines.size();i++)
+            g.drawString(font,lines.get(quoteOffset+i),x+paperX,y+cursorY+i*10,THEME.ink(),false);
+        if(lines.size()>visible)THEME.scroll(g,x+paperRight-4,4,
+                UiScroll.of(y+cursorY,visible*10,visible,lines.size(),quoteOffset));
     }
 
-    private void renderOrders(GuiGraphics g, int mx, int my) {
-        var rows = view.getList("Orders", Tag.TAG_COMPOUND);
-        int pages = Math.max(1, (rows.size() + 3) / 4);
-        if (rows.isEmpty()) {
-            txt(g, t("empty"), 8, 54, w - 16);
-        }
-        for (int i = 0; i < 4 && page * 4 + i < rows.size(); i++) {
-            var row = rows.getCompound(page * 4 + i);
-            int rowY = 45 + i * 29;
-            boolean overRow = inRect(mx, my, x + 4, y + rowY - 2, w - 8, 26);
-            if (overRow) {
-                THEME.row(g, x + 4, y + rowY - 2, w - 8, 26, true, false);
-            }
-            Component heading = Component.literal(localName(row, "ItemNameJson", row.getString("ItemName")) + " · "
-                    + t("op." + row.getString("Op")).getString());
-            txt(g, heading, 8, rowY, w - 84);
+    private void renderOrders(GuiGraphics g,int mx,int my){
+        var orders=view.getList("Orders",Tag.TAG_COMPOUND);
+        int pages=Math.max(1,(orders.size()+pageSize-1)/pageSize);
+        if(orders.isEmpty()) textAt(g,t("empty"),paperX,gridTop+5,rightWidth(),THEME.muted());
+        for(int i=0;i<pageSize && page*pageSize+i<orders.size();i++){
+            var row=orders.getCompound(page*pageSize+i);
+            int yy=gridTop+3+i*29;
+            var heading=Component.literal(localName(row,"ItemNameJson",row.getString("ItemName")));
+            textAt(g,heading,gridX,yy,cellW*GRID_COLS,0xffffeac5);
+            textAt(g,t("op."+row.getString("Op")),gridX,yy+10,cellW*GRID_COLS,0xffe7c8ac);
             Component detail;
-            boolean done = row.getBoolean("Done");
-            if (done) {
-                detail = t("ready");
-            } else {
-                String key = row.getString("Status");
-                Component state = key.contains(".")
-                        ? t("missing", Component.translatable(key))
-                        : t(key);
-                detail = t("stage", state, t("station." + row.getString("Station")),
-                        row.getInt("Left") / 20);
+            boolean done=row.getBoolean("Done");
+            if(done) detail=t("ready"); else {
+                String key=row.getString("Status");
+                Component state=key.contains(".")?t("missing",Component.translatable(key)):t(key);
+                detail=t("stage",state,t("station."+row.getString("Station")),row.getInt("Left")/20);
             }
-            txt(g, detail, 8, rowY + 11, w - 84, done ? THEME.positive() : THEME.muted());
-            if (inRect(mx, my, x + 8, y + rowY, w - 84, 25)) {
-                tipText = detail;
-            }
+            textAt(g,detail,paperX,yy+4,rightWidth()-54,done?THEME.positive():THEME.muted());
+            if(inRect(mx,my,x+gridX,y+yy,cellW*GRID_COLS,22)) tipText=heading;
         }
-        int pagesTotal = pages;
-        Component pageText = Component.literal((page + 1) + "/" + pagesTotal);
-        int pageX = x + 34 + (44 - font.width(pageText)) / 2;
-        g.drawString(font, pageText, pageX, y + h - 39, THEME.muted(), false);
+        if(pages>1) txt(g,Component.literal((page+1)+"/"+pages),paperX+16,tabY+4,34);
     }
+
 
     private static Component shortageName(CompoundTag row) {
         String material = row.getString("Material");
@@ -942,56 +837,30 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
     }
 
     private void renderFooter(GuiGraphics g, int mx, int my) {
-        int top = y + h - 23;
-        if ("materials".equals(feedback) && view.contains("Shortages")) {
-            var shortages = view.getList("Shortages", Tag.TAG_COMPOUND);
-            if (!shortages.isEmpty()) {
-                var first = shortages.getCompound(0);
-                Component line = t("shortage", shortageName(first),
-                        first.getInt("Required"), first.getInt("Have"));
-                txt(g, line, 8, h - 23, w - 16, THEME.negative());
-                if (mx >= x + 4 && mx < x + w - 4
-                        && my >= y + h - 25 && my < y + h - 3) {
-                    var lines = new ArrayList<FormattedCharSequence>();
-                    for (Tag raw : shortages) {
-                        var row = (CompoundTag) raw;
-                        lines.addAll(font.split(t("shortage", shortageName(row),
-                                row.getInt("Required"), row.getInt("Have")), w - 32));
-                    }
-                    tipLines = lines;
-                }
-                return;
+        Component note=null; int color=THEME.ink();
+        var full=new ArrayList<FormattedCharSequence>();
+        if ("materials".equals(feedback) && view.contains("Shortages")){
+            for(Tag raw:view.getList("Shortages",Tag.TAG_COMPOUND)){
+                var row=(CompoundTag)raw;
+                var msg=t("shortage",shortageName(row),row.getInt("Required"),row.getInt("Have"));
+                if(note==null)note=msg;
+                full.addAll(font.split(msg,Math.min(230,width-24)));
             }
+            color=THEME.negative();
         }
-        if (feedback.isEmpty()) {
-            if (view.getBoolean("Planning") && tab == TAB_CHOOSE) {
-                var note = t("personal_inventory");
-                txt(g, note, 8, h - 23, w - 16, THEME.muted());
-                if (inRect(mx,my,x+5,y+h-25,w-10,20)) tipLines=font.split(note,Math.min(245,w-16));
-            }
-            return;
+        if(note==null && !feedback.isEmpty()){
+            boolean conflict=SmithGear.HEAD_CONFLICT_KEY.equals(feedback);
+            note=conflict?Component.translatable(feedback):feedback.contains(".")?t("missing",Component.translatable(feedback)):t(feedback);
+            color=conflict?THEME.negative():THEME.ink();
         }
-        boolean conflict = SmithGear.HEAD_CONFLICT_KEY.equals(feedback);
-        Component message;
-        if (conflict) {
-            message = Component.translatable(feedback);
-        } else if (feedback.contains(".")) {
-            message = t("missing", Component.translatable(feedback));
-        } else {
-            message = t(feedback);
-        }
-        int color = conflict ? THEME.negative() : THEME.ink();
-        int lineY = top;
-        int lines = 0;
-        for (var part : font.split(message, Math.max(1, w - 16))) {
-            if (lines >= 2) {
-                break;
-            }
-            g.drawString(font, part, x + 8, lineY, color, false);
-            lineY += 9;
-            lines++;
-        }
+        if(note==null && view.getBoolean("Planning") && tab==TAB_CHOOSE)note=t("personal_inventory");
+        if(note==null)return;
+        int xx=fullPlate?159:compactVise?115:9,yy=actionY+19,ww=fullPlate?227:w-xx-9;
+        g.fill(x+xx,y+yy,x+xx+ww,y+yy+12,0xffeddfc2);
+        textAt(g,note,xx+2,yy+2,ww-4,color);
+        if(inRect(mx,my,x+xx,y+yy,ww,12))tipLines=full.isEmpty()?font.split(note,Math.min(230,width-24)):full;
     }
+
 
     @Override
     public void render(GuiGraphics g, int mx, int my, float partialTick) {
@@ -1000,10 +869,12 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         tipLines = null;
         tipText = null;
 
-        THEME.frame(g, x, y, w, h);
+        mouseAtX=mx; mouseAtY=my;
+        renderBench(g);
         renderHeader(g);
         renderTabs(g, mx, my);
 
+        if(tab==TAB_CHOOSE)renderGrid(g,mx,my,quote==null && cancel==null && !waiting);
         if (waiting) {
             renderWaiting(g);
         } else if (quote != null) {
@@ -1011,7 +882,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
         } else if (cancel != null) {
             renderCancel(g);
         } else if (tab == TAB_CHOOSE) {
-            renderChoose(g, mx, my);
+            renderServices(g, mx, my);
             renderFooter(g, mx, my);
         } else {
             renderOrders(g, mx, my);
@@ -1031,80 +902,44 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
     }
 
     private boolean clickTab(double mx, double my) {
-        if (my < y + TAB_Y || my >= y + TAB_Y + TAB_H) {
-            return false;
-        }
-        int tabW = tabWidth();
-        for (int i = 0; i < 2; i++) {
-            int tx = x + 8 + i * tabW;
-            if (mx >= tx && mx < tx + tabW) {
-                if (tab != i) {
-                    switchTab(i);
-                }
+        for(int i=0;i<2;i++){
+            if(inRect(mx,my,x+tabX(i),y+tabY,tabWidth(i),16)){
+                if(tab!=i)switchTab(i);
                 return true;
             }
         }
         return false;
     }
 
-    private boolean clickChoose(double mx, double my) {
-        var slots = gridSlots();
-        int totalRows = (slots.size() + GRID_COLS - 1) / GRID_COLS;
-        gridOffset = Math.clamp(gridOffset, 0, Math.max(0, totalRows - GRID_ROWS));
-        if (totalRows > GRID_ROWS) {
-            var bar = gridBar(totalRows);
-            if (bar.maximum() > 0
-                    && mx >= x + GRID_SCROLL_X - 1 && mx <= x + GRID_SCROLL_X + 4
-                    && my >= y + GRID_TOP && my < y + GRID_TOP + GRID_ROWS * CELL_H) {
-                dragKind = 1;
-                dragGrab = bar.grab(my);
-                gridOffset = Math.clamp(bar.drag(my, dragGrab), 0, bar.maximum());
-                return true;
-            }
+    private boolean clickChoose(double mx,double my){
+        var slots=gridSlots();
+        int totalRows=(slots.size()+GRID_COLS-1)/GRID_COLS;
+        var grid=gridBar(totalRows);
+        gridOffset=Math.clamp(gridOffset,0,grid.maximum());
+        if(grid.maximum()>0 && inRect(mx,my,x+gridScrollX-1,y+gridTop,5,rowsVisible*CELL_H)){
+            dragKind=1;dragGrab=grid.grab(my);gridOffset=Math.clamp(grid.drag(my,dragGrab),0,grid.maximum());return true;
         }
-        int gridX = (int) mx - (x + GRID_X);
-        int gridY = (int) my - (y + GRID_TOP);
-        if (gridX >= 0 && gridX < GRID_COLS * CELL_W
-                && gridY >= 0 && gridY < GRID_ROWS * CELL_H) {
-            int col = gridX / CELL_W;
-            int row = gridY / CELL_H;
-            int index = (gridOffset + row) * GRID_COLS + col;
-            if (index < slots.size()) {
-                toggleSlot(slots.get(index));
-                return true;
-            }
+        if(inRect(mx,my,x+gridX,y+gridTop,cellW*GRID_COLS,CELL_H*rowsVisible)){
+            int dx=(int)(mx-x-gridX),dy=(int)(my-y-gridTop);
+            int idx=(gridOffset+dy/CELL_H)*GRID_COLS+dx/cellW;
+            if(idx<slots.size() && dx%cellW<18 && dy%CELL_H<18){toggleSlot(slots.get(idx));return true;}
             return false;
         }
-
-        var services = availableServices();
-        int rx = x + RIGHT_X;
-        int rw = rightWidth();
-        int visible = serviceVisible();
-        serviceOffset = Math.clamp(serviceOffset, 0, Math.max(0, services.size() - visible));
-        int listBottom = y + SERVICE_TOP + visible * SERVICE_ROW_H;
-        if (services.size() > visible) {
-            var bar = serviceBar(services.size());
-            if (bar.maximum() > 0
-                    && mx >= rx + rw - 5 && mx < rx + rw
-                    && my >= y + SERVICE_TOP && my < listBottom) {
-                dragKind = 2;
-                dragGrab = bar.grab(my);
-                serviceOffset = Math.clamp(bar.drag(my, dragGrab), 0, bar.maximum());
-                return true;
-            }
+        var services=availableServices();
+        var bar=serviceBar(services.size());
+        serviceOffset=Math.clamp(serviceOffset,0,bar.maximum());
+        if(bar.maximum()>0 && inRect(mx,my,x+paperRight-5,y+serviceTop,5,serviceVisible()*SERVICE_ROW_H)){
+            dragKind=2;dragGrab=bar.grab(my);serviceOffset=Math.clamp(bar.drag(my,dragGrab),0,bar.maximum());return true;
         }
-        if (!services.isEmpty()
-                && mx >= rx && mx < rx + rw - 5
-                && my >= y + SERVICE_TOP && my < listBottom) {
-            int row = (int) (my - (y + SERVICE_TOP)) / SERVICE_ROW_H;
-            int index = serviceOffset + row;
-            if (row < visible && index < services.size()) {
-                chooseService(services.get(index));
-                return true;
-            }
+        int cw=serviceCellW(),cols=serviceCols();
+        if(inRect(mx,my,x+paperX,y+serviceTop,cw*cols,serviceVisible()*SERVICE_ROW_H)){
+            int dx=(int)(mx-x-paperX),dy=(int)(my-y-serviceTop);
+            int idx=(serviceOffset+dy/SERVICE_ROW_H)*cols+dx/cw;
+            if(idx<services.size() && dx%cw<cw-2 && dy%SERVICE_ROW_H<18){chooseService(services.get(idx));return true;}
         }
         return false;
     }
+
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
@@ -1148,23 +983,20 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
 
     @Override
     public boolean mouseScrolled(double mx, double my, double dx, double dy) {
-        if (dy != 0 && quote == null && cancel == null && !waiting && tab == TAB_CHOOSE) {
-            int step = dy > 0 ? -1 : 1;
-            int rx = x + RIGHT_X;
-            int rw = rightWidth();
-            if (mx >= rx - 2 && mx <= rx + rw) {
-                int max = serviceBar(availableServices().size()).maximum();
-                serviceOffset = Math.clamp(serviceOffset + step, 0, max);
-                return true;
+        if(dy!=0 && !waiting && cancel==null){
+            int step=dy>0?-1:1;
+            if(quote!=null && inRect(mx,my,x+paperX,y+gridTop,rightWidth(),contentBottom-gridTop)){
+                quoteOffset=Math.max(0,quoteOffset+step);return true;
             }
-            if (mx >= x + GRID_X && mx <= x + RIGHT_X - 2) {
-                var slots = gridSlots();
-                int totalRows = (slots.size() + GRID_COLS - 1) / GRID_COLS;
-                int max = Math.max(0, totalRows - GRID_ROWS);
-                gridOffset = Math.clamp(gridOffset + step, 0, max);
-                return true;
+            if(quote!=null || tab!=TAB_CHOOSE)return super.mouseScrolled(mx,my,dx,dy);
+            if(inRect(mx,my,x+paperX,y+serviceTop,rightWidth(),serviceVisible()*SERVICE_ROW_H)){
+                serviceOffset=Math.clamp(serviceOffset+step,0,serviceBar(availableServices().size()).maximum());return true;
+            }
+            if(inRect(mx,my,x+gridX,y+gridTop,gridScrollX-gridX+5,rowsVisible*CELL_H)){
+                int totalRows=(gridSlots().size()+GRID_COLS-1)/GRID_COLS;
+                gridOffset=Math.clamp(gridOffset+step,0,gridBar(totalRows).maximum());return true;
             }
         }
-        return super.mouseScrolled(mx, my, dx, dy);
+        return super.mouseScrolled(mx,my,dx,dy);
     }
 }

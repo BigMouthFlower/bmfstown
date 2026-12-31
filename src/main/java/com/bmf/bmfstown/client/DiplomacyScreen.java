@@ -4,6 +4,7 @@ import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.client.ui.UiButton;
 import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.Art08;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import org.lwjgl.glfw.GLFW;
 import com.bmf.bmfstown.network.DiplomacyPackets;
@@ -297,9 +298,9 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
 
     @Override
     protected void init() {
-        wide = width >= 464 && height >= 268;
-        artX = (width - 456) / 2;
-        artY = (height - 260) / 2;
+        wide = width >= 472 && height >= 282;
+        artX = (width - 472) / 2 + 1;
+        artY = (height - 282) / 2 + 20;
         if (wide) {
             left = artX + 178; right = artX + 428;
             panelTop = artY; panelBottom = artY + 260;
@@ -870,6 +871,20 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
         return clippedField;
     }
 
+    /** The open document fills a narrow window. Readability takes precedence over the cover and handle. */
+    private static void compactLeaf(GuiGraphics g,String plate,int x,int y,int w,int h) {
+        // Reserve the complete ruled perimeter and corner leather before tiling the plain paper.
+        final int u=168,v=39,sw=278,sh=228,edge=23;
+        for(int row=0;row<3;row++)for(int col=0;col<3;col++) {
+            int dx=col==0?0:col==1?edge:w-edge, dy=row==0?0:row==1?edge:h-edge;
+            int dw=col==1?w-2*edge:edge, dh=row==1?h-2*edge:edge;
+            int sx=u+(col==0?0:col==1?edge:sw-edge),sy=v+(row==0?0:row==1?edge:sh-edge);
+            int tw=col==1?sw-2*edge:edge,th=row==1?sh-2*edge:edge;
+            for(int j=0;j<dh;j+=th)for(int i=0;i<dw;i+=tw)
+                Art08.slice(g,plate,x+dx+i,y+dy+j,sx,sy,Math.min(tw,dw-i),Math.min(th,dh-j),472,282);
+        }
+    }
+
     private static Component trimFormatting(Component component) {
         // History may carry a gold chat style; choose the corresponding parchment-contrast ink.
         return Component.literal(component.getString());
@@ -878,10 +893,11 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(g, mouseX, mouseY, partialTick);
-        g.fill(0,0,width,height,0xa0161512);
+        String folder = foreignId == null ? "local" : history ? "open" : "sealed";
+        String plate = "layers/folder-" + folder + "-body";
         if (wide) {
-            JournalArt.sprite(g, foreignId == null ? "folder-local" : history ? "folder-open" : "folder-sealed",
-                    artX, artY, 456, 260);
+            Art08.draw(g,plate,artX-1,artY-20,472,282);
+            Art08.draw(g,"sprites/bail8",artX+265,artY-20,72,50);
             Component cardName = foreignId == null ? Component.literal(town.name()) : displayForeign(foreignName);
             String cardTitle = fit(cardName,114);
             g.drawString(font,cardTitle,artX + 78 - font.width(cardTitle)/2,artY + 30,THEME.title(),false);
@@ -907,14 +923,14 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
                 drawWrapped(g,tr("town_chronicle",displayForeign(foreignName)),artX+30,artY+133,96,THEME.negative());
             }
         } else {
-            THEME.frame(g,left-5,panelTop,right-left+10,panelBottom-panelTop);
+            compactLeaf(g,plate,left-5,panelTop,right-left+10,panelBottom-panelTop);
         }
         Component heading = foreignId == null ? (wide ? tr("title") : tr("heading",town.name(),tr("title")))
                 : tr("heading",displayForeign(foreignName),history ? tr(milestones ? "milestones" : "history_title") : tr("details"));
         int nameRoom = foreignId == null && TownHandbookClient.towns().size() > 1
                 ? right - left - (wide ? 94 : Math.min(108,(right-left)/2+4)) : right - left - 4;
         String name = fit(heading,nameRoom);
-        int headingY = wide ? artY+35 : panelTop+7;
+        int headingY = wide ? artY+35 : panelTop+11;
         g.drawString(font,name,left+3,headingY,THEME.negative(),false);
         if (wide && foreignId != null)
             g.drawString(font,fit(Component.literal(town.name()),right-left-6),left+3,headingY+12,THEME.muted(),false);

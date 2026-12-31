@@ -259,8 +259,8 @@ final class FireworkOrderEditor {
         int pw = r[2];
         int ph = r[3];
         renderModalBackdrop(gfx);
-        if (register) RegisterArt.frame(gfx, "hammer", px - 20, py - 10, pw + 38, ph + 25);
-        else paper.frame(gfx, px - 3, py - 3, pw + 6, ph + 6);
+        // The production register stays underneath this inset: no second cover or tab.
+        paper.frame(gfx, px - 3, py - 3, pw + 6, ph + 6);
         String title = I18n.get(this.fwStage == 0
                 ? "gui.bmfstown.resident.work.fw_picker_title"
                 : "gui.bmfstown.resident.work.fw_stage_add");

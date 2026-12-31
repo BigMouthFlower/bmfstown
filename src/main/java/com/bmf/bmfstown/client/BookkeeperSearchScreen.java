@@ -142,7 +142,8 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
 
     @Override
     protected void init() {
-        w=Math.min(448,width-4);h=Math.min(260,height-4);l=(width-w)/2;t=(height-h)/2;
+        w=RegisterArt.bodyWidth(width);h=Math.min(260,height-4);
+        l=RegisterArt.bodyX(width,w);t=RegisterArt.bodyY(height,h);
         bodyX=l+26;bodyW=w-52;bodyY=t+74;colW=24;rowH=21;
         cols=Math.max(1,(bodyW-6)/colW);rows=Math.max(1,(h-116)/rowH);
         if (searchBox != null) {

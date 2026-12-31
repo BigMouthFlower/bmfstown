@@ -1002,8 +1002,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         int listHeight = layout[6];
         int rowHeight = layout[7];
         int visible = layout[8];
-        gfx.fill(0, 0, width, height, 0x88000000);
-        RegisterArt.frame(gfx, "helm", modalX - 19, modalY - 5, modalW + 36, modalH + 17);
+        RegisterArt.frame(gfx, "hammer", modalX - 19, modalY - 5, modalW + 36, modalH + 17);
         drawFitted(gfx, label("supply_preview"), modalX + 8, modalW - 16, modalY + 6,
                 PAPER.title(), true);
         PAPER.rule(gfx, modalX + 10, modalY + 19, modalW - 20);

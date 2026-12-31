@@ -116,11 +116,19 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
     }
     @Override protected void setInitialFocus(){} // No business is preselected on entry.
     @Override protected void init() {
-        pw=Math.min(448,width-4);ph=Math.min(260,height-4);l=(width-pw)/2;t=(height-ph)/2;
+        pw=RegisterArt.bodyWidth(width);ph=Math.min(260,height-4);
+        l=RegisterArt.bodyX(width,pw);t=RegisterArt.bodyY(height,ph);
         contentX=l+26;contentW=pw-48;rowY=t+37;rowH=Math.min(33,Math.max(17,(ph-82)/5));
         for(int i=0;i<5;i++) addRenderableWidget(new ServiceRow(i));
         addRenderableWidget(Button.builder(Component.translatable(parent==null&&origin==null?"gui.bmfstown.desk.close":"gui.back"), b->onClose())
                 .bounds(contentX,t+ph-35,68,17).build(JournalArt.painter("plain")));
+    }
+    private String fit(String text,int available) {
+        if(available<=0)return "";
+        if(font.width(text)<=available)return text;
+        final String ellipsis="…";
+        if(font.width(ellipsis)>available)return "";
+        return font.plainSubstrByWidth(text,available-font.width(ellipsis))+ellipsis;
     }
     private final class ServiceRow extends Button {
         final int index; final Component hint;
@@ -132,14 +140,21 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
             if(font.width(getMessage())>s-26 || font.width(hint)>contentW-s-5)
                 setTooltip(Tooltip.create(getMessage().copy().append("\n").append(hint)));
         }
+        private boolean stacked(){return BookkeepingDeskScreen.this.width<480 && rowH>=24;}
         private int split(){return Math.min(158,Math.max(70,contentW*44/100));}
         @Override protected void renderWidget(GuiGraphics g,int mx,int my,float dt){
             int x=getX(),y=getY(),middle=y+height/2,s=split();
             if(isHoveredOrFocused())g.fill(x,y,x+contentW,y+height-1,0xffe7dcc3);
             g.fill(x,y+height-1,x+contentW,y+height,0xffbdad91);
             g.renderItem(ICONS[index],x+4,middle-8);
-            g.drawString(font,font.plainSubstrByWidth(getMessage().getString(),Math.max(1,s-26)),x+23,middle-4,PAPER.title(),false);
-            g.drawString(font,font.plainSubstrByWidth(hint.getString(),Math.max(1,contentW-s-5)),x+s,middle-4,PAPER.muted(),false);
+            if (stacked()) {
+                int available=contentW-28;
+                g.drawString(font,fit(getMessage().getString(),available),x+23,middle-10,PAPER.title(),false);
+                g.drawString(font,fit(hint.getString(),available),x+23,middle+1,PAPER.muted(),false);
+            } else {
+                g.drawString(font,fit(getMessage().getString(),Math.max(1,s-26)),x+23,middle-4,PAPER.title(),false);
+                g.drawString(font,fit(hint.getString(),Math.max(1,contentW-s-5)),x+s,middle-4,PAPER.muted(),false);
+            }
         }
     }
     @Override public void renderBackground(GuiGraphics g,int mx,int my,float dt){

@@ -1,7 +1,8 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
-import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+import com.bmf.bmfstown.client.ui.Art08;
+import com.bmf.bmfstown.client.ui.UiButton;
 import com.bmf.bmfstown.material.MasonDecoration;
 import com.bmf.bmfstown.network.MasonDecorationNetwork;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -18,10 +19,9 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.RandomSource;
 
-public final class MasonDecorationScreen extends Screen implements ResidentReturn.Source, UiNavigation.ExitChain {
-    private static final int PANEL_WIDTH = 278;
-    private static final int PREVIEW_HEIGHT = 216;
-    private static final int TILE = 12;
+public final class MasonDecorationScreen extends Screen implements ResidentReturn.Source, UiNavigation.ExitChain, UiNavigation.LocalCloseControl {
+    private static final String TRAY="plates/mason";
+    private static final int W=396, H=267, INK=0xff392e26;
     private static int requestedMason;
     private static java.lang.ref.WeakReference<Screen> source = new java.lang.ref.WeakReference<>(null);
     private ResidentReturn parent;
@@ -33,8 +33,14 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
     private final CompoundTag data;
     private final ListTag styles;
     private int selected;
-    private int left;
-    private int top;
+    private boolean full;
+    private int cx, top, panelHeight, tile;
+    private int titleY(){return top+(full?26:10);}
+    private int styleY(){return top+(full?57:30);}
+    private int sampleTop(){return top+(full?84:50);}
+    private int descriptionY(){return full?top+181:sampleTop()+7*tile+8;}
+    private int estimateY(){return full?top+205:descriptionY()+21;}
+    private int bottom(){return full?top+231:estimateY()+21;}
 
     private MasonDecorationScreen(CompoundTag data) {
         super(label("title"));
@@ -70,38 +76,50 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
 
     @Override
     protected void init() {
-        this.left = (width - PANEL_WIDTH) / 2;
-        this.top = (height - (styles.isEmpty() ? 132 : PREVIEW_HEIGHT)) / 2;
-        if (styles.isEmpty()) {
-            if (data.getBoolean("Busy")) {
-                if (data.getBoolean("CanCancel")) {
-                    button(label("cancel_job"), left + (PANEL_WIDTH - 184) / 2, top + 54, 184, () -> choose(-2));
-                }
-                button(label("close"), left + (PANEL_WIDTH - 184) / 2, top + 83, 184, this::onClose);
+        full=width>=W && height>=H;
+        tile=full?12:Math.clamp((height-120)/7,3,12);
+        panelHeight=full?H:Math.min(height,129+7*tile);
+        top=(height-panelHeight)/2;cx=width/2;
+        if(styles.isEmpty()){
+            if(data.getBoolean("Busy")){
+                if(data.getBoolean("CanCancel"))button(label("cancel_job"),cx-64,sampleTop()+21,128,18,false,()->choose(-2));
             } else {
-                for (var surface : MasonDecoration.Surface.values()) {
-                    button(label("surface." + surface.name().toLowerCase(java.util.Locale.ROOT)),
-                            left + (PANEL_WIDTH - 184) / 2, top + 34 + surface.ordinal() * 28, 184,
-                            () -> choose(surface.ordinal()));
+                for(var surface : MasonDecoration.Surface.values()){
+                    button(label("surface."+surface.name().toLowerCase(java.util.Locale.ROOT)),cx-63,
+                            sampleTop()+1+surface.ordinal()*(full?27:Math.clamp(2*tile+1,20,25)),126,18,false,()->choose(surface.ordinal()));
                 }
             }
+            button(label("close"),cx-45,bottom(),90,17,false,this::onClose);
             return;
         }
-        if (styles.size() > 1) {
-            button(Component.literal("<"), left + 10, top + 27, 22, () -> flip(-1));
-            button(Component.literal(">"), left + PANEL_WIDTH - 32, top + 27, 22, () -> flip(1));
+        if(styles.size()>1){
+            int y=sampleTop()+7*tile/2-11;
+            button(Component.literal("<"),cx-107,y,23,23,false,()->flip(-1));
+            button(Component.literal(">"),cx+81,y,23,23,false,()->flip(1));
         }
-        button(label("close"), left + 12, top + PREVIEW_HEIGHT - 31, 116, this::onClose);
-        button(label("confirm"), left + 134, top + PREVIEW_HEIGHT - 31, PANEL_WIDTH - 146, () -> {
-            if (consumed) return;
-            consumed = true;
-            send(0, 10 + selected, data.getUUID("Ticket").toString());
+        button(label("close"),cx-110,bottom(),90,17,false,this::onClose);
+        button(label("confirm"),cx+14,bottom(),94,17,true,()->{
+            if(consumed)return;
+            consumed=true;
+            send(0,10+selected,data.getUUID("Ticket").toString());
             minecraft.setScreen(null);
         });
     }
 
-    private void button(Component label, int x, int y, int width, Runnable run) {
-        addRenderableWidget(Button.builder(label, ignored -> run.run()).bounds(x, y, width, 20).build());
+    private void button(Component label,int x,int y,int w,int h,boolean positive,Runnable run){
+        addRenderableWidget(new BenchButton(Button.builder(label,b->run.run()).bounds(x,y,w,h),positive));
+    }
+    private static final class BenchButton extends Button{
+        final boolean positive;
+        BenchButton(Builder b,boolean positive){super(b);this.positive=positive;}
+        @Override protected void renderWidget(GuiGraphics g,int mx,int my,float partial){
+            int x=getX(),y=getY(),w=getWidth(),h=getHeight();
+            boolean hot=isHoveredOrFocused();
+            g.fill(x+1,y,x+w-1,y+h,0xff493427);g.fill(x,y+2,x+w,y+h-2,0xff493427);
+            g.fill(x+2,y+1,x+w-2,y+h-2,hot?(positive?0xff558675:0xffbb8755):(positive?0xff407566:0xff94633f));
+            g.fill(x+3,y+1,x+w-3,y+2,hot?0xffffdf97:0xffd8b085);
+            UiButton.caption(g,Minecraft.getInstance().font,this,0xfffff3d4);
+        }
     }
 
     private void flip(int offset) {
@@ -157,49 +175,70 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float tick) {
         super.renderBackground(graphics, mouseX, mouseY, tick);
-        int panelHeight = styles.isEmpty() ? 132 : PREVIEW_HEIGHT;
-        INVENTORY.frame(graphics, left, top, PANEL_WIDTH, panelHeight);
-        INVENTORY.rule(graphics, left + 10, top + 22, PANEL_WIDTH - 20);
+        if(full)Art08.draw(graphics,TRAY,cx-W/2,top,W,H);
+        else paintCompact(graphics);
     }
 
-    private void center(GuiGraphics g, Component text, int y, int color) {
-        for (var line : font.split(text, PANEL_WIDTH - 22)) {
-            g.drawString(font, line, (width - font.width(line)) / 2, y, color, false);
-            y += 11;
+    /** At a tight GUI size keep the labels and sample separate; side tools give way before the preview. */
+    private void paintCompact(GuiGraphics g){
+        int w=Math.min(width-4,266),x=cx-w/2,h=panelHeight;
+        g.fill(x+2,top+2,x+w-2,top+h-2,0xff483327);
+        g.fill(x+4,top+4,x+w-4,top+h-4,0xffb49165);
+        for(int yy=4;yy<h-4;yy+=18)for(int xx=4;xx<w-4;xx+=24){
+            int v=((xx/24+3*(yy/18))&3);
+            // Only sample the loose stone chips, never repeat a structural rail.
+            Art08.slice(g,TRAY,x+xx,top+yy,31+(v&1)*17,34+(v>>1)*20,
+                    Math.min(24,w-4-xx),Math.min(18,h-4-yy),W,H);
+        }
+        if(x>=38 && h>=164)Art08.draw(g,"sprites/mallet",x-37,top+(h-154)/2,63,154);
+        if(width-x-w>=11 && h>=134)Art08.draw(g,"sprites/chisel-0",x+w-9,top+(h-123)/2,18,123);
+        Art08.slice(g,TRAY,cx-70,titleY()-5,128,20,140,21,W,H);
+        Art08.slice(g,TRAY,cx-107,styleY()-2,91,55,214,15,W,H);
+        int sw=11*tile,sh=7*tile,sy=sampleTop();
+        g.fill(cx-sw/2-3,sy-3,cx-sw/2+sw+3,sy+sh+3,0xff4f4338);
+        g.fill(cx-sw/2-1,sy-1,cx-sw/2+sw+1,sy+sh+1,0xff8a7a68);
+        Art08.slice(g,TRAY,cx-104,descriptionY(),93,181,208,17,W,H);
+        Art08.slice(g,TRAY,cx-104,estimateY(),93,205,208,19,W,H);
+    }
+
+    private void caption(GuiGraphics g,Component value,int y,int room,int lines,int mx,int my){
+        var wrapped=font.split(value,room);
+        if(wrapped.size()<=lines){
+            for(int i=0;i<wrapped.size();i++){
+                var line=wrapped.get(i);g.drawString(font,line,cx-font.width(line)/2,
+                        y+(lines-wrapped.size())*font.lineHeight/2+i*font.lineHeight,INK,false);
+            }
+        }else{
+            String snippet=font.plainSubstrByWidth(value.getString(),room-font.width("…"))+"…";
+            g.drawString(font,snippet,cx-font.width(snippet)/2,y+(lines-1)*font.lineHeight/2,INK,false);
+            if(Math.abs(mx-cx)<=room/2 && my>=y && my<y+lines*font.lineHeight)setTooltipForNextRenderPass(value);
         }
     }
 
-    @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float tick) {
-        super.render(graphics, mouseX, mouseY, tick);
-        center(graphics, title, top + 10, INVENTORY.title());
-        if (styles.isEmpty()) {
-            if (data.getBoolean("Busy")) {
-                center(graphics, label(data.getString("Status"), data.getInt("Progress"),
-                        data.getInt("Total")), top + 29, INVENTORY.ink());
-            }
-        } else {
-            var style = styles.getCompound(selected);
-            String name = style.getString("Style");
-            var main = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), style.getCompound("Main"));
-            center(graphics, label("style." + name), top + 33, INVENTORY.title());
-            center(graphics, label("description." + name), top + 49, INVENTORY.muted());
-            center(graphics, label("estimate", main.getBlock().getName(),
-                    style.getInt("Changed"), style.getInt("Stone")), top + 161, INVENTORY.ink());
-            int sampleX = left + (PANEL_WIDTH - 11 * TILE) / 2;
-            INVENTORY.well(graphics, sampleX - 2, top + 70, 11 * TILE + 4, 7 * TILE + 4);
-            Direction face = Direction.byName(style.getString("Face"));
-            RandomSource random = RandomSource.create(0);
-            for (Tag entry : style.getList("Tiles", Tag.TAG_COMPOUND)) {
-                var tile = (CompoundTag) entry;
-                var state = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), tile);
-                var model = minecraft.getBlockRenderer().getBlockModel(state);
-                random.setSeed(0);
-                var quads = model.getQuads(state, face, random);
-                var sprite = quads.isEmpty() ? model.getParticleIcon() : quads.getFirst().getSprite();
-                graphics.blit(sampleX + tile.getInt("X") * TILE, top + 72 + tile.getInt("Y") * TILE,
-                        0, TILE, TILE, sprite);
-            }
+    @Override public void render(GuiGraphics g,int mouseX,int mouseY,float tick){
+        super.render(g,mouseX,mouseY,tick);
+        caption(g,title,titleY(),131,1,mouseX,mouseY);
+        if(styles.isEmpty()){
+            if(data.getBoolean("Busy"))caption(g,label(data.getString("Status"),data.getInt("Progress"),
+                    data.getInt("Total")),styleY(),201,1,mouseX,mouseY);
+            return;
+        }
+        var style=styles.getCompound(selected);String name=style.getString("Style");
+        var main=NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(),style.getCompound("Main"));
+        caption(g,label("style."+name),styleY(),201,1,mouseX,mouseY);
+        caption(g,label("description."+name),descriptionY(),199,2,mouseX,mouseY);
+        caption(g,label("estimate",main.getBlock().getName(),style.getInt("Changed"),style.getInt("Stone")),
+                estimateY()+1,199,2,mouseX,mouseY);
+        Direction face=Direction.byName(style.getString("Face"));
+        RandomSource random=RandomSource.create(0);
+        for(Tag entry:style.getList("Tiles",Tag.TAG_COMPOUND)){
+            var t=(CompoundTag)entry;int x=t.getInt("X"),y=t.getInt("Y");
+            if(x<0||x>=11||y<0||y>=7)continue;
+            var state=NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(),t);
+            var model=minecraft.getBlockRenderer().getBlockModel(state);
+            random.setSeed(0);var quads=model.getQuads(state,face,random);
+            var sprite=quads.isEmpty()?model.getParticleIcon():quads.getFirst().getSprite();
+            g.blit(cx-11*tile/2+x*tile,sampleTop()+y*tile,0,tile,tile,sprite);
         }
     }
 
