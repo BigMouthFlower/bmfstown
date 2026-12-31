@@ -84,6 +84,7 @@ public final class WanderEvents {
      */
     public static void onWanderSegmentStart(com.bmf.bmfstown.entity.Resident resident,
                                             ServerLevel level) {
+        if (!HorrorContent.enabled(level)) return;
         UUID townId = resident.getIdentity().townId();
         if (townId == null) {
             return; // 无镇居民不参与（公告/线状态都是城镇粒度）
@@ -131,6 +132,7 @@ public final class WanderEvents {
     /** GameTest 驱动口：跳过概率抽签，直接命中一次恐怖事件（含应验懒检查）。 */
     public static void forceHorrorEvent(com.bmf.bmfstown.entity.Resident resident,
                                         ServerLevel level) {
+        if (!HorrorContent.enabled(level)) return;
         UUID townId = resident.getIdentity().townId();
         if (townId == null) {
             return;
@@ -179,6 +181,7 @@ public final class WanderEvents {
     @Nullable
     public static String debugStepBlocker(HorrorLineState state, ServerLevel level,
                                           UUID townId, @Nullable String lineId) {
+        if (!HorrorContent.enabled(level)) return "恐怖内容已关闭。";
         if (lineId == null) {
             return null;
         }
@@ -220,6 +223,7 @@ public final class WanderEvents {
 
     /** 调试：清空本镇推进状态。 */
     public static void debugReset(ServerLevel level, UUID townId) {
+        if (!HorrorContent.enabled(level)) return;
         HorrorLineState.get(level).resetTown(townId);
     }
 

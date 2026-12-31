@@ -774,7 +774,7 @@ public final class ForeignVisits {
     private static boolean authorized(ServerPlayer player, Town host) {
         return host != null && player.isAlive() && !player.isSpectator()
                 && host.dimension().equals(player.level().dimension().location().toString())
-                && host.isMember(player.getUUID());
+                && host.canManage(player);
     }
 
     public static boolean canSetLibraryOpen(ServerPlayer player, UUID hostId) {

@@ -8,10 +8,17 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+import com.bmf.bmfstown.client.ui.CursorHandoff;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.RegisterArt;
+import com.bmf.bmfstown.client.ui.UiNavigation;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ItemStack;
+import static com.bmf.bmfstown.client.ui.UiTheme.PAPER;
 
 /** The same server-authorized services are used from a resident, a handbook and a desk. */
-public final class BookkeepingDeskScreen extends Screen implements ResidentReturn.Source {
+public final class BookkeepingDeskScreen extends Screen implements ResidentReturn.Source, UiNavigation.LocalCloseControl {
     static final int STOCK=1,PRODUCTION=2,ARMORY=3,SQUADS=4,HOUSING=5;
     private static java.lang.ref.WeakReference<Screen> waiting=new java.lang.ref.WeakReference<>(null);
     private static String ticket="";
@@ -50,10 +57,9 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
         if(source instanceof ResidentScreen r){
             if(mc.player.containerMenu!=r.getMenu())return;
             desk.origin=r.returnPoint();
-            mc.player.closeContainer();
-        }else if(source instanceof TownHandbookScreen && mc.player.containerMenu==mc.player.inventoryMenu)desk.parent=source;
+            CursorHandoff.run(()->{mc.player.closeContainer();mc.setScreen(desk);});
+        }else if(source instanceof TownHandbookScreen && mc.player.containerMenu==mc.player.inventoryMenu){desk.parent=source;mc.setScreen(desk);}
         else return;
-        mc.setScreen(desk);
         switch(destination){
             case STOCK -> BookkeeperSearchScreen.request(reply.handle());
             case PRODUCTION -> TownProductionScreen.open(reply.handle());
@@ -93,35 +99,64 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
         game.setScreen(new BookkeepingDeskScreen(message));
     }
 
-    @Override
-    protected void init() {
-        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.desk.stock"),
-                b -> BookkeeperSearchScreen.request(desk.handle()))
-                .bounds(width / 2 - 93, height / 2 - 24, 186, 18).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.production.title"),
-                b -> TownProductionScreen.open(desk.handle()))
-                .bounds(width / 2 - 93, height / 2 - 4, 186, 18).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.armory.title"),
-                b -> ArmoryScreen.open(desk.handle()))
-                .bounds(width / 2 - 93, height / 2 + 16, 186, 18).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.guards.manage"),
-                b -> ArmoryScreen.openSquads(desk.handle()))
-                .bounds(width / 2 - 93, height / 2 + 36, 186, 18).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.housing_desk.title"), b -> HousingDeskScreen.open(desk.handle()))
-                .bounds(width / 2 - 93, height / 2 + 56, 186, 18).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.done"), b -> onClose())
-                .bounds(width / 2 - 93, height / 2 + 76, 186, 18).build());
+    private int l,t,pw,ph,contentX,contentW,rowY,rowH;
+    private static final String[] TITLES={"gui.bmfstown.desk.stock","gui.bmfstown.production.title",
+            "gui.bmfstown.armory.title","gui.bmfstown.guards.manage","gui.bmfstown.housing_desk.title"};
+    private static final String[] HINT={"stock","production","gear","squads","housing"};
+    private static final ItemStack[] ICONS={Items.CHEST.getDefaultInstance(),Items.IRON_PICKAXE.getDefaultInstance(),
+            Items.IRON_HELMET.getDefaultInstance(),Items.BLUE_BANNER.getDefaultInstance(),Items.RED_BED.getDefaultInstance()};
+    private void service(int n){
+        switch(n){
+            case 0 -> BookkeeperSearchScreen.request(desk.handle());
+            case 1 -> TownProductionScreen.open(desk.handle());
+            case 2 -> ArmoryScreen.open(desk.handle());
+            case 3 -> ArmoryScreen.openSquads(desk.handle());
+            case 4 -> HousingDeskScreen.open(desk.handle());
+        }
     }
-
-    @Override
-    public void renderBackground(GuiGraphics gfx, int mx, int my, float partial) {
-        super.renderBackground(gfx, mx, my, partial);
-        int x = width / 2, y = height / 2;
-        INVENTORY.frame(gfx, x - 104, y - 59, 208, 158);
-        String titleText = font.plainSubstrByWidth(title.getString() + " · " + desk.townName(), 186);
-        gfx.drawString(font, titleText, x - font.width(titleText) / 2, y - 48, INVENTORY.title(), false);
-        String name = font.plainSubstrByWidth(Component.translatable("gui.bmfstown.desk.staff", desk.name()).getString(), 186);
-        gfx.drawString(font, name, x - font.width(name) / 2, y - 34, INVENTORY.muted(), false);
+    @Override protected void setInitialFocus(){} // No business is preselected on entry.
+    @Override protected void init() {
+        pw=Math.min(448,width-4);ph=Math.min(260,height-4);l=(width-pw)/2;t=(height-ph)/2;
+        contentX=l+26;contentW=pw-48;rowY=t+37;rowH=Math.min(33,Math.max(17,(ph-82)/5));
+        for(int i=0;i<5;i++) addRenderableWidget(new ServiceRow(i));
+        addRenderableWidget(Button.builder(Component.translatable(parent==null&&origin==null?"gui.bmfstown.desk.close":"gui.back"), b->onClose())
+                .bounds(contentX,t+ph-35,68,17).build(JournalArt.painter("plain")));
+    }
+    private final class ServiceRow extends Button {
+        final int index; final Component hint;
+        ServiceRow(int index){
+            super(Button.builder(Component.translatable(TITLES[index]),b->service(index))
+                    .bounds(contentX,rowY+index*rowH,contentW,rowH));
+            this.index=index;this.hint=Component.translatable("gui.bmfstown.desk.hint."+HINT[index]);
+            int s=split();
+            if(font.width(getMessage())>s-26 || font.width(hint)>contentW-s-5)
+                setTooltip(Tooltip.create(getMessage().copy().append("\n").append(hint)));
+        }
+        private int split(){return Math.min(158,Math.max(70,contentW*44/100));}
+        @Override protected void renderWidget(GuiGraphics g,int mx,int my,float dt){
+            int x=getX(),y=getY(),middle=y+height/2,s=split();
+            if(isHoveredOrFocused())g.fill(x,y,x+contentW,y+height-1,0xffe7dcc3);
+            g.fill(x,y+height-1,x+contentW,y+height,0xffbdad91);
+            g.renderItem(ICONS[index],x+4,middle-8);
+            g.drawString(font,font.plainSubstrByWidth(getMessage().getString(),Math.max(1,s-26)),x+23,middle-4,PAPER.title(),false);
+            g.drawString(font,font.plainSubstrByWidth(hint.getString(),Math.max(1,contentW-s-5)),x+s,middle-4,PAPER.muted(),false);
+        }
+    }
+    @Override public void renderBackground(GuiGraphics g,int mx,int my,float dt){
+        super.renderBackground(g,mx,my,dt);
+        RegisterArt.frame(g,"index",l,t,pw,ph);
+        String name=font.plainSubstrByWidth(desk.townName(),Math.max(10,contentW/2));
+        g.drawString(font,font.plainSubstrByWidth(title.getString(),Math.max(10,contentW-font.width(name)-8)),contentX,t+12,PAPER.title(),false);
+        g.drawString(font,name,contentX+contentW-font.width(name),t+12,0xff416861,false);
+        PAPER.rule(g,contentX,rowY-1,contentW);
+    }
+    @Override public void render(GuiGraphics g,int mx,int my,float dt){
+        super.render(g,mx,my,dt);
+        if(!desk.name().isBlank() && mx>=contentX && mx<contentX+Math.min(contentW/2,font.width(title))
+                && my>=t+11 && my<t+23){
+            Component staff=Component.translatable("gui.bmfstown.desk.session_staff",desk.name());
+            g.renderTooltip(font,font.split(staff,Math.max(80,width-30)),mx,my);
+        }
     }
 
     @Override

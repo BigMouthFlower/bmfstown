@@ -1,6 +1,6 @@
 package com.bmf.bmfstown.client;
 
-import com.bmf.bmfstown.client.ui.UiButton;
+import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import net.minecraft.client.gui.GuiGraphics;
@@ -16,7 +16,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 /** Temporary town picker shared by the handbook and diplomacy. Cancel returns to the caller. */
-final class HandbookTownSelection extends Screen {
+final class HandbookTownSelection extends Screen implements UiNavigation.LocalCloseControl {
     private final UUID current;
     private final Consumer<TownHandbookClient.TownView> callback;
     private List<TownHandbookClient.TownView> snapshot = List.of();
@@ -52,16 +52,18 @@ final class HandbookTownSelection extends Screen {
                 var now = TownHandbookClient.towns().stream().filter(t -> t.id().equals(town.id())).findFirst();
                 if (now.isPresent()) callback.accept(now.get());
                 else rebuildWidgets();
-            }).bounds(x + 10, y + 26 + i * 22, w - 20, 20).build(UiButton.painter(UiTheme.PAPER)));
+            }).bounds(x + 10, y + 26 + i * 22, w - 20, 20).build(JournalArt.painter(town.id().equals(current) ? "blue" : "plain")));
             if (!shown.equals(label)) pick.setTooltip(Tooltip.create(Component.literal(label)));
         }
         int bottom = y + h - 29;
-        addRenderableWidget(Button.builder(Component.literal("<"), ignored -> page(-1))
-                .bounds(x + 10, bottom, 30, 20).build(UiButton.painter(UiTheme.PAPER))).active = start > 0;
         addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, ignored -> onClose())
-                .bounds(x + 45, bottom, w - 90, 20).build(UiButton.painter(UiTheme.PAPER)));
-        addRenderableWidget(Button.builder(Component.literal(">"), ignored -> page(1))
-                .bounds(x + w - 40, bottom, 30, 20).build(UiButton.painter(UiTheme.PAPER))).active = start + rows < snapshot.size();
+                .bounds(x + 10, bottom, 70, 20).build(JournalArt.painter("plain")));
+        if (snapshot.size() > rows) {
+            addRenderableWidget(Button.builder(Component.literal("<"), ignored -> page(-1))
+                    .bounds(x + w - 74, bottom, 30, 20).build(JournalArt.painter("plain"))).active = start > 0;
+            addRenderableWidget(Button.builder(Component.literal(">"), ignored -> page(1))
+                    .bounds(x + w - 40, bottom, 30, 20).build(JournalArt.painter("plain"))).active = start + rows < snapshot.size();
+        }
     }
 
     private void page(int direction) {
@@ -106,7 +108,7 @@ final class HandbookTownSelection extends Screen {
         g.drawString(font, title, x + 12, y + 11, UiTheme.PAPER.title(), false);
         int count = Math.max(1, (snapshot.size() + rows - 1) / rows);
         String position = (start / rows + 1) + " / " + count;
-        g.drawString(font, position, x + w - 12 - font.width(position), y + 11, UiTheme.PAPER.muted(), false);
+        if (count > 1) g.drawString(font, position, x + w - 12 - font.width(position), y + 11, UiTheme.PAPER.muted(), false);
         UiTheme.PAPER.rule(g, x + 10, y + 22, w - 20);
         if (snapshot.isEmpty()) g.drawString(font, Component.translatable("gui.bmfstown.handbook.zones_empty"),
                 x + 12, y + 30, UiTheme.PAPER.muted(), false);

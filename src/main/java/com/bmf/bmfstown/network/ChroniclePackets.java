@@ -249,7 +249,7 @@ public final class ChroniclePackets {
 
     /** 与手册一致：拥有者或成员；老城镇成员表为空时未启用保护。 */
     public static boolean canRead(ServerPlayer player, Town town) {
-        return town.isMember(player.getUUID());
+        return town.canManage(player);
     }
 
     /** 只在服务端主线程组页。所有入口都必须逐页校验当前玩家和目标镇。 */

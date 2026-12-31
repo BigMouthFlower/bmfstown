@@ -29,9 +29,11 @@
     "KnowledgeSnowMixin",
     "KnowledgeBreathingMixin",
     "SmithOrbMixin",
-    "FriendlySweepMixin"
+    "FriendlySweepMixin",
+    "PreviewVehiclePacketMixin",
+    "PreviewImpulseMixin"
   ],
-  "client": ["ChainArmorHudMixin", "GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin"],
+  "client": ["MousePositionAccessor", "ChainArmorHudMixin", "GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin", "EerieRenderClockMixin", "EerieRemoteLerpMixin", "EerieHeadParts"],
   "injectors": {
     "defaultRequire": 1
   }

@@ -208,7 +208,7 @@ public class ExileEffectTests {
     }
 
     /** 隔离服八个候选地均不可用：只消费派发，不发送成功提示，不传送。 */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(template = "smoketests.empty3x3x3", batch = "horror_enabled_story", timeoutTicks = 200)
     public static void fullExileSlotsStillRecordTheDispatchedLegend(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         helper.assertTrue(level.players().stream().allMatch(p -> p.isFakePlayer()), "仅在隔离服测试流放");
@@ -279,6 +279,16 @@ public class ExileEffectTests {
      * 使用原版内存连接进入服务器真实在线名单。短暂离线/上线是总线上的合成通知；
      * 到期必须由 NeoForge 自行投递 ServerTickEvent，测试不调用也不手发 tick。
      */
+    @net.minecraft.gametest.framework.BeforeBatch(batch = "exile_session")
+    public static void enableExile(ServerLevel level) {
+        com.bmf.bmfstown.eerie.HorrorContent.set(level.getServer(), true);
+    }
+
+    @net.minecraft.gametest.framework.AfterBatch(batch = "exile_session")
+    public static void disableExile(ServerLevel level) {
+        com.bmf.bmfstown.eerie.HorrorContent.set(level.getServer(), false);
+    }
+
     @GameTest(template = "smoketests.empty3x3x3", batch = "exile_session", timeoutTicks = 1260)
     public static void exileReturnsOnRegisteredServerTicks(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
@@ -334,6 +344,16 @@ public class ExileEffectTests {
                 } finally {
                     level.setBlock(second, Blocks.AIR.defaultBlockState(), 2);
                 }
+                VerificationEffects.run(ExileEffect.ID, level, town, null);
+                BlockPos third = player.blockPosition();
+                helper.assertTrue(third.getY() == 251, "Enabled entry required for shutdown test");
+                com.bmf.bmfstown.eerie.HorrorContent.set(level.getServer(), false);
+                helper.assertTrue(player.position().distanceToSqr(start) < 1.0E-6
+                        && ExileEffect.activeSessionsForTest() == 0 && level.isEmptyBlock(third.below()),
+                        "Disable must return before freeing the temporary room");
+                VerificationEffects.run(ExileEffect.ID, level, town, null);
+                helper.assertTrue(player.position().distanceToSqr(start) < 1.0E-6
+                        && ExileEffect.activeSessionsForTest() == 0, "Disabled verification must not re-enter");
             } finally {
                 players.remove(player);
                 channel.finishAndReleaseAll();
@@ -355,7 +375,7 @@ public class ExileEffectTests {
     }
 
     /** 无玩家时执行不该抛异常（应验静默退化成"只有公告"）。 */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 100)
+    @GameTest(template = "smoketests.empty3x3x3", batch = "horror_enabled_story", timeoutTicks = 100)
     public static void exileWithoutPlayerIsSilent(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         ExileEffect.resetForTest();

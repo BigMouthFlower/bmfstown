@@ -69,7 +69,7 @@ public final class BindingNetwork {
         }
         CompoundTag reply = new CompoundTag();
         String result = "permission";
-        if (town != null && town.isMember(p.getUUID())) {
+        if (town != null && town.canManage(p)) {
             String action = request.getString("Action");
             int material = request.getInt("Inlay");
             int theme = request.getInt("Theme");

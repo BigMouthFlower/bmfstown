@@ -11,6 +11,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.animal.Animal;
@@ -30,6 +31,7 @@ public final class MountGoal extends Goal {
     private boolean returning;
     private LivingEntity lastMountTarget;
     private Wolf strolling;
+    private net.minecraft.world.level.pathfinder.Path drivenPath;
     private LivingEntity chargeTarget;
     private Vec3 start;
     private long chargeUntil;
@@ -92,6 +94,20 @@ public final class MountGoal extends Goal {
         strolling = null;
     }
 
+    private void drive(Animal animal, double modifier) {
+        var nav = animal.getNavigation();
+        if (nav.isDone()) return;
+        drivenPath = nav.getPath();
+        nav.setSpeedModifier(modifier);
+    }
+
+    /** Cancel only this rider's route if the ride ends outside the goal, e.g. by ejection. */
+    public void dismounted(Entity previous) {
+        if (drivenPath != null && previous instanceof Animal animal && !animal.isVehicle()
+                && animal.getNavigation().getPath() == drivenPath) animal.getNavigation().stop();
+        drivenPath = null;
+    }
+
     public void tickMounted() {
         if (!(owner.level() instanceof ServerLevel level)) return;
         LivingEntity target = owner.getTarget();
@@ -112,6 +128,9 @@ public final class MountGoal extends Goal {
                 chargeTarget = null;
                 return;
             }
+            // A passenger's path runs on the animal's MoveControl. Use the wolf's own
+            // strolling pace and the same pursuit pace it uses to catch its owner.
+            drive(dog, battle ? Speeds.follow() : 1.0D);
             if (battle && owner.distanceToSqr(target) > 9.0 && owner.hasLineOfSight(target)) {
                 if (chargeTarget != target || chargeUntil < level.getGameTime()) {
                     start = dog.position();
@@ -123,13 +142,20 @@ public final class MountGoal extends Goal {
             if (battle && chargeTarget == target && owner.hasLineOfSight(target)) return;
         } else if (owner.getVehicle() instanceof Horse horse) {
             var bond = StableHerd.get(level).entry(horse);
-            if (bond != null && owner.getUUID().equals(bond.rider()) && (!battle || !StableHerd.serviceReady(horse) || !bond.validRider(owner)
+            boolean assigned = bond != null && owner.getUUID().equals(bond.rider());
+            if (assigned && (!battle || !StableHerd.serviceReady(horse) || !bond.validRider(owner)
                     || owner.getControlledVehicle() != horse || !routeSafe(owner, horse, level))) {
                 horse.getNavigation().stop();
                 owner.stopRiding();
                 next = level.getGameTime() + 80;
                 if (!battle && owner.getWorkMode() != com.bmf.bmfstown.entity.WorkMode.FOLLOW && horse.isAlive() && horse.getLeashData() == null
                         && bond.validRider(owner) && bond.stable(level) != null) horse.setLeashedTo(owner, true);
+            } else if (assigned && !horse.getNavigation().isDone()) {
+                // Mob.setSpeed also sets forward input. Ground acceleration therefore
+                // scales as (attribute * modifier)^2 until input saturates. Match
+                // full forward riding without changing the horse's own attributes.
+                double speed = horse.getAttributeValue(Attributes.MOVEMENT_SPEED);
+                drive(horse, speed > 0 && speed < 1 ? 1 / Math.sqrt(speed) : 1);
             }
         }
         chargeTarget = null;

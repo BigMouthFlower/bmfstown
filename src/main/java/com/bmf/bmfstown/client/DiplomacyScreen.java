@@ -3,6 +3,9 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.client.ui.UiButton;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiScroll;
+import org.lwjgl.glfw.GLFW;
 import com.bmf.bmfstown.network.DiplomacyPackets;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.Minecraft;
@@ -26,16 +29,22 @@ import java.util.Optional;
 import java.util.UUID;
 
 /** 独立滑动视图：书页大小不限制外交史条数。 */
-public final class DiplomacyScreen extends Screen {
+public final class DiplomacyScreen extends Screen implements UiNavigation.PaperNavigation {
     private static final UiTheme THEME = UiTheme.PAPER;
     private final TownHandbookClient.TownView town;
     private final TownHandbookScreen parent;
+    private boolean paging() {
+        if (response == null || !response.allowed() || response.pages() <= 1) return false;
+        int first = history && !milestones ? Math.max(0, historyStart) : 0;
+        return page > first || page + 1 < response.pages()
+                && (foreignId == null || history || page < dossierEnd && (historyStart < 0 || page < historyStart));
+    }
     private int listPage, listOffset;
     private UUID selected;
     private boolean restoring;
     private int panelTop, panelBottom;
     private static int sequence;
-    private boolean extended;
+    private boolean extended = true;
     private UUID foreignId;
     private String foreignName;
     private int page;
@@ -44,7 +53,13 @@ public final class DiplomacyScreen extends Screen {
     private int waiting;
     private int emptyRetries;
     private int libraryAction = -1;
-    private boolean calendar, milestones;
+    private boolean calendar, history, milestones, seekHistory;
+    private int historyPage, historyOffset, historyStart = -1, dossierEnd = Integer.MAX_VALUE, keyboardRow = -1;
+    private int scrollGrab = -1;
+    private int artX, artY, foot, backX, backY;
+    private boolean wide;
+    private Component foreignScale = Component.empty(), foreignPopulation = Component.empty();
+    private static final String[] TOWN_ART = {"town_0_hamlet", "town_1_village", "town_2_town", "town_3_city", "town_4_metropolis"};
     private int dossierPage, dossierOffset;
     private DiplomacyPackets.Response response;
     private int offset;
@@ -109,7 +124,28 @@ public final class DiplomacyScreen extends Screen {
         }
         screen.response = result;
         screen.progress = result.progress() == null ? "" : result.progress();
-        screen.offset = screen.restoring ? (screen.foreignId == null ? screen.listOffset : screen.dossierOffset) : 0;
+        screen.offset = screen.restoring ? (screen.foreignId == null ? screen.listOffset
+                : screen.history ? screen.historyOffset : screen.dossierOffset) : 0;
+        if (screen.foreignId != null && !result.allowed()) {
+            screen.foreignScale = Component.empty(); screen.foreignPopulation = Component.empty();
+        }
+        if (screen.foreignId != null && result.allowed()) {
+            screen.readIdentity(result);
+            if (!screen.history && screen.page > 0 && result.details().stream()
+                    .noneMatch(c -> !c.getString().isBlank() && !section(c).equals("history"))) {
+                // Exact server page boundaries may put the first history entry on a page of its own.
+                screen.dossierEnd = screen.page - 1;
+                screen.page--; screen.navigate(); return;
+            }
+            if (!screen.milestones && screen.hasHistory(result)) {
+                screen.historyStart = screen.historyStart < 0 ? screen.page : Math.min(screen.historyStart, screen.page);
+                screen.seekHistory = false;
+            } else if (screen.history && !screen.milestones && screen.seekHistory && screen.page + 1 < result.pages()) {
+                screen.page++;
+                screen.navigate();
+                return;
+            } else screen.seekHistory = false;
+        }
         screen.restoring = false;
         screen.rebuildWidgets();
     }
@@ -119,6 +155,7 @@ public final class DiplomacyScreen extends Screen {
         if (!(Minecraft.getInstance().screen instanceof DiplomacyScreen screen) || screen.token != result.token()) return;
         if (!result.allowed()) {
             screen.response = new DiplomacyPackets.Response(result.token(), false, 1, 0, List.of(), List.of());
+            screen.foreignScale = Component.empty(); screen.foreignPopulation = Component.empty();
             screen.progress = "";
             screen.rebuildWidgets();
             return;
@@ -182,94 +219,199 @@ public final class DiplomacyScreen extends Screen {
         }
     }
 
+    private static final class PaperButton extends Button {
+        private final String kind;
+        private final boolean envelope;
+        PaperButton(Builder b, String kind, boolean envelope) {
+            super(b); this.kind = kind; this.envelope = envelope;
+        }
+        @Override protected void renderWidget(GuiGraphics g, int mx, int my, float tick) {
+            boolean over = active && isHoveredOrFocused();
+            if (envelope) {
+                if (over) g.renderOutline(getX(), getY(), getWidth(), getHeight(), 0xffab7b44);
+                String label = getMessage().getString();
+                var font = Minecraft.getInstance().font;
+                int y = getY() + 3;
+                for (var line : font.split(getMessage(), getWidth() - 12)) {
+                    g.drawString(font, line, getX() + (getWidth() - font.width(line)) / 2, y,
+                            active ? THEME.notice() : THEME.muted(), false);
+                    y += 10;
+                    if (y > getY()+18) break;
+                }
+                return;
+            }
+            if (kind.equals("tab") || kind.equals("selected")) {
+                boolean chosen = kind.equals("selected");
+                if (chosen || over) g.fill(getX(), getY(), getX()+getWidth(), getY()+getHeight(), chosen ? 0xffd5dfc5 : 0xffe7d8ba);
+                g.fill(getX(), getY()+getHeight()-(chosen?2:1), getX()+getWidth(), getY()+getHeight(),
+                        chosen ? 0xff386753 : 0xffb59f80);
+                UiButton.caption(g, Minecraft.getInstance().font, this, chosen ? 0xff22553f : THEME.ink());
+                return;
+            }
+            JournalArt.button(g, getX(), getY(), getWidth(), getHeight(), over, active, kind);
+            UiButton.caption(g, Minecraft.getInstance().font, this,
+                    active ? 0xfffaf1db : 0xff6e6351);
+        }
+    }
+    private Button button(Component label, Button.OnPress action, int x, int y, int w, int h, String kind) {
+        return addRenderableWidget(Button.builder(label, action).bounds(x, y, Math.max(1,w), h)
+                .tooltip(font.width(label) > w - 8 ? Tooltip.create(label) : null).build(b -> new PaperButton(b, kind, false)));
+    }
+    private void chooseTown() {
+        minecraft.setScreen(new HandbookTownSelection(town.id(), chosen -> {
+            if (chosen == null || chosen.id().equals(town.id())) minecraft.setScreen(this);
+            else {
+                TownHandbookClient.rememberTown(chosen.id());
+                minecraft.setScreen(new DiplomacyScreen(chosen, parent));
+            }
+        }));
+    }
+    private void changeList(boolean toCalendar) {
+        if (calendar == toCalendar) return;
+        calendar = toCalendar;
+        page = 0; selected = null; keyboardRow = -1; navigate();
+    }
+    private void openHistory() {
+        dossierPage = page; dossierOffset = offset;
+        history = true; milestones = false;
+        // Re-locate the first authorized history page in the existing paginated response.
+        // The overview may have grown since the last request.
+        page = 0; historyStart = -1; seekHistory = true;
+        navigate();
+    }
+    private void openMilestones() {
+        historyPage = page; historyOffset = offset;
+        milestones = true; page = 0; navigate();
+    }
+    private void libraryButton(int x, int y, int w) {
+        if (response == null || !response.allowed()) return;
+        boolean open = response.libraryOpen();
+        Button b = button(tr(open ? "library_open" : "library_closed"), ignored -> {
+            libraryAction = open ? 0 : 1;
+            listOffset = offset; restoring = true; navigate();
+        }, x,y,w,18,"plain");
+        b.active = response.mayConfigureLibrary();
+        b.setTooltip(Tooltip.create(tr(response.mayConfigureLibrary()
+                ? open ? "library_tip_open" : "library_tip_closed" : "library_tip_locked")));
+    }
+
     @Override
     protected void init() {
-        int panelWidth = Math.min(472, width - 28);
-        left = (width - panelWidth) / 2;
-        right = left + panelWidth;
-        panelTop = Math.max(6, (height - 340) / 2);
-        panelBottom = height - panelTop;
-        bottom = panelBottom - 32;
-        int controls = panelTop + 25;
-        boolean narrow = panelWidth < 335;
-        int cols = narrow ? 2 : 4;
-        int topW = Math.max(1, (panelWidth - (cols - 1) * 4) / cols);
-        controlsEnd = foreignId == null ? controls + (narrow ? 42 : 20) : panelTop + 15;
-        if (foreignId == null) {
-            var picker = addRenderableWidget(Button.builder(tr("choose_town"), ignored ->
-                    minecraft.setScreen(new HandbookTownSelection(town.id(), chosen -> {
-                        if (chosen == null || chosen.id().equals(town.id())) {
-                            minecraft.setScreen(this);
-                        } else {
-                            TownHandbookClient.rememberTown(chosen.id());
-                            minecraft.setScreen(new DiplomacyScreen(chosen, parent));
-                        }
-                    }))).bounds(left, controls, topW, 19).build(UiButton.painter(THEME)));
-            picker.active = response != null || waiting >= 100;
-            var rangeText = tr(extended ? "extended" : "nearby");
-            addRenderableWidget(Button.builder(rangeText, ignored -> {
-                extended = !extended;
-                page = 0;
-                selected = null;
-                navigate();
-            }).bounds(left + topW + 4, controls, topW, 19).tooltip(Tooltip.create(rangeText))
-                    .build(UiButton.painter(THEME))).active = libraryAction == -1;
-            var switchText = tr(calendar ? "list" : "calendar");
-            addRenderableWidget(Button.builder(switchText, ignored -> {
-                calendar = !calendar;
-                page = 0;
-                selected = null;
-                navigate();
-            }).bounds(left + 2 % cols * (topW + 4), controls + 2 / cols * 21, topW, 19)
-                    .tooltip(Tooltip.create(switchText)).build(UiButton.painter(THEME))).active = libraryAction == -1;
-            if (response != null && response.allowed()) {
-                boolean open = response.libraryOpen();
-                var library = addRenderableWidget(Button.builder(tr(open ? "library_open" : "library_closed"), ignored -> {
-                    libraryAction = open ? 0 : 1;
-                    listOffset = offset;
-                    restoring = true;
-                    navigate();
-                }).bounds(right - topW, controls + 3 / cols * 21, topW, 19)
-                        .tooltip(Tooltip.create(tr(response.mayConfigureLibrary() ? open ? "library_tip_open" : "library_tip_closed" : "library_tip_locked")))
-                        .build(UiButton.painter(THEME)));
-                library.active = response.mayConfigureLibrary();
-            }
+        wide = width >= 464 && height >= 268;
+        artX = (width - 456) / 2;
+        artY = (height - 260) / 2;
+        if (wide) {
+            left = artX + 178; right = artX + 428;
+            panelTop = artY; panelBottom = artY + 260;
+            controlsEnd = artY + 55; bottom = artY + 218; foot = artY + 222;
+            backX = artX + 38; backY = artY + 202;
         } else {
-            controlsEnd = controls + 20;
-            var switchView = tr(milestones ? "all_records" : "milestones");
-            addRenderableWidget(Button.builder(switchView, ignored -> {
-                if (milestones) returnToDossier();
-                else {
-                    dossierPage = page; dossierOffset = offset;
-                    milestones = true; page = 0; navigate();
-                }
-            }).bounds(left, controls, Math.min(panelWidth, Math.max(74, font.width(switchView) + 18)), 19)
-                    .tooltip(Tooltip.create(tr(milestones ? "all_records.tip" : "milestones.tip")))
-                    .build(UiButton.painter(THEME)));
+            // Keep native artwork pixels. A narrow window uses a compact reading panel
+            // with the former left-page controls placed above or below the body.
+            left = 12; right = Math.max(left + 48, width - 12);
+            panelTop = 5; panelBottom = height - 4;
+            controlsEnd = panelTop + (foreignId == null ? 66 : 42);
+            foot = Math.max(controlsEnd + 30, panelBottom - 23); bottom = foot - 22;
+            backX = left; backY = foot;
+        }
+        scrollGrab = -1;
+        int contentW = right - left;
+        if (foreignId == null) {
+            int tabY = wide ? artY + 56 : panelTop + 24;
+            int half = Math.max(24, (contentW - 4) / 2);
+            button(tr("known_towns"), ignored -> changeList(false), left, tabY, half, 18,
+                    calendar ? "tab" : "selected");
+            button(tr("calendar"), ignored -> changeList(true), left + half + 4, tabY, half, 18,
+                    calendar ? "selected" : "tab");
+            int count = TownHandbookClient.towns().size();
+            if (count > 1) {
+                int chooseW = wide ? 90 : Math.min(104,contentW/2);
+                button(tr("choose_town"), ignored -> chooseTown(), right - chooseW,
+                        wide ? artY + 32 : panelTop + 4, chooseW,16,"plain")
+                        .active = response != null || waiting >= 100;
+            }
+            if (wide) libraryButton(artX + 22, artY + 149, 112);
+            else libraryButton(left, panelTop + 44, contentW);
+            controlsEnd = wide ? artY + 74 : panelTop + 64;
+        } else if (!history) {
+            Button b;
+            if (wide) {
+                b=addRenderableWidget(Button.builder(tr("open_history"), ignored -> openHistory())
+                        .bounds(artX + 22,artY + 126,113,58)
+
+                        .build(builder -> new PaperButton(builder,"plain",true)));
+            } else b=button(tr("open_history"), ignored -> openHistory(), left,
+                    panelTop + 23, contentW,18,"blue");
+            b.active = response != null && response.allowed();
+        } else if (!milestones) {
+            button(tr("milestones"), ignored -> openMilestones(), right - Math.min(contentW,96),
+                    wide ? artY + 62 : panelTop + 23,Math.min(contentW,96),18,"plain")
+                    .setTooltip(Tooltip.create(tr("milestones.tip")));
+            controlsEnd = wide ? artY + 80 : panelTop + 42;
         }
         buildCards();
         measureProgress();
+        if (!paging() && !canRetry()) bottom = wide ? artY + 236 : foot - 2;
+        else if (!wide) bottom = foot - 2;
+        if (foreignId == null && !cards.isEmpty() && cards.stream().allMatch(card -> card.row() >= 0)) {
+            int rows = Math.max(1, (bottom-top-6)/36);
+            if (cards.size() > rows && bottom-top >= 42) bottom = top+6+rows*36;
+        }
         layoutCards();
-        int foot = panelBottom - 25;
-        int w = (panelWidth - 8) / 3;
-        addRenderableWidget(Button.builder(tr(foreignId == null ? "back" : milestones ? "all_records" : calendar ? "calendar" : "neighbors"), ignored -> onClose())
-                .bounds(left, foot, w, 18).build(UiButton.painter(THEME)));
-        int arrow = Math.max(16, Math.min(25, (panelWidth - w - 62) / 2));
-        var prev = addRenderableWidget(Button.builder(Component.literal("<"), ignored -> {
-            page--; navigate();
-        }).bounds(left + w + 8, foot, arrow, 18).build(UiButton.painter(THEME)));
-        prev.active = response != null && response.allowed() && page > 0;
-        var next = addRenderableWidget(Button.builder(Component.literal(">"), ignored -> {
-            page++; navigate();
-        }).bounds(right - arrow, foot, arrow, 18).build(UiButton.painter(THEME)));
-        next.active = response != null && response.allowed() && page + 1 < response.pages();
-        if (canRetry()) addRenderableWidget(Button.builder(tr("retry"), ignored -> navigate())
-                .bounds((left + w + 8 + right) / 2 - 34, foot, 68, 18).build(UiButton.painter(THEME)));
+        int backW = wide ? 82 : Math.min(contentW / 3, 98);
+        Component backLabel = tr(foreignId == null ? "back" : milestones ? "return_history"
+                : history ? "return_dossier" : calendar ? "return_calendar" : "return_list");
+        button(backLabel, ignored -> onClose(), backX, backY, backW,18,"main");
+        if (!paging() && !canRetry()) return;
+        int prevX = wide ? left : backX + backW + 4;
+        if (!paging()) {
+            button(tr("retry"), ignored -> navigate(), prevX, foot, Math.max(1,right-prevX),18,"plain");
+            return;
+        }
+        int arrow = Math.min(22, Math.max(12,(right-prevX)/5));
+        Button prev = button(Component.literal("<"), ignored -> { page--; keyboardRow=-1; navigate(); },
+                prevX,foot,arrow,18,"plain");
+        prev.active = response != null && response.allowed()
+                && page > (history && !milestones ? Math.max(0,historyStart) : 0);
+        Button next = button(Component.literal(">"), ignored -> { page++; keyboardRow=-1; navigate(); },
+                right-arrow,foot,arrow,18,"plain");
+        next.active = response != null && response.allowed() && page + 1 < response.pages()
+                && (foreignId == null || history || page < dossierEnd && (historyStart < 0 || page < historyStart));
+        if (canRetry()) button(tr("retry"), ignored -> navigate(),
+                prevX + arrow + 3, foot, Math.max(1,right-prevX-2*arrow-6),18,"plain");
     }
 
     /** Decode typed translation arguments, never split translated prose or format codes. */
     private static String key(Component c) {
         return c.getContents() instanceof TranslatableContents t ? t.getKey() : "";
+    }
+
+    private static int scaleBand(Component c) {
+        String k = key(c);
+        for (int i = 0; i < TOWN_ART.length; i++)
+            if (k.equals(KEY + "scale." + i)) return i;
+        for (Component child : c.getSiblings()) {
+            int n = scaleBand(child);
+            if (n >= 0) return n;
+        }
+        return -1;
+    }
+    private void readIdentity(DiplomacyPackets.Response r) {
+        for (Component c : r.details()) {
+            if (is(c,"population_scale")) {
+                var parts = fields(c,"population_scale",0);
+                if (parts.size() == 2) {
+                    foreignScale = parts.getFirst();
+                    foreignPopulation = Component.translatable(KEY + "population", parts.get(1));
+                }
+            } else if (is(c,"fallen")) {
+                foreignScale = Component.empty();
+                foreignPopulation = c;
+            }
+        }
+    }
+    private boolean hasHistory(DiplomacyPackets.Response r) {
+        return r.details().stream().anyMatch(c -> section(c).equals("history"));
     }
 
     private static List<Component> fields(Component c, String expected, int from) {
@@ -452,6 +594,7 @@ public final class DiplomacyScreen extends Screen {
             for (Component c : response.details()) {
                 if (c.getString().isBlank()) continue;
                 String next = section(c);
+                if (history != next.equals("history")) continue;
                 // On each page, print the date once for consecutive facts on that day.
                 // The server still sends date + fact for every row, keeping pagination and dates intact.
                 if ("history".equals(next) && key(c).startsWith("calendar.bmfstown.date.")) {
@@ -472,29 +615,48 @@ public final class DiplomacyScreen extends Screen {
         cards = List.copyOf(out);
     }
 
-    /** Keep a lone Chinese unit off its own line when a slightly narrower wrap can keep it with the number. */
+    /** Keep numbers and closing punctuation together where a nearby wrapping width permits it.
+     *  Never alter source strings or their translation arguments. */
     private java.util.List<FormattedCharSequence> wrapUnits(Component text, int width) {
         int w = Math.max(1, width);
         var original = font.split(text, w);
-        if (!isolatedUnit(original)) return original;
-        for (int reduce = 1; reduce <= Math.min(24, w / 4); reduce++) {
+        int score = breakPenalty(original);
+        if (score == 0) return original;
+        var best = original;
+        int maxReduce = Math.min(40, w / 4);
+        for (int reduce = 1; reduce <= maxReduce; reduce++) {
             var candidate = font.split(text, w - reduce);
-            if (!isolatedUnit(candidate)) return candidate;
+            if (candidate.size() > original.size() + 1) continue;
+            int penalty = breakPenalty(candidate);
+            if (penalty < score) { best = candidate; score = penalty; }
+            if (score == 0) break;
         }
-        return original;
+        return best;
     }
 
-    private static boolean isolatedUnit(java.util.List<FormattedCharSequence> lines) {
-        if (lines.size() < 2) return false;
-        for (int i = 1; i < lines.size(); i++) {
-            StringBuilder b = new StringBuilder();
-            lines.get(i).accept((index, style, codePoint) -> {
-                b.appendCodePoint(codePoint);
-                return true;
-            });
-            if (b.toString().strip().matches("[格日年月人][。！？，、]?")) return true;
+    private static String lineText(FormattedCharSequence line) {
+        StringBuilder b = new StringBuilder();
+        line.accept((index, style, codePoint) -> { b.appendCodePoint(codePoint); return true; });
+        return b.toString().strip();
+    }
+
+    private static int breakPenalty(java.util.List<FormattedCharSequence> lines) {
+        int penalty = 0;
+        String previous = "";
+        for (var line : lines) {
+            String current = lineText(line);
+            if (!previous.isEmpty() && !current.isEmpty()) {
+                int last = previous.codePointBefore(previous.length());
+                int first = current.codePointAt(0);
+                if (Character.isDigit(last) && Character.isDigit(first)) penalty += 5;
+                if (Character.isDigit(last) && "格日年月人点份个%％".indexOf(first) >= 0) penalty += 2;
+                if ("。！？，、：；）】》…,.!?:;)]".indexOf(first) >= 0) penalty += 4;
+                if ("（【《([“‘".indexOf(last) >= 0) penalty += 3;
+                if (current.matches("[格日年月人][。！？，、]?")) penalty += 2;
+            }
+            previous = current;
         }
-        return false;
+        return penalty;
     }
 
     private int span(Component c, boolean withIcon) {
@@ -508,26 +670,10 @@ public final class DiplomacyScreen extends Screen {
     private int compactSpan(Component text, int w, boolean icon) {
         return Math.max(icon ? 17 : 10, wrapUnits(trimFormatting(text), textWidth(w, icon)).size() * 10 + 1);
     }
-    private int compactHeader(Card card) {
-        if (!columns()) return compactSpan(card.title(), cardWidth(), true) + 3;
-        int badge = card.badge().getString().isBlank() ? 0
-                : compactSpan(card.badge(), cardWidth() - leftColumn(), false);
-        return 3 + Math.max(badge, compactSpan(card.title(), leftColumn(), true));
-    }
-    private int compactBody(List<Field> fields, int w) {
-        int h = 0;
-        for (Field f : fields) h += compactSpan(f.text(), w, !f.icon().isEmpty());
-        return h;
-    }
     private int compactHeight(Card card) {
-        int header = compactHeader(card);
-        if (columns()) {
-            return header + Math.max(compactBody(card.fields(), leftColumn()),
-                    compactBody(card.secondary(), cardWidth() - leftColumn())) + 6;
-        }
-        int badge = card.badge().getString().isBlank() ? 0 : compactSpan(card.badge(), cardWidth(), false);
-        return header + compactBody(card.fields(), cardWidth()) + badge
-                + compactBody(card.secondary(), cardWidth()) + 6;
+        // The three visible summary lines are always the same height. The complete source
+        // fields remain in the dossier.
+        return 33;
     }
     private List<GridLine> detailGrid(Card card) {
         List<GridLine> grid = new ArrayList<>();
@@ -580,7 +726,7 @@ public final class DiplomacyScreen extends Screen {
                 h += 4;
             }
             list.add(new Layout(card, cursor, h));
-            cursor += h + 5;
+            cursor += h + (card.row() >= 0 ? 3 : 5);
         }
         layouts = List.copyOf(list);
         contentHeight = cursor;
@@ -609,7 +755,7 @@ public final class DiplomacyScreen extends Screen {
         }
         int band = foreignId == null ? progressRows.size() * 9 + (progressRows.isEmpty() ? 0 : 4) : 0;
         band = Math.min(band, Math.max(0, bottom - controlsEnd - 42));
-        top = Math.min(bottom - 12, controlsEnd + 18 + band);
+        top = Math.min(bottom - 12, controlsEnd + (foreignId == null ? 8 : 14) + band);
         offset = Mth.clamp(offset, 0, maxOffset());
     }
 
@@ -653,35 +799,75 @@ public final class DiplomacyScreen extends Screen {
         return tooltip;
     }
 
-    /** A ledger entry has a town identity column and a separate journey column.
-     *  Both wrap independently. Very narrow views stack the same facts rather than clipping.
-     */
+    private static Field emptyField() { return field(Component.empty(), null, THEME.muted()); }
+    private static Field at(List<Field> fields, int index) {
+        return index < fields.size() ? fields.get(index) : emptyField();
+    }
+    private static Field status(List<Field> fields) {
+        return fields.stream().filter(f -> key(f.text()).startsWith(KEY+"calendar.status."))
+                .findFirst().orElseGet(DiplomacyScreen::emptyField);
+    }
+    private static boolean relativeTime(Field field) {
+        return switch (key(field.text())) {
+            case KEY+"calendar.stay", KEY+"calendar.stay_one", KEY+"calendar.days",
+                 KEY+"calendar.days_one", KEY+"calendar.arrives_today", KEY+"calendar.leaves_today" -> true;
+            default -> false;
+        };
+    }
+    private static Field timing(List<Field> fields) {
+        return fields.stream().filter(DiplomacyScreen::relativeTime).findFirst()
+                .orElseGet(() -> fields.stream().filter(f -> !key(f.text()).startsWith(KEY+"calendar.status.")
+                                && !is(f.text(),"calendar.routine"))
+                        .findFirst().orElseGet(DiplomacyScreen::emptyField));
+    }
+    private static Field absoluteTime(List<Field> fields) {
+        return fields.stream().filter(f -> switch(key(f.text())) {
+            case KEY+"calendar.arrival_date", KEY+"calendar.departure_date", KEY+"calendar.planned_date",
+                 KEY+"calendar.scheduled" -> true;
+            default -> false;
+        }).findFirst().orElseGet(DiplomacyScreen::emptyField);
+    }
+    private Component clippedField;
+    private int fieldMouseX, fieldMouseY;
+    private void summaryPair(GuiGraphics g, Component a, int tintA, Component b, int tintB,
+                             int x, int y, int w, int leftShare) {
+        int split = Math.max(1,w*leftShare/100);
+        if (b.getString().isBlank()) split=w;
+        if (a.getString().isBlank()) split=0;
+        if (fieldMouseY >= y && fieldMouseY < y+10 && fieldMouseX >= x && fieldMouseX < x+w) {
+            if (fieldMouseX < x+split && font.width(a)>Math.max(1,split-3)) clippedField=a;
+            if (fieldMouseX >= x+split && font.width(b)>Math.max(1,w-split-4)) clippedField=b;
+        }
+        if (split > 0) g.drawString(font, fit(a, Math.max(1,split-3)), x, y, tintA, false);
+        if (split < w) {
+            String shown = fit(b,Math.max(1,w-split-4));
+            g.drawString(font,shown,x+w-font.width(shown),y,tintB,false);
+        }
+    }
+
+    /** A compact three-line ledger. Only clipped fields need hover text.
+     *  No fake identifiers, inferred schedules or replacement history data. */
     private Component paintCompact(GuiGraphics g, Card card, int x, int y, int end, int h, int mx, int my) {
-        boolean split = columns();
-        int header = compactHeader(card);
-        int col = split ? leftColumn() : cardWidth();
-        int mid = x + col;
-        g.fill(x + 4, y + 1, end - 1, y + header, 0xffd9c9aa);
-        g.renderItem(card.icon(), x + 6, y + 1);
-        drawCompactText(g, card.title(), x + 25, y + 4, textWidth(col, true), THEME.title());
-        int cursor = y + header + 2;
-        if (split) {
-            g.fill(mid, y + 1, mid + 1, y + h - 2, THEME.edge());
-            // Further emphasize the status side without wasting width on an icon for each text row.
-            g.fill(mid + 1, y + header, end - 1, y + h - 1, 0xffe9dec3);
-            drawCompactText(g, card.badge(), mid + 7, y + 4, textWidth(cardWidth() - col, false), card.tint());
-            Component t = paintCompactFields(g, card.fields(), x, cursor, col, mx, my);
-            Component t2 = paintCompactFields(g, card.secondary(), mid, cursor, cardWidth() - col, mx, my);
-            return t2 != null ? t2 : t;
+        clippedField=null; fieldMouseX=mx; fieldMouseY=my;
+        int tx=x+7, w=Math.max(1,end-tx-4);
+        // Actual title + relationship (list) or actual arrival status (calendar).
+        summaryPair(g,card.title(), THEME.title(), card.badge(), card.tint(), tx,y+3,w,calendar?40:53);
+        if (calendar) {
+            Field routine=at(card.fields(),0), when=timing(card.secondary());
+            summaryPair(g,routine.text(),routine.tint(),when.text(),when.tint(),tx,y+13,w,47);
+            Field date=absoluteTime(card.secondary());
+            if (!date.text().equals(when.text()))
+                summaryPair(g,date.text(),date.tint(),Component.empty(),THEME.muted(),tx,y+23,w,100);
+        } else {
+            Field scale=at(card.fields(),0), route=at(card.fields(),1);
+            summaryPair(g,scale.text(),scale.tint(),route.text(),route.tint(),tx,y+13,w,44);
+            Field state=status(card.secondary()), when=timing(card.secondary());
+            if (state.text().getString().isBlank() && when.text().getString().isBlank())
+                when=at(card.secondary(),0);
+            summaryPair(g,state.text(),state.tint(),when.text(),when.tint(),tx,y+23,w,50);
         }
-        Component t = paintCompactFields(g, card.fields(), x, cursor, col, mx, my);
-        cursor += compactBody(card.fields(), col);
-        if (!card.badge().getString().isBlank()) {
-            drawCompactText(g, card.badge(), x + 7, cursor, textWidth(col, false), card.tint());
-            cursor += compactSpan(card.badge(), col, false);
-        }
-        Component t2 = paintCompactFields(g, card.secondary(), x, cursor, col, mx, my);
-        return t2 != null ? t2 : t;
+        if (mx < x || mx >= end || my < Math.max(y,top+1) || my >= Math.min(y+h,bottom-1)) return null;
+        return clippedField;
     }
 
     private static Component trimFormatting(Component component) {
@@ -692,10 +878,46 @@ public final class DiplomacyScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(g, mouseX, mouseY, partialTick);
-        THEME.frame(g, left - 8, panelTop, right - left + 16, panelBottom - panelTop);
-        var heading = tr("heading", town.name(), foreignName == null ? tr("title") : displayForeign(foreignName));
-        String name = fit(heading, right - left - 8);
-        g.drawString(font, name, (width - font.width(name)) / 2, panelTop + 10, THEME.title(), false);
+        g.fill(0,0,width,height,0xa0161512);
+        if (wide) {
+            JournalArt.sprite(g, foreignId == null ? "folder-local" : history ? "folder-open" : "folder-sealed",
+                    artX, artY, 456, 260);
+            Component cardName = foreignId == null ? Component.literal(town.name()) : displayForeign(foreignName);
+            String cardTitle = fit(cardName,114);
+            g.drawString(font,cardTitle,artX + 78 - font.width(cardTitle)/2,artY + 30,THEME.title(),false);
+            int band = scaleBand(foreignScale);
+            if (foreignId != null && band >= 0) {
+                JournalArt.sprite(g,"sprites/" + TOWN_ART[band],artX+22,artY+43,112,44);
+                String caption = fit(foreignScale.copy().append("  ").append(foreignPopulation),114);
+                g.drawString(font,caption,artX+78-font.width(caption)/2,artY+98,THEME.ink(),false);
+            } else if (!foreignPopulation.getString().isBlank() && foreignId != null) {
+                drawWrapped(g,foreignPopulation,artX+23,artY+67,112,THEME.muted());
+            } else if (foreignId == null) {
+                // A local town lacks a synchronized formal population in this screen.
+                // Show the verified dimension and local identity instead of a made-up scale.
+                g.renderItem(icon(Items.COMPASS),artX+70,artY+51);
+                String home = fit(tr("local_town"),112);
+                String dimension = fit(TownHandbookScreen.dimensionName(town.dimension()),112);
+                g.drawString(font,home,artX+78-font.width(home)/2,artY+75,THEME.title(),false);
+                g.drawString(font,dimension,artX+78-font.width(dimension)/2,artY+89,THEME.muted(),false);
+            }
+            if (foreignId == null) {
+                drawWrapped(g,tr("library_settings"),artX+24,artY+133,110,THEME.notice());
+            } else if (history) {
+                drawWrapped(g,tr("town_chronicle",displayForeign(foreignName)),artX+30,artY+133,96,THEME.negative());
+            }
+        } else {
+            THEME.frame(g,left-5,panelTop,right-left+10,panelBottom-panelTop);
+        }
+        Component heading = foreignId == null ? (wide ? tr("title") : tr("heading",town.name(),tr("title")))
+                : tr("heading",displayForeign(foreignName),history ? tr(milestones ? "milestones" : "history_title") : tr("details"));
+        int nameRoom = foreignId == null && TownHandbookClient.towns().size() > 1
+                ? right - left - (wide ? 94 : Math.min(108,(right-left)/2+4)) : right - left - 4;
+        String name = fit(heading,nameRoom);
+        int headingY = wide ? artY+35 : panelTop+7;
+        g.drawString(font,name,left+3,headingY,THEME.negative(),false);
+        if (wide && foreignId != null)
+            g.drawString(font,fit(Component.literal(town.name()),right-left-6),left+3,headingY+12,THEME.muted(),false);
         if (foreignId == null && !progressRows.isEmpty()) {
             int py = controlsEnd + 2;
             for (var line : progressRows) {
@@ -704,14 +926,8 @@ public final class DiplomacyScreen extends Screen {
                 py += 9;
             }
         }
-        if (foreignId == null) {
-            g.drawString(font, tr(calendar ? "calendar_heading" : "neighbors"), left + 4, top - 13, THEME.knowledge(), false);
-        } else {
-            g.drawString(font, tr(milestones ? "milestones" : "details"), left + 4, top - 13, THEME.knowledge(), false);
-        }
-        THEME.well(g, left, top, right - left, bottom - top);
-        g.fill(left + 1, top + 1, right - 1, bottom - 1, THEME.surface());
-        g.enableScissor(left + 1, top + 1, right - 1, bottom - 1);
+        g.fill(left+2,top,right-2,top+1,THEME.edge());
+        g.enableScissor(left + 1, top + (foreignId == null ? 3 : 1), right - 1, bottom - (foreignId == null ? 3 : 1));
         Component tooltip = null;
         if (rowCount() == 0) {
             Component notice = tr(response == null ? (waiting >= 100 ? "timeout" : "loading")
@@ -727,8 +943,9 @@ public final class DiplomacyScreen extends Screen {
                 boolean over = card.row() >= 0 && hit(mouseX, mouseY) == card.row();
                 UUID id = card.row() < 0 ? null : calendar ? response.calendar().get(card.row()).id()
                         : response.neighbors().get(card.row()).id();
-                THEME.row(g, x, y, end - x, layout.height(), over, id != null && id.equals(selected));
-                g.renderOutline(x, y, end - x, layout.height(), over ? THEME.accent() : THEME.edge());
+                if (over || card.row() >= 0 && keyboardRow == card.row() || id != null && id.equals(selected))
+                    THEME.row(g, x, y, end-x, layout.height(), true, id != null && id.equals(selected));
+                g.fill(x, y+layout.height()-1, end, y+layout.height(), THEME.edge());
                 g.fill(x + 1, y + 1, x + 4, y + layout.height() - 1, card.tint());
                 if (card.row() >= 0) {
                     Component hovered = paintCompact(g, card, x, y, end, layout.height(), mouseX, mouseY);
@@ -758,23 +975,17 @@ public final class DiplomacyScreen extends Screen {
             }
         }
         g.disableScissor();
-        if (maxOffset() > 0) {
-            int track = Math.max(4, bottom - top - 6);
-            int thumb = Math.min(track, Math.max(8, track * track / Math.max(1, contentHeight)));
-            int y = top + 3 + (track - thumb) * offset / maxOffset();
-            g.fill(right - 5, top + 3, right - 2, bottom - 3, 0xffc5b79e);
-            g.fill(right - 5, y, right - 2, y + thumb, THEME.muted());
-        }
-        if (response != null && !canRetry() && response.allowed()) {
+        if (maxOffset() > 0) JournalArt.scroll(g, right-5, scroll());
+        if (paging() && !canRetry()) {
             String counter = tr("page", page + 1, response.pages()).getString();
-            int center = (left + (right - left - 8) / 3 + 8 + right) / 2;
-            g.drawString(font, counter, center - font.width(counter) / 2, panelBottom - 20, THEME.ink(), false);
+            int center = wide ? (left+right)/2 : (backX+Math.min((right-left)/3,98)+right)/2;
+            g.drawString(font, counter, center - font.width(counter) / 2, foot + 5, THEME.ink(), false);
         }
         super.render(g, mouseX, mouseY, partialTick);
         // A literal newline in a single tooltip glyph sequence caused replacement characters
         // on the previous list; wrap real components into separate visual lines instead.
         if (tooltip != null) g.renderTooltip(font, font.split(tooltip, Math.min(220, Math.max(36, width - 24))), mouseX, mouseY);
-        else if (mouseY >= panelTop + 7 && mouseY < panelTop + 21 && !name.equals(heading.getString())) {
+        else if (mouseY >= headingY && mouseY < headingY + 11 && !name.equals(heading.getString())) {
             g.renderTooltip(font, font.split(heading, Math.min(220, Math.max(36, width - 24))), mouseX, mouseY);
         }
     }
@@ -788,32 +999,81 @@ public final class DiplomacyScreen extends Screen {
         if (font.width(text) <= width) return text;
         int room = width - font.width("…");
         if (room <= 0) return "";
-        return font.plainSubstrByWidth(text, room) + "…";
+        String prefix=font.plainSubstrByWidth(text, room);
+        if (!prefix.isEmpty() && prefix.length()<text.length()
+                && Character.isDigit(prefix.charAt(prefix.length()-1))
+                && Character.isDigit(text.charAt(prefix.length()))) {
+            int cut=prefix.length();
+            while (cut>0 && Character.isDigit(prefix.charAt(cut-1))) cut--;
+            prefix=prefix.substring(0,cut);
+        }
+        return prefix + "…";
     }
 
     private int hit(double x, double y) {
         if (foreignId != null || response == null || x < left + 3 || x >= right - 7
-                || y < top + 1 || y >= bottom - 1) return -1;
+                || y < top + 3 || y >= bottom - 3) return -1;
         int position = (int) (y - top - 3) + offset;
         for (Layout layout : layouts)
             if (position >= layout.y() && position < layout.y() + layout.height()) return layout.card().row();
         return -1;
     }
 
+    private UiScroll scroll() {
+        int visible = Math.max(1,bottom-top-6);
+        return UiScroll.of(top+3, visible, visible, contentHeight, offset);
+    }
+    @Override
+    public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (button == 0 && scrollGrab >= 0) {
+            offset = scroll().drag(y, scrollGrab); return true;
+        }
+        return super.mouseDragged(x,y,button,dx,dy);
+    }
+    @Override
+    public boolean mouseReleased(double x, double y, int button) {
+        if (button == 0 && scrollGrab >= 0) {
+            scrollGrab = -1; return true;
+        }
+        return super.mouseReleased(x,y,button);
+    }
     @Override
     public boolean mouseClicked(double x, double y, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
         if (super.mouseClicked(x, y, button)) return true;
+        if (button == 0 && x >= right-6 && x < right && scroll().contains(y)) {
+            var bar = scroll();
+            scrollGrab = y >= bar.y() && y < bar.y()+bar.thumb() ? bar.grab(y) : bar.thumb()/2;
+            offset = bar.drag(y,scrollGrab);
+            return true;
+        }
         int index = hit(x, y);
         if (button != 0 || index < 0) return false;
+        return openRow(index);
+    }
+
+    private boolean openRow(int index) {
+        if (response == null || foreignId != null || !response.allowed() || index < 0) return false;
         UUID id;
         String name;
+        foreignScale = Component.empty(); foreignPopulation = Component.empty();
         if (calendar) {
+            if (index >= response.calendar().size()) return false;
             var entry = response.calendar().get(index);
             id = entry.id();
             name = entry.name();
         } else {
+            if (index >= response.neighbors().size()) return false;
             var entry = response.neighbors().get(index);
+            var geo = fields(response.geography(index),"overview",0);
+            if (geo.size() == 3) {
+                Component status=geo.get(1);
+                int band=scaleBand(status);
+                if (band>=0) foreignScale=Component.translatable(KEY+"scale."+band);
+                for (Component sibling : status.getSiblings())
+                    if (is(sibling,"population")) foreignPopulation=sibling;
+                if (is(status,"fallen")) foreignPopulation=status;
+            }
             id = entry.id();
             name = entry.name();
         }
@@ -822,6 +1082,7 @@ public final class DiplomacyScreen extends Screen {
         selected = id;
         foreignId = id;
         foreignName = name;
+        history = false; milestones = false; historyStart=-1; dossierEnd=Integer.MAX_VALUE; seekHistory=false;
         page = 0;
         navigate();
         return true;
@@ -830,7 +1091,7 @@ public final class DiplomacyScreen extends Screen {
     @Override
     public boolean mouseScrolled(double x, double y, double dx, double dy) {
         if (x >= left && x < right && y >= top && y < bottom && dy != 0 && maxOffset() > 0) {
-            offset = Mth.clamp(offset - (int) Math.signum(dy) * 30, 0, maxOffset());
+            offset = Mth.clamp(offset - (int) Math.signum(dy) * (foreignId == null ? 36 : 30), 0, maxOffset());
             return true;
         }
         return super.mouseScrolled(x, y, dx, dy);
@@ -843,11 +1104,15 @@ public final class DiplomacyScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
 
     private void returnToDossier() {
-        milestones = false; page = dossierPage; restoring = true; navigate();
+        history = false; milestones = false; seekHistory = false;
+        page = dossierPage; restoring = true; navigate();
     }
 
     @Override public void onClose() {
-        if (milestones) { returnToDossier(); return; }
+        if (milestones) {
+            milestones = false; page = historyPage; restoring = true; navigate(); return;
+        }
+        if (history) { returnToDossier(); return; }
         if (foreignId != null) {
             foreignId = null;
             foreignName = null;
@@ -865,6 +1130,19 @@ public final class DiplomacyScreen extends Screen {
             onClose();
             return true;
         }
+        if (foreignId == null && response != null && response.allowed()
+                && (key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN)) {
+            int count = calendar ? response.calendar().size() : response.neighbors().size();
+            if (count > 0) {
+                keyboardRow = Mth.clamp(keyboardRow + (key == GLFW.GLFW_KEY_UP ? -1 : 1),0,count-1);
+                setFocused(null);
+                for (Layout layout : layouts) if (layout.card().row()==keyboardRow) {
+                    offset=Mth.clamp(Math.max(layout.y()+layout.height()-(bottom-top-6),Math.min(offset,layout.y())),0,maxOffset());
+                }
+                return true;
+            }
+        }
+        if (key == GLFW.GLFW_KEY_ENTER && getFocused() == null && keyboardRow >= 0 && openRow(keyboardRow)) return true;
         return super.keyPressed(key, scan, modifiers);
     }
 }

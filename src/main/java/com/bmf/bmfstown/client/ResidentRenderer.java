@@ -78,6 +78,7 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     @Override
     protected void renderNameTag(Resident resident, net.minecraft.network.chat.Component name, PoseStack pose,
                                  MultiBufferSource buffers, int light, float partial) {
+        if (ResidentPortrait.rendering()) return;
         var label = resident.envoyFaction().isEmpty() ? name :
                 net.minecraft.network.chat.Component.translatable("gui.bmfstown.tribute.envoy_label", resident.envoyFaction())
                         .withStyle(net.minecraft.ChatFormatting.GOLD).append(" ").append(name.copy().withStyle(net.minecraft.ChatFormatting.WHITE));
@@ -147,6 +148,20 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
                 this.model.rightArmPose = HumanoidModel.ArmPose.BLOCK;
             }
         }
+        if (ResidentPortrait.rendering() && entity.hasPose(net.minecraft.world.entity.Pose.SLEEPING)) {
+            // LivingEntityRenderer shifts a sleeping entity toward the pillow before setupRotations.
+            // Cancel that visual bed offset solely in the small journal's upright camera.
+            var bed = entity.getBedOrientation();
+            if (bed != null) {
+                float offset = entity.getEyeHeight(net.minecraft.world.entity.Pose.STANDING) - .1F;
+                poseStack.pushPose();
+                try {
+                    poseStack.translate(bed.getStepX()*offset, 0D, bed.getStepZ()*offset);
+                    super.render(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
+                } finally { poseStack.popPose(); }
+                return;
+            }
+        }
         super.render(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
     }
 
@@ -161,6 +176,12 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     @Override
     protected void setupRotations(Resident entity, PoseStack poseStack,
             float bob, float yRot, float partialTicks, float scale) {
+        if (ResidentPortrait.rendering()) {
+            // Same front-facing yaw as a vanilla standing humanoid; no death tilt, bed tilt,
+            // seat/horse translation, or swimming rotation leaks into the photograph.
+            poseStack.mulPose(com.mojang.math.Axis.YP.rotationDegrees(180F - yRot));
+            return;
+        }
         super.setupRotations(entity, poseStack, bob, yRot, partialTicks, scale);
         float stroke = entity.getSwimAmount(partialTicks);
         if (!ResidentPortrait.rendering() && stroke > 0F && !entity.isPassenger() && !entity.isSleeping()) {

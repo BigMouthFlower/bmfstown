@@ -83,6 +83,7 @@ public final class VerificationEffects {
     @Occurrence(value = "horror.effect.attempt", topic = "horror")
     public static void run(String effectId, ServerLevel level, UUID townId,
                            @Nullable com.bmf.bmfstown.entity.Resident resident) {
+        if (!HorrorContent.enabled(level)) return;
         if (effectId == null || effectId.isEmpty()) {
             return; // 显式"只发公告"
         }

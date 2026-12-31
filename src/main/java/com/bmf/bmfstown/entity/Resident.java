@@ -944,6 +944,15 @@ public class Resident extends PathfinderMob {
     void beginGuardStroll() { this.mountGoal.beginStroll(); }
     void endGuardStroll() { this.mountGoal.endStroll(); }
 
+    @Override
+    public void removeVehicle() {
+        var previous = getVehicle();
+        super.removeVehicle();
+        if (previous != null && getVehicle() != previous && mountGoal != null) {
+            mountGoal.dismounted(previous);
+        }
+    }
+
     public int lifeGestureAim() { return this.entityData.get(DATA_LIFE_AIM); }
     public long lifeGestureUntil() { return this.entityData.get(DATA_LIFE_UNTIL); }
     public long lifeAttentionUntil() { return this.entityData.get(DATA_ATTENTION_UNTIL); }

@@ -113,7 +113,6 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
     public static void receive(CompoundTag view) {
         var game = Minecraft.getInstance();
         if (view.getBoolean("Open")) {
-            ResidentReturn back = null;
             if (view.contains("MenuEntity")) {
                 if (!(game.screen instanceof ResidentScreen resident)
                         || resident != opener.get()
@@ -124,9 +123,13 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
                         || !resident.getMenu().getCarried().isEmpty()) {
                     return;
                 }
-                back = resident.returnPoint();
+                var back = resident.returnPoint();
                 opener.clear();
-                game.player.closeContainer();
+                com.bmf.bmfstown.client.ui.CursorHandoff.run(() -> {
+                    game.player.closeContainer();
+                    game.setScreen(new SmithOrderScreen(view, back));
+                });
+                return;
             } else if (view.hasUUID("PlanningRequest")) {
                 if (!(game.screen instanceof TownProductionScreen planning)
                         || !planning.takeSmithOpening(view.getUUID("PlanningRequest"))) return;
@@ -137,7 +140,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Local
             } else if (game.screen != null && !(game.screen instanceof ChatScreen)) {
                 return;
             }
-            game.setScreen(new SmithOrderScreen(view, back));
+            game.setScreen(new SmithOrderScreen(view, null));
             return;
         }
         if (!(game.screen instanceof SmithOrderScreen screen)

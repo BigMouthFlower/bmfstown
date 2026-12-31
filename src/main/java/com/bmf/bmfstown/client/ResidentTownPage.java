@@ -8,7 +8,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
-import net.minecraft.world.inventory.Slot;
+import static com.bmf.bmfstown.client.ResidentJournalPaper.*;
 import net.minecraft.world.level.Level;
 import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 import static com.bmf.bmfstown.client.ui.UiTheme.CHARCOAL;
@@ -18,7 +18,7 @@ import com.bmf.bmfstown.client.ui.UiScroll;
 final class ResidentTownPage extends ResidentPage {
     ResidentTownPage(ResidentScreen host) { super(host); }
 
-    private static final int MAX_VISIBLE = 6;
+    private static final int MAX_VISIBLE = 7;
 
     private int section = 0;
 
@@ -32,25 +32,20 @@ final class ResidentTownPage extends ResidentPage {
     /** 列表滚动偏移（跳过的行数，≥0）。 */
     private int townScroll = 0;
 
-    private static final int SECTION_TAB_H = ROW_H;
-    private static final int TOWN_LIST_BOTTOM = ResidentMenu.PANEL_Y + SECTION_TAB_H + MAX_VISIBLE * ROW_H;
+    private static final int SECTION_TAB_H = 16;
+    private static final int TOWN_ROW_H=19;
+    private static final int TOWN_LIST_BOTTOM = TOP + 20 + SECTION_TAB_H + 6 + MAX_VISIBLE * TOWN_ROW_H;
     private static final int TOWN_GUI_HEIGHT = TOWN_LIST_BOTTOM + 19;
 
-    @Override int preferredHeight() { return TOWN_GUI_HEIGHT; }
+    @Override int preferredHeight() { return 264; }
 
     @Override
     void background(GuiGraphics gfx, int mouseX, int mouseY) {
         int x = host.leftPos();
         int y = host.topPos();
 
-        if (foreignOrigin() != null) {
-            CHARCOAL.well(gfx, x + 5, y + listTop(), imageWidth - 10, listBottom() - listTop());
-            return;
-        }
-        CHARCOAL.well(gfx, x + 5, y + rowsTop(), imageWidth - 10, listBottom() - rowsTop() + 3);
-        // ---- 顶部分节标签：城镇 / 住宅 ----
+        if (foreignOrigin() != null) return;
         drawSectionTabs(gfx, mouseX, mouseY);
-
         List<ListRow> rows = currentRows();
         this.townScroll = Mth.clamp(this.townScroll, 0, Math.max(0, rows.size() - MAX_VISIBLE));
         UUID current = currentSectionTargetId();
@@ -59,19 +54,19 @@ final class ResidentTownPage extends ResidentPage {
             if (index >= rows.size()) {
                 break;
             }
-            int rowY = y + rowsTop() + 1 + visible * ROW_H;
-            boolean hovered = mouseX >= x + 7 && mouseX < scrollbarX() - 2
-                    && mouseY >= rowY && mouseY < rowY + ROW_H;
+            int rowY = y + rowsTop() + 1 + visible * TOWN_ROW_H;
+            boolean hovered = mouseX >= x + LEFT && mouseX < scrollbarX() - 2
+                    && mouseY >= rowY && mouseY < rowY + TOWN_ROW_H;
             ListRow row = rows.get(index);
-            CHARCOAL.row(gfx, x + 7, rowY, imageWidth - 18, ROW_H - 1, hovered && !row.full(), row.isCurrent(current));
+            strip(gfx, x + LEFT, rowY, WIDTH, TOWN_ROW_H - 1, hovered && !row.full(), row.isCurrent(current));
         }
-        drawScroll(gfx, townBar(rows.size()));
+        if (rows.size() > MAX_VISIBLE) rail(gfx, scrollbarX(), y + rowsTop(), y + listBottom(), townBar(rows.size()));
     }
 
     private int scrollGrab = -1;
 
     private UiScroll townBar(int rows) {
-        return UiScroll.of(host.topPos() + rowsTop() + 1, MAX_VISIBLE * ROW_H,
+        return UiScroll.of(host.topPos() + rowsTop() + 1, MAX_VISIBLE * TOWN_ROW_H,
                 MAX_VISIBLE, rows, townScroll);
     }
 
@@ -84,12 +79,12 @@ final class ResidentTownPage extends ResidentPage {
     }
 
     private int listTop() {
-        return ResidentMenu.PANEL_Y;
+        return TOP + 20;
     }
 
     /** 行区起始 y（GUI 相对）：列表顶 + 分节标签条。 */
     private int rowsTop() {
-        return listTop() + SECTION_TAB_H;
+        return listTop() + SECTION_TAB_H + 6;
     }
 
     /** 归属页菜单的底（GUI 相对坐标）。6 行用完镇民背包区的高度。 */
@@ -106,23 +101,23 @@ final class ResidentTownPage extends ResidentPage {
     private void drawSectionTabs(GuiGraphics gfx, int mouseX, int mouseY) {
         int x = host.leftPos();
         int y = host.topPos();
-        int inner = this.imageWidth - 10;          // 左右各留 5px
+        int inner = WIDTH;          // 左右各留 5px
         int halfW = inner / 2;
         String[] labels = {
                 I18n.get("gui.bmfstown.resident.section.town"),
                 I18n.get("gui.bmfstown.resident.section.housing")
         };
         for (int i = 0; i < SECTION_COUNT; i++) {
-            int tx = x + 5 + i * halfW;
+            int tx = x + LEFT + i * halfW;
             int ty = y + listTop();
             boolean sel = this.section == i;
             boolean hovered = !sel && mouseX >= tx && mouseX < tx + halfW
                     && mouseY >= ty && mouseY < ty + SECTION_TAB_H;
-            INVENTORY.tab(gfx, tx, ty, halfW, SECTION_TAB_H, hovered, sel);
+            tab(gfx, tx, ty, halfW - 2, SECTION_TAB_H, hovered, sel);
             String text = labels[i];
             int textX = tx + (halfW - this.font.width(text)) / 2;
             gfx.drawString(this.font, text, textX, ty + 3,
-                    sel ? INVENTORY.title() : INVENTORY.muted(), false);
+                    sel ? INK : MUTED, false);
         }
     }
 
@@ -132,9 +127,9 @@ final class ResidentTownPage extends ResidentPage {
         if (mouseY < y || mouseY >= y + SECTION_TAB_H) {
             return false;
         }
-        int inner = this.imageWidth - 10;
+        int inner = WIDTH;
         int halfW = inner / 2;
-        int rel = Mth.floor(mouseX - (host.leftPos() + 5));
+        int rel = Mth.floor(mouseX - (host.leftPos() + LEFT));
         if (rel < 0 || rel >= halfW * SECTION_COUNT) {
             return false;
         }
@@ -149,11 +144,13 @@ final class ResidentTownPage extends ResidentPage {
     @Override
     void labels(GuiGraphics gfx, int mouseX, int mouseY) {
         String origin = foreignOrigin();
+        host.drawFittedInfoText(gfx, I18n.get("gui.bmfstown.resident.tab.town"), LEFT, TOP, WIDTH, INK);
+        rule(gfx, LEFT, TOP + 12, WIDTH);
         if (origin != null) {
             gfx.drawString(this.font, Component.translatable("gui.bmfstown.resident.foreign.origin"),
-                    9, listTop() + 9, CHARCOAL.muted(), false);
-            gfx.drawWordWrap(this.font, foreignOriginText(origin), 9, listTop() + 24,
-                    Math.max(20, imageWidth - 20), CHARCOAL.ink());
+                    LEFT, listTop() + 9, MUTED, false);
+            gfx.drawWordWrap(this.font, foreignOriginText(origin), LEFT, listTop() + 24,
+                    WIDTH, INK);
             return;
         }
         List<ListRow> rows = currentRows();
@@ -168,12 +165,17 @@ final class ResidentTownPage extends ResidentPage {
             // 注意：renderLabels 的画笔已被平移到 GUI 原点，
             // 这里用 GUI 相对坐标——再叠加 host.topPos() 就会双重偏移，
             // 文字和行背景错位（第一次实现就栽在这）。
-            int rowY = rowsTop() + 3 + visible * ROW_H;
+            int rowY = rowsTop() + 6 + visible * TOWN_ROW_H;
             boolean selected = row.isCurrent(current);
-            int color = row.full() ? (selected ? CHARCOAL.muted() : CHARCOAL.disabled()) : CHARCOAL.ink();
-            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, 9, rowY - 1, selected);
+            int color = row.full() ? MUTED : INK;
+            if(this.section==SECTION_HOUSING && row.id()!=null)
+                gfx.renderItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.RED_BED),LEFT+2,rowY-5);
+            else if(this.section==SECTION_TOWN && row.id()!=null)
+                gfx.renderItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.COMPASS),LEFT+2,rowY-5);
+            else
+                com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, LEFT+4,rowY-1,selected);
             String suffix = row.full() ? I18n.get("gui.bmfstown.resident.housing.full") : "";
-            host.drawFittedInfoText(gfx, row.label() + suffix, 21, rowY, imageWidth - 34, color);
+            host.drawFittedInfoText(gfx, row.label() + suffix, LEFT + 23, rowY, WIDTH - 27, color);
         }
 
         // 底部提示行：菜单下方（浅灰底上用深灰字）
@@ -186,7 +188,7 @@ final class ResidentTownPage extends ResidentPage {
         } else {
             hint = I18n.get("gui.bmfstown.resident.town.hint_click");
         }
-        host.drawFittedInfoText(gfx, hint, 8, listBottom() + 5, imageWidth - 16, INVENTORY.muted());
+        host.drawFittedInfoText(gfx, hint, LEFT, listBottom() + 7, WIDTH, MUTED);
     }
 
     private record ListRow(String label, UUID id, int button, boolean full) {
@@ -317,13 +319,13 @@ final class ResidentTownPage extends ResidentPage {
             }
             if (mouseY >= rowTop && mouseY < rowBottom) return true;
         }
-        boolean inList = mouseX >= host.leftPos() + 7 && mouseX < scrollbarX() - 2
+        boolean inList = mouseX >= host.leftPos() + LEFT && mouseX < scrollbarX() - 2
                 && mouseY >= rowTop && mouseY < rowBottom;
         if (local && inList) {
-            int visible = (int) ((mouseY - rowTop) / ROW_H);
+            int visible = (int) ((mouseY - rowTop) / TOWN_ROW_H);
             int index = this.townScroll + visible;
             List<ListRow> rows = currentRows();
-            if (index < rows.size() && (int) (mouseY - rowTop) % ROW_H < ROW_H - 1) {
+            if (index < rows.size() && (int) (mouseY - rowTop) % TOWN_ROW_H < TOWN_ROW_H - 1) {
                 ListRow row = rows.get(index);
                 if (!row.full()) { // 满员的住宅项直接吞掉点击
                     host.clickMenu(row.button());
@@ -336,14 +338,20 @@ final class ResidentTownPage extends ResidentPage {
         // 归属页的装备/背包格子被列表替换了，但 Slot 还躺在容器里——
         // 不吞掉点击的话，玩家会"对着看不见的格子拿放物品"
         //（截图里那块悬空的面包就是这么来的：点了隐藏格子把面包拿在了光标上）。
-        boolean inPanel = mouseX >= host.leftPos() && mouseX < host.leftPos() + this.imageWidth
-                && mouseY >= host.topPos() && mouseY < host.topPos() + ResidentMenu.PLAYER_INV_Y - 4;
-        if (inPanel) {
-            return true;
-        }
-        // 上板之外（玩家背包、快捷栏）照常走原版逻辑
-
         return false;
+    }
+
+    @Override void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
+        if (foreignOrigin() != null) return;
+        int x = Mth.floor(host.panelX(mouseX)) - host.leftPos(), y = Mth.floor(host.panelY(mouseY)) - host.topPos() - rowsTop() - 1;
+        if (x < LEFT || x >= RIGHT || y < 0 || y >= MAX_VISIBLE * TOWN_ROW_H) return;
+        var rows = currentRows();
+        int n = townScroll + y / TOWN_ROW_H;
+        if (n >= rows.size()) return;
+        var r = rows.get(n);
+        String text = r.label() + (r.full() ? I18n.get("gui.bmfstown.resident.housing.full") : "");
+        if (font.width(text) > WIDTH - 27) gfx.renderTooltip(font, font.split(Component.literal(text),
+                Math.max(40, Math.min(host.width - 24, 240))), mouseX, mouseY);
     }
 
     @Override

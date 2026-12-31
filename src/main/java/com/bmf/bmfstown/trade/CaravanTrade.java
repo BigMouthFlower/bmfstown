@@ -153,7 +153,7 @@ public final class CaravanTrade {
         if (target == null) return new Quote(animal, null, false, false, denied);
         if (denied.isEmpty() && (!lot.plaza.closerToCenterThan(animal.position(), 12)
                 || !host.containsEntity(animal.blockPosition()))) denied = key("away");
-        if (!host.isMember(player.getUUID())) return new Quote(animal, null, false, false, "member.bmfstown.denied");
+        if (!host.canManage(player)) return new Quote(animal, null, false, false, "member.bmfstown.denied");
         if (resident == null) return new Quote(animal, null, false, false, key("left"));
         if (!denied.isEmpty()) return new Quote(animal, resident, false, false, denied);
         if (!Companions.supported(animal)) return new Quote(animal, resident, false, false, key("player_only"));
@@ -236,7 +236,7 @@ public final class CaravanTrade {
                 offer == null ? Component.empty() : offer.item.getDescription(),
                 q.animal == null ? Component.empty() : q.animal.getType().getDescription(),
                 q.recipient == null ? "" : q.recipient.getName().getString(), target != null, q.free, q.likes,
-                q.denied, host.isMember(player.getUUID()) && ForeignVisits.canSettle(guest), message, offers, draft.offer, payment,
+                q.denied, host.canManage(player) && ForeignVisits.canSettle(guest), message, offers, draft.offer, payment,
                 plan == null ? 0 : Math.min(100, 100 * plan.offered() / offer.need),
                 plan != null && plan.serious(offer.need), draft.confirming);
     }

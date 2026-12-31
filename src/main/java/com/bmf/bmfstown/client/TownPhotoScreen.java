@@ -33,7 +33,7 @@ import java.io.IOException;
  * A real Screen keeps world interactions disabled throughout framing and review. Never replace
  * the camera entity, publish a fake player, or change the user's camera type or HUD settings.
  */
-public final class TownPhotoScreen extends Screen {
+public final class TownPhotoScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.LocalCloseControl {
     private static final int[] SIDES = {-1, 1};
     private static final String KEY = "bmfstown.camera.";
     private final TownHandbookScreen book;
@@ -44,6 +44,7 @@ public final class TownPhotoScreen extends Screen {
     private TownPreviewStore.Draft draft;
     private boolean locked, aiming, shutter, enterHeld, disposed;
     private double pointerX, pointerY;
+    private double lastFreeX, lastFreeY;
     private long requestTime;
 
     static boolean available(TownView town) {
@@ -109,6 +110,8 @@ public final class TownPhotoScreen extends Screen {
     private void lockPointer() {
         if (locked) return;
         var window = minecraft.getWindow();
+        lastFreeX = minecraft.mouseHandler.xpos();
+        lastFreeY = minecraft.mouseHandler.ypos();
         locked = true;
         aiming = false;
         InputConstants.grabOrReleaseMouse(window.getWindow(), InputConstants.CURSOR_DISABLED,
@@ -121,8 +124,12 @@ public final class TownPhotoScreen extends Screen {
         locked = false;
         if (!minecraft.isWindowActive()) enterHeld = false;
         var window = minecraft.getWindow();
-        InputConstants.grabOrReleaseMouse(window.getWindow(), InputConstants.CURSOR_NORMAL,
-                window.getScreenWidth() / 2.0, window.getScreenHeight() / 2.0);
+        GLFW.glfwSetInputMode(window.getWindow(), GLFW.GLFW_CURSOR, InputConstants.CURSOR_NORMAL);
+        if (minecraft.isWindowActive()) {
+            com.bmf.bmfstown.client.ui.CursorHandoff.position(minecraft,
+                    Math.clamp(lastFreeX, 0, Math.max(0, window.getScreenWidth() - 1)),
+                    Math.clamp(lastFreeY, 0, Math.max(0, window.getScreenHeight() - 1)));
+        }
         minecraft.mouseHandler.cursorEntered();
     }
 

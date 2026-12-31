@@ -249,7 +249,7 @@ public final class MasonDecorationJobs {
     void advance(ServerLevel level, Job job) {
         Town town = TownSaveData.get(level).findTown(job.town.toString());
         if (job.phase == Phase.BUILD && !job.cancel) {
-            if (town == null || !town.isMember(job.player)
+            if (town == null || !town.canManage(level, job.player)
                     || (level.getEntity(job.mason) instanceof Resident mason
                     && (!job.town.equals(mason.getIdentity().townId())
                     || mason.getProfession() != ProfessionType.STONEMASON))) {
@@ -293,7 +293,7 @@ public final class MasonDecorationJobs {
             String key = "debit" + i;
             byte result = receipt(chunk, job, key);
             if (result == 0) {
-                boolean permitted = !job.cancel && town != null && town.isMember(job.player)
+                boolean permitted = !job.cancel && town != null && town.canManage(level, job.player)
                         && transferAllowed(level, town, transfer);
                 result = permitted && transfer.apply(level, false) ? (byte) 1 : (byte) 2;
                 mark(chunk, job, key, result);
@@ -559,7 +559,7 @@ public final class MasonDecorationJobs {
             String key = "block" + cursor;
             if (receipt(chunk, this, key) == 0) {
                 Town here = TownSaveData.get(level).findTown(town.toString());
-                boolean applied = reached && here != null && here.isMember(player)
+                boolean applied = reached && here != null && here.canManage(level, player)
                         && MasonDecoration.safe(level, here, change.pos(), change.before(), surface, face)
                         && MasonDecoration.eligible(level, here, change.before().getBlock())
                         && MasonDecoration.eligible(level, here, change.after().getBlock())

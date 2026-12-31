@@ -4,6 +4,8 @@ import com.bmf.bmfstown.client.TownHandbookClient.TownView;
 import com.bmf.bmfstown.client.TownHandbookClient.ZoneView;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.town.TownWandMode;
 import net.minecraft.client.gui.GuiGraphics;
@@ -35,7 +37,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     private static final int FACE = ROW - 2;
     private enum Chapter { TOWN, ADMIN, BLOCK, ZONES, BUILDINGS }
     private enum Prompt { NONE, RENAME, DELETE }
-    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER, GUIDE, GUIDE_LINK }
+    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER, GUIDE, SORT, SORTED, COMMAND, CONFIRM, CANCEL, BACK, MODE, MODE_ACTIVE }
 
     private HandbookPaper paper;
     private int left, right, col, top, body, foot;
@@ -149,7 +151,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
 
         paper = HandbookPaper.fit(width, height);
         left = paper.left(); right = paper.right(); col = paper.column();
-        top = paper.top(); body = paper.body(); foot = paper.foot();
+        top = paper.top(); body = paper.body(); foot = paper.foot() - 5;
         ink.clear(); notes.clear(); tracks.clear();
         if (!GuideClient.synced()) GuideClient.requestSync();
         guideUnread = GuideClient.anyUnread();
@@ -158,7 +160,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         int guideX = left + col - guideW;
         int guideY = top + 2;
         guideInset = guideW + 5;
-        button(guideX, guideY, guideW, 12, guideLabel, Mark.GUIDE,
+        if (prompt == Prompt.NONE) button(guideX, guideY, guideW, 12, guideLabel, Mark.GUIDE,
                 () -> GuideClient.open(null, this));
         TownView t = town();
         editingSession = BuildingPreviewClient.isSessionActive();
@@ -208,8 +210,10 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void closeControl() {
-        button(right + col - 14, top, 14, 16, "×", Mark.DANGER, () -> UiNavigation.closeAll(this))
-                .setTooltip(Tooltip.create(Component.translatable("gui.done")));
+        String label = I18n.get(chapter == Chapter.TOWN ? "mason.bmfstown.decoration.close" : "gui.back");
+        int x = paper.curlX(false) + HandbookPaper.CURL_WIDTH + 3;
+        button(x, foot + 17, Math.min(col - 17, Math.max(44, font.width(label) + 12)), 14,
+                label, Mark.BACK, this::onClose);
     }
 
     private void header(TownView t, UUID pin) {
@@ -222,15 +226,14 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             button(left + nameWidth + 3, top, w, 16, label, pinned ? Mark.PINNED : Mark.PIN,
                     () -> setHome(pinned ? null : t.id()))
                     .setTooltip(Tooltip.create(Component.literal(tr(pinned ? "unpin_help" : "pin_help"))));
-            String switchLabel = DiplomacyScreen.tr("choose_town").getString();
-            int numWidth = font.width(pageLabel()) + 4;
-            button(right, top, col - numWidth - 19, 16, switchLabel, Mark.LINK, this::chooseTown);
-            text(right + col - numWidth - 16, top + 4, numWidth, pageLabel(), FAINT);
-            closeControl();
+            if (TownHandbookClient.towns().size() > 1) {
+                String switchLabel = DiplomacyScreen.tr("choose_town").getString();
+                int numWidth = font.width(pageLabel()) + 4;
+                button(right, top, col - numWidth - 4, 16, switchLabel, Mark.LINK, this::chooseTown);
+                text(right + col - numWidth, top + 4, numWidth, pageLabel(), FAINT);
+            }
         } else {
-            int w = font.width(tr("back")) + 5;
-            button(left, top, w, 16, tr("back"), Mark.LINK, this::onClose);
-            text(left + w + 4, top + 4, col - guideInset - w - 4, t.name(), FAINT);
+            text(left, top + 4, col - guideInset, t.name(), FAINT);
             String label = switch (chapter) {
                 case ADMIN -> tr("admin");
                 case BLOCK -> tr("manage_header");
@@ -238,10 +241,12 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
                 case BUILDINGS -> tr("buildings");
                 default -> "";
             };
-            int numWidth = font.width(pageLabel()) + 4;
-            text(right, top + 4, col - numWidth - 4, label, SEPIA);
-            text(right + col - numWidth, top + 4, numWidth, pageLabel(), FAINT);
+            boolean pages = !editingSession && TownHandbookClient.towns().size() > 1;
+            int numWidth = pages ? font.width(pageLabel()) + 4 : 0;
+            text(right, top + 4, col - numWidth, label, SEPIA);
+            if (pages) text(right + col - numWidth, top + 4, numWidth, pageLabel(), FAINT);
         }
+        closeControl();
     }
 
     private String pageLabel() {
@@ -264,8 +269,6 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         text(left, top + 4, col - guideInset, tr("welcome_left_title"), INK);
         int y = illustration(left, body, col, 66, "textures/guide/town.png");
         prose(left, y + 5, col, foot - 20, tr("welcome_left_body"), FAINT);
-        button(left, foot, col, 16, tr("guide_open"), Mark.GUIDE_LINK,
-                () -> GuideClient.open(null, this));
         if (pin != null) {
             unavailable();
         } else {
@@ -338,7 +341,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             String title = tr(i == 0 ? "member_name" : "member_prof")
                     + (sortColumn == i ? (sortDirection == 0 ? " ▲" : " ▼") : "");
             button(left + (i == 0 ? 0 : split), header, i == 0 ? split : col - split - 5, ROW, title,
-                    Mark.LINK, () -> {
+                    sortColumn == i ? Mark.SORTED : Mark.SORT, () -> {
                         sortDirection = sortColumn == field ? sortDirection ^ 1 : 1;
                         sortColumn = field;
                         membersAt = 0;
@@ -384,7 +387,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         int labelWidth = col - addW - 2;
         text(right, lower + 3, labelWidth,
                 tr(font.width(tr("block_header")) <= labelWidth ? "block_header" : "tab_blocks"), SEPIA);
-        button(right + col - addW, lower, addW, ROW, tr("block_add"), Mark.LINK, () ->
+        button(right + col - addW, lower, addW, ROW, tr("block_add"), Mark.COMMAND, () ->
                 sendAndExit(new ModNetworking.HandbookAppendZonePayload(currentId.toString())));
         int area = lower + ROW;
         int shown = Math.max(1, (foot - 5 - area) / ROW);
@@ -401,15 +404,15 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
                     });
         }
 
-        // Two chapter tabs on one leaf; management deliberately remains an unaccented link.
-        pair(left + 18, col - 14, tr("chronicle"), Mark.CHAPTER,
+        // All four chapters are peers, with equal hitboxes and room for both page corners.
+        pair(left + 14, col - 14, tr("chronicle"), Mark.CHAPTER,
                 () -> minecraft.setScreen(new ChronicleScreen(currentId, t.name(), pageIndex, true, this)),
                 DiplomacyScreen.tr("title").getString(), Mark.CHAPTER,
                 () -> minecraft.setScreen(new DiplomacyScreen(t, this)));
-        pair(right - 4, col - 14, tr("buildings"), Mark.LINK, () -> {
+        pair(right, col - 14, tr("buildings"), Mark.CHAPTER, () -> {
             selectedBuilding = null;
             go(Chapter.BUILDINGS);
-        }, tr("admin"), Mark.LINK, () -> go(Chapter.ADMIN));
+        }, tr("admin"), Mark.CHAPTER, () -> go(Chapter.ADMIN));
     }
 
     static String dimensionName(String id) {
@@ -425,11 +428,10 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void administration(TownView t, UUID pin) {
-        text(left, body + 5, col, t.name(), INK);
-        bounds(left, body + 23, t.min(), t.max());
-        button(left, body + 88, col, 17, tr("register"), Mark.CHAPTER,
+        int actions = bounds(left, body + 5, t.min(), t.max()) + 10;
+        button(left, actions, col, 17, tr("register"), Mark.COMMAND,
                 () -> sendAndExit(new ModNetworking.HandbookRegisterSessionPayload(t.id().toString())));
-        button(left, body + 108, col, 17, tr("rename"), Mark.LINK, () -> ask(Prompt.RENAME));
+        button(left, actions + 20, col, 17, tr("rename"), Mark.COMMAND, () -> ask(Prompt.RENAME));
         if (pin != null && index(pin, -1) < 0) unavailable();
         else {
             text(right, body + 6, col, tr("founder", t.owner()), FAINT);
@@ -499,9 +501,9 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void editFooter() {
-        button(left + 22, foot, col - 22, 16, tr("zone_resize"), Mark.LINK, () ->
+        button(left + 22, foot, col - 22, 16, tr("zone_resize"), Mark.COMMAND, () ->
                 sendAndExit(new ModNetworking.HandbookResizeZonePayload(currentId.toString(), target())));
-        pair(right, col - 22, tr("rename"), Mark.LINK, () -> ask(Prompt.RENAME),
+        pair(right, col - 22, tr("rename"), Mark.COMMAND, () -> ask(Prompt.RENAME),
                 tr("delete"), Mark.DANGER, () -> ask(Prompt.DELETE));
     }
 
@@ -549,9 +551,9 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         String story = TownHandbookClient.buildingStory(b.id().toString());
         prose(right, y + 17, col, foot - 5, story == null ? "…" : story.isEmpty()
                 ? I18n.get("gui.bmfstown.building.story_empty") : story, FAINT);
-        button(left + 22, foot, col - 22, 16, tr("edit_shape"), Mark.LINK, () ->
+        button(left + 22, foot, col - 22, 16, tr("edit_shape"), Mark.COMMAND, () ->
                 sendAndExit(new ModNetworking.BuildingEditStartPayload(currentId.toString(), b.id().toString())));
-        pair(right, col - 22, tr("edit_info"), Mark.LINK, () -> {
+        pair(right, col - 22, tr("edit_info"), Mark.COMMAND, () -> {
             if (pendingProfile != null && net.minecraft.Util.getMillis() < profileDeadline) return;
             pendingProfile = b.id().toString();
             profileDeadline = net.minecraft.Util.getMillis() + 10_000;
@@ -581,7 +583,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         for (int i = 0; i < modes.length; i++) {
             byte mode = modes[i];
             button(left, body + 42 + 20 * i, col, 17, tr(labels[i]),
-                    mode == BuildingPreviewClient.mode() ? Mark.SELECTED : Mark.LINK,
+                    mode == BuildingPreviewClient.mode() ? Mark.MODE_ACTIVE : Mark.MODE,
                     () -> ModNetworking.sendToServer(new ModNetworking.BuildingModePayload(mode)));
         }
         text(right, body + 4, col, tr("editing_ops"), SEPIA);
@@ -590,10 +592,10 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         for (int i = Math.max(0, ops.size() - rows), row = 0; i < ops.size(); i++, row++) {
             text(right, body + 23 + row * ROW, col, ops.get(i), FAINT);
         }
-        pair(left, col, tr("undo"), Mark.LINK,
+        pair(left, col, tr("undo"), Mark.COMMAND,
                 () -> ModNetworking.sendToServer(new ModNetworking.BuildingUndoPayload(-1)),
                 tr("clear_work"), Mark.DANGER, () -> ModNetworking.sendToServer(new ModNetworking.BuildingClearPayload()));
-        button(right, foot, col, 16, tr("finish"), Mark.CHAPTER, () -> sendAndExit(
+        button(right, foot, col, 16, tr("finish"), Mark.CONFIRM, () -> sendAndExit(
                 new ModNetworking.BuildingScanPayload(0L, ModNetworking.BuildingScanPayload.ACTION_EXIT, (byte) -1)));
     }
 
@@ -639,8 +641,8 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             String warning = chapter == Chapter.BUILDINGS ? tr("building_delete_warn") + " " : "";
             prose(right, body + 7, col, foot - 6, warning + tr("irreversible"), RED);
         }
-        button(left, foot, col, 16, tr("cancel"), Mark.LINK, this::dismiss);
-        button(right, foot, col, 16, tr(rename ? "ok" : "delete_forever"), rename ? Mark.LINK : Mark.DANGER,
+        button(left, foot, col, 16, tr("cancel"), Mark.CANCEL, this::dismiss);
+        button(right, foot, col, 16, tr(rename ? "ok" : "delete_forever"), rename ? Mark.CONFIRM : Mark.DANGER,
                 rename ? this::rename : this::delete);
     }
 
@@ -741,9 +743,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             return mx >= x && mx < x + width && my >= y && my < y + height;
         }
         void draw(GuiGraphics g, int mx, int my) {
-            g.fill(barX(), y, barX() + 3, y + height, 0x374d3417);
-            g.fill(barX(), thumbY(), barX() + 3, thumbY() + thumb,
-                    inside(mx, my) && mx >= barX() - 1 ? RED : 0xff8e754f);
+            JournalArt.scroll(g, barX(), new UiScroll(y, height, max, thumb, thumbY()));
         }
     }
 
@@ -755,10 +755,12 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void pair(int x, int width, String a, Mark am, Runnable first, String b, Mark bm, Runnable second) {
-        int split = (width - 3 + font.width(a) - font.width(b)) / 2;
+        int split = am == Mark.CHAPTER && bm == Mark.CHAPTER ? (width - 3) / 2
+                : (width - 3 + font.width(a) - font.width(b)) / 2;
         split = Mth.clamp(split, 33, width - 36);
         button(x, foot, split, 16, a, am, first);
-        button(x + split + 3, foot, width - split - 3, 16, b, bm, second);
+        int secondWidth = am == Mark.CHAPTER && bm == Mark.CHAPTER ? split : width - split - 3;
+        button(x + width - secondWidth, foot, secondWidth, 16, b, bm, second);
     }
 
     private void row(int x, int y, String a, String b, int split, boolean selected, Runnable action) {
@@ -818,24 +820,23 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
                 if (guideUnread) g.drawString(font, "!", tx + font.width(label) + 2, ty, 0xffffcf4d, false);
                 return;
             }
-            if (mark == Mark.GUIDE_LINK) {
-                String label = getMessage().getString();
-                int color = hot ? 0xffb5511f : 0xff8a6223;
-                g.drawString(font, label, x + (w - font.width(label)) / 2, y + (h - 8) / 2, color, false);
-                return;
+            String surface = switch (mark) {
+                case CHAPTER, BACK, COMMAND, CANCEL -> "plain";
+                case CONFIRM -> "main";
+                case DANGER -> "danger";
+                default -> null;
+            };
+            boolean selected = mark == Mark.SELECTED || mark == Mark.MODE_ACTIVE;
+            if (surface != null) JournalArt.button(g, x, y, w, h, hot, active, surface);
+            else if (hot || selected) UiTheme.PAPER.row(g, x, y, w, h, hot, selected);
+            if (mark == Mark.SORTED || mark == Mark.MODE_ACTIVE) {
+                g.fill(x + 2, y + h - 2, x + w - 2, y + h - 1, SEPIA);
             }
-            if (hot || mark == Mark.SELECTED) UiTheme.PAPER.row(g, x, y, w, h, hot, mark == Mark.SELECTED);
             boolean pin = mark == Mark.PIN || mark == Mark.PINNED;
             if (pin) HandbookPaper.ribbon(g, x + 2, y + 1, mark == Mark.PINNED);
-            if (mark == Mark.CHAPTER) {
-                g.fill(x + 1, y + 1, x + w - 1, y + h - 1, hot ? 0xff81351f : 0xff9d4d35);
-                g.fill(x + 2, y + 1, x + w - 2, y + 2, 0xffca7956);
-                g.fill(x + 2, y + h - 2, x + w - 2, y + h - 1, 0xff6a3728);
-            }
-            int color = switch (mark) {
-                case DANGER, PINNED -> RED;
-                case ENTRY, SELECTED -> INK;
-                case CHAPTER -> 0xffffecc9;
+            int color = surface != null ? (hot ? 0xffffffff : 0xfffff5d9) : switch (mark) {
+                case PINNED -> RED;
+                case ENTRY, SELECTED, SORTED, MODE_ACTIVE -> INK;
                 default -> hot ? RED : SEPIA;
             };
             int baseline = y + (h - 8) / 2;

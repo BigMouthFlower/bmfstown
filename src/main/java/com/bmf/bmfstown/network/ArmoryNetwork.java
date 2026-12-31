@@ -134,7 +134,7 @@ public final class ArmoryNetwork {
                 Town scoped=com.bmf.bmfstown.town.TownSaveData.get(level).findTown(session.town());
                 Entity live=level.getEntity(session.bookkeeper());
                 String problem;
-                if(scoped==null || !scoped.dimension().equals(level.dimension().location().toString()) || !scoped.isMember(player.getUUID()))problem="permission";
+                if(scoped==null || !scoped.dimension().equals(level.dimension().location().toString()) || !scoped.canManage(player))problem="permission";
                 else if(live!=null && (!(live instanceof Resident desk) || !sameTownResident(level,scoped,desk)
                         || desk.getIdentity().profession()!=ProfessionType.BOOKKEEPER))problem="unavailable";
                 else problem=com.bmf.bmfstown.town.GuardSquads.apply(player,scoped,action,message.data());
@@ -150,7 +150,7 @@ public final class ArmoryNetwork {
                 || !town.dimension().equals(level.dimension().location().toString())) {
             return reject(player, message, "unavailable");
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             return reject(player, message, "permission");
         }
         if (resident.getIdentity().profession() != ProfessionType.BOOKKEEPER

@@ -54,9 +54,12 @@ public final class ArmorVisibilityClient {
         }
         if (screen instanceof ResidentScreen rs && rs.armorEyesVisible()) {
             ResidentMenu menu=rs.getMenu();
-            var slot=menu.getSlot(ResidentMenu.EQUIP_START+2+i);
+            // The journal uses a 3x2 rack. Place the four controls beside it, never on
+            // another real inventory slot. Use this same visible rectangle for display and click.
+            int x=rs.leftPos()+238, y=rs.topPos()+186+i*10;
+            if(!rs.journalShowsRect(x,y,15,8)) return null;
             int data=menu.armorAppearanceData();
-            return new Eye(left+slot.x,top+slot.y+17,16,6,menu.containerId,i,(data&bit)!=0,(data&16)!=0);
+            return new Eye(x,y,15,8,menu.containerId,i,(data&bit)!=0,(data&16)!=0);
         }
         return null;
     }
@@ -79,15 +82,22 @@ public final class ArmorVisibilityClient {
                 g.pose().translate(-rs.getGuiLeft(),-rs.getGuiTop(),0);
                 mx=(int)Math.floor(rs.panelX(mx));my=(int)Math.floor(rs.panelY(my));
             }
-        for(int i=0;i<4;i++){Eye e=eye(ev.getScreen(),i);if(e==null)return;boolean over=e.contains(mx,my); draw(ev.getGuiGraphics(),e,over); if(over)hovered=e;}
+        for(int i=0;i<4;i++){Eye e=eye(ev.getScreen(),i);if(e==null)continue;boolean over=e.contains(mx,my); draw(ev.getGuiGraphics(),e,over); if(over)hovered=e;}
         } finally {g.pose().popPose();}
-        if(hovered!=null) ev.getGuiGraphics().renderTooltip(Minecraft.getInstance().font,Component.translatable(!hovered.enabled?"gui.bmfstown.armor_display.read_only":hovered.hidden?"gui.bmfstown.armor_display.show":"gui.bmfstown.armor_display.hide"),ev.getMouseX(),ev.getMouseY());
+        if (hovered!=null) {
+            Component state=Component.translatable(!hovered.enabled?"gui.bmfstown.armor_display.read_only":hovered.hidden?"gui.bmfstown.armor_display.show":"gui.bmfstown.armor_display.hide");
+            if (ev.getScreen() instanceof ResidentScreen) {
+                String label=switch(hovered.index) { case 0->"head"; case 1->"chest"; case 2->"legs"; default->"feet"; };
+                state=Component.translatable("gui.bmfstown.resident.slot."+label).append(": ").append(state);
+            }
+            ev.getGuiGraphics().renderTooltip(Minecraft.getInstance().font,state,ev.getMouseX(),ev.getMouseY());
+        }
     }
     @SubscribeEvent public static void click(ScreenEvent.MouseButtonPressed.Pre ev){
         if(ev.getButton()!=0)return;
         double mx=ev.getMouseX(),my=ev.getMouseY();
         if(ev.getScreen() instanceof ResidentScreen rs){mx=rs.panelX(mx);my=rs.panelY(my);}
-        for(int i=0;i<4;i++){Eye e=eye(ev.getScreen(),i);if(e==null)return;
+        for(int i=0;i<4;i++){Eye e=eye(ev.getScreen(),i);if(e==null)continue;
             if(e.contains(mx,my)) {ev.setCanceled(true);if(e.enabled) PacketDistributor.sendToServer(new ArmorVisibilityPackets.SetSlot(e.menu,1<<i,!e.hidden)); return;}
         }
     }

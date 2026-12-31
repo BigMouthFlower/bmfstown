@@ -493,7 +493,7 @@ public final class LibraryReturnsTests {
         h.succeed();
     }
 
-    @GameTest(template = ROOM, timeoutTicks = 400)
+    @GameTest(batch = "horror_enabled_story", template = ROOM, timeoutTicks = 400)
     public static void horrorNoteFailureCarriesPendingThenReturnsWhenShelfOpens(GameTestHelper h) {
         long prior = h.getLevel().getDayTime();
         try {
@@ -520,7 +520,7 @@ public final class LibraryReturnsTests {
         h.succeed();
     }
 
-    @GameTest(template = ROOM, timeoutTicks = 400)
+    @GameTest(batch = "horror_enabled_story", template = ROOM, timeoutTicks = 400)
     public static void horrorNoteFullBagCarriesMarkedCopyWithoutLoss(GameTestHelper h) {
         long prior = h.getLevel().getDayTime();
         try {

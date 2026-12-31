@@ -335,10 +335,9 @@ public class TownSaveData extends SavedData {
         StringBuilder sb = new StringBuilder();
         // Optional S|entityId|skinId prefix. Keep M rows unchanged: names may contain pipes.
         StringBuilder faces = new StringBuilder();
-        // 手册只发"你看得见"的城镇：受保护城镇只发给它的成员，
-        // 未启用保护的老城镇（空成员表）对所有人可见（与 isMember 同口径）
+        // 仅同步当前有管理权的城镇，旧档空名单仍沿用开放规则。
         for (Town town : allTowns()) {
-            if (!town.isMember(viewer)) {
+            if (!town.canManage(level, viewer)) {
                 continue;
             }
             sb.append("T|").append(town.id()).append('|').append(town.name())

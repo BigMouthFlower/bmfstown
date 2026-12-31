@@ -2,6 +2,8 @@ package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.town.GuideCatalog;
 import com.bmf.bmfstown.town.GuideCollection;
 import net.minecraft.client.gui.GuiGraphics;
@@ -35,7 +37,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     private static final int LABEL_PAD = 3;
     private static final int UNREAD_GAP = 3;
 
-    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PREV, NEXT }
+    private enum Mark { LINK, ENTRY, SELECTED, BACK, PREV, NEXT }
 
     private final Screen parent;
     private final ResidentReturn previous;
@@ -94,6 +96,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         top = paper.top();
         body = paper.body();
         foot = paper.foot();
+        if (!collectionMode && openEntry == null) foot -= 16;
         ink.clear();
         notes.clear();
         detailLines = List.of();
@@ -128,8 +131,11 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     }
 
     private void closeControl() {
-        button(right + col - 14, top, 14, 16, "×", Mark.DANGER, this::exitToGame)
-                .setTooltip(Tooltip.create(Component.translatable("gui.done")));
+        boolean returns = parent != null || previous != null || collectionMode || (openEntry != null && !directOpen);
+        String label = I18n.get(returns ? "gui.back" : "mason.bmfstown.decoration.close");
+        button(paper.curlX(false) + HandbookPaper.CURL_WIDTH + 3, paper.foot() + 8,
+                Math.min(col - 17, Math.max(44, font.width(label) + 12)), 14,
+                label, Mark.BACK, this::onClose);
     }
 
     private void closeScreen() {
@@ -232,7 +238,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
 
     private void catalogPager(int x, boolean categories, int page, int count) {
         if (count < 2) return;
-        int w = HandbookPaper.CURL_WIDTH, h = HandbookPaper.CURL_HEIGHT, y = paper.curlY();
+        int w = HandbookPaper.CURL_WIDTH, h = HandbookPaper.CURL_HEIGHT, y = foot;
         if (page > 0) button(x, y, w, h, "‹", Mark.PREV, () -> turnCatalog(categories, -1));
         text(x + w + 3, y + 5, Math.max(1, col - 2 * w - 6),
                 tr("gui.bmfstown.guide.collection.page", page + 1, count), FAINT);
@@ -276,30 +282,11 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     }
 
     private void collection() {
-        String back = tr("gui.bmfstown.guide.back");
-        int backW = font.width(back) + LABEL_INSET + LABEL_PAD;
-        button(left, top, backW, 16, back, Mark.LINK, this::collectionBack);
         GuideCollection.Entry detail = openCollectionEntry == null ? null : GuideCollection.entry(openCollectionEntry);
         String heading = detail != null ? tr(detail.titleKey()) : tr("gui.bmfstown.guide.collection.title");
-        text(left + backW + 4, top + 4, col - backW - 4, heading, SEPIA);
+        text(left, top + 4, col, heading, SEPIA);
         if (detail != null) collectionDetail(detail);
         else collectionGroups();
-    }
-
-    private void collectionBack() {
-        if (openCollectionEntry != null) {
-            openCollectionEntry = null;
-            detailScroll = 0;
-            detailLines = List.of();
-            detailLineColors = List.of();
-            rebuildWidgets();
-            return;
-        }
-        collectionMode = false;
-        selectedGroup = null;
-        collectionPage = 0;
-        detailScroll = 0;
-        rebuildWidgets();
     }
 
     private String groupRowLabel(GuideCollection.Group group) {
@@ -500,17 +487,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     }
 
     private void detail(GuideCatalog.Entry entry) {
-        String back = tr("gui.bmfstown.guide.back");
-        int backW = font.width(back) + LABEL_INSET + LABEL_PAD;
-        button(left, top, backW, 16, back, Mark.LINK, () -> {
-            if (directOpen) requestReturn();
-            else {
-                openEntry = null;
-                detailScroll = 0;
-                rebuildWidgets();
-            }
-        });
-        text(left + backW + 4, top + 4, col - backW - 4, tr(entry.titleKey()), SEPIA);
+        text(left, top + 4, col, tr(entry.titleKey()), SEPIA);
 
         if (GuideClient.unread(entry)) {
             if (!entry.id().equals(markedFor)) {
@@ -560,10 +537,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             int thumb = Math.max(7, trackHeight * maxLines / detailLines.size());
             int thumbY = trackTop + (trackHeight - thumb) * detailScroll
                     / Math.max(1, maxScroll);
-            ink.add(g -> {
-                g.fill(trackX, trackTop, trackX + 3, trackTop + trackHeight, 0x374d3417);
-                g.fill(trackX, thumbY, trackX + 3, thumbY + thumb, 0xff8e754f);
-            });
+            ink.add(g -> JournalArt.scroll(g, trackX, new UiScroll(trackTop, trackHeight, maxScroll, thumb, thumbY)));
             if (detailScroll > 0) {
                 button(paper.curlX(false), paper.curlY(),
                         HandbookPaper.CURL_WIDTH, HandbookPaper.CURL_HEIGHT,
@@ -674,17 +648,18 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
                 HandbookPaper.curl(g, x, y, mark == Mark.NEXT, hot);
                 return;
             }
-            if (mark == Mark.SELECTED || (hot && mark != Mark.LINK)) {
+            if (mark == Mark.BACK) JournalArt.button(g, x, y, w, h, hot, active, "plain");
+            else if (mark == Mark.SELECTED || (hot && mark != Mark.LINK)) {
                 UiTheme.PAPER.row(g, x, y, w, h, hot, mark == Mark.SELECTED);
             }
             int color = switch (mark) {
-                case DANGER -> RED;
+                case BACK -> hot ? 0xffffffff : 0xfffff5d9;
                 case ENTRY, SELECTED -> INK;
                 default -> hot ? RED : SEPIA;
             };
             int baseline = y + (h - 8) / 2;
             String label = fit(getMessage().getString(), labelRoom());
-            g.drawString(font, label, x + LABEL_INSET, baseline, color, false);
+            g.drawString(font, label, x + (mark == Mark.BACK ? (w - font.width(label)) / 2 : LABEL_INSET), baseline, color, false);
             if (unread) {
                 g.drawString(font, "!", x + w - LABEL_PAD - font.width("!"), baseline, OCHRE, false);
             }

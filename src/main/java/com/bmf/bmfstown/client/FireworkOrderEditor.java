@@ -1,6 +1,9 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.client.ui.UiTheme;
+import com.bmf.bmfstown.client.ui.RegisterArt;
+import com.bmf.bmfstown.client.ui.JournalArt;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
@@ -15,6 +18,15 @@ import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 
 /** Shared by personal orders and town orders. Never retains a closed resident container. */
 final class FireworkOrderEditor {
+    private final boolean register;
+    private final UiTheme paper, list;
+    FireworkOrderEditor() { this(false); }
+    FireworkOrderEditor(boolean register) {
+        this.register = register;
+        this.paper = register ? UiTheme.PAPER : INVENTORY;
+        this.list = register ? UiTheme.PAPER : CHARCOAL;
+    }
+
     private final Font font = Minecraft.getInstance().font;
     private float panelScale = 1;
     private int leftPos, topPos, width, height;
@@ -180,6 +192,15 @@ final class FireworkOrderEditor {
      * 按钮内居中画字：先按可用宽截断、再以**截断后的实际宽度**求居中起点。
      * 直接拿原文宽求居中会在文字超宽时把起点算成负偏移、从按钮两侧漏出去。
      */
+    private void drawAction(GuiGraphics gfx, int x, int y, int w, int h, boolean hover, String kind) {
+        if (register) JournalArt.button(gfx, x, y, w, h, hover, true, kind);
+        else paper.button(gfx, x, y, w, h, hover, true);
+    }
+
+    private int actionInk(boolean hover) {
+        return register ? hover ? 0xffffffff : 0xfffff5d9 : paper.ink();
+    }
+
     private void drawChipText(GuiGraphics gfx, String raw, int boxX, int textY,
             int boxW, int color) {
         String t = this.font.plainSubstrByWidth(raw, boxW - 4);
@@ -213,6 +234,11 @@ final class FireworkOrderEditor {
             gfx.drawString(this.font, text, x, y, color, false);
             return;
         }
+        if (register) {
+            String fitted = this.font.plainSubstrByWidth(text, Math.max(1, width - this.font.width("…"))) + "…";
+            gfx.drawString(this.font, fitted, x, y, color, false);
+            return;
+        }
         float scale = (float) width / measured;
         gfx.pose().pushPose();
         gfx.pose().translate(x, y + this.font.lineHeight * (1 - scale) / 2, 0);
@@ -233,11 +259,12 @@ final class FireworkOrderEditor {
         int pw = r[2];
         int ph = r[3];
         renderModalBackdrop(gfx);
-        INVENTORY.frame(gfx, px - 3, py - 3, pw + 6, ph + 6);
+        if (register) RegisterArt.frame(gfx, "hammer", px - 20, py - 10, pw + 38, ph + 25);
+        else paper.frame(gfx, px - 3, py - 3, pw + 6, ph + 6);
         String title = I18n.get(this.fwStage == 0
                 ? "gui.bmfstown.resident.work.fw_picker_title"
                 : "gui.bmfstown.resident.work.fw_stage_add");
-        drawCenteredInPanel(gfx, title, px, pw, py + 3, INVENTORY.ink());
+        drawCenteredInPanel(gfx, title, px, pw, py + 3, paper.ink());
         int mx = mouseX - this.leftPos;
         int my = mouseY - this.topPos;
         if (this.fwStage == 0) {
@@ -271,10 +298,10 @@ final class FireworkOrderEditor {
         int rowH = 12;
         int delW = 20;
         int rowTextW = pw - 12 - 2 * (delW + 2);
-        CHARCOAL.well(gfx, px + 2, rowY0 - 2, pw - 2, FW_VIS_STAR_ROWS * rowH + 4);
+        list.well(gfx, px + 2, rowY0 - 2, pw - 2, FW_VIS_STAR_ROWS * rowH + 4);
         if (this.fwStars.isEmpty()) {
             gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.work.fw_no_star"),
-                    px + 6, rowY0 + 13, CHARCOAL.muted(), false);
+                    px + 6, rowY0 + 13, list.muted(), false);
         }
         int first = this.fwScroll;
         for (int v = 0; v < FW_VIS_STAR_ROWS; v++) {
@@ -286,24 +313,24 @@ final class FireworkOrderEditor {
             int rowY = rowY0 + v * rowH;
             boolean rowHov = mx >= px + 4 && mx < px + pw - 4 - 2 * (delW + 2)
                     && my >= rowY && my < rowY + rowH;
-            CHARCOAL.row(gfx, px + 4, rowY, rowTextW + 4, rowH, rowHov, false);
+            list.row(gfx, px + 4, rowY, rowTextW + 4, rowH, rowHov, false);
             gfx.drawString(this.font, this.font.plainSubstrByWidth(
-                    fwStarSummary(star), rowTextW), px + 8, rowY + 2, CHARCOAL.ink(), false);
+                    fwStarSummary(star), rowTextW), px + 8, rowY + 2, list.ink(), false);
             // [删] [复]
             for (int b = 0; b < 2; b++) {
                 int bx = px + pw - 4 - (2 - b) * (delW + 2) + 2;
                 boolean hov = mx >= bx && mx < bx + delW && my >= rowY && my < rowY + rowH;
-                INVENTORY.button(gfx, bx, rowY, delW, rowH, hov, true);
+                drawAction(gfx, bx, rowY, delW, rowH, hov, b == 0 ? "danger" : "plain");
                 String bl = I18n.get(b == 0
                         ? "gui.bmfstown.resident.work.fw_btn_delete"
                         : "gui.bmfstown.resident.work.fw_btn_copy");
-                drawChipText(gfx, bl, bx, rowY + 2, delW, INVENTORY.ink());
+                drawChipText(gfx, bl, bx, rowY + 2, delW, actionInk(hov));
             }
         }
         // 滚动条（星 >3 行才画）
         int maxScroll = Math.max(0, this.fwStars.size() - FW_VIS_STAR_ROWS);
         if (maxScroll > 0) {
-            CHARCOAL.scroll(gfx, px + pw - 4, 3, UiScroll.of(rowY0, FW_VIS_STAR_ROWS * rowH,
+            list.scroll(gfx, px + pw - 4, 3, UiScroll.of(rowY0, FW_VIS_STAR_ROWS * rowH,
                     FW_VIS_STAR_ROWS, fwStars.size(), fwScroll));
         }
         // ---- 按钮行：+添加星 / 提交订单 / 取消 ----
@@ -315,11 +342,11 @@ final class FireworkOrderEditor {
         for (int b = 0; b < 3; b++) {
             int bx = px + 4 + b * (btnW + 2);
             boolean hov = mx >= bx && mx < bx + btnW && my >= btnY && my < btnY + 14;
-            INVENTORY.button(gfx, bx, btnY, btnW, 14, hov, true);
+            drawAction(gfx, bx, btnY, btnW, 14, hov, b == 1 ? "main" : "plain");
             gfx.drawString(this.font,
                     this.font.plainSubstrByWidth(labels[b], btnW - 4),
                     bx + (btnW - Math.min(this.font.width(labels[b]), btnW - 4)) / 2,
-                    btnY + 3, INVENTORY.ink(), false);
+                    btnY + 3, actionInk(hov), false);
         }
         // ---- 材料预估行（放不下补"…"，悬停看明细；缺料标红不阻塞——补料即下单） ----
         String key = fwDraftKey();
@@ -336,7 +363,7 @@ final class FireworkOrderEditor {
                 ? this.font.plainSubstrByWidth(matText, pw - 8 - this.font.width("…")) + "…"
                 : matText;
         gfx.drawString(this.font, matShown,
-                px + 4, matY + 1, matHov ? INVENTORY.notice() : INVENTORY.muted(), false);
+                px + 4, matY + 1, matHov ? paper.notice() : paper.muted(), false);
         if (matHov && !lines.isEmpty()) {
             var tooltips = new ArrayList<Component>();
             tooltips.add(Component.translatable("gui.bmfstown.resident.work.fw_material_title"));
@@ -390,17 +417,17 @@ final class FireworkOrderEditor {
         // 主色计数贴板右上（格子账上限随形状/修饰联动，如 5/7）
         String colorCount = this.fwColors.size() + "/" + fwMaxColors();
         gfx.drawString(this.font, colorCount,
-                boardX + boardW + 4, py + 31, INVENTORY.muted(), false);
+                boardX + boardW + 4, py + 31, paper.muted(), false);
         // ---- 渐变 16 色板（多选 ≤8；高亮已选；[清空] 一键清空） ----
         gfx.drawString(this.font,
                 I18n.get("gui.bmfstown.resident.work.fw_fade_label",
                         this.fwFades.size()),
-                px + 4, py + 65, INVENTORY.muted(), false);
+                px + 4, py + 65, paper.muted(), false);
         int clearX = px + pw - 30;
         boolean clearHov = mx >= clearX && mx < clearX + 26 && my >= py + 64 && my < py + 76;
-        INVENTORY.button(gfx, clearX, py + 64, 26, 12, clearHov, true);
+        drawAction(gfx, clearX, py + 64, 26, 12, clearHov, "plain");
         drawChipText(gfx, I18n.get("gui.bmfstown.resident.work.fw_fade_clear"),
-                clearX, py + 66, 26, INVENTORY.ink());
+                clearX, py + 66, 26, actionInk(clearHov));
         for (int i = 0; i < 16; i++) {
             int cxx = boardX + (i % cols) * pitch;
             int cyy = py + 77 + (i / cols) * pitch;
@@ -438,11 +465,11 @@ final class FireworkOrderEditor {
         for (int b = 0; b < 2; b++) {
             int bx = px + 4 + b * (btnW + 2);
             boolean hov = mx >= bx && mx < bx + btnW && my >= btnY && my < btnY + 14;
-            INVENTORY.button(gfx, bx, btnY, btnW, 14, hov, true);
+            drawAction(gfx, bx, btnY, btnW, 14, hov, b == 0 ? "main" : "plain");
             gfx.drawString(this.font,
                     this.font.plainSubstrByWidth(btnLabels[b], btnW - 4),
                     bx + (btnW - Math.min(this.font.width(btnLabels[b]), btnW - 4)) / 2,
-                    btnY + 3, INVENTORY.ink(), false);
+                    btnY + 3, actionInk(hov), false);
         }
     }
 

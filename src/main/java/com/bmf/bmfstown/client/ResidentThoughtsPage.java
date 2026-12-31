@@ -8,129 +8,80 @@ import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
-import static com.bmf.bmfstown.client.ui.UiTheme.CHARCOAL;
+import static com.bmf.bmfstown.client.ResidentJournalPaper.*;
 
 /** Latest thoughts, newest first; tooltip renders in screen coordinates. */
 final class ResidentThoughtsPage extends ResidentPage {
     ResidentThoughtsPage(ResidentScreen host) { super(host); }
 
-    private static final int THOUGHTS_VISIBLE = 10;
+    private static final int START = TOP + 17, STEP = 11;
+    private static final int VISIBLE = (BOTTOM-START)/STEP;
+    private List<ModNetworking.MoodThought> previous;
+    private List<Line> lines = List.of();
+    private net.minecraft.locale.Language language;
+    private java.util.UUID owner;
+    private int offset, grab = -1;
 
-    private static final int THOUGHTS_GUI_HEIGHT = ResidentMenu.PANEL_Y + THOUGHTS_VISIBLE * ROW_H + 11;
-
-    private int thoughtScroll = 0;
-
-    @Override int preferredHeight() { return THOUGHTS_GUI_HEIGHT; }
-
-    private int thoughtListTop() {
-        return ResidentMenu.PANEL_Y + 4;
-    }
-
-    /** 想法列表区底部（相对面板）。 */
-    private int thoughtListBottom() {
-        return thoughtListTop() + THOUGHTS_VISIBLE * ROW_H;
-    }
-
-    private int thoughtMaxScroll() {
-        Resident r = this.menu.getResident();
-        int size = r == null ? 0 : ClientMoodState.thoughtsOf(r.getUUID()).size();
-        return Math.max(0, size - THOUGHTS_VISIBLE);
-    }
-
-    private int grab = -1;
-    private UiScroll bar() {
-        return UiScroll.of(host.topPos() + thoughtListTop() + 1, thoughtListBottom() - thoughtListTop() - 2,
-                THOUGHTS_VISIBLE, THOUGHTS_VISIBLE + thoughtMaxScroll(), thoughtScroll);
-    }
-
-    private boolean grabScroll(double mouseX, double mouseY) {
-        if (mouseX < scrollbarX() || mouseX >= scrollbarX() + SCROLLBAR_WIDTH) return false;
-        UiScroll bar = bar();
-        if (!bar.contains(mouseY)) return false;
-        grab = bar.grab(mouseY);
-        return drag(mouseY);
-    }
-
-    @Override void release() { grab = -1; }
-
-    @Override boolean drag(double mouseY) {
-        if (grab < 0) return false;
-        thoughtScroll = bar().drag(mouseY, grab);
-        return true;
-    }
-
-    @Override boolean click(double mouseX, double mouseY) {
-        return grabScroll(mouseX, mouseY);
-    }
-    @Override
-    void background(GuiGraphics gfx, int mouseX, int mouseY) {
-        thoughtScroll = Mth.clamp(thoughtScroll, 0, thoughtMaxScroll());
-        if (menu.getResident() == null) return;
-        CHARCOAL.well(gfx, host.leftPos() + 4, host.topPos() + thoughtListTop() - 2,
-                imageWidth - 8, thoughtListBottom() - thoughtListTop() + 4);
-        drawScroll(gfx, bar());
-    }
-
-    @Override
-    void labels(GuiGraphics gfx, int mouseX, int mouseY) {
-        Resident resident = this.menu.getResident();
-        if (resident == null) {
-            return;
-        }
-        List<ModNetworking.MoodThought> thoughts =
-                ClientMoodState.thoughtsOf(resident.getUUID());
-        // 底层数组按"老→新"存；显示时倒过来：新想法在最上。
-        // thoughtScroll=0 显示最末尾（最新）的 10 条，向下滚 start 前移看更早的。
-        // 滚动方向与滚动条滑块一致：scroll 越大看得越早，滑块也越往下。
-        int max = Math.max(0, thoughts.size() - THOUGHTS_VISIBLE);
-        int start = Mth.clamp(thoughts.size() - THOUGHTS_VISIBLE - Mth.clamp(this.thoughtScroll, 0, max),
-                0, Math.max(0, thoughts.size() - THOUGHTS_VISIBLE));
-        int end = Math.min(thoughts.size(), start + THOUGHTS_VISIBLE);
-        int rowY = thoughtListTop();
-        String hovered = null;
-        int maxWidth = scrollbarX() - host.leftPos() - TEXT_PAD - 2;
-        for (int i = end - 1; i >= start; i--) {
-            ModNetworking.MoodThought t = thoughts.get(i);
-            // 海象：显示同步瞬间随机生成的"咕咕咕"展示版（完全随机无法反推原文；
-            // 真实信息在服务端）。非海象照常翻译。
-            String line = ClientMoodState.thoughtLine(resident.getUUID(), i);
-            // 性格滤镜标记（乐观"+" / 悲观"−"）已按用户 2026-10-25 决定不再显示；
-            // Thought.marker 字段保留（同步协议与存档兼容），将来要恢复只改这里。
-            // 记忆、见闻及知识各有自己的颜色；中性想法不用好坏色。
-            int color = switch (t.tone()) {
-                case 1 -> CHARCOAL.positive();
-                case 2 -> CHARCOAL.negative();
-                case 3 -> CHARCOAL.memory();
-                case 4 -> CHARCOAL.notice();
-                case 5 -> CHARCOAL.knowledge();
-                default -> CHARCOAL.ink();
+    record Line(net.minecraft.util.FormattedCharSequence text,int color,String full) {}
+    @Override int preferredHeight() { return 264; }
+    private void refresh() {
+        var resident=menu.getResident();
+        if (resident == null) {lines=List.of(); previous=null; owner=null; return;}
+        var id=resident.getUUID();
+        var thoughts=ClientMoodState.thoughtsOf(id);
+        var current=net.minecraft.locale.Language.getInstance();
+        if (id.equals(owner) && current==language && thoughts.equals(previous)) return;
+        var next=new java.util.ArrayList<Line>();
+        for(int i=thoughts.size()-1;i>=0;i--) {
+            String text=ClientMoodState.thoughtLine(id,i);
+            int color=switch(thoughts.get(i).tone()) {
+                case 1 -> GREEN; case 2 -> RED; case 3 -> MEMORY; case 4 -> BLUE; case 5 -> OCHRE; default -> INK;
             };
-            boolean over = mouseX >= host.leftPos() + 6 && mouseX < scrollbarX()
-                    && mouseY >= host.topPos() + rowY && mouseY < host.topPos() + rowY + ROW_H;
-            if (over) CHARCOAL.row(gfx, 6, rowY, scrollbarX() - host.leftPos() - 6, ROW_H, true, false);
-            if (this.font.width(line) > maxWidth) {
-                if (over) hovered = line;
-                line = this.font.plainSubstrByWidth(line, maxWidth - this.font.width("…")) + "…";
+            for(var line:font.split(Component.literal(text),WIDTH-4)) {
+                next.add(new Line(line,color,text));
             }
-            gfx.drawString(this.font, line, TEXT_PAD, rowY + 2, color, false);
-            rowY += ROW_H;
         }
-        if (hovered != null) {
-            gfx.pose().pushPose();
-            host.restoreScreenPose(gfx);
-            gfx.renderTooltip(this.font, this.font.split(Component.literal(hovered), Math.min(220, host.width - 40)),
-                    host.leftPos() + Math.round((mouseX - host.leftPos()) * host.panelScale()),
-                    host.topPos() + Math.round((mouseY - host.topPos()) * host.panelScale()));
-            gfx.pose().popPose();
-        }
+        lines=List.copyOf(next); previous=List.copyOf(thoughts); owner=id; language=current;
+        offset=Mth.clamp(offset,0,max());
     }
 
-    @Override
-    boolean scroll(double mouseX, double mouseY, double scrollY) {
-        // 想法日志滚轮：新想法在上，向下滚 = 看更早的（滑块同步往下走）
-        int max = thoughtMaxScroll();
-        this.thoughtScroll = Mth.clamp(this.thoughtScroll - (int) Math.signum(scrollY), 0, max);
-        return true;
+    private int max() { return Math.max(0,lines.size()-VISIBLE); }
+    private UiScroll bar() { return UiScroll.of(host.topPos()+START,VISIBLE*STEP,VISIBLE,lines.size(),offset); }
+    @Override void labels(GuiGraphics g,int mx,int my) {
+        refresh();
+        if (menu.getResident()==null) return;
+        host.drawFittedInfoText(g,net.minecraft.client.resources.language.I18n.get("gui.bmfstown.resident.tab.thoughts"),LEFT,TOP,WIDTH,INK);
+        rule(g,LEFT,TOP+12,WIDTH);
+        if(lines.isEmpty()) g.drawString(font,Component.translatable("gui.bmfstown.resident.thoughts.empty"),LEFT,START,MUTED,false);
+        for(int j=0;j<VISIBLE && j+offset<lines.size();j++) {
+            Line line=lines.get(j+offset);
+            int y=START+j*STEP;
+            g.drawString(font,line.text,LEFT+2,y,line.color,false);
+        }
+        if(max()>0) rail(g,scrollbarX()-host.leftPos(),START,START+VISIBLE*STEP,
+                UiScroll.of(START,VISIBLE*STEP,VISIBLE,lines.size(),offset));
     }
 
+    @Override void tooltip(GuiGraphics g,int mx,int my){
+        int x=Mth.floor(host.panelX(mx))-host.leftPos(), y=Mth.floor(host.panelY(my))-host.topPos()-START;
+        if (x<LEFT || x>=RIGHT || y<0 || y>=VISIBLE*STEP) return;
+        int row=offset+y/STEP;
+        if(row>=lines.size())return;
+        String full=lines.get(row).full();
+        if(font.width(full)>WIDTH-4)
+            g.renderTooltip(font,font.split(Component.literal(full),Math.max(40,Math.min(host.width-24,240))),mx,my);
+    }
+    @Override boolean scroll(double x,double y,double amount) {
+        offset=Mth.clamp(offset-(int)Math.signum(amount)*2,0,max()); return true;
+    }
+    @Override boolean click(double x,double y) {
+        if(max()==0||x<scrollbarX()||x>=scrollbarX()+SCROLLBAR_WIDTH||!bar().contains(y)) return false;
+        grab=(y>=bar().y()&&y<bar().y()+bar().thumb())?bar().grab(y):bar().thumb()/2;
+        return drag(y);
+    }
+    @Override boolean drag(double y) {
+        if(grab<0)return false;
+        offset=bar().drag(y,grab);return true;
+    }
+    @Override void release() { grab=-1; }
 }

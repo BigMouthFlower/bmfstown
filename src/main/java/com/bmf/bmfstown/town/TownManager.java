@@ -185,7 +185,7 @@ public final class TownManager {
                     "msg.bmfstown.town.gone"), true);
             return;
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()), true);
             return;
@@ -213,7 +213,7 @@ public final class TownManager {
         ServerLevel level = player.serverLevel();
         TownSaveData data = TownSaveData.get(level);
         Town town = data.findTown(townId.toString());
-        if (town != null && !town.isMember(player.getUUID())) {
+        if (town != null && !town.canManage(player)) {
             ZoneSelectSessions.cancel(player.getUUID());
             ModNetworking.sendZoneSelectSync(player, false);
             player.displayClientMessage(Component.translatable(
@@ -298,7 +298,7 @@ public final class TownManager {
                     "msg.bmfstown.town.gone"), true);
             return;
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()), true);
             return;
@@ -416,7 +416,7 @@ public final class TownManager {
         ServerLevel level = player.serverLevel();
         TownSaveData data = TownSaveData.get(level);
         Town town = data.findTown(townId.toString());
-        if (town == null || !town.isMember(player.getUUID())) {
+        if (town == null || !town.canManage(player)) {
             ZoneSelectSessions.cancel(player.getUUID());
             ModNetworking.sendZoneSelectSync(player, false);
             player.displayClientMessage(Component.translatable(
@@ -593,7 +593,7 @@ public final class TownManager {
                     "msg.bmfstown.town.gone"), true);
             return;
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()), true);
             return;
@@ -661,7 +661,7 @@ public final class TownManager {
                     "msg.bmfstown.town.gone"), true);
             return;
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()), true);
             return;
@@ -718,7 +718,7 @@ public final class TownManager {
                     "msg.bmfstown.town.gone"), true);
             return;
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()), true);
             return;
@@ -1161,7 +1161,7 @@ public final class TownManager {
                     "msg.bmfstown.town.gone"), true);
             return;
         }
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()), true);
             return;
@@ -1366,7 +1366,7 @@ public final class TownManager {
         ServerLevel level = player.serverLevel();
         TownSaveData data = TownSaveData.get(level);
         for (Town town : data.allTowns()) {
-            if (!town.isMember(player.getUUID())) {
+            if (!town.canManage(player)) {
                 continue;
             }
             java.util.List<Building> list = town.buildingsForWrite();
@@ -1451,7 +1451,7 @@ public final class TownManager {
             if (b == null) {
                 continue;
             }
-            if (!town.isMember(player.getUUID())) {
+            if (!town.canManage(player)) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.town.not_member", town.name()), false);
                 return;
@@ -1487,7 +1487,7 @@ public final class TownManager {
             if (town.findBuilding(buildingId) == null) {
                 continue;
             }
-            if (!town.isMember(player.getUUID())) {
+            if (!town.canManage(player)) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.town.not_member", town.name()), false);
                 return;
@@ -1533,9 +1533,9 @@ public final class TownManager {
 
         TownSaveData data = TownSaveData.get(player.serverLevel());
         if (targetId.startsWith("T:")) {
-            // 领地权限：城镇/子区域/区块的改名都要求是该镇成员
+            // 城镇、子区域和区块改名都按实际所属镇复核管理权。
             Town town = data.findTown(targetId.substring(2));
-            if (town != null && !town.isMember(player.getUUID())) {
+            if (town != null && !town.canManage(player)) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.town.not_member", town.name()), false);
                 return;
@@ -1546,7 +1546,7 @@ public final class TownManager {
         } else if (targetId.startsWith("Z:")) {
             // 改子区域：townId 不参与查找，按 zoneId 全域找
             Town host = findZoneHost(data, targetId.substring(2));
-            if (host != null && !host.isMember(player.getUUID())) {
+            if (host != null && !host.canManage(player)) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.town.not_member", host.name()), false);
                 return;
@@ -1557,7 +1557,7 @@ public final class TownManager {
         } else if (targetId.startsWith("B:")) {
             // 改城镇区块名（v0.9.1）：townId 不参与查找，全域按区块 id 找
             Town host = findBlockHost(data, targetId.substring(2));
-            if (host != null && !host.isMember(player.getUUID())) {
+            if (host != null && !host.canManage(player)) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.town.not_member", host.name()), false);
                 return;
@@ -1602,7 +1602,7 @@ public final class TownManager {
                     break;
                 }
             }
-            if (host != null && !host.isMember(player.getUUID())) {
+            if (host != null && !host.canManage(player)) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.town.not_member", host.name()), false);
                 return;
@@ -1613,7 +1613,7 @@ public final class TownManager {
             for (Town town : data.allTowns()) {
                 for (TownZone block : town.townBlocks()) {
                     if (targetId.substring(2).equals(block.id().toString())) {
-                        if (!town.isMember(player.getUUID())) {
+                        if (!town.canManage(player)) {
                             player.displayClientMessage(Component.translatable(
                                     "msg.bmfstown.town.not_member", town.name()), false);
                             return;

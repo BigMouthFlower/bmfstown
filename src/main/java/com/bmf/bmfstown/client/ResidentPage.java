@@ -18,7 +18,7 @@ abstract class ResidentPage {
     final ResidentMenu menu;
     final Minecraft minecraft;
     final Font font;
-    static final int imageWidth = ResidentMenu.GUI_WIDTH;
+    static final int imageWidth = JournalLayout.WIDTH;
     static final int ROW_H = ResidentMenu.STATS_ROW_H;
     static final int TEXT_PAD = 10;
     static final int SCROLLBAR_WIDTH = 4;
@@ -49,7 +49,7 @@ abstract class ResidentPage {
     }
 
     final int scrollbarX() {
-        return host.leftPos() + imageWidth - 5 - SCROLLBAR_WIDTH;
+        return host.leftPos() + 424;
     }
 
     static String humanSpan(int days) {

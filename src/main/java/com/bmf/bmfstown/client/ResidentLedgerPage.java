@@ -2,6 +2,8 @@ package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.calendar.TownCalendar;
 import com.bmf.bmfstown.client.ui.UiTheme;
+import com.bmf.bmfstown.client.ui.UiScroll;
+import static com.bmf.bmfstown.client.ResidentJournalPaper.*;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -34,7 +36,7 @@ final class ResidentLedgerPage extends ResidentPage {
     private int[] statsPrevBtnRel;
     private int[] statsNextBtnRel;
 
-    @Override int preferredHeight() { return STATS_GUI_HEIGHT; }
+    @Override int preferredHeight() { return 264; }
 
     @Override
     void enter() {
@@ -47,6 +49,7 @@ final class ResidentLedgerPage extends ResidentPage {
 
     @Override public void resize() {
         storyButton = statsModeBtnRel = statsPrevBtnRel = statsNextBtnRel = null;
+        release();
     }
 
     @Override void leave() {
@@ -71,12 +74,12 @@ final class ResidentLedgerPage extends ResidentPage {
         if (resident == null) {
             return;
         }
-        int rowY = ResidentMenu.PANEL_Y + ResidentMenu.STATS_TOP_PAD;
-        int left = TEXT_PAD;
-        int right = this.imageWidth - TEXT_PAD;
+        int rowY = TOP;
+        int left = LEFT;
+        int right = RIGHT;
 
         if (story != null) {
-            story.draw(gfx, font, left, rowY, right - left, STATS_GUI_HEIGHT - rowY - 4,
+            story.draw(gfx, font, left, rowY, right - left, BOTTOM - rowY,
                     mouseX - host.leftPos(), mouseY - host.topPos(), () -> story = null);
             return;
         }
@@ -110,7 +113,7 @@ final class ResidentLedgerPage extends ResidentPage {
         String name = font.width(fullName) <= nameSpace ? fullName
                 : font.plainSubstrByWidth(fullName, Math.max(0, nameSpace - font.width("…"))) + "…";
         statsNameWidth = name.equals(fullName) ? 0 : nameSpace;
-        gfx.drawString(this.font, name, left, rowY, INVENTORY.title(), false);
+        gfx.drawString(this.font, name, left, rowY, INK, false);
         // 用 ResidentMenu.STATS_ROW_H 而不是本类通用的 ROW_H：纵向的账
         // （STATS_GUI_HEIGHT）是按 STATS_ROW_H 算的，绘制必须同源，
         // 否则哪天有人调了 ROW_H，文字会溢出面板而高度断言照样绿。
@@ -119,7 +122,7 @@ final class ResidentLedgerPage extends ResidentPage {
         ModNetworking.LedgerDataPayload ledger = ClientLedgerState.of(resident.getId());
         if (ledger == null) {
             gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
-                    left, rowY, INVENTORY.muted(), false);
+                    left, rowY, MUTED, false);
             return;
         }
 
@@ -159,7 +162,7 @@ final class ResidentLedgerPage extends ResidentPage {
         // 三段位移必须与 ResidentMenu.STATS_DIVIDER_H 的构成一致（上留+线+下留），
         // 否则高度算式与绘制不同源，调了任一侧都会悄悄错位。
         rowY += ResidentMenu.STATS_DIVIDER_TOP;
-        CHARCOAL.well(gfx, left - 5, rowY, right - left + 10, host.imageHeight() - rowY - 5);
+        rule(gfx, left, rowY, right-left);
         rowY += 1 + ResidentMenu.STATS_DIVIDER_BOTTOM;
 
         // ---- 统计项：按次数降序，零项不画 ----
@@ -172,16 +175,22 @@ final class ResidentLedgerPage extends ResidentPage {
                 new java.util.ArrayList<>(ledger.stats().entrySet());
         entries.removeIf(e -> e.getValue() == null || e.getValue() <= 0
                 || com.bmf.bmfstown.town.GraveText.isDateDerived(e.getKey()));
+        statMax=0;
         if (entries.isEmpty()) {
             gfx.drawString(this.font,
-                    I18n.get("gui.bmfstown.resident.stats.none"), left, rowY, CHARCOAL.muted(), false);
+                    I18n.get("gui.bmfstown.resident.stats.none"), left, rowY, MUTED, false);
             return;
         }
         entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
 
+
+        int capacity = Math.max(1,(BOTTOM - rowY) / ResidentMenu.STATS_ROW_H);
+        this.statsRailTop=rowY; this.statsCapacity=capacity;
+        statMax = Math.max(0, entries.size()-capacity);
+        statScroll = Mth.clamp(statScroll,0,statMax);
         int shown = 0;
-        for (java.util.Map.Entry<String, Integer> e : entries) {
-            if (shown >= STATS_VISIBLE) {
+        for (java.util.Map.Entry<String, Integer> e : entries.subList(statScroll,entries.size())) {
+            if (shown >= capacity) {
                 break;
             }
             String label = I18n.get("gui.bmfstown.resident.stats.k." + e.getKey());
@@ -193,12 +202,14 @@ final class ResidentLedgerPage extends ResidentPage {
             rowY = drawLedgerRow(gfx, left, right, rowY, label, e.getValue());
             shown++;
         }
+        if (statMax>0) rail(gfx,scrollbarX()-host.leftPos(),statsRailTop,BOTTOM,
+                UiScroll.of(statsRailTop, BOTTOM-statsRailTop, statsCapacity,entries.size(),statScroll));
     }
 
     /** 画一行"标签 …… 数值"，返回下一行的 y。 */
     private int drawLedgerRow(GuiGraphics gfx, int left, int right, int rowY,
             String label, int value) {
-        return drawLedgerRow(gfx, left, right, rowY, label, String.valueOf(value), CHARCOAL);
+        return drawLedgerRow(gfx, left, right, rowY, label, String.valueOf(value), INVENTORY);
     }
 
     /** 数值可以是格式化过的文本（"29 年 47 天"），不一定是裸整数。 */
@@ -210,9 +221,10 @@ final class ResidentLedgerPage extends ResidentPage {
     private int drawLedgerRow(GuiGraphics gfx, int left, int right, int rowY,
             String label, String value, UiTheme theme) {
         int split = Math.max(left + 44, right - font.width(value));
-        host.drawFittedInfoText(gfx, label, left, rowY, split - left - 4, theme.muted());
-        host.drawFittedInfoText(gfx, value, split, rowY, right - split, theme.ink());
+        host.drawFittedInfoText(gfx, label, left, rowY, split - left - 4, MUTED);
+        host.drawFittedInfoText(gfx, value, split, rowY, right - split, INK);
         // 与 STATS_GUI_HEIGHT 的算式同源（ResidentMenu.STATS_ROW_H）
+        rule(gfx,left,rowY+11,right-left);
         return rowY + ResidentMenu.STATS_ROW_H;
     }
 
@@ -229,29 +241,29 @@ final class ResidentLedgerPage extends ResidentPage {
         // 翻页期间不能用旧页内容冒充新页，也不让旧按钮继续叠发请求。
         this.statsPrevBtnRel = null;
         this.statsNextBtnRel = null;
-        int bottom = host.imageHeight() - 20;
-        CHARCOAL.well(gfx, left - 5, rowY + 1, right - left + 10, bottom - rowY - 1);
+        int bottom = BOTTOM - 18;
+        rule(gfx, left, rowY+1, right-left);
         rowY += 5;
         if (ledger.experiencePage() != this.statsExperiencePage) {
             gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
-                    left, rowY, CHARCOAL.muted(), false);
+                    left, rowY, MUTED, false);
             return;
         }
         if (ledger.experienceTotal() <= 0) {
             gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.none"),
-                    left, rowY, CHARCOAL.muted(), false);
+                    left, rowY, MUTED, false);
             return;
         }
 
         if (laidOutLedger != ledger || !experienceLines.matches(font, right - left)) {
             laidOutLedger = ledger;
             experienceScroll = 0;
-            experienceLines = new StoryPanel.Reading(font, right - left, CHARCOAL);
+            experienceLines = new StoryPanel.Reading(font, right - left, UiTheme.PAPER);
             for (var row : ledger.experiences()) {
                 var date = new TownCalendar.CalendarDate(row.year(), row.month(), row.day(), row.day() - 1);
                 String label = "gui.bmfstown.resident.stats." + (row.milestone() ? "milestone" : "event");
                 experienceLines.dates(date, row.deathDate(), label);
-                experienceLines.body(row.text(), CHARCOAL.ink());
+                experienceLines.body(row.text(), INK);
             }
         }
         maxExperienceScroll = experienceLines.draw(gfx, left, rowY, bottom - 3, experienceScroll);
@@ -261,7 +273,8 @@ final class ResidentLedgerPage extends ResidentPage {
 
     private ModNetworking.LedgerDataPayload laidOutLedger;
     private StoryPanel.Reading experienceLines;
-    private int experienceScroll, maxExperienceScroll, statsNameWidth;
+    private int experienceScroll, maxExperienceScroll, statsNameWidth, statScroll, statMax;
+    private int statsRailTop, statsCapacity, statsGrab=-1;
 
     /** 当前经历总条数对应的页数（至少 1 页，避免除零/负页码）。 */
     private static int statsExperiencePages(int total) {
@@ -281,13 +294,13 @@ final class ResidentLedgerPage extends ResidentPage {
         int page = this.statsExperiencePage;
 
         int buttonH = 12;
-        int buttonY = host.imageHeight() - 17;
+        int buttonY = BOTTOM - 14;
         String prevLabel = I18n.get("gui.bmfstown.resident.stats.prev");
         String nextLabel = I18n.get("gui.bmfstown.resident.stats.next");
         int prevW = this.font.width(prevLabel) + 8;
         int nextW = this.font.width(nextLabel) + 8;
-        int prevX = TEXT_PAD;
-        int nextX = this.imageWidth - TEXT_PAD - nextW;
+        int prevX = LEFT;
+        int nextX = RIGHT - nextW;
         this.statsPrevBtnRel = new int[]{prevX, buttonY, prevW, buttonH};
         this.statsNextBtnRel = new int[]{nextX, buttonY, nextW, buttonH};
 
@@ -307,16 +320,16 @@ final class ResidentLedgerPage extends ResidentPage {
                 nextLabel, nextHover, nextOn);
 
         String indicator = (page + 1) + " / " + pages;
-        int ix = (this.imageWidth - this.font.width(indicator)) / 2;
-        gfx.drawString(this.font, indicator, ix, buttonY + 2, INVENTORY.muted(), false);
+        int ix = LEFT + (WIDTH - this.font.width(indicator)) / 2;
+        gfx.drawString(this.font, indicator, ix, buttonY + 2, MUTED, false);
     }
 
     /** 面板内的小文字按钮（与原版风格一致的三层棱边）。 */
     private void drawStatsMiniButton(GuiGraphics gfx, int x, int y, int w, int h,
             String label, boolean hovered, boolean enabled) {
-        INVENTORY.button(gfx, x, y, w, h, hovered, enabled);
+        com.bmf.bmfstown.client.ui.JournalArt.button(gfx,x,y,w,h,hovered,enabled,"plain");
         gfx.drawString(this.font, label, x + 4, y + 2,
-                enabled ? INVENTORY.ink() : INVENTORY.disabled(), false);
+                enabled ? (hovered ? INK : 0xfff7e9d5) : MUTED, false);
     }
 
     private static String birthdayText(int year, int month, int day) {
@@ -366,9 +379,23 @@ final class ResidentLedgerPage extends ResidentPage {
             }
         }
 
+        if (!statsExperienceMode && statMax>0 && mouseX>=scrollbarX() && mouseX<scrollbarX()+SCROLLBAR_WIDTH) {
+            UiScroll b=statsBar();
+            if (b.contains(mouseY)) {
+                statsGrab=mouseY>=b.y() && mouseY<b.y()+b.thumb()?b.grab(mouseY):b.thumb()/2;
+                return drag(mouseY);
+            }
+        }
         return false;
     }
 
+    private UiScroll statsBar() { return UiScroll.of(host.topPos()+statsRailTop,
+            BOTTOM-statsRailTop,statsCapacity,statsCapacity+statMax,statScroll); }
+    @Override boolean drag(double y) {
+        if (statsGrab<0) return false;
+        statScroll=statsBar().drag(y,statsGrab); return true;
+    }
+    @Override void release(){statsGrab=-1;}
     @Override
     boolean scroll(double mouseX, double mouseY, double scrollY) {
         if (story != null) {
@@ -380,15 +407,16 @@ final class ResidentLedgerPage extends ResidentPage {
             return true;
         }
 
-        return false;
+        statScroll = Mth.clamp(statScroll - (int)Math.signum(scrollY),0,statMax);
+        return statMax > 0;
     }
 
     @Override
     void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
         if (story == null && statsNameWidth > 0 && menu.getResident() != null) {
-            int top = host.topPos() + ResidentMenu.PANEL_Y + ResidentMenu.STATS_TOP_PAD;
+            int top = host.topPos() + TOP;
             if (host.panelY(mouseY) >= top && host.panelY(mouseY) < top + ResidentMenu.STATS_ROW_H
-                    && host.panelX(mouseX) >= host.leftPos() + TEXT_PAD && host.panelX(mouseX) < host.leftPos() + TEXT_PAD + statsNameWidth) {
+                    && host.panelX(mouseX) >= host.leftPos() + LEFT && host.panelX(mouseX) < host.leftPos() + LEFT + statsNameWidth) {
                 gfx.renderTooltip(font, font.split(menu.getResident().getName(), Math.min(220, host.width - 40)),
                         mouseX, mouseY);
                 return;

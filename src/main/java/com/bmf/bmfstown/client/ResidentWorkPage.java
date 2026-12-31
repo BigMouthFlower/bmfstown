@@ -9,6 +9,7 @@ import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.network.ModNetworking;
 import java.util.ArrayList;
 import java.util.List;
+import com.bmf.bmfstown.client.ui.JournalArt;
 import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.language.I18n;
@@ -22,35 +23,19 @@ import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 final class ResidentWorkPage extends ResidentPage {
     ResidentWorkPage(ResidentScreen host) { super(host); }
 
+    private static final int LEFT = 24, RIGHT = 178, RIGHT_W = 250;
+    private static final int imageWidth = 126;
+    private int leftX() { return host.leftPos() + LEFT; }
+    private int jobTrackX() { return leftX() + imageWidth - 5 - SCROLLBAR_WIDTH; }
+    private final List<ControlTip> controlTips = new ArrayList<>();
+    private record ControlTip(int x, int y, int w, int h, Component text) {}
     private final ResidentOrders orders = new ResidentOrders(host);
     final ResidentPerks perks = new ResidentPerks(this);
 
-    // Only the scholar has real slots below the skill tree. The other jobs end at
-    // their last visible row; never move the scholar's vanilla inventory coordinates.
-    @Override int preferredHeight() {
-        var job = currentProfession();
-        if (job == null || job == ProfessionType.NONE) {
-            int lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), imageWidth - 24).size();
-            return workListBottom() + 32 + 12 * lines;
-        }
-        int base;
-        if (job == ProfessionType.SCHOLAR) base = ResidentMenu.GUI_HEIGHT;
-        else if (job == ProfessionType.BOOKKEEPER) base = skillTop() + 37;
-        else if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) base = productionStatusY() + 15;
-        else base = perks.perkAreaBottom() + 6;
-        return Math.max(base, workHintY(job) + 12);
-    }
-
-    /** A uniform status hint line reserved below each profession's work controls. */
-    private int workHintY(ProfessionType job) {
-        if (job == ProfessionType.SCHOLAR) return ResidentMenu.GUI_HEIGHT + 2;
-        if (job == ProfessionType.BOOKKEEPER) return skillTop() + 32;
-        if (TownProduction.isProducer(job) || job == ProfessionType.STONEMASON) return productionStatusY() + 10;
-        return perks.perkAreaBottom() + 3;
-    }
-
-    private static final int SCHOLAR_MODE_X = 80;
-    private static final int SCHOLAR_MODE_W = ResidentMenu.GUI_WIDTH - 90;
+    @Override int preferredHeight() { return 264; }
+    private int workHintY(ProfessionType job) { return 145; }
+    private static final int SCHOLAR_MODE_X = 35;
+    private static final int SCHOLAR_MODE_W = imageWidth - 40;
 
     private int scholarCopyW() {
         return (SCHOLAR_MODE_W - WORK_BTN_GAP) / 2;
@@ -64,15 +49,7 @@ final class ResidentWorkPage extends ResidentPage {
         return SCHOLAR_MODE_W - scholarCopyW() - WORK_BTN_GAP;
     }
 
-    // The tavernkeeper and blacksmith have a skill but no manual job actions.
-    int skillTop() {
-        var job = currentProfession();
-        if (job == ProfessionType.BLACKSMITH) return workButtonsTop() + WORK_BTN_H + 5;
-        if (job == ProfessionType.BOOKKEEPER) return workButtonsTop() + 3 * (WORK_BTN_H + WORK_BTN_GAP) + 3;
-        return job == ProfessionType.TAVERNKEEP
-                ? workListBottom() + 5 : ResidentMenu.STATS_Y;
-    }
-
+    int skillTop() { return 30; }
     @Override boolean modal() { return orders.open(); }
     @Override boolean back() { return orders.back(); }
     @Override void leave() { orders.dismiss(); release(); }
@@ -103,21 +80,25 @@ final class ResidentWorkPage extends ResidentPage {
 
     @Override void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
         if (orders.open()) return;
+        int x = (int)host.panelX(mouseX) - host.leftPos(), y = (int)host.panelY(mouseY) - host.topPos();
+        for (var tip : controlTips) {
+            if (x >= tip.x && x < tip.x + tip.w && y >= tip.y && y < tip.y + tip.h) {
+                host.renderScreenTooltip(gfx, List.of(tip.text), mouseX, mouseY);
+                return;
+            }
+        }
         var resident = this.menu.getResident();
         var job = currentProfession();
-        if (resident != null && job != null && job != ProfessionType.NONE) {
-            int x = mouseX - host.leftPos(), y = mouseY - host.topPos() - workHintY(job);
-            if (x >= 8 && x < imageWidth - 8 && y >= 0 && y < 10) {
-                Component reason = WorkReasons.get(resident);
-                if (!reason.getString().isEmpty()) {
-                    host.renderScreenTooltip(gfx, List.of(reason), mouseX, mouseY);
-                    return;
-                }
+        if (resident != null && job != null && job != ProfessionType.NONE && x >= RIGHT && x < RIGHT + RIGHT_W
+                && y >= workHintY(job) && y < workHintY(job)+10) {
+            Component reason = WorkReasons.get(resident);
+            if (reason != null && !reason.getString().isEmpty()) {
+                host.renderScreenTooltip(gfx, List.of(reason), mouseX, mouseY);
+                return;
             }
         }
         perks.tooltip(gfx, mouseX, mouseY);
     }
-
     private int drawSegment(GuiGraphics gfx, int x, int y, String text, int color) {
         if (!text.isEmpty()) {
             gfx.drawString(this.font, text, x, y, color, false);
@@ -128,7 +109,7 @@ final class ResidentWorkPage extends ResidentPage {
     /** 18px item well beside (not over) the order button. */
     private void drawOrderSlot(GuiGraphics gfx, int rowY, ItemStack stack, int mouseX, int mouseY) {
         int x = imageWidth - 23, y = rowY - 2;
-        boolean over = !orders.open() && mouseX >= host.leftPos() + x && mouseX < host.leftPos() + x + 18
+        boolean over = !orders.open() && mouseX >= leftX() + x && mouseX < leftX() + x + 18
                 && mouseY >= host.topPos() + rowY && mouseY < host.topPos() + rowY + WORK_BTN_H;
         INVENTORY.well(gfx, x, y, 18, 18);
         if (over) gfx.fill(x + 1, y + 1, x + 17, y + 17, INVENTORY.surface());
@@ -143,7 +124,7 @@ final class ResidentWorkPage extends ResidentPage {
     private void renderEfficiency(GuiGraphics gfx, ProfessionType job,
                                   int y, int mouseX, int mouseY) {
         var snap = this.menu.efficiencySnapshot(job);
-        int left = 8;
+        int left = RIGHT;
         String label = I18n.get("gui.bmfstown.resident.work.efficiency_label");
         if (snap == null) {
             drawSegment(gfx, left, y, label + ": …", INVENTORY.muted());
@@ -178,18 +159,17 @@ final class ResidentWorkPage extends ResidentPage {
         }
         formula.append(" = ").append(percent);
         String text = formula.toString();
-        int width = this.font.width(text);
-        float scale = Math.min(1.0F, (float)(this.imageWidth - 2 * left) / Math.max(1, width));
-        int color = result.total() < 1 ? INVENTORY.negative() : INVENTORY.positive();
-        // Keep the full formula, including for narrow panels or many active multipliers.
-        gfx.pose().pushPose();
-        gfx.pose().translate(left, y + 4 * (1 - scale), 0);
-        gfx.pose().scale(scale, scale, 1);
-        gfx.drawString(this.font, text, 0, 0, color, false);
-        gfx.pose().popPose();
+        int color = result.total() < 1 ? 0xff933a19 : 0xff285848;
+        var lines = font.split(Component.literal(text), RIGHT_W);
+        for (int i=0; i<Math.min(2, lines.size()); i++) {
+            if (i==1 && lines.size()>2) {
+                gfx.drawString(font, "… = " + percent, left, y+10, color,false);
+            } else gfx.drawString(font, lines.get(i), left, y+i*10, color, false);
+        }
         int x = mouseX - host.leftPos(), my = mouseY - host.topPos();
-        if (orders.open() || x < left || x >= left + (int)Math.ceil(width * scale) || my < y || my >= y + 10) return;
-        host.renderScreenTooltip(gfx, tips, mouseX, host.topPos() + y + 25);
+        if (orders.open() || x < left || x >= left+RIGHT_W || my < y || my >= y+20) return;
+        tips.add(0, Component.literal(text));
+        host.renderScreenTooltip(gfx, tips, mouseX, mouseY);
     }
 
     // ==========================================================
@@ -221,7 +201,7 @@ final class ResidentWorkPage extends ResidentPage {
 
     /** 工作页职业行起始 y（GUI 相对）：选框顶 + 内边距。 */
     private int workRowTop() {
-        return ResidentMenu.PANEL_Y + 2;
+        return 133;
     }
 
     /** 工作页职业选框的底（GUI 相对）：行区 + 内边距。 */
@@ -231,7 +211,7 @@ final class ResidentWorkPage extends ResidentPage {
 
     /** 工作模式按钮区的起始 y（GUI 相对）：选框下方留 4px 空隙。 */
     private int workButtonsTop() {
-        return workListBottom() + 4;
+        return 176;
     }
 
 
@@ -281,7 +261,7 @@ final class ResidentWorkPage extends ResidentPage {
     }
 
     private int productionStatusY() {
-        return perks.perkAreaBottom() + 3;
+        return 219;
     }
 
     ProfessionType currentProfession() {
@@ -297,9 +277,10 @@ final class ResidentWorkPage extends ResidentPage {
 
     @Override
     void background(GuiGraphics gfx, int mouseX, int mouseY) {
-        int x = host.leftPos();
+        int x = leftX();
         int y = host.topPos();
-        CHARCOAL.well(gfx, x + 4, y + workRowTop() - 1, imageWidth - 8, VISIBLE_PROF_ROWS * ROW_H + 2);
+        JournalArt.sprite(gfx, "journal-work-notes",host.leftPos(),y,480,264);
+
 
         // ---- 职业列表（滚动窗口：可见 3 行，其余滚轮翻；数据层过滤锁定职业） ----
         var professions = selectableProfessions();
@@ -314,11 +295,14 @@ final class ResidentWorkPage extends ResidentPage {
             }
             int rowY = y + workRowTop() + v * ROW_H;
             boolean cur = current != null && professions.get(i) == current;
-            boolean hovered = !orders.open() && mouseX >= x + 5 && mouseX < scrollbarX()
+            boolean hovered = !orders.open() && mouseX >= x + 5 && mouseX < jobTrackX()
                     && mouseY >= rowY && mouseY < rowY + ROW_H;
-            CHARCOAL.row(gfx, x + 5, rowY, scrollbarX() - x - 5, ROW_H, hovered, cur);
+            if(cur || hovered) {
+                gfx.fill(x+5,rowY,jobTrackX(),rowY+ROW_H,cur?0xffdbe5e6:0xffeadfc9);
+                if(cur) gfx.fill(x+5,rowY,x+7,rowY+ROW_H,0xff345d79);
+            }
         }
-        drawScroll(gfx, jobBar(professions.size()));
+        JournalArt.scroll(gfx, jobTrackX(), jobBar(professions.size()));
 
         // ---- 工作模式按钮（互斥：激活的那个亮起并描边）----
         // 只有当前职业有"工作方式"时才画（无业 = 什么都没有）。
@@ -326,11 +310,6 @@ final class ResidentWorkPage extends ResidentPage {
         if (current == ProfessionType.SCHOLAR) {
             // 学者：书稿槽（左）＋装帧入口，右侧写书/抄书
             // 切换按钮，下方进度条（当前模式的 WIP）
-            int slotY = y + ResidentMenu.WIP_SLOT_Y;
-            int slotX = x + ResidentMenu.WIP_SLOT_X;
-            int copyX = x + ResidentMenu.COPY_SLOT_X;
-            INVENTORY.well(gfx, slotX - 1, slotY - 1, 18, 18);
-            INVENTORY.well(gfx, copyX - 1, slotY - 1, 18, 18);
             drawWorkButton(gfx, x + 5, 27, y + workButtonsTop(), false, mouseX, mouseY);
             // 模式按钮（按下的样子 = 当前所处模式）：抄书打开选书；写书直接退出抄书。
             boolean copyMode = currentWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY.ordinal();
@@ -345,7 +324,7 @@ final class ResidentWorkPage extends ResidentPage {
                         false, mouseX, mouseY);
                 barRight = practiceButtonX() - WORK_BTN_GAP;
             }
-            CHARCOAL.well(gfx, x + 5, barY, barRight - 5, WORK_BTN_H);
+            gfx.fill(x+5,barY,x+barRight,barY+WORK_BTN_H,0xffdfd4b9);
         } else if (workControlsVisible() && current != ProfessionType.TAVERNKEEP
                 && current != ProfessionType.BLACKSMITH) {
             int workMode = currentWorkMode();
@@ -361,7 +340,7 @@ final class ResidentWorkPage extends ResidentPage {
                 boolean townOrders = resident.getArchive().takesTownOrders();
                 drawWorkButton(gfx, bx, half, followY, resident.workerEnabledSynced(), mouseX, mouseY);
                 drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, followY, townOrders, mouseX, mouseY);
-                if (townOrders) INVENTORY.button(gfx, bx, guardY, bw, WORK_BTN_H, false, false);
+                if (townOrders) JournalArt.button(gfx,bx,guardY,bw,WORK_BTN_H,false,false,"plain");
                 else drawWorkButton(gfx, bx, orderButtonWidth(false), guardY, false, mouseX, mouseY);
             } else if(current == ProfessionType.WARRIOR){
                 int half=(bw-WORK_BTN_GAP)/2;
@@ -398,7 +377,7 @@ final class ResidentWorkPage extends ResidentPage {
                                 boolean active, int mouseX, int mouseY) {
         boolean hovered = !orders.open() && mouseX >= x && mouseX < x + w
                 && mouseY >= y && mouseY < y + WORK_BTN_H;
-        drawOption(gfx, x, y, w, WORK_BTN_H, hovered, active);
+        JournalArt.button(gfx,x,y,w,WORK_BTN_H,hovered,true,active?"blue":"plain");
     }
 
     /** Same raised silhouette on mode selectors in the page and its order dialogs. */
@@ -407,11 +386,14 @@ final class ResidentWorkPage extends ResidentPage {
     }
 
     static int optionInk(boolean active) {
-        return active ? CHARCOAL.positive() : INVENTORY.ink();
+        return active ? 0xfff8f0dc : 0xff36291e;
     }
 
     @Override
     void labels(GuiGraphics gfx, int mouseX, int mouseY) {
+        controlTips.clear();
+        gfx.pose().pushPose();
+        gfx.pose().translate(LEFT,0,0);
         Resident resident = this.menu.getResident();
         // ---- 职业行文字（滚动窗口，与背景层同一偏移；数据层过滤锁定职业） ----
         var professions = selectableProfessions();
@@ -424,9 +406,10 @@ final class ResidentWorkPage extends ResidentPage {
             int rowY = workRowTop() + v * ROW_H + 3;
             boolean cur = current != null && professions.get(i) == current;
             String label = I18n.get(professions.get(i).displayName());
-            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, 8, rowY - 1, cur);
-            host.drawFittedInfoText(gfx, label, 20, rowY, scrollbarX() - host.leftPos() - 23,
-                    cur ? CHARCOAL.title() : CHARCOAL.ink());
+            if(cur) gfx.drawString(font, "✓",8,rowY,0xff245778,false);
+            host.drawFittedInfoText(gfx, label, 20, rowY, jobTrackX() - leftX() - 23,
+                    cur ? 0xff245778 : 0xff36291e);
+            if(font.width(label)>jobTrackX()-leftX()-23) controlTips.add(new ControlTip(LEFT+5,rowY-3,imageWidth-10,ROW_H,Component.literal(label)));
         }
 
         // ---- 按钮文字（水平居中）——仅当前职业有工作控件时渲染 ----
@@ -435,7 +418,7 @@ final class ResidentWorkPage extends ResidentPage {
             if (current == ProfessionType.NONE) {
                 int available = imageWidth - 24;
                 var lines = font.split(Component.translatable("gui.bmfstown.resident.no_profession"), available);
-                int mid = (workListBottom() + host.imageHeight()) / 2;
+                int mid = 194;
                 int top = mid - lines.size() * 6;
                 INVENTORY.rule(gfx, 18, top - 9, imageWidth - 36);
                 for (var line : lines) {
@@ -444,6 +427,7 @@ final class ResidentWorkPage extends ResidentPage {
                 }
                 INVENTORY.rule(gfx, 18, top + 5, imageWidth - 36);
             }
+            gfx.pose().popPose();
             return;
         }
         int bw = this.imageWidth - 10;
@@ -488,9 +472,8 @@ final class ResidentWorkPage extends ResidentPage {
                     researchLabel = activePercent + "%";
                 }
             }
-            gfx.drawString(this.font, researchLabel,
-                    barX + (barW - this.font.width(researchLabel)) / 2,
-                    guardY + 3, CHARCOAL.title(), true);
+            drawCenteredInPanel(gfx, researchLabel, barX, barW, guardY + 3, 0xff36291e);
+            host.drawFittedInfoText(gfx,I18n.get("gui.bmfstown.resident.work.manuscripts"),54,219,72,0xff36291e);
             // 不提前 return——段位名+经验栏是各职业共用的尾段骨架
         }
         if (current == ProfessionType.WARRIOR) {
@@ -515,7 +498,7 @@ final class ResidentWorkPage extends ResidentPage {
             int iconSpace = weaponPrefIcon(currentWeaponPref()) == null ? 0 : 18;
             drawCenteredInPanel(gfx, weaponPrefShortLabel(), weaponX + iconSpace,
                     halfW - iconSpace, guardY + 3, INVENTORY.ink());
-            if (mouseX >= host.leftPos() + 5 && mouseX < host.leftPos() + 5 + halfW
+            if (mouseX >= leftX() + 5 && mouseX < leftX() + 5 + halfW
                     && mouseY >= host.topPos() + guardY && mouseY < host.topPos() + guardY + WORK_BTN_H) {
                 host.renderScreenTooltip(gfx, java.util.List.of(
                         Component.translatable("gui.bmfstown.resident.work.guard_btn")),
@@ -528,7 +511,7 @@ final class ResidentWorkPage extends ResidentPage {
                 gfx.renderItem(new net.minecraft.world.item.ItemStack(prefIcon),
                         weaponX + 2, guardY + (WORK_BTN_H - 16) / 2);
             }
-            if (mouseX >= host.leftPos() + weaponX && mouseX < host.leftPos() + weaponX + halfW
+            if (mouseX >= leftX() + weaponX && mouseX < leftX() + weaponX + halfW
                     && mouseY >= host.topPos() + guardY && mouseY < host.topPos() + guardY + WORK_BTN_H) {
                 host.renderScreenTooltip(gfx, java.util.List.of(
                         Component.translatable("gui.bmfstown.resident.work.weapon_pref",
@@ -657,11 +640,12 @@ final class ResidentWorkPage extends ResidentPage {
         }
 
         // ---- 统一状态提示：所有职业工作页预留一行，空内容时不占视觉 ----
+        gfx.pose().popPose();
         if (resident != null && current != null && current != ProfessionType.NONE) {
             Component reason = WorkReasons.get(resident);
             if (reason != null && !reason.getString().isEmpty()) {
-                host.drawFittedInfoText(gfx, reason.getString(), 8, workHintY(current),
-                        imageWidth - 16, 0xff933a19);
+                host.drawFittedInfoText(gfx, reason.getString(), RIGHT, workHintY(current),
+                        RIGHT_W, 0xff933a19);
             }
         }
 
@@ -681,13 +665,13 @@ final class ResidentWorkPage extends ResidentPage {
             // 分段染色：Lv 与段位名随稀有度变色（传奇为动态彩虹），后缀数字保持深灰
             int textY = skillTop() + 1;
             String rank = I18n.get(skill.displayName()) + " " + lv + " " + tierName;
-            int barX = 8;
-            int barY = textY + 11;
-            int barW = this.imageWidth - 16;
-            int suffixWidth = Math.min(font.width(suffix), barW / 2);
-            int rankWidth = barW - suffixWidth - 4;
+            int barX = RIGHT;
+            int barY = textY + 17;
+            int barW = RIGHT_W;
+            int suffixWidth = Math.min(font.width(suffix), 100);
+            int rankWidth = 144;
             host.drawFittedInfoText(gfx, rank, barX, textY, rankWidth, tierColor(tier));
-            host.drawFittedInfoText(gfx, suffix, barX + barW - suffixWidth, textY, suffixWidth, INVENTORY.ink());
+            host.drawFittedInfoText(gfx, suffix, barX + barW - suffixWidth, textY+7, suffixWidth, 0xff36291e);
 
             int barH = 5;
             gfx.fill(barX - 1, barY - 1, barX + barW + 1, barY + barH + 1, 0xFF000000);
@@ -704,15 +688,19 @@ final class ResidentWorkPage extends ResidentPage {
                 gfx.fill(barX, barY, barX + filled, barY + barH, 0xFF7EFC20);
             }
 
-            renderEfficiency(gfx, current, textY + 20, mouseX, mouseY);
-
-            perks.labels(gfx);
+            renderEfficiency(gfx, current, textY + 25, mouseX, mouseY);
+            if (current == ProfessionType.SCHOLAR)
+                {
+                var title = com.bmf.bmfstown.menu.ResidentJournalGeometry.WORK_PLAYER_TITLE;
+                host.drawFittedInfoText(gfx,I18n.get("container.inventory"),title.x(),title.y(),title.width(),0xff245778);
+            }
+            perks.labels(gfx, mouseX, mouseY);
             if (orders.open()) orders.render(gfx, mouseX, mouseY, resident, current);
         }
     }
 
     private int practiceButtonX() {
-        return this.imageWidth - 13 - this.font.width(I18n.get("gui.bmfstown.resident.practice_btn"));
+        return Math.max(52, this.imageWidth - 9 - this.font.width(I18n.get("gui.bmfstown.resident.practice_btn")));
     }
 
     @Nullable
@@ -728,8 +716,28 @@ final class ResidentWorkPage extends ResidentPage {
     }
 
     private void drawCenteredInPanel(GuiGraphics gfx, String text, int x, int w, int y, int color) {
+        var job=currentProfession();
+        if(y==productionStatusY() && job!=null && (TownProduction.isProducer(job)||job==ProfessionType.STONEMASON)) {
+            // Use the empty inventory region of non-scholar pages for the actual workplace/phase text.
+            var lines=font.split(Component.literal(text),160);
+            for (int i=0; i<Math.min(7,lines.size());i++)
+                gfx.drawString(font,lines.get(i),RIGHT-LEFT,160+10*i,0xff685542,false);
+            if(lines.size()>7) gfx.drawString(font,"…",RIGHT-LEFT,230,0xff685542,false);
+            controlTips.add(new ControlTip(RIGHT,160,160,Math.min(80,Math.max(10,lines.size()*10)),Component.literal(text)));
+            return;
+        }
+        boolean townOrderDisabled=job!=null && TownProduction.isProducer(job)
+                && menu.getResident()!=null && menu.getResident().getArchive().takesTownOrders()
+                && y==workButtonsTop()+WORK_BTN_H+WORK_BTN_GAP+3 && x==5;
+        if (y>=workButtonsTop() && y<=workButtonsTop()+2*(WORK_BTN_H+WORK_BTN_GAP)+3
+                && !(job==ProfessionType.SCHOLAR && y==workButtonsTop()+WORK_BTN_H+WORK_BTN_GAP+3 && x==5)
+                && !(job==ProfessionType.STONEMASON && y==workButtonsTop()+3)) color=townOrderDisabled?0xff685542:0xfff8f0dc;
         int available = Math.max(2, w - 4);
         host.drawFittedInfoText(gfx, text, x + Math.max(2, (w - font.width(text)) / 2), y, available, color);
+        if(townOrderDisabled)
+            controlTips.add(new ControlTip(LEFT+x,y-3,w,WORK_BTN_H,Component.translatable("gui.bmfstown.resident.work.town_orders_hint")));
+        else if(font.width(text)>available)
+            controlTips.add(new ControlTip(LEFT+x,y-3,w,WORK_BTN_H,Component.literal(text)));
     }
 
     private static String efficiencyPercent(double factor) {
@@ -742,7 +750,7 @@ final class ResidentWorkPage extends ResidentPage {
     boolean click(double mouseX, double mouseY) {
         if (orders.open()) return orders.click(mouseX, mouseY, currentProfession());
 
-        int listX = host.leftPos() + 5;
+        int listX = leftX() + 5;
         int listW = this.imageWidth - 10;
 
         var clickedProf = currentProfession();
@@ -750,7 +758,7 @@ final class ResidentWorkPage extends ResidentPage {
 
         int rowTop = host.topPos() + workRowTop();
         int rel = Mth.floor(mouseY - rowTop);
-        if (mouseX >= scrollbarX() && mouseX < scrollbarX() + SCROLLBAR_WIDTH
+        if (mouseX >= jobTrackX() && mouseX < jobTrackX() + SCROLLBAR_WIDTH
                 && rel >= 0 && rel < VISIBLE_PROF_ROWS * ROW_H) {
             var bar = jobBar(selectableProfessions().size());
             if (bar.contains(mouseY)) {
@@ -759,7 +767,7 @@ final class ResidentWorkPage extends ResidentPage {
             }
             return true;
         }
-        if (mouseX >= listX && mouseX < scrollbarX()
+        if (mouseX >= listX && mouseX < jobTrackX()
                 && rel >= 0 && rel < VISIBLE_PROF_ROWS * ROW_H) {
             int index = this.workScroll + rel / ROW_H;
             if (index < selectableProfessions().size()) {
@@ -830,10 +838,10 @@ final class ResidentWorkPage extends ResidentPage {
         }
         if (workControlsVisible() && clickedProf == ProfessionType.SCHOLAR) {
             int toggleY = host.topPos() + workButtonsTop();
-            int bindX = host.leftPos() + 5;
-            int copyX = host.leftPos() + SCHOLAR_MODE_X;
+            int bindX = leftX() + 5;
+            int copyX = leftX() + SCHOLAR_MODE_X;
             int copyW = scholarCopyW();
-            int writeX = host.leftPos() + scholarWriteX();
+            int writeX = leftX() + scholarWriteX();
             int writeW = scholarWriteW();
             if (mouseX >= bindX && mouseX < bindX + 27
                     && mouseY >= toggleY && mouseY < toggleY + WORK_BTN_H) {
@@ -857,12 +865,12 @@ final class ResidentWorkPage extends ResidentPage {
         }
         // ---- 学者：跟随见习按钮（perk 书卡点时出现）→ 打开对口选人列表 ----
         var practiceBook = stalledPracticeBook();
-        if (practiceBook != null && mouseX >= host.leftPos() + practiceButtonX() && mouseX < listX + listW
+        if (practiceBook != null && mouseX >= leftX() + practiceButtonX() && mouseX < listX + listW
                 && mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
             Resident r = this.menu.getResident();
             if (r != null && minecraft != null) {
-                host.closeContainerBeforeSwitch();
-                minecraft.setScreen(new PracticeSelectScreen(r.getId(), practiceBook.perkId(), host.returnPoint()));
+                host.switchAfterClosingContainer(() -> minecraft.setScreen(
+                        new PracticeSelectScreen(r.getId(), practiceBook.perkId(), host.returnPoint())));
             }
             return true;
         }
@@ -913,14 +921,7 @@ final class ResidentWorkPage extends ResidentPage {
         // 上板其余区域是死区（下面躺着被隐藏的格子）——
         // 例外：学者写作/抄写槽是真槽位，点击必须放行给 vanilla 处理
         // （拿起/放回/Shift 搬运都在 super.mouseClicked 里分发）
-        boolean inWipSlot = host.inRect(mouseX, mouseY, ResidentMenu.WIP_SLOT_X, ResidentMenu.WIP_SLOT_Y)
-                || host.inRect(mouseX, mouseY, ResidentMenu.COPY_SLOT_X, ResidentMenu.WIP_SLOT_Y);
-        if (mouseX >= host.leftPos() && mouseX < host.leftPos() + this.imageWidth
-                && mouseY >= host.topPos() && mouseY < host.topPos() + Math.min(host.imageHeight(), ResidentMenu.PLAYER_INV_Y - 4)
-                && !inWipSlot) {
-            return true;
-        }
-
+        // Real mounted scholar slots are passed through to AbstractContainerScreen.
         return false;
     }
 
@@ -930,7 +931,8 @@ final class ResidentWorkPage extends ResidentPage {
             orders.scroll(mouseX, mouseY, scrollY);
             return true;
         }
-        if (perks.scroll(mouseY, scrollY)) return true;
+        if (perks.scroll(mouseX, mouseY, scrollY)) return true;
+        if(mouseX < leftX() || mouseX >= leftX()+imageWidth || mouseY < host.topPos()+workRowTop() || mouseY >= host.topPos()+workListBottom()) return false;
         int max = Math.max(0, selectableProfessions().size() - VISIBLE_PROF_ROWS);
         this.workScroll = Mth.clamp(this.workScroll - (int) Math.signum(scrollY), 0, max);
         return true;

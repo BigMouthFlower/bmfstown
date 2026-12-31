@@ -4,6 +4,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -60,7 +63,7 @@ public class Town {
 
     private final UUID id;
     private String name;
-    /** 创建者名字仅用于展示；授权按 ownerId、成员名单和具体业务规则判断。 */
+    /** 创建者名字仅用于展示，管理权限独立判断。 */
     private final String ownerName;
     /** 所在维度，如 "minecraft:overworld"。跨维度不能选区。 */
     private final String dimension;
@@ -94,7 +97,8 @@ public class Town {
      * 各业务按自己的授权规则判断；例如抢夺要求是镇主或显式登记的成员。
      */
     private final java.util.Map<UUID, String> members = new java.util.HashMap<>();
-    /** 创建者 UUID（解散权限判定）。老档没有此字段（null）——解散回退为全体成员。 */
+    private final java.util.Set<UUID> debugManagers = new java.util.HashSet<>();
+    /** 历史创建者，旧档可能为空。退出后不保留管理权。 */
     private java.util.UUID ownerId;
 
     /**
@@ -210,6 +214,31 @@ public class Town {
     /** 兼容性成员检查：空表时放行；需显式成员身份的业务不能把这个结果当成已登记。 */
     public boolean isMember(java.util.UUID playerId) {
         return this.members.isEmpty() || this.members.containsKey(playerId);
+    }
+
+    /** 记录按镇保存的选择，实际管理时始终复查服务器当前授予的权限。 */
+    boolean setDebugManagement(ServerPlayer player, boolean enabled) {
+        if (!player.hasPermissions(2)) return false;
+        return enabled ? debugManagers.add(player.getUUID()) : debugManagers.remove(player.getUUID());
+    }
+
+    public boolean debugManagement(ServerPlayer player) {
+        return player != null && debugManagers.contains(player.getUUID()) && player.hasPermissions(2);
+    }
+
+    /** 旧档空名单的普通管理规则保持不变。 */
+    public boolean canManage(Player player) {
+        return isMember(player.getUUID()) || player instanceof ServerPlayer sp && debugManagement(sp);
+    }
+
+    /** 延迟执行的委托和手册按实际在线玩家重验，离线调试者不能继续授权。 */
+    public boolean canManage(ServerLevel level, UUID actor) {
+        return isMember(actor) || debugManagers.contains(actor)
+                && debugManagement(level.getServer().getPlayerList().getPlayer(actor));
+    }
+
+    public boolean canManageRoster(ServerPlayer player) {
+        return members.containsKey(player.getUUID()) || debugManagement(player);
     }
 
     /** 保护是否已启用（成员表非空）。 */
@@ -608,6 +637,11 @@ public class Town {
             memberList.add(m);
         }
         tag.put("Members", memberList);
+        if (!debugManagers.isEmpty()) {
+            ListTag debug = new ListTag();
+            for (UUID id : debugManagers) debug.add(net.minecraft.nbt.NbtUtils.createUUID(id));
+            tag.put("DebugManagers", debug);
+        }
         // 工坊登记表（v0.12，城镇级）：容器/岗位坐标（long 数组最省）
         if (!this.workshop.isEmpty()) {
             tag.putLongArray("WorkshopContainers", this.workshop.containers.stream()
@@ -691,6 +725,11 @@ public class Town {
             town.townBlocks.add(TownZone.load(blockList.getCompound(i)));
         }
         town.ownerId = tag.hasUUID("OwnerId") ? tag.getUUID("OwnerId") : null;
+        for (Tag id : tag.getList("DebugManagers", Tag.TAG_INT_ARRAY)) {
+            if (((net.minecraft.nbt.IntArrayTag) id).size() == 4) {
+                town.debugManagers.add(net.minecraft.nbt.NbtUtils.loadUUID(id));
+            }
+        }
         ListTag memberList = tag.getList("Members", Tag.TAG_COMPOUND);
         for (int i = 0; i < memberList.size(); i++) {
             CompoundTag m = memberList.getCompound(i);

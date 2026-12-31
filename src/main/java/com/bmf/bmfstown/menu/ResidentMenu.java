@@ -374,9 +374,9 @@ public class ResidentMenu extends AbstractContainerMenu {
      * 放回/Shift 快捷搬运走原版全套语义。v0.10.3 抄书：写作槽与抄写槽
      * 并排（各 18px + 2px 间隔），右侧留给写书/抄书切换按钮。
      */
-    public static final int WIP_SLOT_X = 34;
-    public static final int COPY_SLOT_X = WIP_SLOT_X + SLOT_SIZE + 2;
-    public static final int WIP_SLOT_Y = 61;
+    public static final int WIP_SLOT_X = ResidentJournalGeometry.WIP_X;
+    public static final int COPY_SLOT_X = ResidentJournalGeometry.COPY_X;
+    public static final int WIP_SLOT_Y = ResidentJournalGeometry.WIP_Y;
 
     /** 写作/抄写槽在 {@code slots} 里的菜单下标（构造时最后两个 add）。 */
     public static final int WIP_SLOT_INDEX = PLAYER_INV_START + 36;
@@ -425,7 +425,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         var oldTownId = this.resident.getIdentity().townId();
         if (oldTownId != null) {
             var oldTown = data.findTown(oldTownId);
-            if (oldTown != null && !oldTown.isMember(player.getUUID())) {
+            if (oldTown != null && !oldTown.canManage(player)) {
                 player.displayClientMessage(net.minecraft.network.chat.Component.translatable("member.bmfstown.denied"), true);
                 return true;
             }
@@ -606,7 +606,7 @@ public class ResidentMenu extends AbstractContainerMenu {
             if (index >= towns.size()) {
                 return true; // 列表刚变过，下标失效：忽略
             }
-            if (!towns.get(index).isMember(player.getUUID())) {
+            if (!towns.get(index).canManage(player)) {
                 player.displayClientMessage(net.minecraft.network.chat.Component.translatable("member.bmfstown.denied"), true);
                 return true;
             }
@@ -817,8 +817,8 @@ public class ResidentMenu extends AbstractContainerMenu {
         // ---- 装备行：6 格横排 ----
         for (int i = 0; i < EQUIP_ORDER.length; i++) {
             EquipmentSlot type = EQUIP_ORDER[i];
-            int x = PANEL_X + i * SLOT_SIZE;
-            int y = PANEL_Y;
+            int x = ResidentJournalGeometry.EQUIP_X + (i % 3) * SLOT_SIZE;
+            int y = ResidentJournalGeometry.EQUIP_Y + (i / 3) * SLOT_SIZE;
             this.addSlot(new EquipmentSlotSlot(this.equipmentContainer, i, x, y, type,
                     equipmentWearer(playerInventory.player)));
         }
@@ -829,8 +829,8 @@ public class ResidentMenu extends AbstractContainerMenu {
             for (int col = 0; col < 9; col++) {
                 int index = row * 9 + col;
                 this.addSlot(new ResidentBagSlot(bag, index,
-                        PANEL_X + col * SLOT_SIZE,
-                        BAG_Y + row * SLOT_SIZE));
+                        ResidentJournalGeometry.BAG_X + col * SLOT_SIZE,
+                        ResidentJournalGeometry.BAG_Y + row * SLOT_SIZE));
             }
         }
 
@@ -841,15 +841,15 @@ public class ResidentMenu extends AbstractContainerMenu {
             for (int col = 0; col < 9; col++) {
                 this.addSlot(new PlayerInvSlot(playerInventory,
                         col + row * 9 + 9,
-                        PANEL_X + col * SLOT_SIZE,
-                        PLAYER_INV_Y + row * SLOT_SIZE));
+                        ResidentJournalGeometry.PLAYER_X + col * SLOT_SIZE,
+                        ResidentJournalGeometry.PLAYER_Y + row * SLOT_SIZE));
             }
         }
 
         // ---- 玩家快捷栏：1 行 × 9 列 ----
         for (int col = 0; col < 9; col++) {
             this.addSlot(new PlayerInvSlot(playerInventory, col,
-                    PANEL_X + col * SLOT_SIZE, HOTBAR_Y));
+                    ResidentJournalGeometry.PLAYER_X + col * SLOT_SIZE, ResidentJournalGeometry.HOTBAR_Y));
         }
 
         // ---- 学者书稿槽 ×2：桥接 resident.writingBook / copyingBook
@@ -959,7 +959,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         var id = resident.getIdentity().townId();
         if (id == null) return false;
         var town = com.bmf.bmfstown.town.TownSaveData.get(player.serverLevel()).findTown(id);
-        return town != null && town.isMember(player.getUUID());
+        return town != null && town.canManage(player);
     }
 
     public int armorAppearanceData() { return residentData.get(DATA_ARMOR_APPEARANCE); }
@@ -983,7 +983,7 @@ public class ResidentMenu extends AbstractContainerMenu {
             return false;
         }
         var town = com.bmf.bmfstown.town.TownSaveData.get(player.serverLevel()).findTown(townId);
-        return town != null && town.isMember(player.getUUID());
+        return town != null && town.canManage(player);
     }
 
     /**
@@ -1024,7 +1024,7 @@ public class ResidentMenu extends AbstractContainerMenu {
         var id = resident.getIdentity().townId();
         if (id == null) return false;
         var town = com.bmf.bmfstown.town.TownSaveData.get(world).findTown(id);
-        return town != null && !town.isMember(viewer.getUUID());
+        return town != null && !town.canManage(viewer);
     }
 
     /** 一律拦住访客容器交互，包括数字键、双击收集、拖拽和快速移动。 */

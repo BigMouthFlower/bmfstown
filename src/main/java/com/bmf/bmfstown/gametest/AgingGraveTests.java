@@ -7,6 +7,7 @@ import com.bmf.bmfstown.entity.domain.AgingRolls;
 import com.bmf.bmfstown.entity.domain.Identity;
 import com.bmf.bmfstown.entity.domain.ResidentLedger;
 import com.bmf.bmfstown.menu.ResidentMenu;
+import com.bmf.bmfstown.menu.ResidentJournalGeometry;
 import com.bmf.bmfstown.town.GraveyardData;
 import com.bmf.bmfstown.town.Town;
 
@@ -487,60 +488,127 @@ public class AgingGraveTests {
     //  页签布局（纯常量断言，防"加页不重算宽度"）
     // ==========================================================
 
-    /** 标题、资料末行与实际可点击槽位之间必须留有间隔。 */
+    /** Verify the fourth-edition paper against the actual LIVE menu slots, not the retired gray panel. */
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 40)
     public static void infoLabelsClearInventorySlots(GameTestHelper helper) {
         var player = helper.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
         var resident = helper.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(), new BlockPos(1, 1, 1));
+        resident.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+        // A live client reads DATA_ARCHIVE, not the server's mutable Identity.
+        // Match AlchemyScaffold's regular fixture path and exercise the actual slot predicate.
+        resident.syncClient();
+        helper.assertTrue(resident.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR,
+                "测试夹具没有发布学者职业快照");
         var menu = new ResidentMenu(1, player.getInventory(), resident);
-        var lastEquip = menu.getSlot(ResidentMenu.BAG_START - 1);
-        var firstBag = menu.getSlot(ResidentMenu.BAG_START);
-        var playerBag = menu.getSlot(ResidentMenu.PLAYER_INV_START);
-        int lineHeight = 9;
-        helper.assertTrue(lastEquip.x + ResidentMenu.SLOT_SIZE <= ResidentMenu.BAG_LABEL_X
-                        && ResidentMenu.BAG_LABEL_X + 36 <= ResidentMenu.GUI_WIDTH - ResidentMenu.PANEL_X
-                        && ResidentMenu.BAG_LABEL_Y + lineHeight < firstBag.y - 1,
-                "镇民背包标题必须放在装备行右侧空位，不得碰到三排物品槽");
-        helper.assertTrue(ResidentMenu.INFO_AGE_Y + lineHeight <= ResidentMenu.INFO_TRAIT_Y
-                        && ResidentMenu.INFO_TRAIT_Y + 11 < ResidentMenu.INFO_INV_LABEL_Y
-                        && ResidentMenu.INFO_INV_LABEL_Y + lineHeight < playerBag.y - 1,
-                "年龄、在镇、特性和伪装按钮不得与物品栏标题或玩家槽位重叠");
+        var info = java.util.List.of(ResidentJournalGeometry.EQUIP_TITLE, ResidentJournalGeometry.BAG_TITLE,
+                ResidentJournalGeometry.PLAYER_TITLE, ResidentJournalGeometry.AGE, ResidentJournalGeometry.TRAIT,
+                ResidentJournalGeometry.TOWN_DAYS, ResidentJournalGeometry.GATTACA,
+                ResidentJournalGeometry.RENAME, ResidentJournalGeometry.PROFILE_NAME, ResidentJournalGeometry.TASK,
+                ResidentJournalGeometry.BACK);
+        var work = java.util.List.of(ResidentJournalGeometry.WORK_PLAYER_TITLE,
+                ResidentJournalGeometry.BACK);
+        var name = ResidentJournalGeometry.PROFILE_NAME;
+        var rename = ResidentJournalGeometry.RENAME;
+        helper.assertTrue(rename.x() >= name.x()+name.width() && rename.x()-name.x()-name.width() <= 5
+                        && rename.y() <= name.y()+2 && rename.y()+rename.height() >= name.y()+9,
+                "重命名须紧邻照片姓名右侧，二者不可重叠或脱离同一行");
+        int prevPage = ResidentMenu.CLIENT_PAGE;
+        try {
+            helper.assertTrue(menu.slots.size() == ResidentMenu.COPY_SLOT_INDEX + 1 && menu.slots.size() == 71,
+                    "真实手账须保留71个菜单槽，不能以新增虚拟槽补布局");
+            // Verify logical inventory identities, even for hidden slots.
+            for (int i = 0; i < menu.slots.size(); i++) {
+                var slot = menu.getSlot(i);
+                helper.assertTrue(slot.index == i, "真实槽序号错位: " + i);
+                if (i >= ResidentMenu.BAG_START && i < ResidentMenu.PLAYER_INV_START)
+                    helper.assertTrue(slot.getContainerSlot() == i - ResidentMenu.BAG_START, "镇民背包索引错位: " + i);
+                if (i >= ResidentMenu.PLAYER_INV_START && i < ResidentMenu.WIP_SLOT_INDEX) {
+                    int local = i - ResidentMenu.PLAYER_INV_START;
+                    helper.assertTrue(slot.getContainerSlot() == (local + 9) % 36, "玩家背包/快捷栏索引错位: " + i);
+                }
+            }
+            for (int page = 0; page <= ResidentMenu.PAGE_KNOWLEDGE; page++) {
+                ResidentMenu.CLIENT_PAGE = page;
+                var labels = page == ResidentMenu.PAGE_INFO ? info
+                        : page == ResidentMenu.PAGE_WORK ? work : java.util.List.<ResidentJournalGeometry.Rect>of();
+                var visible = new java.util.ArrayList<ResidentJournalGeometry.Rect>();
+                for (int i = 0; i < menu.slots.size(); i++) {
+                    var slot = menu.getSlot(i);
+                    boolean expected = page == ResidentMenu.PAGE_INFO && i < ResidentMenu.WIP_SLOT_INDEX
+                            || page == ResidentMenu.PAGE_WORK && i >= ResidentMenu.PLAYER_INV_START;
+                    helper.assertTrue(slot.isActive() == expected, "页面" + page + "槽" + i + "激活异常");
+                    if (!expected) continue;
+                    var box = ResidentJournalGeometry.slot(slot.x, slot.y, page);
+                    helper.assertTrue(box.insidePaper(), "页面" + page + "槽" + i + "越界: " + box);
+                    for (var previous : visible) helper.assertTrue(!box.intersects(previous),
+                            "真实可点击槽互相重叠: " + box + " / " + previous);
+                    for (var label : labels) {
+                        helper.assertTrue(label.insidePaper(), "标题或资料行越出纸面: " + label);
+                        helper.assertTrue(!box.intersects(label),
+                                "资料行或标题遮住实际可点击槽，页面" + page + "索引" + i + ": " + label + " / " + box);
+                    }
+                    for(int tab=0;tab<=ResidentMenu.PAGE_KNOWLEDGE;tab++)
+                        helper.assertTrue(!box.intersects(ResidentJournalGeometry.tab(tab)), "皮签挡住真实槽 " + i);
+                    visible.add(box);
+                }
+                helper.assertTrue(visible.size() == (page == ResidentMenu.PAGE_INFO ? 69 :
+                        page == ResidentMenu.PAGE_WORK ? 38 : 0), "可见真实槽数量错误: " + page);
+            }
+            for(int i=0;i<info.size();i++) for(int j=i+1;j<info.size();j++)
+                helper.assertTrue(!info.get(i).intersects(info.get(j)), "资料标题/年龄/特性/情境操作互相覆盖");
+
+            // The exact same production geometry rejects a moved heading and a moved slot.
+            var firstBag = menu.getSlot(ResidentMenu.BAG_START);
+            var bagBox = ResidentJournalGeometry.slot(firstBag.x, firstBag.y, ResidentMenu.PAGE_INFO);
+            var title = ResidentJournalGeometry.BAG_TITLE;
+            helper.assertTrue(title.x() == bagBox.x() && title.y() + title.height() < bagBox.y(),
+                    "镇民背包标题应位于实际格区上方并留有间隔");
+            var firstPlayer = menu.getSlot(ResidentMenu.PLAYER_INV_START);
+            var workBox = ResidentJournalGeometry.slot(firstPlayer.x, firstPlayer.y, ResidentMenu.PAGE_WORK);
+            var workTitle = ResidentJournalGeometry.WORK_PLAYER_TITLE;
+            helper.assertTrue(workTitle.x() == workBox.x() && workTitle.y()+workTitle.height() <= workBox.y(),
+                    "学者页玩家物品栏没有与原生槽位对齐");
+            var shiftedTitle = title.translate(0, bagBox.y()-title.y());
+            helper.assertTrue(shiftedTitle.intersects(bagBox), "反例未捕捉标题压住真实背包");
+            var shiftedSlot = bagBox.translate(0, title.y()-bagBox.y());
+            helper.assertTrue(title.intersects(shiftedSlot), "反例未捕捉槽位上移压住标题");
+            // The same real menu must deactivate ALL work slots after a synced profession change.
+            resident.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.NONE);
+            resident.syncClient();
+            helper.assertTrue(resident.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.NONE,
+                    "非学者反例没有发布职业快照");
+            ResidentMenu.CLIENT_PAGE = ResidentMenu.PAGE_WORK;
+            for (var slot : menu.slots)
+                helper.assertTrue(!slot.isActive(), "非学者工作页泄漏了可操作槽位 " + slot.index);
+            // Restore normal synced scholar state and prove the native player/storage indices recover.
+            resident.getIdentity().setProfession(com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR);
+            resident.syncClient();
+            helper.assertTrue(resident.getProfession() == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR,
+                    "恢复学者职业后的快照错误");
+            for (var slot : menu.slots)
+                helper.assertTrue(slot.isActive() == (slot.index >= ResidentMenu.PLAYER_INV_START),
+                        "学者恢复后原槽状态错误: " + slot.index);
+        } finally {
+            ResidentMenu.CLIENT_PAGE = prevPage;
+        }
         helper.succeed();
     }
 
-    /**
-     * 七个页签必须塞进面板宽度。
-     *
-     * <p><b>读的是真常量</b>：{@code ResidentMenu.TAB_WIDTHS} / {@code TAB_START_X}
-     * / {@code TAB_GAP} / {@code GUI_WIDTH}。初版在测试里复刻了一份算式，
-     * 改了真数组照样绿——坑72 的原型，已改为直读（坑83）。
-     *
-     * <p>反向验证：把 {@code ResidentMenu.TAB_WIDTHS} 改回
-     * {34,30,30,30,30,30,30} ⇒ 此条红（报出右缘 200 > 176）。
-     */
+    /** Guard the production side-sewn tags instead of the removed top-tab widths. */
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 40)
     public static void tabWidthsFitPanel(GameTestHelper helper) {
-        int[] widths = com.bmf.bmfstown.menu.ResidentMenu.TAB_WIDTHS;
-        int right = com.bmf.bmfstown.menu.ResidentMenu.tabsRightEdge();
-        if (right > com.bmf.bmfstown.menu.ResidentMenu.GUI_WIDTH) {
-            helper.fail("页签总宽溢出面板：右缘 " + right
-                    + " > " + com.bmf.bmfstown.menu.ResidentMenu.GUI_WIDTH);
-        }
-        if (widths.length != 7) {
-            helper.fail("页签数量应为 7（含履历页），实测 " + widths.length);
-        }
-        // 页编号与页签下标的对应关系：TAB_WIDTHS[i] 必须属于第 i 页。
-        // 履历页在 index 3（工作页后），知识页在末尾 —— 两处最容易插错。
-        if (widths.length != com.bmf.bmfstown.menu.ResidentMenu.PAGE_KNOWLEDGE + 1) {
-            helper.fail("页签片数应等于 PAGE_KNOWLEDGE + 1，实测 " + widths.length
-                    + " vs " + (com.bmf.bmfstown.menu.ResidentMenu.PAGE_KNOWLEDGE + 1));
-        }
-        if (com.bmf.bmfstown.menu.ResidentMenu.PAGE_STATS != 3) {
-            helper.fail("履历页应是第 4 片（index 3），实测 PAGE_STATS="
-                    + com.bmf.bmfstown.menu.ResidentMenu.PAGE_STATS);
+        int[] ordered = {ResidentMenu.PAGE_INFO, ResidentMenu.PAGE_TOWN, ResidentMenu.PAGE_WORK,
+                ResidentMenu.PAGE_STATS, ResidentMenu.PAGE_HOBBY, ResidentMenu.PAGE_THOUGHTS,
+                ResidentMenu.PAGE_KNOWLEDGE};
+        for(int i=0;i<ordered.length;i++) {
+            helper.assertTrue(ordered[i] == i, "页签顺序与实际菜单页索引不一致: " + i);
+            var tag = ResidentJournalGeometry.tab(i);
+            helper.assertTrue(tag.insidePaper(), "右侧皮签越出画布: " + tag);
+            if(i>0) helper.assertTrue(!tag.intersects(ResidentJournalGeometry.tab(i-1)), "侧签命中区互相覆盖");
         }
         helper.succeed();
     }
+
 
     /**
      * 履历页内容必须装得进面板高度。

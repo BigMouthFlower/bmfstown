@@ -57,10 +57,14 @@ public final class MasonDecorationScreen extends Screen implements ResidentRetur
         } else if (data.getInt("Mason") == requestedMason && game.screen instanceof ResidentScreen current
                 && current == source.get() && game.player != null) {
             source.clear();
+            if (game.player.containerMenu != current.getMenu()
+                    || !current.getMenu().getCarried().isEmpty()) return;
             var screen = new MasonDecorationScreen(data);
             screen.parent = current.returnPoint();
-            game.player.closeContainer();
-            game.setScreen(screen);
+            com.bmf.bmfstown.client.ui.CursorHandoff.run(() -> {
+                game.player.closeContainer();
+                game.setScreen(screen);
+            });
         }
     }
 

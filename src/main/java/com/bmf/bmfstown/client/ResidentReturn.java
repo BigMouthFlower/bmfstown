@@ -33,10 +33,20 @@ public final class ResidentReturn {
     final int workScroll;
     final int perkScroll;
     final int expanded;
+    /** Only restores this paper's viewport, never grants access to a menu or a resident. */
+    final int paperScrollX;
+    final int paperScrollY;
     final ResidentPicker picker;
 
     ResidentReturn(Resident resident, int mode, int page, int workScroll,
                    int perkScroll, int expanded, ResidentPicker picker) {
+        this(resident, mode, page, workScroll, perkScroll, expanded, picker, 0, 0);
+    }
+
+    ResidentReturn(Resident resident, int mode, int page, int workScroll,
+                   int perkScroll, int expanded, ResidentPicker picker, int paperScrollX, int paperScrollY) {
+        this.paperScrollX = paperScrollX;
+        this.paperScrollY = paperScrollY;
         this.level = resident.level();
         this.entity = resident.getId();
         this.identity = resident.getUUID();

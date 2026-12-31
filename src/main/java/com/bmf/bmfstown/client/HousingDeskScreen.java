@@ -1,7 +1,9 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.BmfTown;
-import com.bmf.bmfstown.client.ui.UiButton;
+import com.bmf.bmfstown.client.ui.RegisterArt;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
@@ -21,7 +23,7 @@ import net.minecraft.world.item.Items;
 import java.util.*;
 
 /** A town register: all rows (including unloaded residents) come from the server snapshot. */
-public final class HousingDeskScreen extends Screen {
+public final class HousingDeskScreen extends Screen implements UiNavigation.LocalCloseControl {
     private static final UiTheme PAPER=UiTheme.PAPER;
     private static final int ROW=32;
     private record Person(UUID id,String name,String job,String skin,UUID home,boolean known,long arrival){}
@@ -114,23 +116,27 @@ public final class HousingDeskScreen extends Screen {
         clamp();buttons();
     }
     @Override protected void init(){
-        w=Math.min(width-8,620);h=Math.min(height-6,404);l=(width-w)/2;t=(height-h)/2;
+        int pw=Math.min(width-4,448),ph=Math.min(height-4,260);
+        w=pw-33;h=ph-20;l=(width-pw)/2+21;t=(height-ph)/2+8;
         leftWidth=(w-20)/2;
-        search=new EditBox(font,l+7,t+61,Math.max(55,leftWidth-57),17,label("search"));
-        search.setMaxLength(128);search.setHint(label("search"));search.setValue(query);
+        search=new EditBox(font,l+10,controlY()+5,Math.max(35,leftWidth-62),13,label("search"));
+        search.setBordered(false);search.setTextColor(PAPER.ink());search.setMaxLength(128);search.setValue(query);
         search.setResponder(v->{query=v;ps=0;refilter();});addRenderableWidget(search);
-        filterButton=button(l+leftWidth-46,t+60,53,19,label("filter.0"),()->{filter=(filter+1)%4;ps=0;refilter();});
-        occupants=button(l+leftWidth+11,t+60,w-leftWidth-18,19,label("occupants"),()->{occupantsOnly=!occupantsOnly;ps=0;refilter();});
-        int gap=3,unit=(w-14-3*gap)/4,y=t+h-24;
-        assign=button(l+7,y,unit,18,label("assign"),()->change("assign"));
-        release=button(l+7+unit+gap,y,unit,18,label("release"),()->change("release"));
-        swap=button(l+7+2*(unit+gap),y,unit,18,label("swap"),()->change("swap"));
-        refresh=button(l+7+3*(unit+gap),y,unit,18,label("refresh"),()->{waiting=true;buttons();send("read",new CompoundTag());});
-        button(l+w-76,t+5,50,16,Component.translatable("gui.back"),this::onClose);
+        filterButton=button(l+leftWidth-46,controlY(),53,19,label("filter.0"),()->{filter=(filter+1)%4;ps=0;refilter();});
+        occupants=button(l+leftWidth+11,controlY(),w-leftWidth-18,19,label("occupants"),()->{occupantsOnly=!occupantsOnly;ps=0;refilter();});
+        int gap=3,backW=Math.clamp((w-14)/6,38,60),unit=(w-14-backW-4*gap)/4,y=t+h-24;
+        button(l+7,y,backW,18,Component.translatable("gui.back"),this::onClose);
+        int start=l+7+backW+gap;
+        assign=button(start,y,unit,18,label("assign"),()->change("assign"));
+        release=button(start+unit+gap,y,unit,18,label("release"),()->change("release"));
+        swap=button(start+2*(unit+gap),y,unit,18,label("swap"),()->change("swap"));
+        int last=start+3*(unit+gap);
+        refresh=button(last,y,l+w-7-last,18,label("refresh"),()->{waiting=true;buttons();send("read",new CompoundTag());});
         refilter();
     }
+    @Override protected void setInitialFocus(){} // Search activates only on explicit player input.
     private Button button(int x,int y,int width,int height,Component msg,Runnable click){
-        return addRenderableWidget(Button.builder(msg,b->click.run()).bounds(x,y,width,height).build(UiButton.painter(PAPER)));
+        return addRenderableWidget(Button.builder(msg,b->click.run()).bounds(x,y,width,height).build(JournalArt.painter(msg.equals(label("assign"))?"main":"plain")));
     }
     private void buttons(){
         if(assign==null)return;
@@ -159,8 +165,9 @@ public final class HousingDeskScreen extends Screen {
         for(int i=0;i<people.size();i++)if(apply.contains(people.get(i).id))bitset.set(i);
         n.putLongArray("Selection",bitset.toLongArray());waiting=true;buttons();send(action,n);
     }
-    private int listY(){return t+96;}
-    private int visible(){return Math.max(1,(h-138)/ROW);}
+    private int controlY(){return t+(h<180?45:60);}
+    private int listY(){return controlY()+36;}
+    private int visible(){return Math.max(1,(h-38-(listY()-t))/ROW);}
     private int endY(){return listY()+visible()*ROW;}
     private void clamp(){ps=Mth.clamp(ps,0,Math.max(0,filtered.size()-visible()));hs=Mth.clamp(hs,0,Math.max(0,houses.size()-visible()));}
     private UiScroll bar(boolean left){return UiScroll.of(listY(),visible()*ROW,visible(),left?filtered.size():houses.size(),left?ps:hs);}
@@ -207,23 +214,26 @@ public final class HousingDeskScreen extends Screen {
     }
     @Override public void renderBackground(GuiGraphics g,int mx,int my,float partial){
         super.renderBackground(g,mx,my,partial);
-        PAPER.frame(g,l,t,w,h);PAPER.rule(g,l+7,t+23,w-14);
+        RegisterArt.frame(g,"home",l-21,t-8,w+33,h+20);PAPER.rule(g,l+7,t+23,w-14);
         g.renderItem(Items.RED_BED.getDefaultInstance(),l+7,t+4);
         line(g,title,l+28,t+9,w-112,PAPER.title());
+        g.fill(l+7,controlY(),l+leftWidth-49,controlY()+19,0xfffdf8e8);
+        g.renderOutline(l+7,controlY(),leftWidth-56,19,search.isFocused()?PAPER.accent():PAPER.edge());
+            com.bmf.bmfstown.client.ui.RegisterArt.hint(g,font,search,label("search"));
         int sw=w-14;
         for(int i=0;i<stats.size();i++){
-            int x=l+7+sw*i/7,cw=l+7+sw*(i+1)/7-x-1,y=t+27;
-            PAPER.well(g,x,y,cw,28);var stat=stats.get(i);line(g,stat.shortLabel,x+2,y+3,cw-4,PAPER.muted());
-            line(g,Component.literal(ready?stat.value:"—"),x+2,y+15,cw-4,i==6&&!stat.value.equals("0")?PAPER.negative():PAPER.ink());
-            if(mx>=x && mx<x+cw && my>=y && my<y+28){
+            int x=l+7+sw*i/7,cw=l+7+sw*(i+1)/7-x-1,y=t+(h<180?21:27);
+            var stat=stats.get(i);line(g,stat.shortLabel,x+2,y+3,cw-4,PAPER.muted());
+            line(g,Component.literal(ready?stat.value:"—"),x+2,y+(h<180?14:15),cw-4,i==6&&!stat.value.equals("0")?PAPER.negative():PAPER.ink());
+            if(mx>=x && mx<x+cw && my>=y && my<controlY()-1){
                 tip=label("stat_tip",stat.label,ready?stat.value:"—");
                 if(ready && unknownResidents>0 && (i==3||i==4||i==5))
                     tip=tip.copy().append("\n").append(label("unknown_people",unknownResidents));
             }
         }
-        line(g,label("residents"),colX(true),t+84,leftWidth-2,PAPER.title());
+        line(g,label("residents"),colX(true),listY()-12,leftWidth-2,PAPER.title());
         var selectedHome=houseById.get(destination);
-        line(g,selectedHome==null?label("houses"):label("destination",selectedHome.name),colX(false),t+84,colW(false),PAPER.title());
+        line(g,selectedHome==null?label("houses"):label("destination",selectedHome.name),colX(false),listY()-12,colW(false),PAPER.title());
         drawColumn(g,true,mx,my);drawColumn(g,false,mx,my);
         int foot=t+h-38;
         Component status=closed?label("denied"):!ready?label("loading"):waiting?label("working"):
@@ -233,7 +243,7 @@ public final class HousingDeskScreen extends Screen {
     }
     private void drawColumn(GuiGraphics g,boolean left,int mx,int my){
         int x=colX(left),cw=colW(left),count=left?filtered.size():houses.size(),offset=left?ps:hs,avail=cw-7;
-        PAPER.well(g,x-1,listY()-1,cw+2,visible()*ROW+2);
+        PAPER.rule(g,x,listY()-2,cw);
         if(count==0){line(g,ready?label(left?"no_residents":"no_houses"):label("loading"),x+6,listY()+9,avail-10,PAPER.muted());}
         for(int i=0;i<visible()&&offset+i<count;i++){
             int y=listY()+i*ROW;
@@ -250,13 +260,16 @@ public final class HousingDeskScreen extends Screen {
                     if(p.arrival>=0)tip=tip.copy().append("\n").append(label("arrival",p.arrival));}
             }else{
                 House a=houses.get(offset+i);boolean active=a.id.equals(destination);
-                PAPER.row(g,x,y,avail,ROW-1,over,active);g.renderItem(Items.RED_BED.getDefaultInstance(),x+2,y+3);
+                PAPER.row(g,x,y,avail,ROW-1,over,active);JournalArt.sprite(g,"sprites/bed_side",x+2,y+2,16,16);
                 line(g,Component.literal(a.name),x+21,y+3,avail-25,PAPER.title());
                 String size=unknown(a)?"?":String.valueOf(a.beds);
                 var capacity=label("capacity",a.used,size);
-                int faceX=x+5,faceY=y+18,max=Math.max(0,(avail/2-6)/11);
+                int faceX=x+5,faceY=y+15,max=Math.max(0,(avail/2-6)/11);
                 var occupantsList=inhabitants.getOrDefault(a.id,List.of());
                 for(var p:occupantsList.subList(0,Math.min(max,occupantsList.size()))){portrait(g,p,faceX,faceY,10);faceX+=11;}
+                int availableMarks=ready && a.loaded && !unknown(a) && unknownResidents==0
+                        ? Math.max(0,Math.min(max-occupantsList.size(),certainVacancies(a))) : 0;
+                for(int j=0;j<availableMarks;j++){g.renderOutline(faceX,faceY+1,8,8,0xff93826a);faceX+=11;}
                 line(g,capacity,faceX+2,faceY,avail-(faceX-x)-5,unknown(a)||a.used>a.beds?PAPER.negative():PAPER.muted());
                 if(over){
                     tip=label("house_tip",a.name,capacity,unknown(a)?label("unknown_capacity"):label("free_count",certainVacancies(a)));
@@ -265,7 +278,7 @@ public final class HousingDeskScreen extends Screen {
                 }
             }
         }
-        PAPER.scroll(g,x+avail+1,5,bar(left));
+        if(bar(left).maximum()>0)JournalArt.scroll(g,x+avail+1,bar(left));
     }
     @Override public void render(GuiGraphics g,int mx,int my,float partial){
         tip=null;super.render(g,mx,my,partial);
@@ -273,10 +286,11 @@ public final class HousingDeskScreen extends Screen {
         if(tip!=null)g.renderTooltip(font,font.split(tip,Math.max(90,Math.min(280,width-26))),mx,my);
     }
     @Override public boolean mouseClicked(double mx,double my,int b){
+        if(b==0 && search.isFocused() && !search.isMouseOver(mx,my))setFocused(null);
         if(b==0 && my>=listY() && my<endY()){
             for(boolean left:new boolean[]{true,false}){
                 int x=colX(left),cw=colW(left);if(mx<x || mx>=x+cw)continue;
-                if(mx>=x+cw-6){var bar=bar(left);dragSide=left?1:2;grab=bar.grab(my);scrollDrag(my);return true;}
+                if(mx>=x+cw-6){var bar=bar(left);if(bar.maximum()==0)return false;dragSide=left?1:2;grab=bar.grab(my);scrollDrag(my);return true;}
                 if(!ready || waiting || closed)return true;
                 int i=(int)((my-listY())/ROW)+(left?ps:hs);
                 if(left&&i<filtered.size()){UUID id=filtered.get(i).id;if(!chosen.remove(id))chosen.add(id);}

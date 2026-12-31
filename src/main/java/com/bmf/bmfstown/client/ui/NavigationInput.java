@@ -28,11 +28,27 @@ public final class NavigationInput {
         Screen s = event.getScreen();
         if (!ours(s)) return;
         int key = event.getKeyCode(), scan = event.getScanCode();
-        if (key != GLFW.GLFW_KEY_ESCAPE && !UiNavigation.inventoryKey(Minecraft.getInstance(), key, scan)) return;
+        Minecraft mc = Minecraft.getInstance();
+        var edit = s instanceof UiNavigation.PaperNavigation ? UiNavigation.focusedEditor(s) : null;
+        if (edit != null && key != GLFW.GLFW_KEY_ESCAPE) {
+            if (mc.options.keyInventory.matches(key, scan)) {
+                // A focused editor owns the key; character input still arrives via CharTyped.
+                // Do not fall through to AbstractContainerScreen's inventory-close shortcut.
+                event.setCanceled(true);
+                edit.keyPressed(key, scan, event.getModifiers());
+            }
+            return;
+        }
+        if (key != GLFW.GLFW_KEY_ESCAPE && !UiNavigation.inventoryKey(mc, key, scan)) return;
         event.setCanceled(true);
         if (heldKey == key && heldScan == scan) return;
         heldKey = key;
         heldScan = scan;
+        if (edit != null) {
+            edit.setFocused(false);
+            s.setFocused(null);
+            return;
+        }
         s.onClose();
     }
 
@@ -95,6 +111,20 @@ public final class NavigationInput {
     @SubscribeEvent
     public static void mouse(ScreenEvent.MouseButtonPressed.Pre event) {
         Screen s = event.getScreen();
+        var edit = s instanceof UiNavigation.PaperNavigation ? UiNavigation.focusedEditor(s) : null;
+        if (edit != null) {
+            if (UiNavigation.inventoryMouse(Minecraft.getInstance(), event.getButton())) {
+                event.setCanceled(true);
+                edit.setFocused(false);
+                s.setFocused(null);
+                return;
+            }
+            if (event.getButton() == GLFW.GLFW_MOUSE_BUTTON_LEFT
+                    && !edit.isMouseOver(event.getMouseX(), event.getMouseY())) {
+                edit.setFocused(false);
+                s.setFocused(null);
+            }
+        }
         if (event.getButton() == GLFW.GLFW_MOUSE_BUTTON_LEFT && genericClose(s)) {
             int x = s.width - 18, y = closeY(s);
             if (y >= 0 && event.getMouseX() >= x && event.getMouseX() < x + 15

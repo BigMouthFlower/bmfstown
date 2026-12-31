@@ -286,7 +286,7 @@ public final class MasonDecorationNetwork {
     private static Town town(ServerPlayer player, UUID id) {
         Town town = id == null ? null : TownSaveData.get(player.serverLevel()).findTown(id.toString());
         return town != null && town.dimension().equals(player.serverLevel().dimension().location().toString())
-                && town.isMember(player.getUUID()) ? town : null;
+                && town.canManage(player) ? town : null;
     }
 
     private static void tell(ServerPlayer player, String reason) {

@@ -46,8 +46,17 @@ public final class TownMemberPackets {
     }
     private static void msg(ServerPlayer p,String key){p.sendSystemMessage(Component.translatable("member.bmfstown."+key));}
     private static com.google.gson.JsonObject info(Town t){var j=new com.google.gson.JsonObject();j.addProperty("name",t.name());return j;}
+    public static void cancelDebugInvites(ServerPlayer p, Town t) {
+        if (!t.members().containsKey(p.getUUID())) {
+            state(p).invites.values().removeIf(x -> x.town.equals(t.id()) && x.sender.equals(p.getUUID()));
+        }
+    }
+    private static boolean validSender(ServerPlayer recipient, Town town, UUID sender) {
+        if (town.members().containsKey(sender)) return true;
+        return town.debugManagement(recipient.getServer().getPlayerList().getPlayer(sender));
+    }
     public static boolean invite(ServerPlayer p,Town t,UUID recipient){
-        if(!t.members().containsKey(p.getUUID())||recipient==null||t.members().containsKey(recipient))return false;
+        if(!t.canManageRoster(p)||recipient==null||recipient.equals(p.getUUID())||t.members().containsKey(recipient))return false;
         ServerPlayer other=p.getServer().getPlayerList().getPlayer(recipient);if(other==null){msg(p,"offline");return false;}
         State s=state(p);
         if(s.invites.values().stream().anyMatch(x->x.town.equals(t.id())&&x.recipient.equals(recipient))){msg(p,"pending");return false;}
@@ -63,7 +72,7 @@ public final class TownMemberPackets {
         state(p).challenges.put(p.getUUID(),new Confirmation(x,Set.copyOf(t.members().keySet())));var j=info(t);j.addProperty("nonce",x.nonce.toString());show(p,t,"confirm",j);return true;
     }
     public static boolean remove(ServerPlayer p,Town t,UUID target){
-        if(!t.members().containsKey(p.getUUID())||target==null){msg(p,"denied");return false;}
+        if(!t.canManageRoster(p)||target==null||!t.members().containsKey(target)){msg(p,"denied");return false;}
         State s=state(p);
         if(t.members().size()<=1){msg(p,"last");return false;}
         if(TownSaveData.get(p.serverLevel()).removeMember(t,target)==null){msg(p,"expired");return false;}
@@ -79,10 +88,13 @@ public final class TownMemberPackets {
             var x=s.invites.get(id(a.arg));if(x==null||!x.recipient.equals(self)||!x.town.equals(t.id())){msg(p,"expired");return;}
             s.invites.remove(x.nonce);
             if(a.op.equals("reject")){msg(p,"declined");return;}
-            if(!t.members().containsKey(x.sender)||t.members().containsKey(self)){msg(p,"expired");return;}
+            if(!validSender(p,t,x.sender)||t.members().containsKey(self)){msg(p,"expired");return;}
             data.addMember(t,self,p.getGameProfile().getName());RaidHudSync.membersChanged(p.getServer());msg(p,"joined");ModNetworking.sendHandbookSync(p,false);return;
         }
-        if(!t.members().containsKey(self)){msg(p,"denied");return;}
+        boolean formal=t.members().containsKey(self);
+        if(!formal && (!t.debugManagement(p) || !Set.of("list","invite","remove").contains(a.op))){
+            msg(p,"denied");return;
+        }
         switch(a.op){
             case "invite" -> invite(p,t,id(a.arg));
             case "remove","leave" -> {
@@ -106,7 +118,8 @@ public final class TownMemberPackets {
         record Row(UUID id,String name,boolean member,boolean online){}
         var list=new ArrayList<Row>();var players=p.getServer().getPlayerList();
         for(var e:t.members().entrySet()){var online=players.getPlayer(e.getKey());list.add(new Row(e.getKey(),online!=null?online.getGameProfile().getName():e.getValue(),true,online!=null));}
-        for(var q:players.getPlayers())if(!t.members().containsKey(q.getUUID()))list.add(new Row(q.getUUID(),q.getGameProfile().getName(),false,true));
+        for(var q:players.getPlayers())if(!self.equals(q.getUUID())&&!t.members().containsKey(q.getUUID()))list.add(new Row(q.getUUID(),q.getGameProfile().getName(),false,true));
+        j.addProperty("formal",formal);
         String filter=query;list.removeIf(row->!row.name.toLowerCase(Locale.ROOT).contains(filter)&&!row.id.toString().equalsIgnoreCase(filter));
         list.sort(Comparator.comparing(Row::member).reversed().thenComparing(Row::name,String.CASE_INSENSITIVE_ORDER).thenComparing(Row::id));
         int pages=Math.max(1,(list.size()+3)/4);page=Math.clamp(page,0,pages-1);

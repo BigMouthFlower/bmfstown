@@ -1,6 +1,8 @@
 package com.bmf.bmfstown.client.speech;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.FogContentClient;
+import com.bmf.bmfstown.client.FogContentScreen;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
@@ -18,6 +20,7 @@ public final class SpeechSettingsScreen extends Screen {
     private CycleButton<Integer> subtitleSeconds, bubbleSeconds, limit;
     private CycleButton<Double> opacity;
     private CycleButton<Boolean> name, arrow, heightHint, recent;
+    private Button horror;
     private int top;
     private boolean saveFailed;
 
@@ -37,7 +40,7 @@ public final class SpeechSettingsScreen extends Screen {
         int left = width / 2 - half - 2;
         int right = width / 2 + 2;
         int step = Math.clamp((height - 56) / 7, 20, 24);
-        top = Math.max(32, (height - step * 7 + 20) / 2);
+        top = Math.max(26, Math.min((height - step * 7 + 20) / 2, height - 6 * step - 30));
         mode = addRenderableWidget(CycleButton.<SpeechSettings.Mode>builder(value ->
                         tr("mode." + value.name().toLowerCase(Locale.ROOT)))
                 .withValues(SpeechSettings.Mode.values()).withInitialValue(s.mode())
@@ -61,8 +64,27 @@ public final class SpeechSettingsScreen extends Screen {
             saveFailed = !SpeechSettings.apply(SpeechSettings.DEFAULTS);
             rebuildWidgets();
         }).bounds(right, top + 5 * step + 6, half, 20).build());
+        horror = addRenderableWidget(Button.builder(FogContentClient.optionLabel(), button -> {
+            if (!FogContentClient.selected()) minecraft.setScreen(new FogContentScreen(this, false));
+            else FogContentClient.choose(!FogContentClient.enabled());
+            refreshHorror();
+        }).bounds(left, top + 6 * step + 10, half, 20).build());
+        refreshHorror();
         addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> onClose())
-                .bounds(width / 2 - 100, top + 6 * step + 10, 200, 20).build());
+                .bounds(right, top + 6 * step + 10, half, 20).build());
+    }
+
+    private void refreshHorror() {
+        if (horror == null) return;
+        horror.setMessage(FogContentClient.optionLabel());
+        horror.setTooltip(Tooltip.create(FogContentClient.optionHint()));
+        horror.active = FogContentClient.editable();
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        refreshHorror();
     }
 
     private CycleButton<Boolean> toggle(int x, int y, int width, String key, boolean current) {

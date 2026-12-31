@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.book;
 
 import com.bmf.bmfstown.ModDataComponents;
+import com.bmf.bmfstown.eerie.HorrorContent;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.WorkMode;
 import com.bmf.bmfstown.entity.WorkReasons;
@@ -40,7 +41,7 @@ public final class ScholarPlans {
     }
 
     public static String submit(ServerPlayer p, Town town, Resident scholar, CompoundTag req, CompoundTag response) {
-        if (!town.isMember(p.getUUID())) return "permission";
+        if (!town.canManage(p)) return "permission";
         String action = req.getString("Action");
         boolean personal = scholar != null;
         if (personal && (scholar.getProfession() != ProfessionType.SCHOLAR
@@ -54,7 +55,7 @@ public final class ScholarPlans {
         int count = req.getInt("Count"), min = req.getInt("Minimum");
         if (!personal && (count < 1 || count > TownProduction.MAX_COUNT || min < 0 || min > count)) return "missing";
         ItemStack book = copy ? BindingOrders.selectedShelfBook(p, town, req.getString("Key"), personal) : ItemStack.EMPTY;
-        if (copy && book.isEmpty()) return "changed";
+        if (copy && (book.isEmpty() || !copyAllowed(p.serverLevel(), book))) return "changed";
         if (personal) {
             if (!select(scholar, book)) return "full";
             return "ok";
@@ -97,7 +98,7 @@ public final class ScholarPlans {
     }
 
     public static boolean select(Resident r, ItemStack book) {
-        if (book.isEmpty() || !(r.level() instanceof ServerLevel level)) return false;
+        if (book.isEmpty() || !(r.level() instanceof ServerLevel level) || !copyAllowed(level, book)) return false;
         if (!parkOtherManuscript(r, book)) return false;
         release(level, r);
         r.getPersistentData().put(PERSONAL, book.save(r.registryAccess()));
@@ -194,6 +195,25 @@ public final class ScholarPlans {
         return job == null ? parse(r, PERSONAL) : ItemStack.parseOptional(r.registryAccess(), job.getCompound("Source"));
     }
 
+    /** Old volumes, manuscripts and plans remain intact; only new copying work is paused. */
+    public static boolean copyAllowed(ServerLevel level, ItemStack stack) {
+        return copyAllowed(stack, HorrorContent.enabled(level));
+    }
+
+    public static boolean copyAllowed(ItemStack stack, boolean horrorEnabled) {
+        var content = stack.get(ModDataComponents.BOOK_CONTENT.get());
+        return content == null || !(content.draft() instanceof BookDraft.Unlock unlock)
+                || !FinishedBookItem.isHorrorVolume(unlock.unlockId()) || horrorEnabled;
+    }
+
+    /** Applies to both an assigned plan and a standalone personal manuscript, including in-flight loans. */
+    public static boolean contentPaused(ServerLevel level, Resident r) {
+        if (HorrorContent.enabled(level)) return false;
+        if (copying(r)) return !copyAllowed(level, r.getCopyingBook()) || !copyAllowed(level, source(r))
+                || !copyAllowed(level, requested(r));
+        return !copyAllowed(level, r.getWritingBook());
+    }
+
     // One inventory pass for all rules in a town. Never cache book stacks or entity references.
     private static final class InventoryCounts {
         final Map<Object, Integer> byTitle = new HashMap<>();
@@ -287,6 +307,7 @@ public final class ScholarPlans {
             CompoundTag job = (CompoundTag)t;
             if (!owned(job, town) || job.hasUUID("Worker") || !needs(level, store, job)) continue;
             var target = ItemStack.parseOptional(level.registryAccess(), job.getCompound("Source"));
+            if (job.contains("Source") && !copyAllowed(level, target)) continue;
             if (job.contains("Source") && (target.isEmpty() || !parkOtherManuscript(r, target))) {
                 WorkReasons.set(r, WorkReasons.reason("storage"));
                 continue;
@@ -309,7 +330,7 @@ public final class ScholarPlans {
 
     public static Shelf locate(ServerLevel level, Resident r) {
         ItemStack wanted = requested(r);
-        if (wanted.isEmpty()) return null;
+        if (wanted.isEmpty() || !copyAllowed(level, wanted)) return null;
         Shelf equivalent = null;
         for (BlockPos pos : LibraryReturns.loadedWorkShelves(level, r.getIdentity().townId())) {
             if (!(level.getBlockEntity(pos) instanceof ChiseledBookShelfBlockEntity shelf)) continue;

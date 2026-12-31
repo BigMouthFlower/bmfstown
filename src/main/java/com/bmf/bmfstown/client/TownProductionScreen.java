@@ -2,7 +2,10 @@ package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiScroll;
-import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+import com.bmf.bmfstown.client.ui.RegisterArt;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiButton;
+import static com.bmf.bmfstown.client.ui.UiTheme.PAPER;
 import com.bmf.bmfstown.entity.profile.WorkshopCrafts;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.fireworks.FireworksCatalog;
@@ -26,11 +29,11 @@ import java.util.List;
 import java.util.Locale;
 
 /** The bookkeeper's shared town order list and workshop order editor. */
-public final class TownProductionScreen extends Screen implements ResidentReturn.Source {
+public final class TownProductionScreen extends Screen implements ResidentReturn.Source, UiNavigation.PaperNavigation {
     private static final int ROW_HEIGHT = 27;
     private static final int SLOT = 22;
     private static final int HEADING = 0xff363636;
-    private static final int TEXT = INVENTORY.ink();
+    private static final int TEXT = PAPER.ink();
     private static final int GREEN = 0xff35652c;
     private static final int AMBER = 0xff933a19;
     private final ResidentReturn returnPoint;
@@ -39,11 +42,12 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private static String openingToken = "";
     private final int entity;
     private BookkeepingDeskScreen desk;
-    private final FireworkOrderEditor recipeEditor = new FireworkOrderEditor();
+    private final FireworkOrderEditor recipeEditor = new FireworkOrderEditor(true);
     private final List<String> products = new ArrayList<>();
     private CompoundTag snapshot;
     private boolean editing;
     private boolean automatic;
+    private boolean pickedByPlayer;
     private ProfessionType producer = ProfessionType.WORKER;
     private boolean fireworksOpen;
     private String fireworksKey = "";
@@ -57,6 +61,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private int reasonMouseX;
     private int reasonMouseY;
     private boolean supplyOpen;
+    private Button previewBack, previewSubmit;
     private boolean supplyPending;
     private boolean supplySubmitting;
     private boolean supplyPartial;
@@ -73,10 +78,28 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private List<String> matches = List.of();
     private List<ClientAlchemyCatalog.Entry> knownPotions = List.of();
     private int productPage;
+    private EditBox paperField(int x, int y, int w, int h, Component narration) {
+        EditBox box=new EditBox(font,x+3,y+(h-9)/2,w-6,h-(h-9)/2,narration);
+        box.setBordered(false);
+        box.setTextColor(PAPER.ink());
+        return box;
+    }
+
+    private void fieldPaper(GuiGraphics g, EditBox box, int h) {
+        if (box == null || !children().contains(box) || !box.visible) return;
+        int x=box.getX()-3, y=box.getY()-(h-9)/2, w=box.getWidth()+6;
+        g.fill(x,y,x+w,y+h,0xfffdf8e8);
+        g.renderOutline(x,y,w,h,box.isFocused()?PAPER.accent():PAPER.edge());
+        if (box == search) RegisterArt.hint(g,font,box,label("search"));
+    }
     private EditBox search;
     private EditBox amount;
     private EditBox minimum;
-    private Button saveButton;
+    private Button previousProduct, nextProduct;
+    private final List<Button> productSlots = new ArrayList<>();
+    private UiScroll detailTrack, supplyTrack;
+    private int detailScroll, detailGrab = -1, supplyGrab = -1;
+    private Button saveButton, cancelButton;
     private Button strengthButton;
     private Button bottleButton;
     private int left, top, panelWidth, panelHeight;
@@ -126,8 +149,10 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 game.setScreen(screen);
             } else if (game.screen instanceof ResidentScreen source && game.player.containerMenu == source.getMenu()) {
                 var origin = source.returnPoint();
-                game.player.closeContainer();
-                game.setScreen(new TownProductionScreen(packet, origin));
+                com.bmf.bmfstown.client.ui.CursorHandoff.run(() -> {
+                    game.player.closeContainer();
+                    game.setScreen(new TownProductionScreen(packet, origin));
+                });
             }
         } else if (!packet.open() && game.screen instanceof TownProductionScreen screen && screen.entity == packet.entity()) {
             screen.receiveData(packet.data());
@@ -165,6 +190,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             supplyScroll = 0;
             feedback = "";
             feedbackArgs = new Object[0];
+            rebuild();
             return;
         }
         if (reply.equals("supply")) {
@@ -219,7 +245,16 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             if (data.getBoolean("Rejected")) {
                 showFeedback("rejected", true);
             }
+            Button focused = getFocused() instanceof Button b ? b : null;
             rebuild();
+            if (focused != null) {
+                for (var child : children()) if (child instanceof Button b && b.active && b.visible
+                        && b.getX() == focused.getX() && b.getY() == focused.getY()
+                        && b.getMessage().equals(focused.getMessage())) {
+                    setFocused(b);
+                    break;
+                }
+            }
         }
     }
 
@@ -313,15 +348,16 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         String query = editing && search != null ? search.getValue() : "";
         String count = editing && amount != null ? amount.getValue() : null;
         String threshold = editing && minimum != null ? minimum.getValue() : null;
-        panelWidth = Math.min(374, width - 12);
-        panelHeight = Math.min(234, height - 10);
-        left = (width - panelWidth) / 2;
+        panelWidth = Math.min(406, width - 44);
+        panelHeight = Math.min(237, height - 24);
+        left = (width - panelWidth) / 2 + 2;
         top = (height - panelHeight) / 2;
         rebuild();
         if (editing && count != null) {
             search.setValue(query);
             productPage = Math.clamp(previousPage * previousSize / pageSize(), 0,
                     Math.max(0, (matches.size() - 1) / pageSize()));
+            updatePager();
             amount.setValue(count);
             if (minimum != null && threshold != null) {
                 minimum.setValue(threshold);
@@ -330,7 +366,36 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private Button button(String text, int x, int y, int w, Runnable action) {
-        return addRenderableWidget(Button.builder(label(text), ignored -> action.run()).bounds(x, y, w, 20).build());
+        return addRenderableWidget(Button.builder(label(text), ignored -> action.run())
+                .bounds(x, y, w, 20).build(builder -> new LedgerControl(builder, text)));
+    }
+
+    private final class LedgerControl extends Button {
+        private final String role;
+        LedgerControl(Button.Builder builder, String role) { super(builder); this.role = role; }
+        @Override protected void renderWidget(GuiGraphics g, int mx, int my, float tick) {
+            int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            boolean over = active && isHoveredOrFocused();
+            boolean tab = role.startsWith("kind.") || role.equals("orders") || role.equals("rules");
+            if (tab) {
+                boolean chosen = switch (role) {
+                    case "orders" -> !automatic;
+                    case "rules" -> automatic;
+                    case "kind.workshop" -> producer == ProfessionType.WORKER;
+                    case "kind.alchemy" -> producer == ProfessionType.ALCHEMIST;
+                    case "kind.fireworks" -> producer == ProfessionType.FIREWORKSMAN;
+                    default -> false;
+                };
+                PAPER.tab(g, x, y, w, h, over, chosen);
+                if (chosen) g.fill(x + 1, y, x + w - 1, y + 2, 0xff386657);
+                UiButton.caption(g, font, this, PAPER.ink());
+            } else {
+                boolean positive = role.equals("new") || role.equals("submit");
+                boolean negative = role.equals("cancel") || role.equals("remove");
+                JournalArt.button(g, x, y, w, h, over, active, positive ? "main" : negative ? "danger" : "plain");
+                UiButton.caption(g, font, this, !active ? 0xff6e6351 : over ? 0xffffffff : 0xfffff5d9);
+            }
+        }
     }
 
     private ListTag rows() {
@@ -351,7 +416,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private int visibleRows() {
-        return Math.max(1, Math.min(5, (panelHeight - 85) / ROW_HEIGHT));
+        return Math.max(1, Math.min(5, (panelHeight - 90) / ROW_HEIGHT));
     }
 
     private int producerTabWidth() {
@@ -373,8 +438,23 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private void rebuild() {
+        setFocused(null);
         clearWidgets();
+        previousProduct = nextProduct = cancelButton = null;
+        productSlots.clear();
+        detailTrack = supplyTrack = null;
+        detailGrab = supplyGrab = -1;
         int right = left + panelWidth;
+        if (supplyOpen) {
+            int[] layout = supplyLayout();
+            int backX = layout[0] + 11, y = layout[4], inner = layout[2] - 22, backW = (inner - 6) / 2;
+            previewBack = addWidget(Button.builder(label("supply_back"), ignored -> onClose())
+                    .bounds(backX, y, backW, 20).build(b -> new LedgerControl(b, "back")));
+            previewSubmit = addWidget(Button.builder(label("supply_submit"), ignored -> submitSupply())
+                    .bounds(backX + backW + 6, y, inner - backW - 6, 20).build(b -> new LedgerControl(b, "submit")));
+            previewSubmit.active = supplyCanSubmit();
+            return;
+        }
         if (editing) {
             int tabWidth = producerTabWidth();
             button("kind.workshop", left + 11, top + 24, tabWidth, () -> chooseProducer(ProfessionType.WORKER));
@@ -387,13 +467,14 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 var smith = button("kind.smith", left + 19 + tabWidth * 4, top + 24, tabWidth, this::openSmithOrder);
                 smith.setTooltip(net.minecraft.client.gui.components.Tooltip.create(label("smith_personal")));
             }
-            search = new EditBox(font, left + 11, top + 49, panelWidth - 22, 19, label("search"));
-            search.setHint(label("search"));
+            int searchWidth = producer == ProfessionType.ALCHEMIST ? productWidth() : panelWidth - 22;
+            search = paperField(left + 11, top + 49, searchWidth, 19, label("search"));
+
             search.setResponder(this::filterProducts);
             if (producer != ProfessionType.FIREWORKSMAN) {
                 addRenderableWidget(search);
             } else {
-                button("configure_fireworks", left + 11, top + 49, Math.min(panelWidth - 22, 145), () -> {
+                button("configure_fireworks", left + 11, top + 49, Math.min(productWidth(), 145), () -> {
                     if (pendingSave.isEmpty()) {
                         recipeEditor.begin(fireworksKey);
                         setFocused(null);
@@ -401,15 +482,15 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                     }
                 });
             }
-            int fieldsY = gridY() + gridRows() * SLOT + 31;
-            int fieldWidth = automatic && producer == ProfessionType.ALCHEMIST ? 52 : Math.min(86, (panelWidth - 35) / 2);
-            amount = new EditBox(font, left + 11, fieldsY, fieldWidth, 18, label(automatic ? "target" : "quantity"));
+            int fieldsY = fieldY();
+            int fieldWidth = automatic ? Math.max(32, (detailWidth() - 8) / 2) : Math.min(86, detailWidth());
+            amount = paperField(detailX(), fieldsY, fieldWidth, 16, label(automatic ? "target" : "quantity"));
             amount.setMaxLength(3);
             amount.setFilter(value -> value.matches("[0-9]*"));
             amount.setValue(automatic ? "32" : "16");
             addRenderableWidget(amount);
             if (automatic) {
-                minimum = new EditBox(font, left + fieldWidth + 23, fieldsY, fieldWidth, 18, label("minimum"));
+                minimum = paperField(detailX() + fieldWidth + 6, fieldsY, fieldWidth, 16, label("minimum"));
                 minimum.setMaxLength(3);
                 minimum.setFilter(value -> value.matches("[0-9]*"));
                 minimum.setValue("16");
@@ -418,24 +499,32 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 minimum = null;
             }
             if (producer != ProfessionType.FIREWORKSMAN) {
-                button("previous", left + 11, gridY(), 23, () -> pageProducts(-1));
-                button("next", right - 34, gridY(), 23, () -> pageProducts(1));
+                for (int i = 0; i < pageSize(); i++) {
+                    final int slot = i;
+                    productSlots.add(addWidget(Button.builder(Component.empty(), b -> pickProduct(productPage * pageSize() + slot))
+                            .bounds(gridX(), gridY() + i * SLOT, productWidth(), SLOT - 1).build()));
+                }
+                int pagesY = gridY() + pageSize() * SLOT;
+                previousProduct = button("previous", gridX(), pagesY, 24, () -> pageProducts(-1));
+                nextProduct = button("next", gridX() + productWidth() - 24, pagesY, 24, () -> pageProducts(1));
+                previousProduct.setHeight(15);
+                nextProduct.setHeight(15);
             }
             if (producer == ProfessionType.ALCHEMIST) {
-                int optionsX = minimum == null ? amount.getX() + amount.getWidth() + 8
-                        : minimum.getX() + minimum.getWidth() + 8;
-                strengthButton = button("potion.base", optionsX, fieldsY - 1,
-                        (right - optionsX - 14) / 2, () -> cyclePotion(true));
-                bottleButton = button("potion.drink", strengthButton.getX() + strengthButton.getWidth() + 3, fieldsY - 1,
-                        strengthButton.getWidth(), () -> cyclePotion(false));
+                int optionW = (detailWidth() - 4) / 2;
+                strengthButton = button("potion.base", detailX(), fieldsY + 18, optionW, () -> cyclePotion(true));
+                bottleButton = button("potion.drink", detailX() + optionW + 4, fieldsY + 18, optionW, () -> cyclePotion(false));
+                strengthButton.setHeight(15);
+                bottleButton.setHeight(15);
             }
-            button("back", left + 11, top + panelHeight - 27, 69, this::backToList);
+            addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), ignored -> requestBack())
+                    .bounds(left + 11, top + panelHeight - 27, 69, 20).build(builder -> new LedgerControl(builder, "back")));
             saveButton = button("submit", right - 91, top + panelHeight - 27, 80, this::submit);
             saveButton.active = pendingSave.isEmpty();
             filterProducts("");
             return;
         }
-        button("back", left + (panelWidth - 66) / 2, top + panelHeight - 27, 66, this::onClose);
+        button("back", left + 8, top + panelHeight - 27, 66, this::onClose);
         int gap = topGap();
         String[] topKeys = automatic ? new String[]{"orders", "rules", "new"}
                 : new String[]{"orders", "rules", "supply", "new"};
@@ -463,6 +552,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 return;
             }
             editing = true;
+            pickedByPlayer = false;
             producer = ProfessionType.WORKER;
             pickedProduct = "";
             fireworksKey = "";
@@ -477,26 +567,46 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         for (int i = first; i < Math.min(rows.size(), first + visibleRows()); i++) {
             int index = i;
             int rowWidth = panelWidth / 2 - 14;
-            Button choice = Button.builder(Component.empty(), ignored ->
-                    this.selected = index).bounds(left + 8, top + 48 + (i - first) * ROW_HEIGHT, rowWidth, 24).build();
-            addRenderableWidget(choice);
+            CompoundTag row = rows.getCompound(index);
+            String name = row.hasUUID("Binding") ? row.getString("Book") : itemName(row.getString("Product"));
+            Button choice = Button.builder(Component.literal(name), ignored -> {
+                        if (this.selected != index) detailScroll = 0;
+                        this.selected = index;
+                        updateCancelButton();
+                    })
+                    .bounds(left + 8, top + 48 + (i - first) * ROW_HEIGHT, rowWidth, 24).build();
+            addWidget(choice);
         }
         if (rows.size() > visibleRows()) {
-            button("previous", left + 8, top + panelHeight - 27, 26, () -> scroll(-1));
-            button("next", left + 36, top + panelHeight - 27, 26, () -> scroll(1));
+            button("previous", left + 80, top + panelHeight - 27, 26, () -> scroll(-1));
+            button("next", left + 108, top + panelHeight - 27, 26, () -> scroll(1));
         }
         if (!rows.isEmpty()) {
-            button(automatic ? "remove" : "cancel", right - 88, top + panelHeight - 27, 80, () -> {
+            cancelButton = button(automatic ? "remove" : "cancel", right - 88, top + panelHeight - 27, 80, () -> {
+                if (!canCancelSelected()) return;
                 CompoundTag row = rows().getCompound(selected);
                 if (row.hasUUID("Binding")) {
                     send("cancelBinding", row.getUUID("Binding").toString(), 0, 0);
                 } else if (automatic) {
                     send("unrule", row.getString("Product"), 0, 0);
-                } else if (row.hasUUID("Id") && !List.of("done", "cancelled", "stock_covered").contains(row.getString("Status"))) {
+                } else {
                     send("cancel", row.getUUID("Id").toString(), 0, 0);
                 }
             });
+            updateCancelButton();
         }
+    }
+
+    private boolean canCancelSelected() {
+        ListTag list = rows();
+        if (selected < 0 || selected >= list.size()) return false;
+        CompoundTag row = list.getCompound(selected);
+        return row.hasUUID("Binding") || automatic ||
+                row.hasUUID("Id") && !List.of("done", "cancelled", "stock_covered").contains(row.getString("Status"));
+    }
+
+    private void updateCancelButton() {
+        if (cancelButton != null) cancelButton.active = canCancelSelected();
     }
 
     private int topGap() {
@@ -556,6 +666,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             return;
         }
         automatic = rules;
+        detailScroll = 0;
         first = 0;
         selected = 0;
         feedback = "";
@@ -584,6 +695,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         } else {
             productPage = matches.indexOf(pickedProduct) / pageSize();
         }
+        updatePager();
         updatePotionOptions();
     }
 
@@ -598,6 +710,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         String quantity = amount.getValue();
         String threshold = minimum == null ? null : minimum.getValue();
         producer = choice;
+        pickedByPlayer = false;
         pickedProduct = "";
         potionStrength = 0;
         potionContainer = 0;
@@ -667,13 +780,38 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private int gridY() { return top + 74; }
-    private int gridRows() { return producer == ProfessionType.WORKER && panelHeight >= 218 ? 2 : 1; }
-    private int gridColumns() { return Math.max(1, (panelWidth - 74) / SLOT); }
-    private int pageSize() { return gridRows() * gridColumns(); }
-    private int gridX() { return left + (panelWidth - gridColumns() * SLOT) / 2; }
+    private int gridX() { return left + 11; }
+    private int productWidth() { return panelWidth / 2 - 16; }
+    private int detailX() { return left + panelWidth / 2 + 6; }
+    private int detailWidth() { return panelWidth / 2 - 17; }
+    private int fieldY() { return top + Math.min(109, panelHeight - 61); }
+    private int pageSize() { return Math.max(1, (panelHeight - 132) / SLOT); }
+
+    private void updatePager() {
+        for (int i = 0; i < productSlots.size(); i++) {
+            int index = productPage * pageSize() + i;
+            Button b = productSlots.get(i);
+            b.visible = b.active = index < matches.size();
+            if (b.visible) b.setMessage(Component.literal(itemName(matches.get(index))));
+        }
+        if (previousProduct == null || nextProduct == null) return;
+        boolean many = matches.size() > pageSize();
+        previousProduct.visible = nextProduct.visible = many;
+        previousProduct.active = productPage > 0;
+        nextProduct.active = (productPage + 1) * pageSize() < matches.size();
+    }
+
+    private void pickProduct(int index) {
+        if (index < 0 || index >= matches.size()) return;
+        pickedByPlayer = true;
+        pickedProduct = matches.get(index);
+        updatePotionOptions();
+        if (feedback.equals("pick_product")) feedback = "";
+    }
 
     private void pageProducts(int direction) {
         productPage = Math.clamp(productPage + direction, 0, Math.max(0, (matches.size() - 1) / pageSize()));
+        updatePager();
     }
 
     private void showFeedback(String key, boolean error, Object... args) {
@@ -693,6 +831,37 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         backToList();
         first = selected = 0;
         send("read", "", 0, 0);
+    }
+
+    private void requestBack() {
+        if (!pendingSave.isEmpty()) return;
+        boolean dirty = (pickedByPlayer && !pickedProduct.isEmpty()) || !fireworksKey.isEmpty() || potionStrength != 0 || potionContainer != 0
+                || !amount.getValue().equals(automatic ? "32" : "16") || (minimum != null && !minimum.getValue().equals("16"));
+        if (dirty) minecraft.setScreen(new DraftDecision());
+        else backToList();
+    }
+
+    private final class DraftDecision extends Screen implements UiNavigation.PaperNavigation {
+        DraftDecision() { super(label("discard_title")); }
+        private void resume(boolean discard) {
+            if (discard) backToList();
+            minecraft.setScreen(TownProductionScreen.this);
+        }
+        @Override protected void init() {
+            int w = Math.min(140, (width - 52) / 2), y = height / 2 + 8;
+            addRenderableWidget(Button.builder(label("keep_editing"), b -> resume(false))
+                    .bounds(width / 2 - w - 3, y, w, 20).build(b -> new LedgerControl(b, "back")));
+            addRenderableWidget(Button.builder(label("discard"), b -> resume(true))
+                    .bounds(width / 2 + 3, y, w, 20).build(b -> new LedgerControl(b, "cancel")));
+        }
+        @Override public void renderBackground(GuiGraphics g, int mx, int my, float tick) {
+            super.renderBackground(g, mx, my, tick);
+            int w = Math.min(width - 8, 352);
+            RegisterArt.frame(g, "hammer", (width - w) / 2, height / 2 - 40, w, 87);
+            g.drawString(font, title, (width - font.width(title)) / 2, height / 2 - 13, PAPER.title(), false);
+        }
+        @Override public void onClose() { resume(false); }
+        @Override public boolean isPauseScreen() { return false; }
     }
 
     private void backToList() {
@@ -765,11 +934,11 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private int[] supplyLayout() {
-        int modalWidth = Math.min(300, Math.max(40, width - 12));
+        int modalWidth = Math.min(406, Math.max(40, width - 44));
         if (modalWidth > width) {
             modalWidth = Math.max(1, width);
         }
-        int modalHeight = Math.min(214, Math.max(80, height - 12));
+        int modalHeight = Math.min(237, Math.max(80, height - 24));
         if (modalHeight > height) {
             modalHeight = Math.max(1, height);
         }
@@ -795,12 +964,17 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             gfx.drawString(font, raw, centered ? x + (available - measured) / 2 : x, y, color, false);
             return;
         }
-        float scale = (float) available / Math.max(1, measured);
-        gfx.pose().pushPose();
-        gfx.pose().translate(x, y + font.lineHeight * (1 - scale) / 2, 0);
-        gfx.pose().scale(scale, scale, 1);
-        gfx.drawString(font, raw, 0, 0, color, false);
-        gfx.pose().popPose();
+        int dots = font.width("…");
+        String shortText = available < dots ? font.plainSubstrByWidth(raw, available)
+                : font.plainSubstrByWidth(raw, available - dots) + "…";
+        gfx.drawString(font, shortText, x, y, color, false);
+        double mx = minecraft.mouseHandler.xpos() * width / minecraft.getWindow().getScreenWidth();
+        double my = minecraft.mouseHandler.ypos() * height / minecraft.getWindow().getScreenHeight();
+        if (inBox(mx, my, x, y - 1, available, font.lineHeight + 2)) {
+            hoveredReason = text;
+            reasonMouseX = (int) mx;
+            reasonMouseY = (int) my;
+        }
     }
 
     private static void drawSupplyMarker(GuiGraphics gfx, int x, int y, int color) {
@@ -810,28 +984,11 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         }
     }
 
-    private void clickSupply(double mouseX, double mouseY, int button) {
-        if (button != 0) {
-            return;
-        }
-        int[] layout = supplyLayout();
-        int modalX = layout[0];
-        int modalW = layout[2];
-        int footerY = layout[4];
-        int innerW = modalW - 22;
-        int gap = 6;
-        int backW = Math.max(1, (innerW - gap) / 2);
-        int submitW = Math.max(1, innerW - gap - backW);
-        int backX = modalX + 11;
-        int submitX = backX + backW + gap;
-        if (inBox(mouseX, mouseY, backX, footerY, backW, 20)) {
-            onClose();
-            return;
-        }
-        if (supplyCanSubmit() && inBox(mouseX, mouseY, submitX, footerY, submitW, 20)) {
-            supplySubmitting = true;
-            send("supply", supplyToken, 0, 0);
-        }
+    private void submitSupply() {
+        if (!supplyCanSubmit()) return;
+        supplySubmitting = true;
+        previewSubmit.active = false;
+        send("supply", supplyToken, 0, 0);
     }
 
     private void renderSupply(GuiGraphics gfx, int mouseX, int mouseY) {
@@ -846,10 +1003,10 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         int rowHeight = layout[7];
         int visible = layout[8];
         gfx.fill(0, 0, width, height, 0x88000000);
-        INVENTORY.frame(gfx, modalX, modalY, modalW, modalH);
+        RegisterArt.frame(gfx, "helm", modalX - 19, modalY - 5, modalW + 36, modalH + 17);
         drawFitted(gfx, label("supply_preview"), modalX + 8, modalW - 16, modalY + 6,
-                INVENTORY.title(), true);
-        INVENTORY.rule(gfx, modalX + 10, modalY + 19, modalW - 20);
+                PAPER.title(), true);
+        PAPER.rule(gfx, modalX + 10, modalY + 19, modalW - 20);
         if (supplyPartial) {
             drawFitted(gfx, label(supplyFull?"supply_full":"supply_partial"), modalX + 8, modalW - 16, modalY + 24, AMBER, true);
         }
@@ -870,7 +1027,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 SupplyRow row = supplyRows.get(index);
                 int rowY = listTop + slot * rowHeight;
                 boolean hover = inBox(mouseX, mouseY, rowX, rowY, rowW, rowHeight);
-                INVENTORY.row(gfx, rowX, rowY, rowW, Math.max(1, rowHeight - 1), hover, false);
+                PAPER.row(gfx, rowX, rowY, rowW, Math.max(1, rowHeight - 1), hover, false);
                 ItemStack icon = supplyStack(row.item());
                 int iconY = rowY + Math.max(0, (rowHeight - 16) / 2);
                 gfx.renderItem(icon, rowX + 4, iconY);
@@ -883,6 +1040,11 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 int nameWidth = Math.max(1, countX - textX - 4);
                 String shown = name;
                 if (font.width(shown) > nameWidth) {
+                    if (hover) {
+                        hoveredReason = Component.literal(name);
+                        reasonMouseX = mouseX;
+                        reasonMouseY = mouseY;
+                    }
                     int ellipsis = font.width("…");
                     shown = nameWidth > ellipsis
                             ? font.plainSubstrByWidth(name, nameWidth - ellipsis) + "…"
@@ -896,25 +1058,12 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 }
             }
             if (scrollable) {
-                INVENTORY.scroll(gfx, modalX + modalW - 10, 4,
-                        UiScroll.of(listTop, listHeight, visible, supplyRows.size(), supplyScroll));
+                supplyTrack = UiScroll.of(listTop, listHeight, visible, supplyRows.size(), supplyScroll);
+                PAPER.scroll(gfx, modalX + modalW - 10, 4, supplyTrack);
             }
         }
-        int innerW = modalW - 22;
-        int gap = 6;
-        int backW = Math.max(1, (innerW - gap) / 2);
-        int submitW = Math.max(1, innerW - gap - backW);
-        int backX = modalX + 11;
-        int submitX = backX + backW + gap;
-        boolean submitEnabled = supplyCanSubmit();
-        boolean backHover = inBox(mouseX, mouseY, backX, footerY, backW, 20);
-        boolean submitHover = submitEnabled && inBox(mouseX, mouseY, submitX, footerY, submitW, 20);
-        INVENTORY.button(gfx, backX, footerY, backW, 20, backHover, true);
-        drawFitted(gfx, label("supply_back"), backX + 3, Math.max(1, backW - 6), footerY + 5,
-                INVENTORY.ink(), true);
-        INVENTORY.button(gfx, submitX, footerY, submitW, 20, submitHover, submitEnabled);
-        drawFitted(gfx, label("supply_submit"), submitX + 3, Math.max(1, submitW - 6), footerY + 5,
-                submitEnabled ? INVENTORY.ink() : INVENTORY.disabled(), true);
+        previewBack.render(gfx, mouseX, mouseY, 0);
+        previewSubmit.render(gfx, mouseX, mouseY, 0);
     }
 
     @Override
@@ -933,8 +1082,13 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             recipeEditor.scroll(y);
             return true;
         }
-        if (editing && mouseX >= left && mouseX < left + panelWidth && mouseY >= gridY() && mouseY < gridY() + gridRows() * SLOT && y != 0) {
+        if (editing && producer != ProfessionType.FIREWORKSMAN && inBox(mouseX, mouseY, gridX(), gridY(), productWidth(), pageSize() * SLOT) && y != 0) {
             pageProducts(y > 0 ? -1 : 1);
+            return true;
+        }
+        if (!editing && detailTrack != null && y != 0 && inBox(mouseX, mouseY, detailX() - 4,
+                detailTrack.top(), detailWidth() + 8, detailTrack.height())) {
+            detailScroll = Math.clamp(detailScroll - (int) Math.signum(y) * 12, 0, detailTrack.maximum());
             return true;
         }
         if (!editing && mouseX >= left && mouseX < left + panelWidth / 2 && mouseY >= top + 48 && mouseY < top + 48 + visibleRows() * ROW_HEIGHT && y != 0) {
@@ -945,12 +1099,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private int productAt(double mouseX, double mouseY) {
-        if (mouseX < gridX() || mouseX >= gridX() + gridColumns() * SLOT
-                || mouseY < gridY() || mouseY >= gridY() + gridRows() * SLOT) {
-            return -1;
-        }
-        int index = productPage * pageSize() + ((int) (mouseY - gridY()) / SLOT) * gridColumns()
-                + (int) (mouseX - gridX()) / SLOT;
+        if (!inBox(mouseX, mouseY, gridX(), gridY(), productWidth(), pageSize() * SLOT)) return -1;
+        int index = productPage * pageSize() + (int) (mouseY - gridY()) / SLOT;
         return index < matches.size() ? index : -1;
     }
 
@@ -960,7 +1110,12 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             if (UiNavigation.inventoryMouse(minecraft, button)) {
                 onClose();
             } else {
-                clickSupply(mouseX, mouseY, button);
+                int[] box = supplyLayout();
+                if (button == 0 && supplyTrack != null && supplyTrack.contains(mouseY)
+                        && inBox(mouseX, mouseY, box[0] + box[2] - 13, supplyTrack.top(), 9, supplyTrack.height())) {
+                    supplyGrab = supplyTrack.grab(mouseY);
+                    supplyScroll = supplyTrack.drag(mouseY, supplyGrab);
+                } else super.mouseClicked(mouseX, mouseY, button);
             }
             return true;
         }
@@ -974,28 +1129,45 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             }
             return true;
         }
-        if (editing && button == 0 && producer != ProfessionType.FIREWORKSMAN) {
-            int index = productAt(mouseX, mouseY);
-            if (index >= 0) {
-                pickedProduct = matches.get(index);
-                updatePotionOptions();
-                if (feedback.equals("pick_product")) {
-                    feedback = "";
-                }
-                return true;
-            }
+        if (!editing && button == 0 && detailTrack != null && detailTrack.contains(mouseY)
+                && inBox(mouseX, mouseY, detailX() + detailWidth() - 4, detailTrack.top(), 8, detailTrack.height())) {
+            detailGrab = detailTrack.grab(mouseY);
+            detailScroll = detailTrack.drag(mouseY, detailGrab);
+            return true;
         }
-        return super.mouseClicked(mouseX, mouseY, button);
+        boolean handled = super.mouseClicked(mouseX, mouseY, button);
+        if (!handled && button == 0) setFocused(null);
+        return handled;
+    }
+
+    @Override
+    public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button == 0 && supplyOpen && supplyTrack != null && supplyGrab >= 0) {
+            supplyScroll = supplyTrack.drag(my, supplyGrab);
+            return true;
+        }
+        if (button == 0 && !supplyOpen && detailTrack != null && detailGrab >= 0) {
+            detailScroll = detailTrack.drag(my, detailGrab);
+            return true;
+        }
+        return super.mouseDragged(mx, my, button, dx, dy);
+    }
+
+    @Override
+    public boolean mouseReleased(double mx, double my, int button) {
+        if (button == 0) detailGrab = supplyGrab = -1;
+        return super.mouseReleased(mx, my, button);
     }
 
     @Override
     public void onClose() {
         if (supplyOpen) {
             clearSupplyPreview();
+            rebuild();
         } else if (fireworksOpen) {
             fireworksOpen = recipeEditor.back();
         } else if (editing) {
-            backToList();
+            requestBack();
         } else if (desk != null) {
             desk.backFromService();
         } else if (returnPoint != null) {
@@ -1007,12 +1179,18 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (getFocused() instanceof EditBox && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
+                || key == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) {
+            setFocused(null);
+            return true;
+        }
         if (supplyOpen) {
             if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE
                     || UiNavigation.inventoryKey(minecraft, key, scanCode)) {
                 onClose();
+                return true;
             }
-            return true;
+            return super.keyPressed(key, scanCode, modifiers);
         }
         if (fireworksOpen) {
             if (UiNavigation.inventoryKey(minecraft, key, scanCode)) {
@@ -1033,23 +1211,39 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
         hoveredReason = null;
         super.render(gfx, mouseX, mouseY, partialTick);
-        center(gfx, editing ? label(automatic ? "new_rule" : "new_order") : title, top + 9, INVENTORY.title());
+        // Do not draw items on the obscured list (their elevated Z leaks through the overlay).
+        if (supplyOpen) {
+            renderSupply(gfx, mouseX, mouseY);
+            if (hoveredReason != null) {
+                gfx.renderTooltip(font, font.split(hoveredReason, Math.max(60, Math.min(260, width - 24))), reasonMouseX, reasonMouseY);
+            }
+            return;
+        }
+        Component heading = editing ? label(automatic ? "new_rule" : "new_order") : title;
+        String town = snapshot.getString("Town");
+        gfx.drawString(font, heading, left + 8, top + 8, PAPER.title(), false);
+        if (!town.isEmpty()) {
+            String shown = font.plainSubstrByWidth(town, Math.max(0, panelWidth - 26 - font.width(heading)));
+            gfx.drawString(font, shown, left + panelWidth - 8 - font.width(shown), top + 8, 0xff386657, false);
+        }
         if (editing) {
             renderEditor(gfx, mouseX, mouseY);
         } else {
             renderList(gfx, mouseX, mouseY);
         }
-        if (!feedback.isEmpty()) {
-            gfx.fill(left + 5, top + panelHeight - 42, left + panelWidth - 5, top + panelHeight - 29, INVENTORY.surface());
-            center(gfx, label(feedback, feedbackArgs), top + panelHeight - 40, feedbackError ? AMBER : GREEN);
+        if (!feedback.isEmpty() && !supplyOpen) {
+            if (editing && panelHeight < 180) {
+                drawFitted(gfx, label(feedback, feedbackArgs), left + 84, panelWidth - 178,
+                        top + panelHeight - 21, feedbackError ? AMBER : GREEN, false);
+            } else {
+                gfx.fill(left + 5, top + panelHeight - 42, left + panelWidth - 5, top + panelHeight - 29, PAPER.surface());
+                center(gfx, label(feedback, feedbackArgs), top + panelHeight - 40, feedbackError ? AMBER : GREEN);
+            }
         }
         if (fireworksOpen) {
             recipeEditor.renderStandalone(gfx, mouseX, mouseY, width, height);
         }
-        if (supplyOpen) {
-            renderSupply(gfx, mouseX, mouseY);
-        }
-        if (hoveredReason != null && !fireworksOpen && !supplyOpen) {
+        if (hoveredReason != null && !fireworksOpen) {
             int wrap = Math.max(60, Math.min(260, width - 24));
             gfx.renderTooltip(font, font.split(hoveredReason, wrap), reasonMouseX, reasonMouseY);
         }
@@ -1057,8 +1251,14 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
         super.renderBackground(gfx, mx, my, tick);
-        INVENTORY.frame(gfx, left, top, panelWidth, panelHeight);
-        INVENTORY.rule(gfx, left + 10, top + 20, panelWidth - 20);
+        if (supplyOpen) return;
+        RegisterArt.frame(gfx, "hammer", left - 19, top - 5, panelWidth + 36, panelHeight + 17);
+        PAPER.rule(gfx, left + 10, top + 20, panelWidth - 20);
+        if (editing && !fireworksOpen) {
+            fieldPaper(gfx,search,19);
+            fieldPaper(gfx,amount,16);
+            fieldPaper(gfx,minimum,16);
+        }
     }
 
     private void center(GuiGraphics gfx, Component text, int y, int color) {
@@ -1067,55 +1267,43 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     }
 
     private void renderEditor(GuiGraphics gfx, int mouseX, int mouseY) {
-        int indexOfProducer = producer == ProfessionType.WORKER ? 0 : producer == ProfessionType.ALCHEMIST ? 1 : 2;
-        int tabWidth = producerTabWidth();
-        int tabX = left + 11 + indexOfProducer * (tabWidth + 2);
-        gfx.fill(tabX + 1, top + 43, tabX + tabWidth - 1, top + 45, HEADING);
-        gfx.drawString(font, label(automatic ? "target" : "quantity"), amount.getX(), amount.getY() - 11, TEXT, false);
-        if (automatic) {
-            gfx.drawString(font, label("minimum"), minimum.getX(), minimum.getY() - 11, TEXT, false);
+        int x = detailX(), w = detailWidth();
+        gfx.fill(x - 6, gridY(), x - 5, top + panelHeight - 45, PAPER.edge());
+        drawFitted(gfx, label(automatic ? "target" : "quantity"), amount.getX(), amount.getWidth(),
+                fieldY() - 10, TEXT, false);
+        if (automatic) drawFitted(gfx, label("minimum"), minimum.getX(), minimum.getWidth(), fieldY() - 10, TEXT, false);
+        String product = configuredProduct();
+        if (!product.isEmpty() && panelHeight < 168) {
+            drawFitted(gfx, stack(product).getHoverName(), x, w, gridY() - 1, HEADING, false);
+        } else if (!product.isEmpty()) {
+            ItemStack picked = stack(product);
+            gfx.renderItem(picked, x, gridY() - 1);
+            drawFitted(gfx, picked.getHoverName(), x + 20, w - 20, gridY() + 2, HEADING, false);
+            if (inBox(mouseX, mouseY, x, gridY() - 2, w, 18)) gfx.renderTooltip(font, picked, mouseX, mouseY);
+        } else if (panelHeight >= 180) drawFitted(gfx, label("pick_product"), x, w, gridY() + 2, HEADING, false);
+        if (producer != ProfessionType.WORKER) {
+            drawFitted(gfx, label(producer == ProfessionType.ALCHEMIST ? "batch.alchemy" : "batch.fireworks"),
+                    x, w, top + 54, TEXT, false);
         }
-        if (producer == ProfessionType.FIREWORKSMAN) {
-            if (!fireworksKey.isEmpty()) {
-                gfx.renderItem(stack(fireworksKey), left + 12, gridY());
-                gfx.drawString(font, itemName(fireworksKey), left + 34, gridY() + 4, HEADING, false);
-            }
-            gfx.drawString(font, label("batch.fireworks"), amount.getX(), amount.getY() + 23, TEXT, false);
-            return;
-        }
+        if (producer == ProfessionType.FIREWORKSMAN) return;
         int hovered = productAt(mouseX, mouseY);
         int start = productPage * pageSize();
-        for (int slot = 0; slot < pageSize(); slot++) {
-            int x = gridX() + slot % gridColumns() * SLOT;
-            int y = gridY() + slot / gridColumns() * SLOT;
-            int index = start + slot;
-            INVENTORY.well(gfx, x + 1, y + 1, 18, 18);
-            if (index == hovered && index >= 0) gfx.fill(x + 2, y + 2, x + 18, y + 18, 0x70ffffff);
-            if (index < matches.size()) {
-                String product = matches.get(index);
-                gfx.renderItem(stack(product), x + 2, y + 2);
-                if (product.equals(pickedProduct)) {
-                    gfx.renderOutline(x, y, 21, 21, HEADING);
-                }
-            }
+        for (int slot = 0; slot < pageSize() && start + slot < matches.size(); slot++) {
+            int y = gridY() + slot * SLOT, index = start + slot;
+            String key = matches.get(index);
+            ItemStack icon = stack(key);
+            boolean focused = slot < productSlots.size() && productSlots.get(slot).isFocused();
+            PAPER.row(gfx, gridX(), y, productWidth(), SLOT - 1, hovered == index || focused, key.equals(pickedProduct));
+            gfx.renderItem(icon, gridX() + 3, y + 2);
+            drawFitted(gfx, icon.getHoverName(), gridX() + 22, productWidth() - 24, y + 6, TEXT, false);
         }
-        if (matches.isEmpty()) {
-            center(gfx, label("no_products"), gridY() + 6, TEXT);
-        }
-        String configured = configuredProduct();
-        Component picked = configured.isEmpty() ? label("pick_product") : Component.literal(itemName(configured));
-        center(gfx, picked, gridY() + gridRows() * SLOT + 6, HEADING);
-        if (producer == ProfessionType.ALCHEMIST) {
-            gfx.drawString(font, label("batch.alchemy"), amount.getX(), amount.getY() + 23, TEXT, false);
-        }
-        if (hovered >= 0 && !fireworksOpen) {
-            gfx.renderTooltip(font, stack(matches.get(hovered)), mouseX, mouseY);
-        }
+        if (matches.isEmpty()) drawFitted(gfx, label("no_products"), gridX(), productWidth(), gridY() + 5, TEXT, false);
+        if (hovered >= 0) gfx.renderTooltip(font, stack(matches.get(hovered)), mouseX, mouseY);
     }
 
     private void renderList(GuiGraphics gfx, int mouseX, int mouseY) {
         ListTag list = rows();
-        gfx.fill(left + (automatic ? 79 : 9), top + 44, left + (automatic ? 150 : 73), top + 46, HEADING);
+
         if (list.isEmpty()) {
             center(gfx, label(automatic ? "no_rules" : "no_orders"), top + 78, TEXT);
             return;
@@ -1129,8 +1317,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             if (!row.hasUUID("Binding") && mouseX >= x && mouseX < x + rowWidth && mouseY >= y && mouseY < y + 24) {
                 hoveredProduct = row.getString("Product");
             }
-            INVENTORY.row(gfx, x + 2, y + 2, rowWidth - 4, 20, !hoveredProduct.isEmpty()
-                    && mouseY >= y && mouseY < y + 24, i == selected);
+            boolean focused = getFocused() instanceof Button b && b.getX() == x && b.getY() == y;
+            PAPER.row(gfx, x, y, rowWidth, 24, focused || inBox(mouseX, mouseY, x, y, rowWidth, 24), i == selected);
             if (row.hasUUID("Binding")) {
                 gfx.renderItem(new ItemStack(net.minecraft.world.item.Items.BOOK), x + 4, y + 4);
                 String kind = label(row.getBoolean("Scholar") ? "kind.scholar" : "kind.binding").getString();
@@ -1151,67 +1339,63 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             }
         }
         CompoundTag row = list.getCompound(selected);
-        int x = left + panelWidth / 2 + 3;
-        int space = panelWidth / 2 - 12;
-        int detailTop = top + 48;
-        int detailH = Math.max(80, top + panelHeight - 46 - detailTop);
-        int detailBottom = detailTop + detailH;
-        INVENTORY.row(gfx, x - 4, detailTop, space + 6, detailH, false, false);
-        Component reason = reasonFor(row);
-        if (row.hasUUID("Binding")) {
-            String kind = label(row.getBoolean("Scholar") ? "kind.scholar" : "kind.binding").getString();
-            String book = row.getString("Book");
-            drawFitted(gfx, Component.literal(book.isEmpty() ? kind : kind + " · " + book),
-                    x + 2, Math.max(1, space - 5), top + 54, HEADING, false);
-            int labelStart = top + 67;
-            int bottom = detailBottom - 3;
-            if (reason == null) {
-                drawWrappedText(gfx, Component.literal(row.getString("Label")),
-                        x + 2, labelStart, space - 5, bottom, TEXT, false, mouseX, mouseY);
-                return;
-            }
-            int reasonMax = Math.max(1, (bottom - (labelStart + 10)) / 10);
-            int reasonLines = Math.min(4, Math.min(reasonMax,
-                    font.split(reason, Math.max(1, space - 5)).size()));
-            int reasonTop = Math.max(labelStart + 10, bottom - reasonLines * 10 + 1);
-            drawWrappedText(gfx, Component.literal(row.getString("Label")),
-                    x + 2, labelStart, space - 5, reasonTop - 2, TEXT, false, mouseX, mouseY);
-            drawWrappedText(gfx, reason, x + 2, reasonTop, space - 5, bottom,
-                    AMBER, true, mouseX, mouseY);
-            return;
-        }
-        gfx.renderItem(stack(row.getString("Product")), x + 2, top + 54);
-        gfx.drawString(font, font.plainSubstrByWidth(itemName(row.getString("Product")), space - 25), x + 23, top + 58, HEADING, false);
-        int target = row.getInt("Target");
-        int current = row.getInt(automatic ? "Stock" : "Delivered");
-        meter(gfx, x + 2, top + 84, space - 4, 8, current, target, rowColor(row));
-        Component summary;
-        if (automatic) {
-            int minimum = row.getInt("Minimum");
-            int marker = x + 2 + Math.min(space - 5, (space - 4) * minimum / Math.max(1, target));
-            gfx.fill(marker, top + 82, marker + 1, top + 94, 0xFFF0C978);
-            summary = current < 0 ? label("stock_unknown") : label("stock", current, target);
-            Component rule = label("rule_summary", minimum, target);
-            gfx.drawString(font, font.plainSubstrByWidth(rule.getString(), space - 4), x + 2, top + 118, TEXT, false);
+        int x = detailX(), w = detailWidth(), start = top + 48;
+        int h = panelHeight - (feedback.isEmpty() ? 82 : 93);
+        int lineH = font.lineHeight + 2, textW = w - 10;
+        boolean binding = row.hasUUID("Binding");
+        Component heading = binding
+                ? Component.literal(label(row.getBoolean("Scholar") ? "kind.scholar" : "kind.binding").getString()
+                        + (row.getString("Book").isBlank() ? "" : " · " + row.getString("Book")))
+                : stack(row.getString("Product")).getHoverName();
+        record Line(net.minecraft.util.FormattedCharSequence text, int color) {}
+        List<Line> lines = new ArrayList<>();
+        java.util.function.BiConsumer<Component, Integer> append = (text, color) -> {
+            if (!text.getString().isBlank()) for (var line : font.split(text, textW)) lines.add(new Line(line, color));
+        };
+        if (binding) {
+            append.accept(Component.literal(row.getString("Label")), TEXT);
         } else {
-            summary = row.getString("Status").equals("stock_covered")
-                    ? label("delivered", current) : label("progress", current, target);
-            if (row.getInt("InFlight") > 0) {
-                gfx.drawString(font, label("in_flight", row.getInt("InFlight")), x + 2, top + 110, HEADING, false);
+            int target = row.getInt("Target"), current = row.getInt(automatic ? "Stock" : "Delivered");
+            if (automatic) {
+                append.accept(current < 0 ? label("stock_unknown") : label("stock", current, target), TEXT);
+                append.accept(label("rule_summary", row.getInt("Minimum"), target), TEXT);
+            } else {
+                append.accept(row.getString("Status").equals("stock_covered") ? label("delivered", current) : label("progress", current, target), TEXT);
+                if (row.getInt("InFlight") > 0) append.accept(label("in_flight", row.getInt("InFlight")), HEADING);
+                append.accept(label("status." + row.getString("Status")), rowColor(row));
+                append.accept(Component.literal(row.getString("Worker")), TEXT);
             }
-            gfx.drawString(font, font.plainSubstrByWidth(label("status." + row.getString("Status")).getString(), space - 4), x + 2, top + 122, rowColor(row), false);
-            gfx.drawString(font, font.plainSubstrByWidth(row.getString("Worker"), space - 4), x + 2, top + 133, TEXT, false);
         }
-        gfx.drawString(font, font.plainSubstrByWidth(summary.getString(), space - 4), x + 2, top + 98, TEXT, false);
-        if (reason != null) {
-            int bottom = detailBottom - 3;
-            int reasonY = Math.min(top + 144, Math.max(top + 112, bottom - 10));
-            drawWrappedText(gfx, reason, x + 2, reasonY, space - 4, bottom,
-                    AMBER, true, mouseX, mouseY);
-        }
-        if (mouseX >= x && mouseX < x + space && mouseY >= top + 53 && mouseY < top + 72) {
-            hoveredProduct = row.getString("Product");
-        }
+        Component reason = reasonFor(row);
+        if (reason != null) append.accept(reason, AMBER);
+        int body = binding ? 20 : 30;
+        int contentH = body + lines.size() * lineH;
+        detailScroll = Math.clamp(detailScroll, 0, Math.max(0, contentH - h));
+        detailTrack = UiScroll.of(start, h, h, contentH, detailScroll);
+        gfx.fill(x - 6, start, x - 5, start + h, PAPER.edge());
+        gfx.enableScissor(x, start, x + w, start + h);
+        try {
+            int y = start - detailScroll;
+            ItemStack icon = binding ? new ItemStack(net.minecraft.world.item.Items.BOOK) : stack(row.getString("Product"));
+            gfx.renderItem(icon, x + 1, y + 1);
+            drawFitted(gfx, heading, x + 21, textW - 21, y + 5, HEADING, false);
+            if (!binding) {
+                int target = row.getInt("Target"), current = row.getInt(automatic ? "Stock" : "Delivered");
+                meter(gfx, x + 1, y + 21, textW - 1, 4, current, target, rowColor(row));
+                if (automatic) {
+                    int marker = x + Math.clamp((textW - 2) * row.getInt("Minimum") / Math.max(1, target), 0, textW - 2);
+                    gfx.fill(marker, y + 19, marker + 1, y + 27, 0xff9c6a29);
+                }
+                if (mouseY >= start && inBox(mouseX, mouseY, x, y, 18, 18)) hoveredProduct = row.getString("Product");
+            }
+            int lineY = y + body;
+            for (Line line : lines) {
+                if (lineY + font.lineHeight > start && lineY < start + h)
+                    gfx.drawString(font, line.text(), x + 1, lineY, line.color(), false);
+                lineY += lineH;
+            }
+        } finally { gfx.disableScissor(); }
+        if (detailTrack.maximum() > 0) PAPER.scroll(gfx, x + w - 3, 4, detailTrack);
         if (!hoveredProduct.isEmpty()) {
             gfx.renderTooltip(font, stack(hoveredProduct), mouseX, mouseY);
         }
@@ -1229,44 +1413,6 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             }
         }
         return Component.literal(json);
-    }
-
-    private int drawWrappedText(GuiGraphics gfx, Component text, int x, int y, int width,
-                                int maxY, int color, boolean trackHover, int mouseX, int mouseY) {
-        if (text == null || text.getString().isEmpty() || width <= 0 || maxY < y) return 0;
-        int wrapWidth = Math.max(1, width);
-        var lines = font.split(text, wrapWidth);
-        int lineH = font.lineHeight + 1;
-        int maxLines = Math.max(0, (maxY - y + 1) / lineH);
-        if (maxLines <= 0) return 0;
-        if (lines.size() <= maxLines) {
-            for (int i = 0; i < lines.size(); i++) {
-                gfx.drawString(font, lines.get(i), x, y + i * lineH, color, false);
-            }
-        } else {
-            for (int i = 0; i < maxLines - 1; i++) {
-                gfx.drawString(font, lines.get(i), x, y + i * lineH, color, false);
-            }
-            StringBuilder line = new StringBuilder();
-            lines.get(maxLines - 1).accept((index, style, codePoint) -> {
-                line.appendCodePoint(codePoint);
-                return true;
-            });
-            String last = line.toString();
-            int ellipsis = font.width("…");
-            String clipped = wrapWidth > ellipsis
-                    ? font.plainSubstrByWidth(last, wrapWidth - ellipsis) + "…"
-                    : font.plainSubstrByWidth(last, wrapWidth);
-            gfx.drawString(font, clipped, x, y + (maxLines - 1) * lineH, color, false);
-        }
-        int drawn = Math.min(lines.size(), maxLines);
-        if (trackHover && mouseX >= x && mouseX < x + wrapWidth
-                && mouseY >= y && mouseY < y + drawn * lineH) {
-            hoveredReason = text;
-            reasonMouseX = mouseX;
-            reasonMouseY = mouseY;
-        }
-        return drawn;
     }
 
     private int rowColor(CompoundTag row) {

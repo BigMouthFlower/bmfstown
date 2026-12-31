@@ -16,15 +16,14 @@ import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.sound.PlaySoundEvent;
 import org.joml.Vector3f;
 
-import java.util.HashSet;
-import java.util.Set;
+import net.minecraft.world.entity.LivingEntity;
+
 
 /** The server clock and actual stopped mobs drive all local visual and sound effects. */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
 public final class EclipsePreview {
     private static ClientLevel world;
     private static long start;
-    private static final Set<Integer> watching = new HashSet<>();
 
     private EclipsePreview() {}
 
@@ -39,13 +38,10 @@ public final class EclipsePreview {
             world = level;
             start = update.start();
         }
-        if (update.entityId() < 0) return;
-        if (update.watching()) watching.add(update.entityId());
-        else watching.remove(update.entityId());
     }
 
-    static boolean watching(int id) {
-        return watching.contains(id);
+    static boolean held(LivingEntity being) {
+        return world != null && being.level() == world && Eclipse.heldAt(being, world.getGameTime() - start);
     }
 
     @SubscribeEvent
@@ -61,7 +57,7 @@ public final class EclipsePreview {
 
     private static void stop() {
         world = null;
-        watching.clear();
+
         EclipseGaze.release();
     }
 

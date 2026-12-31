@@ -30,7 +30,7 @@ public final class TownProtection {
     /** 统一判定：该玩家此位置能否交互。true = 放行；false = 已拒绝并发提示。 */
     private static boolean allow(Player player, ServerLevel level, BlockPos pos) {
         Town town = townAt(level, pos);
-        if (town == null || !town.protectionEnabled() || town.isMember(player.getUUID())) {
+        if (town == null || !town.protectionEnabled() || town.canManage(player)) {
             return true;
         }
         player.displayClientMessage(Component.translatable(

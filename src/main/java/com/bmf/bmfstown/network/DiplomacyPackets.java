@@ -226,7 +226,7 @@ public final class DiplomacyPackets {
 
     public static Response pageFor(ServerPlayer player, Request request) {
         var town = TownSaveData.get(player.serverLevel()).findTown(request.host());
-        if (town == null || !town.isMember(player.getUUID()) || request.page() < 0 || request.page() > MAX_PAGE) {
+        if (town == null || !town.canManage(player) || request.page() < 0 || request.page() > MAX_PAGE) {
             return new Response(request.token(), false, 1, 0, List.of(), List.of());
         }
         var location = ResourceLocation.tryParse(town.dimension());
@@ -275,7 +275,7 @@ public final class DiplomacyPackets {
 
     public static ProgressResponse progressFor(ServerPlayer player, ProgressRequest request) {
         var town = TownSaveData.get(player.serverLevel()).findTown(request.host());
-        if (town == null || !town.isMember(player.getUUID())) {
+        if (town == null || !town.canManage(player)) {
             return new ProgressResponse(request.token(), false, "");
         }
         var location = ResourceLocation.tryParse(town.dimension());

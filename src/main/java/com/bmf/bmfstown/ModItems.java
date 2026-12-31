@@ -1,5 +1,6 @@
 package com.bmf.bmfstown;
 
+import com.bmf.bmfstown.town.TownDebugItem;
 import com.bmf.bmfstown.town.TownHandbookItem;
 import com.bmf.bmfstown.town.TownWandItem;
 import net.minecraft.world.item.Item;
@@ -74,6 +75,11 @@ public final class ModItems {
     public static final DeferredItem<TownHandbookItem> TOWN_HANDBOOK =
             ITEMS.registerItem("town_handbook",
                     props -> new TownHandbookItem(props),
+                    new Item.Properties().stacksTo(1));
+
+    public static final DeferredItem<TownDebugItem> TOWN_DEBUG =
+            ITEMS.registerItem("town_debug",
+                    props -> new TownDebugItem(props),
                     new Item.Properties().stacksTo(1));
 
     /**

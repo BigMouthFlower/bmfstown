@@ -65,7 +65,7 @@ public final class TownProductionNetwork {
         if (ticket == null || SESSIONS.get(p) != ticket || !p.isAlive() || p.isSpectator()
                 || p.isRemoved() || p.containerMenu != p.inventoryMenu) return null;
         Town town = bindingTown(p, ticket.handle());
-        return town != null && ticket.town().equals(town.id()) && town.isMember(p.getUUID())
+        return town != null && ticket.town().equals(town.id()) && town.canManage(p)
                 && town.dimension().equals(p.serverLevel().dimension().location().toString()) ? town : null;
     }
 
@@ -113,7 +113,7 @@ public final class TownProductionNetwork {
                 reject(player, message, "unavailable");
                 return;
             }
-            if (!town.isMember(player.getUUID())) {
+            if (!town.canManage(player)) {
                 reject(player, message, "permission");
                 return;
             }

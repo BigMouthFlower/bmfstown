@@ -128,7 +128,7 @@ public final class TownHousing {
     }
     private static Result fail(String code){return new Result(code,0,0);}
     public static Result change(ServerLevel level,Town town,UUID actor,long revision,List<UUID> people,UUID target,UUID swap){
-        if(actor==null || !town.isMember(actor) || TownSaveData.get(level).findTown(town.id())!=town
+        if(actor==null || !town.canManage(level,actor) || TownSaveData.get(level).findTown(town.id())!=town
                 || !town.dimension().equals(level.dimension().location().toString()))return fail("denied");
         var v=view(level,town); if(revision!=v.revision)return fail("stale");
         return apply(level,town,v,people,target,swap);

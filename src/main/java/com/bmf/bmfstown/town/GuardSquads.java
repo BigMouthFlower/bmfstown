@@ -77,7 +77,7 @@ public final class GuardSquads {
     }
     public static String apply(ServerPlayer player,Town town,String action,CompoundTag data) {
         ServerLevel level=player.serverLevel();
-        if(!town.isMember(player.getUUID())||!town.dimension().equals(level.dimension().location().toString())
+        if(!town.canManage(player)||!town.dimension().equals(level.dimension().location().toString())
                 || TownSaveData.get(level).findTown(town.id())!=town)return "permission";
         var g=town.squads();
         if(!action(action)||!data.contains("SquadRevision",Tag.TAG_LONG)||g.revision!=data.getLong("SquadRevision"))return "invalid";

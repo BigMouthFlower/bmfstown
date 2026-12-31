@@ -24,7 +24,7 @@ final class ResidentPerks {
     private final Font font = Minecraft.getInstance().font;
     private static final int ROW_H = ResidentPage.ROW_H;
     private static final int SCROLLBAR_WIDTH = ResidentPage.SCROLLBAR_WIDTH;
-    private static final int imageWidth = ResidentMenu.GUI_WIDTH;
+    private static final int LEFT=187, TRACK=421, RIGHT=419;
 
     ResidentPerks(ResidentWorkPage page) {
         this.host = page.host;
@@ -32,7 +32,7 @@ final class ResidentPerks {
         this.menu = page.menu;
     }
 
-    private int scrollbarX() { return page.scrollbarX(); }
+    private int scrollbarX() { return host.leftPos()+TRACK; }
     private ProfessionType currentProfession() { return page.currentProfession(); }
 
     void restore(ResidentReturn previous) {
@@ -50,7 +50,7 @@ final class ResidentPerks {
      */
     private int perkScroll = 0;
 
-    private static final int PERK_VISIBLE_ROWS = 3;
+    private static final int PERK_VISIBLE_ROWS = 4;
 
     private ProfessionType cachedPerkProfession;
     private String[] cachedPerkNodes;
@@ -60,6 +60,7 @@ final class ResidentPerks {
     private void refreshPerkIds() {
         ProfessionType profession = currentProfession();
         if (cachedPerkNodes == null || profession != cachedPerkProfession) {
+            if(cachedPerkProfession!=null && cachedPerkProfession!=profession) { detailRow=null; detailOffset=0; perkExpandedNode=-1; }
             cachedPerkNodes = Perks.nodesFor(profession);
             cachedPerkBranches = Perks.branchesFor(profession);
             cachedPerkProfession = profession;
@@ -113,7 +114,7 @@ final class ResidentPerks {
 
     /** perk 区顶（GUI 相对）：效率行下方留 2px。 */
     private int perkAreaTop() {
-        return page.skillTop() + 32;
+        return 87;
     }
 
     private record PerkRow(int node, int branch) {
@@ -209,7 +210,7 @@ final class ResidentPerks {
         int x = host.leftPos(), y = host.topPos();
         if (!perkTreeVisible()) return;
         clampPerkScroll();
-        CHARCOAL.well(gfx, x + 4, y + perkAreaTop() - 1, imageWidth - 8, perkAreaBottom() - perkAreaTop() + 1);
+
         var perkRows = perkLogicalRows();
         int perkTier = mainSkillTier();
         for (int v = 0; v < PERK_VISIBLE_ROWS; v++) {
@@ -218,49 +219,117 @@ final class ResidentPerks {
             PerkRow row = perkRows.get(i);
             boolean unlocked = perkTier >= requiredTier(row.node());
             int rowY = y + perkAreaTop() + v * ROW_H;
-            boolean hovered = !page.modal() && mouseX >= x + 5 && mouseX < scrollbarX()
+            boolean hovered = !page.modal() && mouseX >= x + LEFT && mouseX < scrollbarX()
                     && mouseY >= rowY && mouseY < rowY + ROW_H;
             boolean selected = row.branch() < 0 ? row.node() == perkExpandedNode
                     : row.branch() == perkSelectedBranch(row.node());
-            CHARCOAL.row(gfx, x + 5, rowY, scrollbarX() - x - 5, ROW_H, hovered && unlocked, selected && unlocked);
+            if (selected && unlocked) gfx.fill(x+LEFT,rowY,x+RIGHT,rowY+ROW_H,0xffdce8df);
+            else if(hovered && unlocked) gfx.fill(x+LEFT,rowY,x+RIGHT,rowY+ROW_H,0xffeadfc9);
         }
 
-        page.drawScroll(gfx, bar());
+        com.bmf.bmfstown.client.ui.JournalArt.scroll(gfx, scrollbarX(), bar());
     }
 
-    private void drawPerkLine(GuiGraphics g, String label, int y, int color) {
-        int available = scrollbarX() - host.leftPos() - 10;
-        if (font.width(label) > available) {
-            label = font.plainSubstrByWidth(label, available - font.width("…")) + "…";
+    private String nodeName(int n) {
+        String key = I18n.exists(branchKeyPrefix()+"node."+n) ? branchKeyPrefix()+"node."+n
+                : "gui.bmfstown.resident.perk.node."+n;
+        return I18n.get(key);
+    }
+
+    private String status(int n, boolean unlocked) {
+        int selected=perkSelectedBranch(n);
+        if(amnesia()) return I18n.get("gui.bmfstown.resident.perk.amnesia");
+        if(!unlocked) return I18n.get("gui.bmfstown.resident.work.perk_locked");
+        if(selected>=0) return I18n.get("gui.bmfstown.resident.perk.chosen", I18n.get(branchKeyPrefix()+"name."+n+"."+selected));
+        return I18n.get("gui.bmfstown.resident.perk.ready");
+    }
+
+    private String description(int n,int b) {
+        return I18n.get(branchKeyPrefix()+"desc."+n+"."+b, perkDescArgs(n,b));
+    }
+
+    private PerkRow detailRow;
+    private int detailOffset;
+    void labels(GuiGraphics gfx, int mouseX, int mouseY) {
+        if (!perkTreeVisible() || perkNodeIds().length==0) {
+            note(gfx,I18n.get("gui.bmfstown.resident.work.perks"),I18n.get("gui.bmfstown.resident.work.no_perks"),0);
+            return;
         }
-        g.drawString(font, label, 8, y, color, false);
-    }
-
-    void labels(GuiGraphics gfx) {
-        if (!perkTreeVisible()) return;
-        clampPerkScroll(); // 职业切换/分支收起后内容行数变了，窗口别悬在空档上
-        int tier = mainSkillTier();
-        var rows = perkLogicalRows();
-        for (int v = 0; v < PERK_VISIBLE_ROWS; v++) {
-            int i = this.perkScroll + v;
-            if (i >= rows.size()) {
-                break;
-            }
-            PerkRow row = rows.get(i);
-            int n = row.node();
-            boolean unlocked = tier >= requiredTier(n);
-            int textY = perkAreaTop() + v * ROW_H + 3;
-            if (row.branch() < 0) {
-                drawPerkLine(gfx, perkNodeLabel(n, unlocked), textY, unlocked ? CHARCOAL.ink() : CHARCOAL.disabled());
+        clampPerkScroll();
+        gfx.drawString(font,I18n.get("gui.bmfstown.resident.work.perks"),LEFT,76,0xff245778,false);
+        host.drawFittedInfoText(gfx,I18n.get("gui.bmfstown.resident.work.perk_level"),266,76,54,0xff685542);
+        host.drawFittedInfoText(gfx,I18n.get("gui.bmfstown.resident.work.perk_status"),326,76,90,0xff685542);
+        int tier=mainSkillTier();
+        var rows=perkLogicalRows();
+        PerkRow hover=null;
+        for(int v=0;v<PERK_VISIBLE_ROWS;v++){
+            int i=perkScroll+v;
+            if(i>=rows.size()) break;
+            PerkRow row=rows.get(i);
+            int n=row.node(), b=row.branch(), yy=perkAreaTop()+v*ROW_H;
+            boolean unlocked=tier>=requiredTier(n);
+            if(mouseX>=host.leftPos()+LEFT && mouseX<host.leftPos()+RIGHT && mouseY>=host.topPos()+yy && mouseY<host.topPos()+yy+ROW_H) hover=row;
+            if(b<0) {
+                int color=page.tierColor(requiredTier(n));
+                gfx.drawString(font,"◆",LEFT,yy+3,color,false);
+                host.drawFittedInfoText(gfx,nodeName(n),LEFT+10,yy+3,66,color);
+                gfx.drawString(font,I18n.get("gui.bmfstown.resident.stat.level",requiredTier(n)+1),266,yy+3,0xff685542,false);
+                host.drawFittedInfoText(gfx,status(n,unlocked),326,yy+3,92,unlocked?0xff285848:0xff685542);
             } else {
-                int b = row.branch();
-                int selected = perkSelectedBranch(n);
-                String prefix = selected == b ? "✔ " : "   ";
-                String label = currentProfession() == ProfessionType.STONEMASON
-                        ? I18n.get(branchKeyPrefix() + "name." + n + "." + b) : perkBranchLabel(n, b);
-                drawPerkLine(gfx, prefix + label, textY, selected == b ? CHARCOAL.accent() : CHARCOAL.muted());
+                boolean chosen=b==perkSelectedBranch(n);
+                String name=I18n.get(branchKeyPrefix()+"name."+n+"."+b);
+                host.drawFittedInfoText(gfx,(chosen?"✔ ":"  ")+name,LEFT+14,yy+3,180,chosen?0xff285848:0xff245778);
             }
         }
+        PerkRow candidate=hover;
+        if(candidate==null && detailRow!=null && detailRow.node()<perkNodeIds().length && detailRow.branch()<perkBranchIds()[detailRow.node()].length)
+            candidate=detailRow;
+        if(candidate==null) {
+            for (int n=0;n<perkNodeIds().length;n++) {
+                int b=perkSelectedBranch(n);
+                if(b>=0) { candidate=new PerkRow(n,b); break; }
+            }
+        }
+        if(candidate==null && perkNodeIds().length>0) candidate=new PerkRow(0,-1);
+        if(!java.util.Objects.equals(detailRow,candidate)) { detailRow=candidate; detailOffset=0; }
+        if(amnesia()) {
+            note(gfx,I18n.get("gui.bmfstown.resident.perk.amnesia"),"",0); return;
+        }
+        Resident resident=menu.getResident();
+        if(resident!=null && TraitType.FOOL_SAGE.id().equals(ClientMoodState.traitOf(resident.getUUID()))
+                && (candidate==null||candidate.branch()<0)) {
+            note(gfx,I18n.get("gui.bmfstown.resident.work.sage"), I18n.get("gui.bmfstown.resident.work.sage_desc"),detailOffset);
+        } else if(candidate!=null) {
+            int n=candidate.node(), b=candidate.branch();
+            if(b<0)b=perkSelectedBranch(n);
+            if(b>=0) note(gfx,I18n.get(branchKeyPrefix()+"name."+n+"."+b),description(n,b),detailOffset);
+            else {
+                StringBuilder details=new StringBuilder(I18n.get("gui.bmfstown.resident.perk.locked", requiredTier(n)+1));
+                if(tier>=requiredTier(n)) {
+                    details.setLength(0);
+                    details.append(I18n.get("gui.bmfstown.resident.stat.level",requiredTier(n)+1)).append(" · ").append(status(n,true));
+                }
+                for(int option=0; option<perkBranchIds()[n].length; option++) {
+                    details.append("\n\n").append(I18n.get(branchKeyPrefix()+"name."+n+"."+option))
+                            .append("\n").append(description(n,option));
+                }
+                note(gfx,nodeName(n),details.toString(),detailOffset);
+            }
+        }
+    }
+
+    private int noteMaxOffset;
+    private String noteTitle="",noteText="";
+    private void note(GuiGraphics gfx,String title,String body,int offset) {
+        noteTitle=title; noteText=body;
+        host.drawFittedInfoText(gfx,title,353,163,70,0xff285848);
+        gfx.fill(353,175,423,176,0xffa3b59f);
+        var lines=font.split(Component.literal(body),70);
+        noteMaxOffset=Math.max(0,lines.size()-6);
+        detailOffset=Math.clamp(offset,0,noteMaxOffset);
+        for(int i=0;i<6&&i+detailOffset<lines.size();i++)
+            gfx.drawString(font,lines.get(i+detailOffset),353,179+i*10,0xff36291e,false);
+        if(noteMaxOffset>0) gfx.drawString(font,"↕",421,234,0xff685542,false);
     }
 
     private String perkBranchLabel(int n, int b) {
@@ -359,7 +428,7 @@ final class ResidentPerks {
         if (!perkTreeVisible()) return false;
         if (grabScroll(mouseX, mouseY)) return true;
         int perkTrackX = scrollbarX();
-        if (perkTreeVisible() && mouseX >= host.leftPos() + 5 && mouseX < perkTrackX
+        if (perkTreeVisible() && mouseX >= host.leftPos()+LEFT && mouseX < perkTrackX
                 && mouseY >= host.topPos() + perkAreaTop() && mouseY < host.topPos() + perkAreaBottom()) {
             int perkTier = mainSkillTier();
             int relPerk = (int) (mouseY - (host.topPos() + perkAreaTop()));
@@ -390,7 +459,9 @@ final class ResidentPerks {
         return false;
     }
 
-    boolean scroll(double mouseY, double scrollY) {
+    boolean scroll(double mouseX,double mouseY, double scrollY) {
+        if (mouseX>=host.leftPos()+346 && mouseX<host.leftPos()+432 && mouseY>=host.topPos()+155 && mouseY<host.topPos()+241 && noteMaxOffset>0) { detailOffset=Math.clamp(detailOffset-(int)Math.signum(scrollY),0,noteMaxOffset); return true; }
+        if(mouseX<host.leftPos()+LEFT || mouseX>=scrollbarX()+SCROLLBAR_WIDTH) return false;
         if (perkTreeVisible() && mouseY >= host.topPos() + perkAreaTop() && mouseY < host.topPos() + perkAreaBottom()) {
             clampPerkScroll();
             this.perkScroll = Mth.clamp(this.perkScroll - (int) Math.signum(scrollY), 0, perkMaxScroll());
@@ -401,8 +472,13 @@ final class ResidentPerks {
     }
 
     void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
+        if (host.panelX(mouseX)>=host.leftPos()+346 && host.panelX(mouseX)<host.leftPos()+432
+                && host.panelY(mouseY)>=host.topPos()+155 && host.panelY(mouseY)<host.topPos()+177 && !noteTitle.isEmpty()) {
+            gfx.renderTooltip(font,font.split(Component.literal(noteTitle),Math.max(30,Math.min(220,host.width-40))),mouseX,mouseY);
+            return;
+        }
         if (perkTreeVisible()
-                && host.panelX(mouseX) >= host.leftPos() + 4 && host.panelX(mouseX) < scrollbarX()) {
+                && host.panelX(mouseX) >= host.leftPos() + LEFT && host.panelX(mouseX) < scrollbarX()) {
             int relativeY = Mth.floor(host.panelY(mouseY)) - host.topPos() - perkAreaTop();
             if (relativeY >= 0 && relativeY < PERK_VISIBLE_ROWS * ROW_H) {
                 int index = this.perkScroll + relativeY / ROW_H;
@@ -412,9 +488,8 @@ final class ResidentPerks {
                     int n = row.node();
                     String text = row.branch() < 0 ? perkNodeLabel(n, mainSkillTier() >= requiredTier(n))
                             : perkBranchLabel(n, row.branch());
-                    if (row.branch() >= 0 || font.width(text) > scrollbarX() - host.leftPos() - 10) {
-                        gfx.renderTooltip(font, font.split(Component.literal(text), Math.min(220, host.width - 40)),
-                                mouseX, mouseY);
+                    if (row.branch() >= 0 || row.branch() < 0) {
+                        gfx.renderTooltip(font, font.split(Component.literal(text), Math.max(30,Math.min(220, host.width - 40))), mouseX, mouseY);
                     }
                 }
             }

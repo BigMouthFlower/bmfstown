@@ -51,8 +51,25 @@ public class ResidentModel extends HumanoidModel<Resident> {
     @Override
     public void setupAnim(Resident entity, float limbSwing, float limbSwingAmount,
                           float ageInTicks, float netHeadYaw, float headPitch) {
+        if (ResidentPortrait.rendering()) {
+            // Only this draw uses an upright, relaxed version of the resident's actual model.
+            // Reset cached model parts rather than mutate entity pose, navigation, or flags.
+            this.riding = false;
+            this.attackTime = 0F;
+            this.head.resetPose();
+            this.body.resetPose();
+            this.rightArm.resetPose();
+            this.leftArm.resetPose();
+            this.rightLeg.resetPose();
+            this.leftLeg.resetPose();
+            this.head.yRot = Mth.clamp(netHeadYaw,-15F,15F) * ((float)Math.PI/180F);
+            this.head.xRot = Mth.clamp(headPitch,-8F,8F) * ((float)Math.PI/180F);
+            this.hat.resetPose();
+            this.hat.copyFrom(this.head);
+            return;
+        }
         super.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
-        if (EclipseGaze.posing(entity) || ResidentPortrait.rendering() || entity.getSwimAmount(1F) > 0F || !entity.isAlive() || entity.isPassenger()
+        if (EclipseGaze.posing(entity) || entity.getSwimAmount(1F) > 0F || !entity.isAlive() || entity.isPassenger()
                 || entity.isSleeping() || entity.hurtTime > 0 || entity.isUsingItem()
                 || entity.isWorkerVisual() || entity.isScholarVisual()) return;
         int aim = entity.lifeGestureAim();

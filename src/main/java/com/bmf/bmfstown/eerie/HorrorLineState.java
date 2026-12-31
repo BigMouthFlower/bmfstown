@@ -152,8 +152,9 @@ public final class HorrorLineState extends SavedData {
     @Occurrence(value = "horror.progress", topic = "horror")
     private Advance advance(ServerLevel level, UUID townId, RandomSource random,
                             boolean ignoreDailyCap, @Nullable String forcedLineId) {
+        if (!HorrorContent.enabled(level)) return null;
         TownState st = this.towns.computeIfAbsent(townId, k -> new TownState());
-        long today = level.getDayTime() / 24000L;
+        long today = HorrorContent.horrorDay(level);
 
         // 每日配额（稀缺池）：全镇每游戏日最多 1 格
         if (!ignoreDailyCap && st.lastProgressDay == today) {
@@ -250,11 +251,12 @@ public final class HorrorLineState extends SavedData {
      * 到期的线登记应验并返回，供上层发公告/挂效果。
      */
     public java.util.List<HorrorLines.HorrorLine> pollVerifications(ServerLevel level, UUID townId) {
+        if (!HorrorContent.enabled(level)) return List.of();
         TownState st = this.towns.get(townId);
         if (st == null) {
             return java.util.List.of();
         }
-        long today = level.getDayTime() / 24000L;
+        long today = HorrorContent.horrorDay(level);
         // ---- 回拨检测（坑97）----
         // 先判"时间是否倒退过"，再谈应验。顺序不能换：探针要在处理之前读，
         // 处理完立刻把它对齐到 today，否则下一次 poll 会把同一段回拨再算一遍。
@@ -309,11 +311,12 @@ public final class HorrorLineState extends SavedData {
      * @return 是否真把某条线的日期改到今天（该线没在等应验时返回 false）
      */
     public boolean dueNow(ServerLevel level, UUID townId, String lineId) {
+        if (!HorrorContent.enabled(level)) return false;
         TownState st = this.towns.get(townId);
         if (st == null || !st.verifyDueDay.containsKey(lineId)) {
             return false;
         }
-        st.verifyDueDay.put(lineId, level.getDayTime() / 24000L);
+        st.verifyDueDay.put(lineId, HorrorContent.horrorDay(level));
         this.setDirty();
         return true;
     }

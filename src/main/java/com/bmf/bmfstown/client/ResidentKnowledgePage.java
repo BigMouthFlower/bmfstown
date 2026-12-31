@@ -9,6 +9,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import static com.bmf.bmfstown.client.ui.UiTheme.CHARCOAL;
 import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+import static com.bmf.bmfstown.client.ResidentJournalPaper.*;
 
 /** Equipped knowledge, reading progress and learned volumes. */
 final class ResidentKnowledgePage extends ResidentPage {
@@ -18,34 +19,32 @@ final class ResidentKnowledgePage extends ResidentPage {
     private static final int LIST_GAP = 7;
     private int knowledgeScroll;
 
-    @Override int preferredHeight() { return KNOWLEDGE_GUI_HEIGHT; }
+    @Override int preferredHeight() { return 264; }
 
     @Override
     void background(GuiGraphics gfx, int mouseX, int mouseY) {
         if (menu.getResident() == null) return;
-        int top = knowledgeListTop() - 2;
-        CHARCOAL.well(gfx, host.leftPos() + 4, host.topPos() + top,
-                imageWidth - 8, host.imageHeight() - top - 4);
+        rule(gfx, host.leftPos() + LEFT, host.topPos()+knowledgeListTop()-3, WIDTH);
     }
 
     private int knowledgeListTop() {
         int lines = font.split(Component.translatable("gui.bmfstown.resident.knowledge.hint"),
-                imageWidth - 2 * TEXT_PAD).size();
-        return ResidentMenu.PANEL_Y + 4 + 2 * ROW_H + lines * 11 + LIST_GAP;
+                WIDTH).size();
+        return 116 + lines * 11 + LIST_GAP;
     }
 
     /** 与绘制共用整行数和右边缘，滚动条及其旁边的留白不作切书热区。 */
     private int knowledgeVisible(int top) {
-        return Math.max(1, (host.imageHeight() - top - 6) / ROW_H);
+        return Math.max(1, (BOTTOM - top) / ROW_H);
     }
 
     private int rowRight(int count, int visible) {
-        return count > visible ? scrollbarX() - host.leftPos() - 1 : imageWidth - 6;
+        return count > visible ? scrollbarX() - host.leftPos() - 1 : RIGHT;
     }
 
     private int knowledgeRowAt(double mx, double my, int top, int visible, int count) {
         int row = Mth.floor(my - host.topPos() - top);
-        if (mx < host.leftPos() + 6 || mx >= host.leftPos() + rowRight(count, visible)
+        if (mx < host.leftPos() + LEFT || mx >= host.leftPos() + rowRight(count, visible)
                 || row < 0 || row >= visible * ROW_H) return -1;
         int index = Mth.clamp(knowledgeScroll, 0, Math.max(0, count - visible)) + row / ROW_H;
         return index < count ? index : -1;
@@ -53,17 +52,22 @@ final class ResidentKnowledgePage extends ResidentPage {
 
     @Override
     void labels(GuiGraphics gfx, int mx, int my) {
+        if(menu.getResident()==null)return;
         var snapshot = menu.getResident().getArchive();
-        int y = ResidentMenu.PANEL_Y + 4, available = imageWidth - 2 * TEXT_PAD;
+        host.drawFittedInfoText(gfx,I18n.get("gui.bmfstown.resident.tab.knowledge"),LEFT,TOP,WIDTH,INK);
+        rule(gfx,LEFT,TOP+12,WIDTH);
+        gfx.blit(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("bmfstown","textures/gui/ui_art/journal-knowledge-notes.png"),0,0,0,0,480,264,480,264);
+        int y = 65, available = WIDTH;
         String equipped = snapshot.equippedBookId();
         String name = equipped.isEmpty() ? I18n.get("gui.bmfstown.resident.knowledge.none") : specialBookName(equipped);
+        gfx.renderItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BOOK),LEFT+4,y-3);
         host.drawFittedInfoText(gfx, I18n.get("gui.bmfstown.resident.knowledge.equipped", name),
-                TEXT_PAD, y, available, equipped.isEmpty() ? INVENTORY.muted() : INVENTORY.title());
+                LEFT+26, y, available-32, equipped.isEmpty() ? MUTED : INK);
         host.drawFittedInfoText(gfx, I18n.get("gui.bmfstown.resident.knowledge.stats",
-                snapshot.literacy(), snapshot.totalBooksRead()), TEXT_PAD, y + ROW_H, available, INVENTORY.muted());
-        y += 2 * ROW_H;
+                snapshot.literacy(), snapshot.totalBooksRead()), LEFT+5, y+22, available-10, MUTED);
+        y = 116;
         for (var line : font.split(Component.translatable("gui.bmfstown.resident.knowledge.hint"), available)) {
-            gfx.drawString(font, line, TEXT_PAD, y, INVENTORY.muted(), false);
+            gfx.drawString(font, line, LEFT, y, MUTED, false);
             y += 11;
         }
         var learned = snapshot.learnedBooks();
@@ -71,7 +75,7 @@ final class ResidentKnowledgePage extends ResidentPage {
         if (learned.isEmpty()) {
             list += 3;
             for (var line : font.split(Component.translatable("gui.bmfstown.resident.knowledge.empty"), available)) {
-                gfx.drawString(font, line, TEXT_PAD, list, CHARCOAL.muted(), false);
+                gfx.drawString(font, line, LEFT, list, MUTED, false);
                 list += 11;
             }
             return;
@@ -84,16 +88,40 @@ final class ResidentKnowledgePage extends ResidentPage {
             int top = list + (i - knowledgeScroll) * ROW_H;
             String id = learned.get(i);
             boolean active = id.equals(equipped);
-            CHARCOAL.row(gfx, 6, top, right - 6, ROW_H, hover == i, active);
+            strip(gfx, LEFT, top, right - LEFT, ROW_H, hover == i, active);
             String label = specialBookName(id)
                     + (active ? I18n.get("gui.bmfstown.resident.knowledge.equippedMark") : "");
-            host.drawFittedInfoText(gfx, label, TEXT_PAD, top + 2, right - TEXT_PAD - 2,
-                    active ? CHARCOAL.knowledge() : CHARCOAL.ink());
+            host.drawFittedInfoText(gfx, label, LEFT+5, top + 2, right - LEFT - 7,
+                    active ? BLUE : INK);
         }
         if (max > 0) {
-            CHARCOAL.scroll(gfx, scrollbarX() - host.leftPos(), SCROLLBAR_WIDTH,
-                    UiScroll.of(list, host.imageHeight() - list - 6, visible, learned.size(), knowledgeScroll));
+            rail(gfx, scrollbarX() - host.leftPos(),list,BOTTOM,
+                    UiScroll.of(list, BOTTOM-list, visible, learned.size(), knowledgeScroll));
         }
+    }
+
+    private int grab=-1;
+    @Override boolean drag(double y) {
+        var r=menu.getResident();
+        if(grab<0||r==null)return false;
+        int top=knowledgeListTop();
+        knowledgeScroll=UiScroll.of(host.topPos()+top,BOTTOM-top,knowledgeVisible(top),
+                r.getArchive().learnedBooks().size(),knowledgeScroll).drag(y,grab);
+        return true;
+    }
+    @Override void release() { grab=-1; }
+
+    @Override void tooltip(GuiGraphics g,int mx,int my) {
+        var r=menu.getResident(); if(r==null)return;
+        var a=r.getArchive(); int top=knowledgeListTop(), visible=knowledgeVisible(top);
+        int row=knowledgeRowAt(host.panelX(mx),host.panelY(my),top,visible,a.learnedBooks().size());
+        if(row<0)return;
+        String id=a.learnedBooks().get(row), title=specialBookName(id);
+        String detail="book.bmfstown.special."+id+".desc";
+        var message=Component.literal(title);
+        if(I18n.exists(detail)) message.append("\n").append(Component.translatable(detail));
+        if(I18n.exists(detail)||font.width(title)>WIDTH-7)
+            g.renderTooltip(font,font.split(message,Math.min(230,Math.max(60,host.width-24))),mx,my);
     }
 
     private static String specialBookName(String id) {
@@ -107,7 +135,15 @@ final class ResidentKnowledgePage extends ResidentPage {
         Resident resident = menu.getResident();
         if (resident == null) return false;
         int top = knowledgeListTop();
-        int row = knowledgeRowAt(mouseX, mouseY, top, knowledgeVisible(top), resident.getArchive().learnedBooks().size());
+        int visible=knowledgeVisible(top), count=resident.getArchive().learnedBooks().size();
+        if(count>visible && mouseX>=scrollbarX() && mouseX<scrollbarX()+SCROLLBAR_WIDTH){
+            var b=UiScroll.of(host.topPos()+top,BOTTOM-top,visible,count,knowledgeScroll);
+            if(b.contains(mouseY)) {
+                grab=mouseY>=b.y()&&mouseY<b.y()+b.thumb()?b.grab(mouseY):b.thumb()/2;
+                return drag(mouseY);
+            }
+        }
+        int row = knowledgeRowAt(mouseX, mouseY, top, visible, count);
         if (row >= 0) {
             host.clickMenu(ResidentMenu.BTN_KNOWLEDGE_BASE + row);
             return true;

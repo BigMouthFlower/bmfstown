@@ -441,7 +441,7 @@ public final class LibraryReturns {
         var townId = resident.getIdentity().townId();
         if (townId != null) {
             var town = TownSaveData.get(level).findTown(townId);
-            if (town == null || !town.isMember(player.getUUID()) || resident.getIdentity().isForeignVisitor()
+            if (town == null || !town.canManage(player) || resident.getIdentity().isForeignVisitor()
                     || !player.canInteractWithEntity(resident, 0)) return true;
         }
         Component title = stack.getHoverName();

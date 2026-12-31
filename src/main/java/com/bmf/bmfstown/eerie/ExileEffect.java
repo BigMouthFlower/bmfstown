@@ -144,6 +144,7 @@ public final class ExileEffect implements VerificationEffects.Effect {
     @Override
     @Occurrence(value = "horror.exile.enter", topic = "horror")
     public void apply(ServerLevel level, UUID townId, @Nullable com.bmf.bmfstown.entity.Resident resident) {
+        if (!HorrorContent.enabled(level)) return;
         ServerPlayer target = pickPlayer(level, townId, resident);
         if (target == null) {
             return; // 没人在场：只有公告
@@ -324,7 +325,7 @@ public final class ExileEffect implements VerificationEffects.Effect {
     @SubscribeEvent
     @Occurrence(value = "horror.exile.return", topic = "horror", resumes = "horror.exile.enter")
     public static void onServerTick(ServerTickEvent.Post event) {
-        finishSessions(event.getServer(), false);
+        finishSessions(event.getServer(), !HorrorContent.enabled(event.getServer()));
     }
 
     /** 玩家数据保存前临时返回。短暂断线不抹掉本服会话或刷新到期时间。 */
@@ -354,7 +355,7 @@ public final class ExileEffect implements VerificationEffects.Effect {
             return;
         }
         ServerLevel level = server.overworld();
-        if (level.getGameTime() < session.due && intact(level, slotBase(level, session.slot), session.room)
+        if (HorrorContent.enabled(server) && level.getGameTime() < session.due && intact(level, slotBase(level, session.slot), session.room)
                 && enter(level, session, player)) {
             session.offlineAtHome = false;
         } else if (returnHome(server, session, player)) {
@@ -372,6 +373,11 @@ public final class ExileEffect implements VerificationEffects.Effect {
     @SubscribeEvent
     public static void onServerStopped(ServerStoppedEvent event) {
         SESSIONS.remove(event.getServer());
+    }
+
+    static void stopForHorrorDisabled(MinecraftServer server) {
+        finishSessions(server, true);
+        ExilePreview.stopForHorrorDisabled(server);
     }
 
     private static void finishSessions(MinecraftServer server, boolean stopping) {

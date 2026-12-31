@@ -1,12 +1,18 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.BmfTown;
-import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.eerie.Eclipse;
+import net.minecraft.client.Minecraft;
+import com.bmf.bmfstown.mixin.EerieHeadParts;
+import net.minecraft.client.model.HeadedModel;
+import net.minecraft.client.model.HierarchicalModel;
+import net.minecraft.client.model.EntityModel;
+import java.util.WeakHashMap;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Mob;
-import net.minecraft.world.entity.npc.AbstractVillager;
+
+
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -28,8 +34,12 @@ public final class EclipseGaze {
         restoreAll();
     }
 
-    private static boolean person(Mob mob) {
-        return mob instanceof Resident || mob instanceof AbstractVillager;
+    // Cache model, not entity type: custom renderers may replace their models on resource reload.
+    private static final Map<EntityModel<?>, Boolean> heads = new WeakHashMap<>();
+
+    private static boolean canLook(EntityModel<?> model) {
+        return heads.computeIfAbsent(model, m -> m instanceof HeadedModel || (m instanceof EerieHeadParts parts && parts.bmfstown$headParts().iterator().hasNext())
+                || (m instanceof HierarchicalModel<?> h && h.getAnyDescendantWithName("head").isPresent()));
     }
 
     private record Pose(float body, float oldBody, float head, float oldHead, float pitch, float oldPitch) {
@@ -53,15 +63,18 @@ public final class EclipseGaze {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void look(RenderLivingEvent.Pre<?, ?> event) {
-        if (!(event.getEntity() instanceof Mob mob) || !(mob.level() instanceof ClientLevel level)) return;
+        var mob = event.getEntity();
+        if (!(mob.level() instanceof ClientLevel level)) return;
         float partial = event.getPartialTick();
-        float seconds = EclipsePreview.seconds(level, partial);
-        if (seconds < 0 || ResidentPortrait.rendering() || !EclipsePreview.watching(mob.getId())
-                || !mob.isAlive() || mob.isPassenger() || mob.hurtTime > 0) return;
-        float mix = EclipseTiming.gaze(seconds, person(mob));
+        float seconds = EclipsePreview.seconds(level, Minecraft.getInstance().getTimer().getGameTimeDeltaPartialTick(true));
+        if (seconds < 0 || ResidentPortrait.rendering() || !EclipsePreview.held(mob)
+                || mob.isSleeping() || !canLook(event.getRenderer().getModel())) return;
+        float mix = EclipseTiming.gaze(seconds, Eclipse.person(mob));
         if (mix <= 0) return;
         var sun = EclipsePreview.sun(level.getSunAngle(partial), IrisBridge.sunTilt());
-        if (sun.y <= 0) return;
+        // Underground observers and night-time command previews use the solar azimuth too.
+        // Keep the head above the horizon when the real celestial direction points downward.
+        float solarHeight = Math.max(0.12f, Math.abs(sun.y));
         poses.put(mob, new Pose(mob));
         float horizontal = Mth.sqrt(sun.x * sun.x + sun.z * sun.z);
         float body = Mth.rotLerp(partial, mob.yBodyRotO, mob.yBodyRot);
@@ -70,7 +83,7 @@ public final class EclipseGaze {
         float yaw = (float) Math.toDegrees(Math.atan2(-sun.x, sun.z));
         float turn = Mth.clamp(horizontal / .08f, 0f, 1f);
         float target = Mth.rotLerp(turn, body, yaw);
-        float pitch = (float) -Math.toDegrees(Math.atan2(sun.y, horizontal));
+        float pitch = (float) -Math.toDegrees(Math.atan2(solarHeight, horizontal));
         mob.yBodyRotO = mob.yBodyRot = Mth.rotLerp(mix, body, target);
         mob.yHeadRotO = mob.yHeadRot = Mth.rotLerp(mix, head, target);
         mob.xRotO = Mth.lerp(mix, Mth.lerp(partial, mob.xRotO, mob.getXRot()), pitch);

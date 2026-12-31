@@ -1999,7 +1999,7 @@ public final class ModNetworking {
         var id = resident.getIdentity().townId();
         if (id == null) return true; // Unassigned residents are not managed by another town.
         var town = com.bmf.bmfstown.town.TownSaveData.get(player.serverLevel()).findTown(id);
-        if (town != null && town.isMember(player.getUUID())) return true;
+        if (town != null && town.canManage(player)) return true;
         player.displayClientMessage(Component.translatable("member.bmfstown.denied"), true);
         return false;
     }
@@ -2160,7 +2160,7 @@ public final class ModNetworking {
                 var id = identity.isForeignVisitor() ? identity.foreignHostTownId() : identity.townId();
                 var town = id == null ? null : com.bmf.bmfstown.town.TownSaveData.get(serverPlayer.serverLevel()).findTown(id);
                 if (town == null || !town.dimension().equals(serverPlayer.serverLevel().dimension().location().toString())
-                        || !town.isMember(serverPlayer.getUUID())) return;
+                        || !town.canManage(serverPlayer)) return;
             } else if (!serverPlayer.isCloseEnough(resident, 8.0D)) {
                 return;
             }
@@ -2441,11 +2441,13 @@ public final class ModNetworking {
                 // 先关容器：面板 → 搜索屏是 setScreen 直接替换，容器不关的话
                 // 服务端交互锁残留（FaceInteractingPlayerGoal 占 MOVE+LOOK），
                 // 簿记员带路 Goal 被冻结（"选完物品不走，重开面板才走"根因）
-                if (player.containerMenu != null
-                        && player.containerMenu != player.inventoryMenu) {
-                    player.closeContainer();
-                }
-                com.bmf.bmfstown.client.BookkeeperSearchScreen.openWith(payload);
+                com.bmf.bmfstown.client.ui.CursorHandoff.run(() -> {
+                    if (player.containerMenu != null
+                            && player.containerMenu != player.inventoryMenu) {
+                        player.closeContainer();
+                    }
+                    com.bmf.bmfstown.client.BookkeeperSearchScreen.openWith(payload);
+                });
             }
         });
     }
@@ -2739,7 +2741,7 @@ public final class ModNetworking {
                     .inTavernZone(town, payload.boardPos())) {
                 return; // 板无归属/不在酒馆区：不给编辑（区外只读设计）
             }
-            if (!town.isMember(sp.getUUID())) {
+            if (!town.canManage(sp)) {
                 sp.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                         "msg.bmfstown.town.not_member", town.name()), true);
                 return;
@@ -3712,6 +3714,9 @@ public final class ModNetworking {
         PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
         EclipseSync.register(registrar);
+        LichenSync.register(registrar);
+        FogCue.register(registrar);
+        HorrorContentPackets.register(registrar);
         TownProductionNetwork.register(registrar);
         BindingNetwork.register(registrar);
         ArmoryNetwork.register(registrar);

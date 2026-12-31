@@ -99,7 +99,7 @@ public final class BindingOrders extends SavedData {
     public static ItemStack selectedShelfBook(ServerPlayer player, Town town, String token, boolean personal) {
         BindingOrders store = get(player.serverLevel());
         Selection s = store.selections.get(token);
-        if (s == null || !town.isMember(player.getUUID()) || !s.player.equals(player.getUUID())
+        if (s == null || !town.canManage(player) || !s.player.equals(player.getUUID())
                 || !s.town.equals(town.id()) || s.personal != personal || !"shelf".equals(s.kind)
                 || !town.dimension().equals(s.dimension)) return ItemStack.EMPTY;
         ServerLevel level = townLevel(player.serverLevel(), town);
@@ -199,7 +199,7 @@ public final class BindingOrders extends SavedData {
         ListTag orders = new ListTag();
         out.put("Books", books);
         out.put("Orders", orders);
-        if (store == null || player == null || town == null || !town.isMember(player.getUUID())) {
+        if (store == null || player == null || town == null || !town.canManage(player)) {
             return out;
         }
         ServerLevel base = serverLevel(player);
@@ -302,7 +302,7 @@ public final class BindingOrders extends SavedData {
         if (player == null || town == null || request == null) {
             return "missing";
         }
-        if (!player.isAlive() || player.isSpectator() || !town.isMember(player.getUUID())) {
+        if (!player.isAlive() || player.isSpectator() || !town.canManage(player)) {
             return "permission";
         }
         ServerLevel level = serverLevel(player);

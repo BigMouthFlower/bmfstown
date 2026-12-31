@@ -33,6 +33,16 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false) // 复用现有结构文件（不带小写类名前缀）
 public class EerieWanderTests {
 
+    @net.minecraft.gametest.framework.BeforeBatch(batch = "horror_enabled_story")
+    public static void enableStories(ServerLevel level) {
+        com.bmf.bmfstown.eerie.HorrorContent.set(level.getServer(), true);
+    }
+
+    @net.minecraft.gametest.framework.AfterBatch(batch = "horror_enabled_story")
+    public static void disableStories(ServerLevel level) {
+        com.bmf.bmfstown.eerie.HorrorContent.set(level.getServer(), false);
+    }
+
     /**
      * 全弧线用例的探针线（10 章、无异象）。
      *
@@ -45,7 +55,8 @@ public class EerieWanderTests {
 
     /** 把世界日拨到第 day 游戏日（dayTime=day*24000+1000，正午免昼夜干扰）。 */
     private static void gotoDay(ServerLevel level, long day) {
-        level.setDayTime(day * 24000L + 1000L);
+        long virtual = com.bmf.bmfstown.eerie.HorrorContent.dayTime(level.getServer());
+        level.setDayTime(level.getDayTime() - virtual + day * 24000L + 1000L);
     }
 
     /**
@@ -56,7 +67,7 @@ public class EerieWanderTests {
      * 常量（决策 #129）。**用例自带探针线**（{@link #PROBE_10}）：正式内容
      * 上线后生产登记表里就不再留"测试线占位"了，用例不该依赖它存在。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void horrorTenChapterArc(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         HorrorLineState state = HorrorLineState.get(level);
@@ -133,7 +144,7 @@ public class EerieWanderTests {
      * 往长表里塞短测试线会让"首次命中抽到谁"变成掷骰子（首版真就这么
      * 红了一次，报的是"3 章线写满第 3 格应解锁"——因为抽到了 10 章的线）。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void shortStoryUnlocksAtOwnChapterCount(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         UUID townId = UUID.randomUUID();
@@ -166,7 +177,7 @@ public class EerieWanderTests {
     }
 
     /** 应验效果注册表：声明的 id 必须真有实现（防止登记表写错字符串）。 */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 100)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 100)
     public static void declaredEffectsAreRegistered(GameTestHelper helper) {
         for (HorrorLines.HorrorLine line : HorrorLines.all()) {
             if (line.hasEffect() && !VerificationEffects.isRegistered(line.effectId())) {
@@ -192,7 +203,7 @@ public class EerieWanderTests {
      * 那句断言永远为 false，用例就变成**永远绿的空壳**（本用例首版真踩了：
      * 故意删掉 ch5 后仍然全绿）。正确做法抄 {@code EventSpecTests.lang()}。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 100)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 100)
     public static void registeredLinesHaveText(GameTestHelper helper) {
         var all = HorrorLines.all();
         if (all.isEmpty()) {
@@ -231,7 +242,7 @@ public class EerieWanderTests {
      * <p>反向验证过：把 ch5.untitled 删掉后本条会报"第5格没有自带名字却按
      * 无卷号处理"一类的不一致（见 decisions #133）。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 100)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 100)
     public static void ownNameVolumesPrintNoNumber(GameTestHelper helper) {
         var zh = langOrNull("zh_cn");
         var en = langOrNull("en_us");
@@ -280,7 +291,7 @@ public class EerieWanderTests {
      * {@code !ignoreDailyCap} 去掉（=生产也跳配额）→ 第 2 段报
      * "同日第二次推进应被配额拦住，实际推进到第 2 格"。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void debugStepSkipsOnlyDailyCap(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         HorrorLineState state = HorrorLineState.get(level);
@@ -322,7 +333,7 @@ public class EerieWanderTests {
      * <p>反向验证过：把 {@code forcedLineId} 的插队判断删掉 → 本用例报
      * "锁着 A 时点名 B 不该推进"。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void debugStepPicksNamedLineButNeverJumpsQueue(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         HorrorLineState state = HorrorLineState.get(level);
@@ -365,7 +376,7 @@ public class EerieWanderTests {
      * 让调试命令直接调 {@code VerificationEffects.run}（跳过派发），本用例会红
      * ——反向验证过。
      */
-    @GameTest(template = "librarypracticetests.room9x4x9", timeoutTicks = 300)
+    @GameTest(batch = "horror_enabled_story", template = "librarypracticetests.room9x4x9", timeoutTicks = 300)
     public static void debugVerifyNowGoesThroughProductionDispatch(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Scene scene = scene(helper, false); // 不需要书架：本用例只看派发
@@ -444,7 +455,7 @@ public class EerieWanderTests {
      * <p>反向验证过：让 {@code resetTown} 顺手清公告 → 本用例报
      * "reset 不该抹掉公告栏"。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void debugResetClearsStateKeepsBulletin(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         HorrorLineState state = HorrorLineState.get(level);
@@ -559,7 +570,7 @@ public class EerieWanderTests {
     }
 
     /** 强制命中：事件三出口——第 1 卷手记进书架 + 公告栏记一笔 + 状态推进。 */
-    @GameTest(template = "librarypracticetests.room9x4x9", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "librarypracticetests.room9x4x9", timeoutTicks = 200)
     public static void horrorEventWritesVolumeAndBulletin(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Scene scene = scene(helper, true);
@@ -609,7 +620,7 @@ public class EerieWanderTests {
     }
 
     /** 登记图书馆内没有空位雕纹书架：手记回落居民背包（绝不吞）。 */
-    @GameTest(template = "librarypracticetests.room9x4x9", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "librarypracticetests.room9x4x9", timeoutTicks = 200)
     public static void horrorEventFallsBackToInventory(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         Scene scene = scene(helper, false); // 图书馆区已登记，但区内无书架
@@ -658,7 +669,7 @@ public class EerieWanderTests {
      * <p>反向验证：把 {@code pollVerifications} 里那段平移删掉 ⇒ 红
      * （报"回拨之后永远等不到应验"）。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void horrorVerifySurvivesTimeRewind(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         HorrorLineState state = HorrorLineState.get(level);
@@ -723,7 +734,7 @@ public class EerieWanderTests {
      * <p>反向验证：把平移逻辑改成"回拨检测恒为真 / 无条件把 dueDay 设成 today"
      * ⇒ 这条红（报"应验日之前不应验"）。
      */
-    @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 200)
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3", timeoutTicks = 200)
     public static void horrorVerifyKeepsWaitingWithoutRewind(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         HorrorLineState state = HorrorLineState.get(level);
@@ -755,6 +766,46 @@ public class EerieWanderTests {
             }
         } finally {
             HorrorLines.restoreAfterTest(old);
+        }
+        helper.succeed();
+    }
+
+
+    @GameTest(batch = "horror_enabled_story", template = "smoketests.empty3x3x3")
+    public static void disabledHorrorPausesExistingDueAndRejectsNewProgress(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        var server = level.getServer();
+        var state = HorrorLineState.get(level);
+        UUID town = UUID.randomUUID(), fresh = UUID.randomUUID();
+        String id = "pause_probe";
+        var old = HorrorLines.swapForTest(java.util.List.of(new HorrorLines.HorrorLine(id, 1)));
+        long oldTime = level.getDayTime();
+        try {
+            gotoDay(level, 100);
+            var a = state.advance(level, town, level.getRandom());
+            helper.assertTrue(a != null && a.unlockedNow() && a.verifyDueDay() != null, "Pending story required");
+            long due = a.verifyDueDay();
+            com.bmf.bmfstown.eerie.HorrorContent.set(server, false);
+            level.setDayTime(level.getDayTime() + 80 * 24000L);
+            helper.assertTrue(state.advance(level, fresh, level.getRandom()) == null
+                    && state.advanceIgnoringDailyCap(level, fresh, level.getRandom()) == null
+                    && state.advanceLineIgnoringDailyCap(level, fresh, id, level.getRandom()) == null,
+                    "Disabled story may not progress, including debug routes");
+            helper.assertTrue(!state.dueNow(level, town, id) && state.pollVerifications(level, town).isEmpty()
+                    && state.pendingVerifications(town).get(id) == due
+                    && state.unlockedOf(town).contains(id) && state.verifiedOf(town).isEmpty(),
+                    "Disabled time cannot consume or rewrite history");
+            com.bmf.bmfstown.eerie.HorrorContent.set(server, true);
+            helper.assertTrue(state.pollVerifications(level, town).isEmpty(), "No backlog on re-enable");
+            gotoDay(level, due);
+            helper.assertTrue(state.pollVerifications(level, town).size() == 1
+                    && state.pollVerifications(level, town).isEmpty(), "Exactly one verification after resumed due day");
+        } finally {
+            com.bmf.bmfstown.eerie.HorrorContent.set(server, true);
+            state.resetTown(town);
+            state.resetTown(fresh);
+            HorrorLines.restoreAfterTest(old);
+            level.setDayTime(oldTime);
         }
         helper.succeed();
     }

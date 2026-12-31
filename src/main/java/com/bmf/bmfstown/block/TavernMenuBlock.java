@@ -72,7 +72,7 @@ public abstract class TavernMenuBlock extends HorizontalDirectionalBlock {
                 player.displayClientMessage(
                         Component.translatable("msg.bmfstown.menu_board.no_town"), false);
             } else if (inTavernZone(town, pos)) {
-                boolean member = player instanceof ServerPlayer sp && town.isMember(sp.getUUID());
+                boolean member = player instanceof ServerPlayer sp && town.canManage(sp);
                 // 区内：发快照开 UI（成员=可编辑；非成员=只读）
                 ModNetworking.sendTavernMenuSnapshot((ServerPlayer) player, town, pos, member, true);
             } else {

@@ -3,6 +3,8 @@ package com.bmf.bmfstown.command;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.eerie.ExilePreview;
 import com.bmf.bmfstown.eerie.Eclipse;
+import com.bmf.bmfstown.eerie.LichenPreview;
+import net.minecraft.core.BlockPos;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.network.SmithOrderNetwork;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -79,10 +81,21 @@ public final class ResidentCommands {
             return 1;
         }));
         root.then(ExilePreview.command());
+        root.then(admin("lichen")
+                .then(Commands.literal("start").executes(ctx -> LichenPreview.start(ctx.getSource().getLevel(),
+                        BlockPos.containing(ctx.getSource().getPosition()))))
+                .then(Commands.literal("stop").executes(ctx -> LichenPreview.stop(ctx.getSource().getServer().overworld()))));
         root.then(admin("eclipse")
                 .then(Commands.literal("start").executes(ctx -> Eclipse.start(ctx.getSource().getLevel())))
                 .then(Commands.literal("stop").executes(ctx -> Eclipse.stop(ctx.getSource().getServer().overworld()))));
 
+        root.then(admin("fog")
+                .then(Commands.literal("start").executes(ctx -> com.bmf.bmfstown.network.FogCue.send(ctx.getSource().getPlayerOrException(), 1)))
+                .then(Commands.literal("mine").executes(ctx -> com.bmf.bmfstown.network.FogCue.send(ctx.getSource().getPlayerOrException(), 2)))
+                .then(Commands.literal("behind").executes(ctx -> com.bmf.bmfstown.network.FogCue.send(ctx.getSource().getPlayerOrException(), 3)))
+                .then(Commands.literal("stop").executes(ctx -> com.bmf.bmfstown.network.FogCue.send(ctx.getSource().getPlayerOrException(), 0)))
+                .then(Commands.literal("fast").executes(ctx -> com.bmf.bmfstown.network.FogCue.send(ctx.getSource().getPlayerOrException(), 4)))
+                .then(Commands.literal("observe").executes(ctx -> com.bmf.bmfstown.network.FogCue.send(ctx.getSource().getPlayerOrException(), 5))));
         root.then(admin("buildingperception").executes(ctx -> inspectBuildings(ctx.getSource()))
                 .then(Commands.literal("view").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.show(ctx.getSource(), false))
                         .then(Commands.literal("rooms").executes(ctx -> com.bmf.bmfstown.network.PerceptionOverlayPackets.showAnalysis(ctx.getSource(), "rooms")))
@@ -934,7 +947,7 @@ public final class ResidentCommands {
             return null;
         }
         // 空成员表 = 未启用保护的老城镇：任何人可执行 add（首个 add 启用保护）
-        if (!town.isMember(player.getUUID())) {
+        if (!town.canManage(player)) {
             source.sendFailure(Component.translatable(
                     "msg.bmfstown.town.not_member", town.name()));
             return null;
@@ -1206,6 +1219,10 @@ public final class ResidentCommands {
                                   @javax.annotation.Nullable String lineId)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         CommandSourceStack source = ctx.getSource();
+        if (!com.bmf.bmfstown.eerie.HorrorContent.enabled(source.getLevel())) {
+            source.sendFailure(Component.translatable("gui.bmfstown.horror.disabled"));
+            return 0;
+        }
         ServerLevel level = source.getLevel();
         Resident finder = nearestResident(source);
         if (finder == null) {
@@ -1255,6 +1272,10 @@ public final class ResidentCommands {
                                     @javax.annotation.Nullable String lineId)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         CommandSourceStack source = ctx.getSource();
+        if (!com.bmf.bmfstown.eerie.HorrorContent.enabled(source.getLevel())) {
+            source.sendFailure(Component.translatable("gui.bmfstown.horror.disabled"));
+            return 0;
+        }
         ServerLevel level = source.getLevel();
         Resident finder = nearestResident(source);
         if (finder == null) {
@@ -1290,6 +1311,10 @@ public final class ResidentCommands {
     private static int horrorReset(CommandContext<CommandSourceStack> ctx)
             throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         CommandSourceStack source = ctx.getSource();
+        if (!com.bmf.bmfstown.eerie.HorrorContent.enabled(source.getLevel())) {
+            source.sendFailure(Component.translatable("gui.bmfstown.horror.disabled"));
+            return 0;
+        }
         Resident finder = nearestResident(source);
         if (finder == null) {
             source.sendFailure(Component.literal("附近 32 格内没有镇民——按居民归属定位城镇"));

@@ -156,7 +156,7 @@ public final class HostileEncounters {
 
     private static boolean canTalk(ServerLevel level, Town town, Ticket t, ServerPlayer player) {
         if (!ForeignWorld.hostilityEnabled() || !site(level, town) || t.phase != Phase.DEMAND
-                || termsRemaining(level, t) <= 0 || !member(town, player)
+                || termsRemaining(level, t) <= 0 || !town.canManage(player)
                 || !player.isAlive() || player.isSpectator() || !town.containsEntity(player.blockPosition())) return false;
         var entry = t.actors.entrySet().stream().filter(e -> e.getValue().role() == Role.ENVOY).findFirst().orElse(null);
         var envoy = entry == null ? null : level.getEntity(entry.getKey());

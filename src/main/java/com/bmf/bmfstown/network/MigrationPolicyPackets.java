@@ -69,7 +69,7 @@ public final class MigrationPolicyPackets {
             return null;
         }
         Town t=TownSaveData.get(p.serverLevel()).findTown(a.town);
-        if(t==null || !t.members().containsKey(p.getUUID())) {
+        if(t==null || !t.canManageRoster(p)) {
             if(g!=null && g.town.equals(a.town)) grants.remove(p);
             return denied(a);
         }

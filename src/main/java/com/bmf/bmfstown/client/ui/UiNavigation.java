@@ -7,8 +7,11 @@ import net.minecraft.client.gui.screens.Screen;
 public final class UiNavigation {
     private UiNavigation() {}
 
-    /** A screen that already draws and handles its own top-right close control. */
+    /** Screen-owned navigation: omit both the shared full-exit glyph and its hit target. */
     public interface LocalCloseControl {}
+
+    /** Paper screens opt into edit-before-back behavior; existing screens keep their input semantics. */
+    public interface PaperNavigation extends LocalCloseControl {}
 
     public interface ExitChain {
         /** Close the whole navigation chain, asking before discarding an editable draft. */
@@ -30,16 +33,20 @@ public final class UiNavigation {
     }
 
     public static boolean typing(Screen screen) {
-        if (screen == null) return false;
+        return focusedEditor(screen) != null;
+    }
+
+    static net.minecraft.client.gui.components.EditBox focusedEditor(Screen screen) {
+        if (screen == null) return null;
         net.minecraft.client.gui.components.events.GuiEventListener focus = screen.getFocused();
         while (focus != null) {
-            if (focus instanceof net.minecraft.client.gui.components.EditBox edit) return edit.visible && edit.isFocused();
+            if (focus instanceof net.minecraft.client.gui.components.EditBox edit) return edit.visible && edit.isFocused() ? edit : null;
             if (!(focus instanceof net.minecraft.client.gui.components.events.ContainerEventHandler group)) break;
             var next = group.getFocused();
             if (next == focus) break;
             focus = next;
         }
-        return false;
+        return null;
     }
 
     /** A mod-owned confirmation. Navigation cancels it, never confirms. */

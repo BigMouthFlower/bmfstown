@@ -43,6 +43,7 @@ public final class ExilePreview {
     }
 
     private static int enter(ServerPlayer p) {
+        if (!HorrorContent.enabled(p.serverLevel())) return 0;
         var level = p.serverLevel().getServer().getLevel(LEVEL);
         if (level == null || p.level().dimension() == LEVEL || !p.isAlive() || p.isPassenger()
                 || p.isVehicle() || p.isSleeping() || p.getPersistentData().contains(KEY)) return 0;
@@ -110,10 +111,19 @@ public final class ExilePreview {
         if (!data.contains(KEY)) return;
         if (p.level().dimension() != LEVEL) {
             data.remove(KEY);
-        } else if (p.level().getGameTime() >= data.getCompound(KEY).getLong("end")
+        } else if (!HorrorContent.enabled(p.serverLevel()) || p.level().getGameTime() >= data.getCompound(KEY).getLong("end")
                 || p.getY() < FLOOR - .1 || p.getY() > FLOOR + 3) {
             leave(p);
         }
+    }
+
+    static void stopForHorrorDisabled(net.minecraft.server.MinecraftServer server) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) leave(p);
+    }
+
+    @SubscribeEvent
+    public static void onLogin(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer p && !HorrorContent.enabled(p.serverLevel())) leave(p);
     }
 
     @SubscribeEvent

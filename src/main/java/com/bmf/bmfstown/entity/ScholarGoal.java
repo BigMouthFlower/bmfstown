@@ -109,6 +109,7 @@ public class ScholarGoal extends Goal {
         }
         if (level.getGameTime() < this.retryWorkAt) return false;
         ScholarPlans.prepare(level, resident);
+        if (ScholarPlans.contentPaused(level, resident)) return false;
         if (!activeWip().isEmpty()) {
             BookContent content = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
             if (content != null && content.isFinished()) return true;
@@ -148,7 +149,7 @@ public class ScholarGoal extends Goal {
         }
         return level != null && level.getGameTime() >= this.retryWorkAt
                 && !this.resident.isSleeping() && !this.resident.isForaging()
-                && inWorkHours(level) && !pausedByWorkBreak(level)
+                && inWorkHours(level) && !ScholarPlans.contentPaused(level, resident) && !pausedByWorkBreak(level)
                 && this.resident.getFollowResidentId() == null
                 && this.resident.getProfession()
                 == com.bmf.bmfstown.entity.profile.ProfessionType.SCHOLAR;
@@ -241,7 +242,7 @@ public class ScholarGoal extends Goal {
         if (level == null) {
             return;
         }
-        if (pausedByWorkBreak(level)) {
+        if (ScholarPlans.contentPaused(level, resident) || pausedByWorkBreak(level)) {
             this.resident.setScholarVisual(false);
             return;
         }
@@ -278,6 +279,7 @@ public class ScholarGoal extends Goal {
             nextPlanCheck = level.getGameTime() + 40;
             ScholarPlans.prepare(level, resident);
         }
+        if (ScholarPlans.contentPaused(level, resident)) return;
         // 断点续写：WIP 已含书墨（取料时合成过），不用再去料箱
         BookContent carried = activeWip().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
         if (carried != null && carried.isFinished()) {
