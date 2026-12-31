@@ -427,7 +427,7 @@ final class GuardDesk extends Screen implements UiNavigation.PaperNavigation, Ui
         renderBackground(g,mx,my,pt);
         tip=null;
         int l=left(), w=span();
-        RegisterArt.frame(g,squadRoot&&!equipment&&tab!=Tab.EDIT&&tab!=Tab.PROFILES&&tab!=Tab.APPLY?"banner":"helm",x()-16,y()-10,w()+32,h()+24);
+        RegisterArt.frame(g, squadRoot&&!equipment&&tab!=Tab.EDIT&&tab!=Tab.PROFILES&&tab!=Tab.APPLY?"banner":"helm", width, height);
         if(overlay()){
             g.fill(x()+2,y()+2,x()+w()-2,y()+h()-2,0x88000000);
             PAPER.frame(g,l-7,top(),w+14,bottom()-top());

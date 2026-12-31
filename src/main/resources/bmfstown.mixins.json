@@ -33,7 +33,7 @@
     "PreviewVehiclePacketMixin",
     "PreviewImpulseMixin"
   ],
-  "client": ["MousePositionAccessor", "ChainArmorHudMixin", "GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin", "EerieRenderClockMixin", "EerieRemoteLerpMixin", "EerieHeadParts"],
+  "client": ["ArtFitScreenMixin", "ArtFitRenderMixin", "ArtFitGraphicsMixin", "ArtFitMouseMixin", "ArtFitScrollHooksMixin", "MousePositionAccessor", "ChainArmorHudMixin", "GuiHudAccessor", "ChatHudMixin", "TownPhotoCameraMixin", "TownPhotoShadowMixin", "ArmorVisibilityArmorMixin", "ArmorVisibilityHeadMixin", "ArmorVisibilityWingMixin", "SmithWingLayerMixin", "SmithMaskOverlayMixin", "SmithHelmetLightMixin", "EerieRenderClockMixin", "EerieRemoteLerpMixin", "EerieHeadParts"],
   "injectors": {
     "defaultRequire": 1
   }

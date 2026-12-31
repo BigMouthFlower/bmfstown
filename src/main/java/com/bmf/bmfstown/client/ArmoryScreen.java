@@ -708,7 +708,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
     @Override
     public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
         super.renderBackground(gfx, mx, my, tick);
-        RegisterArt.frame(gfx, "helm", left()-18, top()-10, panelWidth()+36, panelHeight()+24);
+        RegisterArt.frame(gfx, "helm", width, height);
         PAPER.rule(gfx, left() + 10, top() + 20, panelWidth() - 20);
     }
 

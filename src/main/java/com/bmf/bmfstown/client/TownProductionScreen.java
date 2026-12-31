@@ -856,8 +856,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         }
         @Override public void renderBackground(GuiGraphics g, int mx, int my, float tick) {
             super.renderBackground(g, mx, my, tick);
-            int w = Math.min(width - 8, 352);
-            RegisterArt.frame(g, "hammer", (width - w) / 2, height / 2 - 40, w, 87);
+            RegisterArt.frame(g, "hammer", width, height);
             g.drawString(font, title, (width - font.width(title)) / 2, height / 2 - 13, PAPER.title(), false);
         }
         @Override public void onClose() { resume(false); }
@@ -968,12 +967,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         String shortText = available < dots ? font.plainSubstrByWidth(raw, available)
                 : font.plainSubstrByWidth(raw, available - dots) + "…";
         gfx.drawString(font, shortText, x, y, color, false);
-        double mx = minecraft.mouseHandler.xpos() * width / minecraft.getWindow().getScreenWidth();
-        double my = minecraft.mouseHandler.ypos() * height / minecraft.getWindow().getScreenHeight();
-        if (inBox(mx, my, x, y - 1, available, font.lineHeight + 2)) {
+        if (inBox(reasonMouseX, reasonMouseY, x, y - 1, available, font.lineHeight + 2)) {
             hoveredReason = text;
-            reasonMouseX = (int) mx;
-            reasonMouseY = (int) my;
         }
     }
 
@@ -1002,7 +997,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         int listHeight = layout[6];
         int rowHeight = layout[7];
         int visible = layout[8];
-        RegisterArt.frame(gfx, "hammer", modalX - 19, modalY - 5, modalW + 36, modalH + 17);
+        RegisterArt.frame(gfx, "hammer", width, height);
         drawFitted(gfx, label("supply_preview"), modalX + 8, modalW - 16, modalY + 6,
                 PAPER.title(), true);
         PAPER.rule(gfx, modalX + 10, modalY + 19, modalW - 20);
@@ -1209,6 +1204,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
         hoveredReason = null;
+        reasonMouseX = mouseX;
+        reasonMouseY = mouseY;
         super.render(gfx, mouseX, mouseY, partialTick);
         // Do not draw items on the obscured list (their elevated Z leaks through the overlay).
         if (supplyOpen) {
@@ -1251,7 +1248,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     @Override public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
         super.renderBackground(gfx, mx, my, tick);
         if (supplyOpen) return;
-        RegisterArt.frame(gfx, "hammer", left - 19, top - 5, panelWidth + 36, panelHeight + 17);
+        RegisterArt.frame(gfx, "hammer", width, height);
         PAPER.rule(gfx, left + 10, top + 20, panelWidth - 20);
         if (editing && !fireworksOpen) {
             fieldPaper(gfx,search,19);

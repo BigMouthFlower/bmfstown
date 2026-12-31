@@ -431,7 +431,20 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     private void drawTabs(GuiGraphics gfx, int mouseX, int mouseY) {
         for(int i=0;i<TAB_KEYS.length;i++) {
             int x=paper.left+JournalLayout.TABS_X, y=paper.top+JournalLayout.TABS_Y+i*JournalLayout.TAB_STEP;
-            var lines=font.split(Component.translatable(TAB_KEYS[i]),JournalLayout.TAB_W-5);
+            var caption = Component.translatable(TAB_KEYS[i]);
+            int textWidth = font.width(caption), available = JournalLayout.TAB_W - 5;
+            // Keep short tab names whole rather than stranding a single letter on a second line.
+            if (textWidth > available && textWidth <= available * 1.6 && !caption.getString().contains(" ")) {
+                float factor = (float)available / textWidth;
+                gfx.pose().pushPose();
+                gfx.pose().translate(x + (JournalLayout.TAB_W - available) * .5F,
+                        y + (JournalLayout.TAB_H - font.lineHeight * factor) * .5F, 0);
+                gfx.pose().scale(factor, factor, 1);
+                gfx.drawString(font, caption, 0, 0, i==page?0xfffff2d2:0xffffe2b4, false);
+                gfx.pose().popPose();
+                continue;
+            }
+            var lines=font.split(caption,available);
             int lineCount=Math.min(2,lines.size()), y0=y+(JournalLayout.TAB_H-lineCount*font.lineHeight)/2;
             for(int j=0;j<lineCount;j++) {
                 var line=lines.get(j);
@@ -642,7 +655,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             int dy=mouseY-paper.top-JournalLayout.TABS_Y;
             if(dy>=0 && dy<7*JournalLayout.TAB_STEP && dy%JournalLayout.TAB_STEP<JournalLayout.TAB_H) {
                 var tabTitle=Component.translatable(TAB_KEYS[dy/JournalLayout.TAB_STEP]);
-                if (font.split(tabTitle,JournalLayout.TAB_W-5).size()>2)
+                if (font.width(tabTitle)>JournalLayout.TAB_W-5)
                     gfx.renderTooltip(font,tabTitle,mouseX,mouseY);
                 return;
             }

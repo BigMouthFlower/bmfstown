@@ -60,11 +60,11 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
         tabY = fullPlate ? 61 : 30;
         gridTop = fullPlate ? 80 : 51;
         actionY = fullPlate ? 225 : h - 35;
-        contentBottom = fullPlate ? 215 : actionY - 7;
+        contentBottom = fullPlate ? 194 : actionY - 7;
         headY = gridTop + 7;
         serviceTop = headY + 13;
         compactVise = !fullPlate && w >= 342 && h >= 216;
-        int leftBottom = compactVise ? h-86 : contentBottom;
+        int leftBottom = fullPlate ? 215 : compactVise ? h-86 : contentBottom;
         rowsVisible = Math.clamp((leftBottom-gridTop)/CELL_H,1,6);
         pageSize = Math.clamp((leftBottom-gridTop)/29,1,4);
     }
@@ -670,7 +670,15 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
         int l=fullPlate?130:12,top=fullPlate?28:6,ww=fullPlate?80:w/2-20;
         g.fill(x+l,y+top,x+l+ww,y+top+17,0xff493127);
         g.fill(x+l+1,y+top+1,x+l+ww-1,y+top+15,0xffd1a06b);
-        textAt(g,title,l+3,top+5,ww-6,THEME.ink());
+        int titleWidth = font.width(title);
+        if (titleWidth > ww - 6 && titleWidth <= (ww - 6) * 1.4) {
+            float fit = (float)(ww - 6) / titleWidth;
+            g.pose().pushPose();
+            g.pose().translate(x+l+3, y+top+(17-font.lineHeight*fit)*.5F, 0);
+            g.pose().scale(fit, fit, 1);
+            g.drawString(font, title, 0, 0, THEME.ink(), false);
+            g.pose().popPose();
+        } else textAt(g,title,l+3,top+5,ww-6,THEME.ink());
         if(!showCycle() && !view.getString("SmithName").isEmpty()) {
             int sx=fullPlate?217:w/2,sw=fullPlate?106:w/2-12;
             g.fill(x+sx,y+top,x+sx+sw,y+top+17,0xff335947);
@@ -855,7 +863,17 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
         }
         if(note==null && view.getBoolean("Planning") && tab==TAB_CHOOSE)note=t("personal_inventory");
         if(note==null)return;
-        int xx=fullPlate?159:compactVise?115:9,yy=actionY+19,ww=fullPlate?227:w-xx-9;
+        if (fullPlate) {
+            // Keep status and material hints on the order sheet, above the tools.
+            var lines = font.split(note, rightWidth());
+            int top = y + contentBottom + 2;
+            for (int i = 0; i < Math.min(2, lines.size()); i++)
+                g.drawString(font, lines.get(i), x + paperX, top + i * 10, color, false);
+            if (inRect(mx, my, x + paperX, top, rightWidth(), 20))
+                tipLines = full.isEmpty() ? lines : full;
+            return;
+        }
+        int xx=compactVise?115:9,yy=actionY+19,ww=w-xx-9;
         g.fill(x+xx,y+yy,x+xx+ww,y+yy+12,0xffeddfc2);
         textAt(g,note,xx+2,yy+2,ww-4,color);
         if(inRect(mx,my,x+xx,y+yy,ww,12))tipLines=full.isEmpty()?font.split(note,Math.min(230,width-24)):full;

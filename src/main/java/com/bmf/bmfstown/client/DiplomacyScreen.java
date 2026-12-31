@@ -833,6 +833,8 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
     private void summaryPair(GuiGraphics g, Component a, int tintA, Component b, int tintB,
                              int x, int y, int w, int leftShare) {
         int split = Math.max(1,w*leftShare/100);
+        int roomA = font.width(a) + 3, roomB = font.width(b) + 4;
+        if (roomA + roomB <= w) split = Math.clamp(split, roomA, w - roomB);
         if (b.getString().isBlank()) split=w;
         if (a.getString().isBlank()) split=0;
         if (fieldMouseY >= y && fieldMouseY < y+10 && fieldMouseX >= x && fieldMouseX < x+w) {

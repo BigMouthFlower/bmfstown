@@ -142,8 +142,8 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
 
     @Override
     protected void init() {
-        w=RegisterArt.bodyWidth(width);h=Math.min(260,height-4);
-        l=RegisterArt.bodyX(width,w);t=RegisterArt.bodyY(height,h);
+        w=RegisterArt.bodyWidth();h=RegisterArt.bodyHeight();
+        l=RegisterArt.bodyX(width);t=RegisterArt.bodyY(height);
         bodyX=l+26;bodyW=w-52;bodyY=t+74;colW=24;rowH=21;
         cols=Math.max(1,(bodyW-6)/colW);rows=Math.max(1,(h-116)/rowH);
         if (searchBox != null) {
@@ -228,7 +228,7 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
     }
     @Override public void renderBackground(GuiGraphics g,int mx,int my,float dt){
         super.renderBackground(g,mx,my,dt);
-        RegisterArt.frame(g,"chest",l,t,w,h);
+        RegisterArt.frame(g, "chest", width, height);
         g.drawString(font,font.plainSubstrByWidth(title.getString(),bodyW),bodyX,t+13,PAPER.title(),false);
         PAPER.rule(g,bodyX,t+25,bodyW);
         g.fill(bodyX,t+28,bodyX+bodyW-80,t+46,0xfffdf8e8);

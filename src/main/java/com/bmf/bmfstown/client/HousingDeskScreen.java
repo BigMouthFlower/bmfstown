@@ -116,8 +116,8 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
         clamp();buttons();
     }
     @Override protected void init(){
-        int pw=RegisterArt.bodyWidth(width),ph=Math.min(height-4,260);
-        w=pw-33;h=ph-20;l=RegisterArt.bodyX(width,pw)+21;t=RegisterArt.bodyY(height,ph)+8;
+        int pw=RegisterArt.bodyWidth(),ph=RegisterArt.bodyHeight();
+        w=pw-33;h=ph-20;l=RegisterArt.bodyX(width)+21;t=RegisterArt.bodyY(height)+8;
         leftWidth=(w-20)/2;
         search=new EditBox(font,l+10,controlY()+5,Math.max(35,leftWidth-62),13,label("search"));
         search.setBordered(false);search.setTextColor(PAPER.ink());search.setMaxLength(128);search.setValue(query);
@@ -227,7 +227,7 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
     }
     @Override public void renderBackground(GuiGraphics g,int mx,int my,float partial){
         super.renderBackground(g,mx,my,partial);
-        RegisterArt.frame(g,"home",l-21,t-8,w+33,h+20);PAPER.rule(g,l+7,t+23,w-14);
+        RegisterArt.frame(g, "home", width, height);PAPER.rule(g,l+7,t+23,w-14);
         g.renderItem(Items.RED_BED.getDefaultInstance(),l+7,t+4);
         line(g,title,l+28,t+9,w-112,PAPER.title());
         g.fill(l+7,controlY(),l+leftWidth-49,controlY()+19,0xfffdf8e8);

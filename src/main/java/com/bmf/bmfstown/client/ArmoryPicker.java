@@ -131,7 +131,7 @@ final class ArmoryPicker extends Screen implements UiNavigation.ExitChain, UiNav
 
     @Override public void render(GuiGraphics g, int mx, int my, float pt) {
         renderBackground(g, mx, my, pt);
-        RegisterArt.frame(g, "helm", x()-19, top()-10, w()+38, bottom()-top()+24);
+        RegisterArt.frame(g, "helm", width, height);
         g.drawString(font,title,x()+8,top()+7,PAPER.ink(),false);
         if(search!=null){
             int ex=search.getX()-3,ey=search.getY()-3,ew=search.getWidth()+6,eh=search.getHeight()+3;

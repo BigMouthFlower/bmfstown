@@ -116,8 +116,8 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
     }
     @Override protected void setInitialFocus(){} // No business is preselected on entry.
     @Override protected void init() {
-        pw=RegisterArt.bodyWidth(width);ph=Math.min(260,height-4);
-        l=RegisterArt.bodyX(width,pw);t=RegisterArt.bodyY(height,ph);
+        pw=RegisterArt.bodyWidth();ph=RegisterArt.bodyHeight();
+        l=RegisterArt.bodyX(width);t=RegisterArt.bodyY(height);
         contentX=l+26;contentW=pw-48;rowY=t+37;rowH=Math.min(33,Math.max(17,(ph-82)/5));
         for(int i=0;i<5;i++) addRenderableWidget(new ServiceRow(i));
         addRenderableWidget(Button.builder(Component.translatable(parent==null&&origin==null?"gui.bmfstown.desk.close":"gui.back"), b->onClose())
@@ -159,7 +159,7 @@ public final class BookkeepingDeskScreen extends Screen implements ResidentRetur
     }
     @Override public void renderBackground(GuiGraphics g,int mx,int my,float dt){
         super.renderBackground(g,mx,my,dt);
-        RegisterArt.frame(g,"index",l,t,pw,ph);
+        RegisterArt.frame(g, "index", width, height);
         String name=font.plainSubstrByWidth(desk.townName(),Math.max(10,contentW/2));
         g.drawString(font,font.plainSubstrByWidth(title.getString(),Math.max(10,contentW-font.width(name)-8)),contentX,t+12,PAPER.title(),false);
         g.drawString(font,name,contentX+contentW-font.width(name),t+12,0xff416861,false);

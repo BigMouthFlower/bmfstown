@@ -510,10 +510,14 @@ public final class CaravanScreen extends Screen implements UiNavigation.LocalClo
         if (page.confirming()) {
             // Confirmation occupies a different band from the exchange and robbery actions.
             Component warning = t("overflow");
-            int panelWidth = w - split - 8;
-            String caption = clipped(warning, panelWidth);
-            g.drawString(font, caption, x + split + 6, y + h - 73, THEME.negative(), false);
-            if (mx >= x + split + 5 && mx < x + w && my >= y + h - 77 && my < y + h - 55)
+            int panelWidth = w - split - 16;
+            var warningLines = font.split(warning, panelWidth);
+            int count = Math.min(3, warningLines.size());
+            int top = y + h - 66 - count * font.lineHeight / 2;
+            for (int i = 0; i < count; i++)
+                g.drawString(font, warningLines.get(i), x + split + 10,
+                        top + i * font.lineHeight, THEME.negative(), false);
+            if (mx >= x + split + 5 && mx < x + w && my >= y + h - 80 && my < y + h - 52)
                 tooltip = List.of(warning, current() == null ? t("gone") : t("barter.receive", product(current())));
         } else {
             Component note = waiting ? t("wait") : receipt != null ? receipt :
