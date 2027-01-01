@@ -16,6 +16,9 @@ public final class ResidentJournalGeometry {
         public boolean intersects(Rect r) {
             return x < r.x + r.width && r.x < x + width && y < r.y + r.height && r.y < y + height;
         }
+        public boolean contains(double px, double py) {
+            return px >= x && px < x + width && py >= y && py < y + height;
+        }
         public boolean insidePaper() {
             return x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= WIDTH && y + height <= HEIGHT;
         }
@@ -24,6 +27,19 @@ public final class ResidentJournalGeometry {
     public static final Rect EQUIP_TITLE = new Rect(178,170,76,10);
     public static final Rect BAG_TITLE = new Rect(265,56,160,10);
     public static final Rect PLAYER_TITLE = new Rect(265,143,160,10);
+    // Producers use the inventory column for status and mode. The green note is a separate leaf inset.
+    public static final Rect PERSONAL_MODE = new Rect(178,222,78,14);
+    public static final Rect TOWN_MODE = new Rect(260,222,78,14);
+    public static final Rect PERK_NOTE = new Rect(346,155,86,86);
+    public static final int CONTENT_TOP = 28, CONTENT_BOTTOM = 235;
+    public static final int LEDGER_ROW_HEIGHT = 16;
+    public static final int LEDGER_GROUP_GAP = 9;
+    public static final int LEDGER_FOOTER = 21;
+
+    public static int ledgerCapacity(int firstRow, int bottom) {
+        return Math.max(0, (bottom - firstRow) / LEDGER_ROW_HEIGHT);
+    }
+
     public static final Rect WORK_PLAYER_TITLE = new Rect(178,155,162,10);
     public static final Rect AGE = new Rect(178,124,77,12);
     public static final Rect TRAIT = new Rect(178,141,77,12);

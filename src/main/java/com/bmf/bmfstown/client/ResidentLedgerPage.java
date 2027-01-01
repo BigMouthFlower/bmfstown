@@ -1,22 +1,20 @@
 package com.bmf.bmfstown.client;
 
-import com.bmf.bmfstown.calendar.TownCalendar;
-import com.bmf.bmfstown.client.ui.UiTheme;
+import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.menu.ResidentJournalGeometry;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import static com.bmf.bmfstown.client.ResidentJournalPaper.*;
 import com.bmf.bmfstown.entity.Resident;
-import com.bmf.bmfstown.menu.ResidentMenu;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.util.Mth;
-import static com.bmf.bmfstown.client.ui.UiTheme.CHARCOAL;
-import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 
 /** Biography, personal stories and paginated event history. Preserve the underlying reading position. */
 final class ResidentLedgerPage extends ResidentPage {
     ResidentLedgerPage(ResidentScreen host) { super(host); }
 
+    private static final int ROW_HEIGHT = ResidentJournalGeometry.LEDGER_ROW_HEIGHT;
     private StoryPanel story;
     private int[] storyButton;
     StoryPanel storyPanel() { return story; }
@@ -26,8 +24,9 @@ final class ResidentLedgerPage extends ResidentPage {
     @Override
     void enter() {
         if (menu.getResident() == null) return;
-        int id = menu.getResident().getId();
-        ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(id));
+        // An early tab click can share the in-flight request made when the book opened.
+        if (host.currentLedger(menu.getResident()) != null || host.showLoading())
+            ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(menu.getResident().getId()));
     }
 
     @Override public void resize() {
@@ -75,11 +74,12 @@ final class ResidentLedgerPage extends ResidentPage {
                     host.buttonContains(storyButton,mouseX,mouseY),true,"main");
             gfx.drawString(font,title,right-(w+font.width(title))/2,BOTTOM-12,0xfffdf3d4,false);
         }
-        rowY += ResidentMenu.STATS_ROW_H;
+        rowY += ROW_HEIGHT;
 
-        ModNetworking.LedgerDataPayload ledger = ClientLedgerState.of(resident.getId());
+        ModNetworking.LedgerDataPayload ledger = host.currentLedger(resident);
         if (ledger == null) {
-            gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
+            statMax = 0;
+            if (host.showLoading()) gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
                     left, rowY, MUTED, false);
             return;
         }
@@ -109,12 +109,11 @@ final class ResidentLedgerPage extends ResidentPage {
                     humanSpan(ledger.daysInTown()));
         }
 
-        // ---- 时间信息留在灰色外壳，深色统计区上缘兼作分隔线。 ----
-        // 三段位移必须与 ResidentMenu.STATS_DIVIDER_H 的构成一致（上留+线+下留），
-        // 否则高度算式与绘制不同源，调了任一侧都会悄悄错位。
-        rowY += ResidentMenu.STATS_DIVIDER_TOP;
-        rule(gfx, left, rowY, right-left);
-        rowY += 1 + ResidentMenu.STATS_DIVIDER_BOTTOM;
+        // One divider between biography and counters, away from both text baselines.
+        if (rowY > TOP + ROW_HEIGHT) {
+            rule(gfx, left, rowY + 2, right - left);
+            rowY += ResidentJournalGeometry.LEDGER_GROUP_GAP;
+        }
 
         // ---- 统计项：按次数降序，零项不画 ----
         // ⚠ 天数类**必须在这里再滤一遍**：服务端已经不发它们了，但
@@ -135,7 +134,7 @@ final class ResidentLedgerPage extends ResidentPage {
         entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
 
 
-        int capacity = Math.max(1,(BOTTOM - 20 - rowY) / ResidentMenu.STATS_ROW_H);
+        int capacity = ResidentJournalGeometry.ledgerCapacity(rowY, statsBottom());
         this.statsRailTop=rowY; this.statsCapacity=capacity;
         statMax = Math.max(0, entries.size()-capacity);
         statScroll = Mth.clamp(statScroll,0,statMax);
@@ -150,33 +149,24 @@ final class ResidentLedgerPage extends ResidentPage {
             if (label.startsWith("gui.bmfstown.")) {
                 label = "";
             }
-            rowY = drawLedgerRow(gfx, left, right, rowY, label, e.getValue());
+            if ((shown & 1) == 0) gfx.fill(left-2, rowY, right+1, rowY+ROW_HEIGHT, 0x0d79552f);
+            rowY = drawLedgerRow(gfx, left, right, rowY, label, Integer.toString(e.getValue()));
             shown++;
         }
-        if (statMax>0) rail(gfx,scrollbarX()-host.leftPos(),statsRailTop,BOTTOM-20,
-                UiScroll.of(statsRailTop, BOTTOM-20-statsRailTop, statsCapacity,entries.size(),statScroll));
+        if (statMax>0) rail(gfx,scrollbarX()-host.leftPos(),statsRailTop,statsBottom(),
+                UiScroll.of(statsRailTop, statsBottom()-statsRailTop, statsCapacity,entries.size(),statScroll));
     }
 
-    /** 画一行"标签 …… 数值"，返回下一行的 y。 */
-    private int drawLedgerRow(GuiGraphics gfx, int left, int right, int rowY,
-            String label, int value) {
-        return drawLedgerRow(gfx, left, right, rowY, label, String.valueOf(value), INVENTORY);
+    private int statsBottom() {
+        return storyButton == null ? BOTTOM : BOTTOM - ResidentJournalGeometry.LEDGER_FOOTER;
     }
 
-    /** 数值可以是格式化过的文本（"29 年 47 天"），不一定是裸整数。 */
-    private int drawLedgerRow(GuiGraphics gfx, int left, int right, int rowY,
-            String label, String value) {
-        return drawLedgerRow(gfx, left, right, rowY, label, value, INVENTORY);
-    }
-
-    private int drawLedgerRow(GuiGraphics gfx, int left, int right, int rowY,
-            String label, String value, UiTheme theme) {
+    private int drawLedgerRow(GuiGraphics gfx, int left, int right, int rowY, String label, String value) {
         int split = Math.max(left + 44, right - font.width(value));
-        host.drawFittedInfoText(gfx, label, left, rowY, split - left - 4, MUTED);
-        host.drawFittedInfoText(gfx, value, split, rowY, right - split, INK);
-        // 与 STATS_GUI_HEIGHT 的算式同源（ResidentMenu.STATS_ROW_H）
-        rule(gfx,left,rowY+11,right-left);
-        return rowY + ResidentMenu.STATS_ROW_H;
+        int textY = rowY + (ROW_HEIGHT - font.lineHeight) / 2;
+        host.drawFittedInfoText(gfx, label, left, textY, split - left - 4, MUTED);
+        host.drawFittedInfoText(gfx, value, split, textY, right - split, INK);
+        return rowY + ROW_HEIGHT;
     }
 
     private int statScroll, statMax, statsRailTop, statsCapacity, statsGrab=-1;
@@ -196,6 +186,7 @@ final class ResidentLedgerPage extends ResidentPage {
             return true;
         }
         if (r != null && host.buttonContains(storyButton, mouseX, mouseY) && StoryPanel.supported()) {
+            UiSounds.click();
             story = new StoryPanel(r.getId(), false);
             return true;
         }
@@ -210,7 +201,7 @@ final class ResidentLedgerPage extends ResidentPage {
     }
 
     private UiScroll statsBar() { return UiScroll.of(host.topPos()+statsRailTop,
-            BOTTOM-20-statsRailTop,statsCapacity,statsCapacity+statMax,statScroll); }
+            statsBottom()-statsRailTop,statsCapacity,statsCapacity+statMax,statScroll); }
     @Override boolean drag(double y) {
         if (story!=null) return story.drag(y-host.topPos());
         if (statsGrab<0) return false;

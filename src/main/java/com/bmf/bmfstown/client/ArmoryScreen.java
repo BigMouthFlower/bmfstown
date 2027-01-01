@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.network.ArmoryNetwork;
@@ -622,6 +623,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             boolean teams = inRect(mouseX, mouseY, lx, top()+4, 64, 16);
             if (teams || inRect(mouseX, mouseY, lx+58, fy, lw-58, 16)) {
                 if (!pendingSave.isEmpty() || pendingRepair != null) return true;
+                UiSounds.click();
                 if (dirty) {
                     minecraft.setScreen(new DraftConfirmation(this, yes -> {
                         minecraft.setScreen(this);
@@ -635,14 +637,17 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
                 return true;
             }
             if (inRect(mouseX, mouseY, left() + 8, fy, 55, 16)) {
+                UiSounds.click();
                 onClose();
                 return true;
             }
             if (inRect(mouseX, mouseY, lx, contentY(), half, 14)) {
+                UiSounds.click();
                 selectWarriors();
                 return true;
             }
             if (inRect(mouseX, mouseY, lx + half + 2, contentY(), lw - half - 2, 14)) {
+                UiSounds.click();
                 selected.clear();
                 feedback = "";
                 feedbackError = false;
@@ -668,6 +673,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
                     if (!row.hasUUID("Id")) {
                         return true;
                     }
+                    UiSounds.click();
                     if (inRect(mouseX, mouseY, repairX, y + 2, repairW, 12)) {
                         toggleRepair(row);
                     } else {
@@ -684,6 +690,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             int slot = slotAt(mouseX, mouseY);
             if (slot >= 0) {
                 if(!selected.isEmpty() && pendingSave.isEmpty()){
+                    UiSounds.click();
                     String key=SLOT_KEYS[slot];BatchValue original=batchValue(key);
                     pick(this,key,original.mixed()?null:original.common(),chosen->chooseSlot(key,chosen));
                 }
@@ -694,11 +701,13 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             int clearX = rx;
             int saveX = rx + rw - saveW;
             if (inRect(mouseX, mouseY, saveX, fy, saveW, 16)) {
+                if (!selected.isEmpty()) UiSounds.click();
                 saveSelected();
                 return true;
             }
             if (inRect(mouseX, mouseY, clearX, fy, clearW, 16)) {
                 if (!selected.isEmpty() && pendingSave.isEmpty() && pendingRepair == null) {
+                    UiSounds.click();
                     var ids = Set.copyOf(selected);
                     minecraft.setScreen(new DraftConfirmation(this, Component.translatable("gui.bmfstown.armory.clear_scope", ids.size()), yes -> {
                         minecraft.setScreen(this);

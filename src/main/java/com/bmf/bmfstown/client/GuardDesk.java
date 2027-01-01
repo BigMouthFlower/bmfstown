@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import java.util.*;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.client.ui.UiScroll;
@@ -476,6 +477,7 @@ final class GuardDesk extends Screen implements ResidentReturn.Source, UiNavigat
         if(tip!=null)g.renderTooltip(font,tip,mx,my);
     }
     private void clickRow(CompoundTag r,int mx){
+        UiSounds.click();
         UUID id=r.getUUID("Id");
         if(squadView()){squad=id;redraw();return;}
         if(roster()){
@@ -514,6 +516,7 @@ final class GuardDesk extends Screen implements ResidentReturn.Source, UiNavigat
         if(button==0&&mx>=left()&&mx<left()+span()&&my>=listY()){
             int dy=(int)my-listY();
             if(tab==Tab.EDIT&&dy<slotHeight()*6){
+                UiSounds.click();
                 String slot=SLOTS[dy/slotHeight()];
                 host.pick(this,slot,draft.getString(slot),v->{
                     if(v.isEmpty())draft.remove(slot);else draft.putString(slot,v);

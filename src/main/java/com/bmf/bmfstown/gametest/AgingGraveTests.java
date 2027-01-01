@@ -505,7 +505,14 @@ public class AgingGraveTests {
                 ResidentJournalGeometry.TOWN_DAYS, ResidentJournalGeometry.GATTACA,
                 ResidentJournalGeometry.RENAME, ResidentJournalGeometry.PROFILE_NAME, ResidentJournalGeometry.TASK,
                 ResidentJournalGeometry.BACK);
-        var work = java.util.List.of(ResidentJournalGeometry.WORK_PLAYER_TITLE,
+        var personal = ResidentJournalGeometry.PERSONAL_MODE;
+        var town = ResidentJournalGeometry.TOWN_MODE;
+        var note = ResidentJournalGeometry.PERK_NOTE;
+        helper.assertTrue(personal.insidePaper() && town.insidePaper() && note.insidePaper()
+                        && !personal.intersects(town) && !personal.intersects(note) && !town.intersects(note)
+                        && !note.intersects(ResidentJournalGeometry.tab(6)),
+                "工作页订单按钮、特长便签和书签需要独立空间");
+        var work = java.util.List.of(ResidentJournalGeometry.WORK_PLAYER_TITLE, note,
                 ResidentJournalGeometry.BACK);
         var name = ResidentJournalGeometry.PROFILE_NAME;
         var rename = ResidentJournalGeometry.RENAME;
@@ -623,6 +630,19 @@ public class AgingGraveTests {
      */
     @GameTest(template = "smoketests.empty3x3x3", timeoutTicks = 40)
     public static void statsPageContentFitsPanel(GameTestHelper helper) {
+        // Current journal can omit unknown dates and the optional story button.
+        int step = ResidentJournalGeometry.LEDGER_ROW_HEIGHT;
+        for (int dates = 0; dates <= 3; dates++) {
+            int first = ResidentJournalGeometry.CONTENT_TOP + (dates + 1) * step
+                    + (dates == 0 ? 0 : ResidentJournalGeometry.LEDGER_GROUP_GAP);
+            for (int footer : new int[]{0, ResidentJournalGeometry.LEDGER_FOOTER}) {
+                int bottom = ResidentJournalGeometry.CONTENT_BOTTOM - footer;
+                int rows = ResidentJournalGeometry.ledgerCapacity(first, bottom);
+                int last = first + rows * step;
+                helper.assertTrue(rows >= 7 && last <= bottom && last + step > bottom,
+                        "履历应容纳完整行，且不压住故事入口");
+            }
+        }
         int contentBottom = com.bmf.bmfstown.menu.ResidentMenu.STATS_CONTENT_BOTTOM();
         int panelHeight = com.bmf.bmfstown.menu.ResidentMenu.STATS_GUI_HEIGHT;
         if (contentBottom > panelHeight) {

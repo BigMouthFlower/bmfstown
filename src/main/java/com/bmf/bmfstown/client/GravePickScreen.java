@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.Minecraft;
@@ -181,9 +182,10 @@ public class GravePickScreen extends Screen implements UiNavigation.LocalCloseCo
 
     @Override public boolean mouseClicked(double mx,double my,int button) {
         if(UiNavigation.inventoryMouse(minecraft,button)){ onClose(); return true; }
-        if(button==0 && overClose(mx,my)){onClose();return true;}
+        if(button==0 && overClose(mx,my)){UiSounds.click();onClose();return true;}
         if(button!=0 || candidates.isEmpty()) return super.mouseClicked(mx,my,button);
         if(GraveSurface.over(mx,my,left(),headY(),listW(),16)) {
+            UiSounds.click();
             int col=mx<left()+col()?0:1;
             direction=col==sortCol ? direction^1 : 1; sortCol=col;
             ordered=null;selected=-1;pending=null;scroll=0;refresh();return true;
@@ -191,6 +193,7 @@ public class GravePickScreen extends Screen implements UiNavigation.LocalCloseCo
         if(GraveSurface.over(mx,my,left(),firstY(),listW(),rows()*pitch())) {
             int i=scroll+(int)((my-firstY())/pitch());
             if(i<sorted().size()) {
+                UiSounds.click();
                 if(i==selected && sorted().get(i).id().equals(pending)) confirm(); else choose(i);
                 return true;
             }

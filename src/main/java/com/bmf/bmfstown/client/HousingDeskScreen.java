@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.client.ui.RegisterArt;
 import com.bmf.bmfstown.client.ui.JournalArt;
@@ -306,8 +307,8 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
                 if(mx>=x+cw-6){var bar=bar(left);if(bar.maximum()==0)return false;dragSide=left?1:2;grab=bar.grab(my);scrollDrag(my);return true;}
                 if(!ready || waiting || closed)return true;
                 int i=(int)((my-listY())/ROW)+(left?ps:hs);
-                if(left&&i<filtered.size()){UUID id=filtered.get(i).id;if(!chosen.remove(id))chosen.add(id);}
-                if(!left&&i<houses.size()){destination=houses.get(i).id;if(occupantsOnly)ps=0;refilter();}
+                if(left&&i<filtered.size()){UiSounds.click();UUID id=filtered.get(i).id;if(!chosen.remove(id))chosen.add(id);}
+                if(!left&&i<houses.size()){UiSounds.click();destination=houses.get(i).id;if(occupantsOnly)ps=0;refilter();}
                 feedback=Component.empty();buttons();return true;
             }
         }

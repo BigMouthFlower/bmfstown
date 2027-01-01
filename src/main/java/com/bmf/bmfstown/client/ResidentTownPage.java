@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.menu.ResidentMenu;
 import java.util.List;
@@ -135,6 +136,7 @@ final class ResidentTownPage extends ResidentPage {
         }
         int clicked = rel / halfW;
         if (clicked != this.section) {
+            UiSounds.click();
             this.section = clicked;
             this.townScroll = 0; // 换分节后列表内容不同，滚动位置必须归零
         }
@@ -328,6 +330,7 @@ final class ResidentTownPage extends ResidentPage {
             if (index < rows.size() && (int) (mouseY - rowTop) % TOWN_ROW_H < TOWN_ROW_H - 1) {
                 ListRow row = rows.get(index);
                 if (!row.full()) { // 满员的住宅项直接吞掉点击
+                    UiSounds.click();
                     host.clickMenu(row.button());
                 }
             }

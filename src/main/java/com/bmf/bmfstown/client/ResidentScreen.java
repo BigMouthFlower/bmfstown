@@ -1,7 +1,9 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.menu.ResidentMenu;
@@ -27,8 +29,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     private final JournalLayout paper = new JournalLayout();
     private final ResidentWorkPage work = new ResidentWorkPage(this);
     private final ResidentLedgerPage ledger = new ResidentLedgerPage(this);
+    private final ResidentProfilePage profile = new ResidentProfilePage(this);
+    ModNetworking.LedgerDataPayload currentLedger(Resident resident) { return profile.currentLedger(resident); }
     private final ResidentPage[] pages = {
-            new ResidentProfilePage(this), new ResidentTownPage(this), work, ledger,
+            profile, new ResidentTownPage(this), work, ledger,
             new ResidentPreferencesPage(this), new ResidentThoughtsPage(this), new ResidentKnowledgePage(this)
     };
     private ResidentPage active() { return pages[page]; }
@@ -39,7 +43,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     int imageHeight() { return imageHeight; }
     float panelScale() { return panelScale; }
     boolean profilePage() { return page == PAGE_INFO; }
-    boolean armorEyesVisible() { return page == PAGE_INFO && !active().modal() && !holdingOrDragging(); }
+    boolean armorEyesVisible() { return page == PAGE_INFO && !active().modal(); }
+    boolean navigationBlocked() { return !menu.getCarried().isEmpty() || isQuickCrafting || slotPressButton >= 0; }
+    private final LoadingHint initialSync = new LoadingHint();
+    boolean showLoading() { return initialSync.visible(); }
     boolean journalShowsRect(int x,int y,int w,int h) {
         return paper.paper(x,y) && paper.paper(x+w-1,y+h-1);
     }
@@ -143,10 +150,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             return true;
         }
         if (!escape && active().modal()) {
-            if(active() instanceof ResidentProfilePage profile)profile.keyMimic(key);
+            if (active() == profile) profile.keyMimic(key);
             return true;
         }
-        if (!escape && storyPanel() == null && !holdingOrDragging()
+        if (!escape && storyPanel() == null && !navigationBlocked()
                 && (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT)) {
             switchPage(Math.floorMod(page + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1), TAB_KEYS.length));
             return true;
@@ -166,9 +173,6 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     }
     private boolean standaloneEditor() { return active() instanceof ResidentWorkPage work && work.fireworkOverlay(); }
 
-    private boolean holdingOrDragging() {
-        return !menu.getCarried().isEmpty() || isQuickCrafting || pressingRealSlot;
-    }
     private static final int[] COMPACT = {0,1,2,3,4,5,6,11,7,8,9,10,12};
     private int columns(int row) { return row==0 ? 7 : COMPACT.length-7; }
     private String backCaption() {
@@ -198,8 +202,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             int x=paper.x+col*paper.w/cols, y=paper.bottom()+row*16;
             int w=paper.x+(col+1)*paper.w/cols-x;
             if(i==hovered) hoveredWidth=w;
-            boolean enabled=(!active().modal() || (i>=7 && i<=11)) && (!holdingOrDragging() || (i>=7 && i<=10 && !isQuickCrafting));
-            com.bmf.bmfstown.client.ui.JournalArt.button(g,x,y,w,15,i==hovered,enabled,i==page?"blue":"plain");
+            boolean enabled = !active().modal() || (i>=7 && i<=11);
+            boolean hover = i == hovered && (!navigationBlocked() || i>=7 && i<=10 && !isQuickCrafting);
+            com.bmf.bmfstown.client.ui.JournalArt.button(g,x,y,w,15,hover,enabled,i==page?"blue":"plain");
             String raw=navCaption(i), label=font.plainSubstrByWidth(raw,Math.max(1,w-3));
             g.drawString(font,label,x+(w-font.width(label))/2,y+3,enabled?0xfffff5d9:0xffc6bba7,false);
         }
@@ -215,20 +220,21 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
         if (!menu.getCarried().isEmpty() && (i<7 || i>10)) return true;
         if (active().modal() && (i<7 || i>=12)) return true;
         if(i<7) { if(i!=page)switchPage(i); }
-        else switch(i) {
-            case 7 -> movePaper(-Math.max(32,paper.w/2),0);
-            case 8 -> movePaper(Math.max(32,paper.w/2),0);
-            case 9 -> movePaper(0,-Math.max(24,paper.h/2));
-            case 10 -> movePaper(0,Math.max(24,paper.h/2));
-            case 11 -> onClose();
-            case 12 -> openGuideForCurrentPage();
+        else {
+            UiSounds.click();
+            switch (i) {
+                case 7 -> movePaper(-Math.max(32,paper.w/2),0);
+                case 8 -> movePaper(Math.max(32,paper.w/2),0);
+                case 9 -> movePaper(0,-Math.max(24,paper.h/2));
+                case 10 -> movePaper(0,Math.max(24,paper.h/2));
+                case 11 -> onClose();
+                case 12 -> openGuideForCurrentPage();
+            }
         }
         return true;
     }
     // Native press/release must stay paired even when a press misses every slot.
-    // Only a real slot press, quick-craft or carried stack disables navigation visuals.
     private int slotPressButton = -1;
-    private boolean pressingRealSlot;
 
     double panelX(double x) {
         return x;
@@ -267,18 +273,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
         this.imageHeight = JournalLayout.HEIGHT;
         super.init();
         paper.arrange(width,height);
-        movePaper(0,0);
-
-
-        // 原版悬停槽在下一帧才重算。旧位置上的数字键、松手和拖分不能穿到新布局。
-        this.hoveredSlot = null;
-        this.pressingRealSlot = false;
-        this.slotPressButton = -1;
-        this.isQuickCrafting = false;
-        this.quickCraftSlots.clear();
-        clearDraggingState();
-
-        active().resize();
+        positionPage();
+        profile.requestIdentityLedger();
         reportSnapshotDiscovery();
         if (!requestedTowns) {
             requestedTowns = true;
@@ -290,13 +286,25 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
                 this.page);
     }
 
+    private void positionPage() {
+        // Only the slot origin changes between leaves. Keep the native container and its widgets.
+        movePaper(0, 0);
+        slotPressButton = -1;
+        isQuickCrafting = false;
+        quickCraftSlots.clear();
+        clearDraggingState();
+        active().resize();
+    }
+
     private void switchPage(int newPage) {
+        if (newPage == page || navigationBlocked()) return;
         active().leave();
         this.page = newPage;
         // ResidentMenu uses this page to deactivate hidden slots, not just to hide their sprites.
         ResidentMenu.CLIENT_PAGE = newPage;
-        this.rebuildWidgets();
+        positionPage();
         active().enter();
+        UiSounds.page();
     }
 
     @Override
@@ -361,10 +369,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
         try {
         gfx.pose().translate(paper.left-leftPos,paper.top-topPos,0);
         if (menu.getResident()==null) {
-            drawFittedInfoText(gfx,I18n.get("gui.bmfstown.resident.syncing"),178,46,240,0xff5b5142);
+            if (showLoading()) drawFittedInfoText(gfx,I18n.get("gui.bmfstown.resident.syncing"),178,46,240,0xff5b5142);
             return;
         }
-        if (page != PAGE_WORK) ((ResidentProfilePage)pages[PAGE_INFO]).identity(gfx,mouseX,mouseY);
+        if (page != PAGE_WORK) profile.identity(gfx,mouseX,mouseY);
         active().labels(gfx,mouseX,mouseY);
         } finally { gfx.pose().popPose(); }
     }
@@ -462,10 +470,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
         if(!paper.compact()) {
             var back=ResidentJournalGeometry.BACK;
             int bx=paper.left+back.x(), by=paper.top+back.y();
-            boolean backEnabled=!holdingOrDragging();
-            boolean backHover=footerContains(back,mouseX,mouseY);
-            com.bmf.bmfstown.client.ui.JournalArt.button(gfx,bx,by,back.width(),back.height(),backHover,backEnabled,"plain");
-            centeredFooter(gfx,back,backCaption(),backEnabled?0xfffff5d9:0xff6e6351);
+            boolean hover = !navigationBlocked() && footerContains(back,mouseX,mouseY);
+            com.bmf.bmfstown.client.ui.JournalArt.button(gfx,bx,by,back.width(),back.height(),hover,true,"plain");
+            centeredFooter(gfx,back,backCaption(),0xfffff5d9);
             String help=I18n.get("gui.bmfstown.ui.page_help");
             gfx.drawString(font,help,paper.left+428-font.width(help),paper.top+19,0xff3d655e,false);
         }
@@ -486,7 +493,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     }
 
     private boolean clickGuide(double mouseX, double mouseY) {
-        if (paper.compact() || holdingOrDragging() || active().modal()) return false;
+        if (paper.compact() || navigationBlocked() || active().modal()) return false;
         if(mouseX < paper.left+428-font.width(I18n.get("gui.bmfstown.ui.page_help"))-3 || mouseX >= paper.left+431 || mouseY < paper.top+16 || mouseY >= paper.top+29) return false;
         return true;
     }
@@ -536,12 +543,12 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     @Override
     protected void containerTick() {
         super.containerTick();
-        ((ResidentProfilePage)pages[PAGE_INFO]).requestIdentityLedger();
+        profile.requestIdentityLedger();
         reportSnapshotDiscovery();
     }
 
     private boolean clickTab(double mouseX, double mouseY) {
-        if (holdingOrDragging() || active().modal()) return false;
+        if (navigationBlocked() || active().modal()) return false;
         if (mouseX < paper.left + JournalLayout.TABS_X || mouseX >= paper.left + JournalLayout.TABS_X + JournalLayout.TAB_W) return false;
         int dy = (int)Math.floor(mouseY-paper.top-JournalLayout.TABS_Y);
         if (dy < 0 || dy >= 7*JournalLayout.TAB_STEP || dy%JournalLayout.TAB_STEP >= JournalLayout.TAB_H) return false;
@@ -569,13 +576,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             return true;
         }
         if (standaloneEditor()) {
-            if (button == 0 && menu.getCarried().isEmpty()) active().click(panelX(mouseX),panelY(mouseY));
+            if (button == 0 && !navigationBlocked()) active().click(panelX(mouseX),panelY(mouseY));
             return true;
         }
         if(button==0 && pressCompact(mouseX,mouseY)) return true;
         if(!paper.paper(mouseX,mouseY) && paper.compact()) return true;
         if (button==0 && footerContains(ResidentJournalGeometry.BACK,mouseX,mouseY)) {
-            if(!holdingOrDragging()) onClose();
+            if (!navigationBlocked()) { UiSounds.click(); onClose(); }
             return true;
         }
         mouseX = panelX(mouseX);
@@ -586,19 +593,13 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
 
         ResidentPage tab = active();
         if (button == 0 && !tab.modal() && menu.getCarried().isEmpty() && clickGuide(mouseX, mouseY)) {
+            UiSounds.click();
             openGuideForCurrentPage();
             return true;
         }
         if (button == 0 && !tab.modal() && menu.getCarried().isEmpty() && clickTab(mouseX, mouseY)) return true;
-        if (button == 0 && menu.getCarried().isEmpty() && tab.click(mouseX, mouseY)) return true;
+        if (button == 0 && !navigationBlocked() && tab.click(mouseX, mouseY)) return true;
         if (tab.modal()) return true;
-        pressingRealSlot = false;
-        for (Slot slot : menu.slots) {
-            if (!slotHiddenOnCurrentPage(slot) && isHovering(slot.x,slot.y,16,16,mouseX,mouseY)) {
-                pressingRealSlot = true;
-                break;
-            }
-        }
         this.slotPressButton = button;
         return super.mouseClicked(mouseX, mouseY, button);
     }
@@ -621,7 +622,6 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             return true;
         }
         this.slotPressButton = -1;
-        pressingRealSlot = false;
         return super.mouseReleased(panelX(mouseX), panelY(mouseY), button);
     }
 
@@ -658,7 +658,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
                 && font.width(backCaption())>ResidentJournalGeometry.BACK.width()-2) {
             gfx.renderTooltip(font,Component.literal(backCaption()),mouseX,mouseY); return;
         }
-        if (page!=PAGE_WORK && ((ResidentProfilePage)pages[PAGE_INFO]).identityTooltip(gfx,mouseX,mouseY)) return;
+        if (page!=PAGE_WORK && profile.identityTooltip(gfx,mouseX,mouseY)) return;
         if (mouseX >= paper.left+JournalLayout.TABS_X && mouseX < paper.left+JournalLayout.TABS_X+JournalLayout.TAB_W) {
             int dy=mouseY-paper.top-JournalLayout.TABS_Y;
             if(dy>=0 && dy<7*JournalLayout.TAB_STEP && dy%JournalLayout.TAB_STEP<JournalLayout.TAB_H) {

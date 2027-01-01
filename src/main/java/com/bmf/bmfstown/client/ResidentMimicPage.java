@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.entity.Resident;
@@ -17,6 +19,7 @@ import java.util.UUID;
 final class ResidentMimicPage {
     private static final int X=181,R=422,ROWS=6,TOP=80,ROW=19;
     private final ResidentProfilePage profile;
+    private final LoadingHint loadingHint = new LoadingHint();
     boolean open;
     private TownHandbookClient.MemberView target;
     private UUID targetUuid;
@@ -34,6 +37,7 @@ final class ResidentMimicPage {
     private net.minecraft.locale.Language lastLanguage;
     ResidentMimicPage(ResidentProfilePage profile) { this.profile=profile; }
     void begin() {
+        loadingHint.restart();
         before=TownHandbookClient.towns();
         ModNetworking.sendToServer(new ModNetworking.HandbookRequestPayload());
         open=true;target=null;targetUuid=null;selected=-1;first=0;byJob=false;descending=false;
@@ -108,7 +112,8 @@ final class ResidentMimicPage {
             text(g,m.name(),X+18,y+5,126,ResidentJournalPaper.INK);
             text(g,job(m),X+151,y+5,79,ResidentJournalPaper.MUTED);
         }
-        if(rows.isEmpty())text(g,I18n.get(TownHandbookClient.towns()==before?
+        boolean waiting = TownHandbookClient.towns() == before;
+        if (rows.isEmpty() && (!waiting || loadingHint.visible())) text(g,I18n.get(waiting?
                 "gui.bmfstown.resident.stats.syncing":"gui.bmfstown.resident.stats.none"),X,TOP+12,R-X,ResidentJournalPaper.MUTED);
         if(rows.size()>ROWS)JournalArt.scroll(g,R-4,bar(rows.size()));
         g.drawWordWrap(f,net.minecraft.network.chat.Component.translatable("gui.bmfstown.gattaca.hint"),X,212,R-X,ResidentJournalPaper.MUTED);
@@ -165,13 +170,20 @@ final class ResidentMimicPage {
             }
             Resident r=loadedTarget(),observer=profile.menu.getResident();
             if(r!=null && observer!=null && box(x,y,R-87,202,87,16)){
+                UiSounds.click();
                 ModNetworking.sendToServer(new ModNetworking.GattacaMimicPayload(observer.getId(),r.getId()));
                 close();
             }
             return true;
         }
         boolean name=box(x,y,X,52,84,16),job=box(x,y,X+90,52,84,16);
-        if(name||job){descending=byJob==job && !descending;byJob=job;first=0;return true;}
+        if (name || job) {
+            UiSounds.click();
+            descending = byJob == job && !descending;
+            byJob = job;
+            first = 0;
+            return true;
+        }
         var rows=members();var b=bar(rows.size());
         if(box(x,y,R-5,TOP,6,ROWS*ROW) && b.contains(y)){
             grab=y>=b.y() && y<b.y()+b.thumb()?b.grab(y):b.thumb()/2;
@@ -179,7 +191,15 @@ final class ResidentMimicPage {
         }
         if(box(x,y,X,TOP,R-X-8,ROWS*ROW)){
             int i=first+((int)y-TOP)/ROW;
-            if(i<rows.size()){target=rows.get(i);detailsAt=0;detailsGrab=-1;selected=target.entityId();var r=loadedTarget();targetUuid=r==null?null:r.getUUID();}
+            if (i < rows.size()) {
+                UiSounds.click();
+                target = rows.get(i);
+                detailsAt = 0;
+                detailsGrab = -1;
+                selected = target.entityId();
+                var r = loadedTarget();
+                targetUuid = r == null ? null : r.getUUID();
+            }
         }
         return true;
     }

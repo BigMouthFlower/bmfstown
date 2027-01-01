@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.client.ui.UiButton;
@@ -1067,7 +1068,9 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
         }
         int index = hit(x, y);
         if (button != 0 || index < 0) return false;
-        return openRow(index);
+        if (!openRow(index)) return false;
+        UiSounds.click();
+        return true;
     }
 
     private boolean openRow(int index) {

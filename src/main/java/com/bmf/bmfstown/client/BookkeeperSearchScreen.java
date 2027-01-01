@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.RegisterArt;
 import com.bmf.bmfstown.client.ui.JournalArt;
@@ -350,6 +351,7 @@ public class BookkeeperSearchScreen extends Screen implements ResidentReturn.Sou
         }
         int idx = cell(mouseX, mouseY);
         if (button == 0 && idx >= 0 && idx < filtered().size()) {
+            UiSounds.click();
             ModNetworking.sendToServer(new ModNetworking.BookkeeperFindPayload(
                     entityId, filtered().get(idx).itemId()));
             // 选中后回到世界。服务端容器已关，簿记员可以开始带路。
