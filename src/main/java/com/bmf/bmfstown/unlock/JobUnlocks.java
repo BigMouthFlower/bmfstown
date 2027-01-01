@@ -52,6 +52,7 @@ public final class JobUnlocks {
                 || type == ProfessionType.TAVERNKEEP
                 || type == ProfessionType.STONEMASON
                 || type == ProfessionType.BOOKKEEPER
+                || type == ProfessionType.FARMER || type == ProfessionType.CHEF
                 || type == ProfessionType.BLACKSMITH
                 || (townId != null && UnlockState.get(level).isUnlocked(townId, idOf(type)));
     }
@@ -71,7 +72,8 @@ public final class JobUnlocks {
                     || type == ProfessionType.TAVERNKEEP
                     || type == ProfessionType.STONEMASON
                     || type == ProfessionType.BOOKKEEPER
-                    || type == ProfessionType.BLACKSMITH
+                    || type == ProfessionType.FARMER || type == ProfessionType.CHEF
+                || type == ProfessionType.BLACKSMITH
                     || unlocked.test(type)) {
                 out.add(type);
             }

@@ -131,6 +131,8 @@ public final class PersonalStories {
         String key = fact.key();
         if (key.startsWith("social:habit:sparring:"))
             return Component.translatableWithFallback("story.bmfstown.spar", "%s和%s切磋过好几回。", a, b);
+        if (key.startsWith("social:habit:shared_meal:"))
+            return Component.translatableWithFallback("story.bmfstown.shared_meal", "%s和%s曾多次同桌用餐。", a, b);
         if (key.startsWith("social:habit:teaching:"))
             return Component.translatableWithFallback("story.bmfstown.lesson", "%s和%s一起上过几回课，一人教，一人学。", a, b);
         if (key.startsWith("social:habit:plaza:"))

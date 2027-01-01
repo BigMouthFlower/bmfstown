@@ -3718,6 +3718,9 @@ public final class ModNetworking {
         FogCue.register(registrar);
         HorrorContentPackets.register(registrar);
         TownProductionNetwork.register(registrar);
+        FarmPackets.register(registrar);
+        AtlasLocate.register(registrar);
+        ChefPackets.register(registrar);
         BindingNetwork.register(registrar);
         ArmoryNetwork.register(registrar);
         BookkeepingDesk.register(registrar);

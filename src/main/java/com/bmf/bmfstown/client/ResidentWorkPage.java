@@ -324,6 +324,10 @@ final class ResidentWorkPage extends ResidentPage {
         this.workScroll = Mth.clamp(this.workScroll, 0, Math.max(0, professions.size() - VISIBLE_PROF_ROWS));
         var current = currentProfession();
         if (orders.open()) orders.validate(current);
+        if (TownProduction.livelihood(current)) {
+            drawWorkButton(gfx,x+5,imageWidth-10,y+workButtonsTop(),false,mouseX,mouseY);
+            drawWorkButton(gfx,x+5,imageWidth-10,y+workButtonsTop()+WORK_BTN_H+WORK_BTN_GAP,false,mouseX,mouseY);
+        }
         if (current == ProfessionType.BLACKSMITH) drawWorkButton(gfx, x + 5, imageWidth - 10, y + workButtonsTop(), false, mouseX, mouseY);
         for (int v = 0; v < VISIBLE_PROF_ROWS; v++) {
             int i = this.workScroll + v;
@@ -363,7 +367,7 @@ final class ResidentWorkPage extends ResidentPage {
             }
             gfx.fill(x+5,barY,x+barRight,barY+WORK_BTN_H,0xffdfd4b9);
         } else if (workControlsVisible() && current != ProfessionType.TAVERNKEEP
-                && current != ProfessionType.BLACKSMITH) {
+                && current != ProfessionType.BLACKSMITH && !TownProduction.livelihood(current)) {
             int workMode = currentWorkMode();
             int bx = x + 5;
             int bw = this.imageWidth - 10;
@@ -455,6 +459,10 @@ final class ResidentWorkPage extends ResidentPage {
         }
 
         // ---- 按钮文字（水平居中）——仅当前职业有工作控件时渲染 ----
+        if (TownProduction.livelihood(current)) {
+            drawCenteredInPanel(gfx,I18n.get("gui.bmfstown.production.settings"),5,imageWidth-10,workButtonsTop()+3,INVENTORY.ink());
+            drawCenteredInPanel(gfx,I18n.get("gui.bmfstown.production.personal_work"),5,imageWidth-10,workButtonsTop()+WORK_BTN_H+WORK_BTN_GAP+3,INVENTORY.ink());
+        }
         if (current == ProfessionType.BLACKSMITH) drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.smith_order.title"), 5, imageWidth - 10, workButtonsTop() + 3, INVENTORY.ink());
         if (!workControlsVisible()) {
             if (current == ProfessionType.NONE) {
@@ -793,6 +801,20 @@ final class ResidentWorkPage extends ResidentPage {
         int listW = this.imageWidth - 10;
 
         var clickedProf = currentProfession();
+        if(TownProduction.livelihood(clickedProf) && menu.getResident()!=null && mouseX>=listX && mouseX<listX+listW){
+            int id=menu.getResident().getId(), y=host.topPos()+workButtonsTop();
+            if(mouseY>=y && mouseY<y+WORK_BTN_H){
+                UiSounds.click();
+                if(clickedProf==ProfessionType.CHEF) ChefManage.open(host,id,false);
+                else FarmManage.open(host,id,false);
+                return true;
+            }
+            y+=WORK_BTN_H+WORK_BTN_GAP;
+            if(mouseY>=y && mouseY<y+WORK_BTN_H){
+                UiSounds.click();
+                TownProductionScreen.open(id);return true;
+            }
+        }
         if (clickedProf == ProfessionType.BLACKSMITH && menu.getResident() != null
                 && mouseX >= listX && mouseX < listX + listW && mouseY >= host.topPos() + workButtonsTop()
                 && mouseY < host.topPos() + workButtonsTop() + WORK_BTN_H) {

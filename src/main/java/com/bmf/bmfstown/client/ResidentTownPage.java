@@ -278,6 +278,7 @@ final class ResidentTownPage extends ResidentPage {
             boolean full = z.beds() < 0 || z.occupants() >= z.beds();
             String label = z.beds()<0?I18n.get("housing.bmfstown.personal.unknown",z.name(),z.occupants()):
                     I18n.get("gui.bmfstown.resident.housing.row",z.name(),z.occupants(),z.beds());
+            String location=ZoneAtlas.summary(z.id());if(!location.isEmpty())label+=" · "+location;
             rows.add(new ListRow(label, z.id(), ResidentMenu.BTN_HOUSING_BASE + i, full));
         }
         return rows;

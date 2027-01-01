@@ -32,6 +32,37 @@ public final class TownProductionTests {
     private static final String TORCH = "minecraft:redstone_torch";
     private static final String LEVER = "minecraft:lever";
 
+    @GameTest(template=ROOM,batch="townProduction")
+    public static void personalFarmOrderStaysUniqueAndReserved(GameTestHelper h) {
+        var data=new TownProduction();
+        var town=java.util.UUID.randomUUID();var first=java.util.UUID.randomUUID();var second=java.util.UUID.randomUUID();
+        String wheat="farm|minecraft:wheat";
+        var generic=data.add(town,wheat,8,false);
+        var targeted=data.addAssigned(town,wheat,4,first);
+        h.assertTrue(data.claim(town,second,"B",o->1)==generic,"Another worker can only claim the public commission");
+        h.assertTrue(data.claim(town,first,"A",o->4)==targeted,"Assigned commissions precede older public work");
+        h.assertTrue(!data.reassign(town,targeted.id(),second),"Cannot move an active batch to another worker");
+        data.stage(targeted,first,2);
+        var saved=data.save(new CompoundTag(),h.getLevel().registryAccess());
+        var restored=TownProduction.load(saved,h.getLevel().registryAccess());
+        var same=restored.find(town,targeted.id());
+        h.assertTrue(same!=null && first.equals(same.assignee()) && same.reserved(first)==4,"Identity and reservation survive reload");
+        h.assertTrue(!restored.revise(town,same.id(),4,3),"Cannot reduce below already reserved material");
+        h.assertTrue(restored.revise(town,same.id(),4,6) && !restored.revise(town,same.id(),4,7),"A stale editor cannot overwrite a newer target");
+        h.assertTrue(restored.revise(town,same.id(),6,4),"Changing the target preserves the same order");
+        restored.deliver(same,first,2);restored.release(town,same,first);
+        h.assertTrue(same.remaining()==2 && restored.reassign(town,same.id(),second),"Partial delivery leaves exactly two to reassign");
+        var cook=restored.addAssigned(town,"cook|minecraft:cooked_salmon",3,first);
+        h.assertTrue(restored.claim(town,first,"A",o->o==cook?1:0)==cook,"A cook may reserve one intact serving");
+        restored.deliver(cook,first,7);restored.deliver(cook,first,7);
+        h.assertTrue(cook.remaining()==2 && cook.inFlight()==0,"A delivery cannot exceed the reservation or replay twice");
+        h.assertTrue(restored.claim(town,first,"A",o->o==cook?1:0)==cook,"One remaining serving reserved");
+        restored.releaseLivelihoodClaim(town,first);restored.releaseLivelihoodClaim(town,first);
+        h.assertTrue(cook.inFlight()==0 && cook.remaining()==2 && cook.assignee().equals(first) && restored.reassign(town,cook.id(),second),"Resignation does not deliver or delete work; it can now be reassigned");
+        h.assertTrue(restored.addAssigned(town,"minecraft:torch",1,first)==null,"Cannot assign legacy workshop products through livelihood API");
+        h.succeed();
+    }
+
     @GameTest(template = ROOM, batch = "townProduction")
     public static void registeredOnlyFindChecksLiveContents(GameTestHelper helper) {
         var setup = setup(helper);
@@ -229,7 +260,7 @@ public final class TownProductionTests {
                     helper.assertTrue(WorkshopInventory.count(worker.getInventory(), Items.REDSTONE_TORCH) == 7,
                             "工人原有的火把不应被当作订单产物");
                     helper.assertTrue(worker.getGrowth().skillXp(SkillType.CRAFTING)
-                            + other.getGrowth().skillXp(SkillType.CRAFTING) == 5 * Math.max(1, Config.CRAFT_XP_PER_ITEM.get()),
+                            + other.getGrowth().skillXp(SkillType.CRAFTING) == 5 * Config.CRAFT_XP_PER_ITEM.get(),
                             "两人合做五件，只结算五次合成经验");
                     worker.discard();
                     other.discard();
@@ -288,7 +319,7 @@ public final class TownProductionTests {
                             .map(p -> WorkshopInventory.loadedContainer(level, town, p)).filter(java.util.Objects::nonNull)
                             .mapToInt(c -> WorkshopInventory.count(c, Items.REDSTONE_TORCH)).sum();
                     helper.assertTrue(delivered == 1 && worker.getGrowth().skillXp(SkillType.CRAFTING)
-                            == Math.max(1, Config.CRAFT_XP_PER_ITEM.get()), "应有一支真实入库的成品和一次经验");
+                            == Config.CRAFT_XP_PER_ITEM.get(), "应有一支真实入库的成品和一次经验");
                     worker.discard();
                     clerk.discard();
                     TownSaveData.get(level).remove(town.id().toString(), null);
@@ -328,7 +359,7 @@ public final class TownProductionTests {
                     helper.assertTrue(AlchemyScaffold.countStamped(setup, helper, Items.SPLASH_POTION) == 4,
                             "应有四瓶真正入库的定制喷溅药水");
                     helper.assertTrue(alchemist.getGrowth().skillXp(SkillType.ALCHEMY)
-                            == startAlchemy + Math.max(1, 4 * Config.CRAFT_XP_PER_BREW_STEP.get())
+                            == startAlchemy + 4 * Config.CRAFT_XP_PER_BREW_STEP.get()
                             && alchemist.getGrowth().skillXp(SkillType.CRAFTING) == startCrafting,
                             "四步整批只结算一次炼金经验");
                     var chest = setup.chest(helper);
@@ -384,7 +415,7 @@ public final class TownProductionTests {
                 .thenExecute(() -> {
                     helper.assertTrue(WorkshopInventory.count(chest, Items.FIREWORK_ROCKET) == 3, "只应该实际制作一套火箭");
                     helper.assertTrue(artisan.getGrowth().skillXp(SkillType.FIREWORKS)
-                            == Math.max(1, Config.FIREWORK_XP_PER_ITEM.get())
+                            == Config.FIREWORK_XP_PER_ITEM.get()
                             && artisan.getGrowth().skillXp(SkillType.CRAFTING) == 0,
                             "造星不结算，三支成品只结算一次烟火制作经验");
                     var fireworks = java.util.stream.IntStream.range(0, chest.getContainerSize()).mapToObj(chest::getItem)

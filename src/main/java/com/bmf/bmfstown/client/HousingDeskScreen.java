@@ -28,7 +28,7 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
     private static final UiTheme PAPER=UiTheme.PAPER;
     private static final int ROW=32;
     private record Person(UUID id,String name,String job,String skin,UUID home,boolean known,long arrival){}
-    private record House(UUID id,String name,int beds,int used,boolean verified,boolean loaded){}
+    private record House(UUID id,String name,int beds,int used,boolean verified,boolean loaded,String dimension,String block,net.minecraft.core.BlockPos min,net.minecraft.core.BlockPos max){}
     private record Stat(Component label,Component shortLabel,String value){}
     private final BookkeepingDeskScreen parent;
     private final int handle;
@@ -74,7 +74,8 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
                     p.hasUUID("Home")?p.getUUID("Home"):null,p.getBoolean("Known"),p.getLong("Arrival")));}
         for(var item:n.getList("Homes",Tag.TAG_COMPOUND)){CompoundTag a=(CompoundTag)item;
             incomingHouses.add(new House(a.getUUID("Id"),a.getString("Name"),a.getInt("Beds"),a.getInt("Occupants"),
-                    a.getBoolean("Verified"),a.getBoolean("Loaded")));}
+                    a.getBoolean("Verified"),a.getBoolean("Loaded"),n.getString("Dimension"),a.getString("Block"),
+                    a.contains("Min")?net.minecraft.core.BlockPos.of(a.getLong("Min")):null,a.contains("Max")?net.minecraft.core.BlockPos.of(a.getLong("Max")):null));}
         if(!n.getBoolean("Last"))return;
         people.clear();people.addAll(incomingPeople);houses.clear();houses.addAll(incomingHouses);
         incomingPeople.clear();incomingHouses.clear();houseById.clear();personById.clear();inhabitants.clear();
@@ -287,6 +288,7 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
                 line(g,capacity,faceX+2,faceY,avail-(faceX-x)-5,unknown(a)||a.used>a.beds?PAPER.negative():PAPER.muted());
                 if(over){
                     tip=label("house_tip",a.name,capacity,unknown(a)?label("unknown_capacity"):label("free_count",certainVacancies(a)));
+                    String loc=a.min!=null&&a.max!=null?(a.block.isBlank()?ZoneAtlas.tr("core"):a.block)+" · "+ZoneAtlas.position(a.dimension,a.min,a.max):ZoneAtlas.summary(a.id);if(!loc.isEmpty())tip=tip.copy().append("\n"+loc);
                     if(!a.loaded&&!unknown(a))tip=tip.copy().append("\n").append(label("unloaded"));
                     if(unknownResidents>0&&!unknown(a))tip=tip.copy().append("\n").append(label("unknown_people",unknownResidents));
                 }

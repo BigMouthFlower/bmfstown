@@ -51,8 +51,11 @@ public final class BlacksmithTests {
     public static void professionAndSkillAppendAtTailAndRoundTripOldSaveNames(GameTestHelper h) {
         var professions = ProfessionType.values();
         var skills = SkillType.values();
-        h.assertTrue(professions[professions.length - 1] == ProfessionType.BLACKSMITH,
-                "铁匠必须追加在职业枚举末尾，不能改变旧档序号");
+        h.assertTrue(professions[9] == ProfessionType.BLACKSMITH
+                && professions[10] == ProfessionType.FARMER && professions[11] == ProfessionType.CHEF
+                && ProfessionType.byName("farmer") == ProfessionType.FARMER
+                && ProfessionType.byName("chef") == ProfessionType.CHEF,
+                "旧档铁匠固定在第9号，农牧者和厨师只能顺序追加，名称可读回");
         h.assertTrue(skills[skills.length - 1] == SkillType.SMITHING,
                 "锻造必须追加在技能枚举末尾，不能改变旧档序号");
         h.assertTrue("blacksmith".equals(ProfessionType.BLACKSMITH.getSerializedName())

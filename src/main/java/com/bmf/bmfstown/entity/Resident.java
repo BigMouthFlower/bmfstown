@@ -637,6 +637,7 @@ public class Resident extends PathfinderMob {
     public Resident(EntityType<? extends Resident> type, Level level) {
         super(type, level);
         this.moveControl = new ResidentSwimControl(this);
+        this.inventory.setOnChange(() -> this.diningMeal.inventoryChanged(this));
         // 原版把火伤格视为高代价但可通行。仅禁实际火伤节点，保留相邻 DANGER_FIRE。
         this.setPathfindingMalus(PathType.DAMAGE_FIRE, -1.0F);
         // 阻止自然消失：原版生物离玩家太远会被清除，镇民不该这样
@@ -766,6 +767,9 @@ public class Resident extends PathfinderMob {
         this.goalSelector.addGoal(5, new WarriorGoals.GuardPostGoal(this));
         // ---- 工人工作（只在职业=工人且白天激活，见 WorkerGoal） ----
         // 与战士工作 Goal 靠职业天然互斥（一个镇民只有一个职业）
+        this.goalSelector.addGoal(4, new FarmGoal(this));
+        this.goalSelector.addGoal(4, new ChefPrepGoal(this));
+        this.goalSelector.addGoal(4, new ChefGoal(this));
         this.workerGoal = new WorkerGoal(this);
         this.goalSelector.addGoal(4, this.workerGoal);
         // ---- 簿记员带路（一次性差事，见 BookkeeperGoal） ----
@@ -1658,8 +1662,10 @@ public class Resident extends PathfinderMob {
     }
 
     /** 是否正在觅食（工人 Goal 据此让位：饿了先吃饭，吃完回来接着干活）。 */
+    private final com.bmf.bmfstown.preference.food.DiningMeal diningMeal = new com.bmf.bmfstown.preference.food.DiningMeal();
+    public com.bmf.bmfstown.preference.food.DiningMeal diningMeal(){return diningMeal;}
     public boolean isForaging() {
-        return this.forageState != ForageState.NONE;
+        return diningMeal.engaged() || this.forageState != ForageState.NONE;
     }
 
     /**
@@ -1690,7 +1696,8 @@ public class Resident extends PathfinderMob {
 
     /** 涨一条职业技能经验（干中学的唯一入口，服务端专用）。 */
     public void addSkillXp(SkillType type, int amount) {
-        if (this.level().isClientSide()) {
+        // 配置为零时停发该项经验，不能由加成后的取整下限补出一点。
+        if (amount <= 0 || this.level().isClientSide()) {
             return;
         }
         // 分工 perk（学者树精通 B）：非学者经验永久锁涨——**不限当前职业**，
@@ -2052,6 +2059,7 @@ public class Resident extends PathfinderMob {
         if (this.hungerZeroSince != Long.MIN_VALUE) tag.putLong("HungerZeroSince", this.hungerZeroSince);
         // 背包（需要注册表来保存物品的数据组件）
         tag.put("ResidentInventory", this.inventory.save(this.registryAccess()));
+        diningMeal.saveReturns(this, tag);
         // 写作中的书（含组件随物品存档）与跟随目标
         if (!this.writingBook.isEmpty()) {
             tag.put("WritingBook", this.writingBook.save(this.registryAccess()));
@@ -2154,6 +2162,7 @@ public class Resident extends PathfinderMob {
         if (tag.contains("ResidentInventory", Tag.TAG_COMPOUND)) {
             this.inventory.load(tag.getCompound("ResidentInventory"), this.registryAccess());
         }
+        diningMeal.loadReturns(this, tag);
         // Pre-tracking readers kept the borrowed copy in their main hand. Never infer
         // ownership from an unmarked ordinary book in the resident inventory.
         if (!tag.getBoolean("LibraryLoansTracked") && !this.identity.isForeignVisitor()) {
@@ -3059,7 +3068,7 @@ public class Resident extends PathfinderMob {
 
     /** 无储备先走向就餐区；有储备先确认当下确有合适的补餐。 */
     private void tryStartForaging() {
-        if (this.forageRetryCooldown > 0) {
+        if (diningMeal.engaged() || this.forageRetryCooldown > 0) {
             return;
         }
         if (this.status.hunger() >= Status.MAX_HUNGER) {
@@ -3334,6 +3343,7 @@ public class Resident extends PathfinderMob {
                     incomplete = true;
                     continue;
                 }
+                if (com.bmf.bmfstown.preference.food.DiningMeal.serving(serverLevel,boundTown(),pos)) continue;
                 var container = HopperBlockEntity.getContainerAt(serverLevel, pos);
                 if (container == null) continue;
                 containers++;
@@ -3387,6 +3397,7 @@ public class Resident extends PathfinderMob {
         // 与扫描同款：必须用 getContainerAt 合并大箱子两半，
         // 否则 getBlockEntity 只拿到所在半边的 27 格——
         // 食物在另一半时就是"开盖→摸空→合盖"无限循环（实测踩坑）。
+        if (com.bmf.bmfstown.preference.food.DiningMeal.serving(level,boundTown(),chest)) return;
         var container = HopperBlockEntity.getContainerAt(level, chest);
         if (container == null) {
             this.giveUpForaging("抵达后容器已不存在");
@@ -4347,6 +4358,8 @@ public class Resident extends PathfinderMob {
      * 开始倒数，数完如果还饿，就自然再走一遍。
      */
     private void tickEating() {
+        diningMeal.duringBite(this);
+        if(this.eatingSlot<0 && diningMeal.returnVessel(this,!isShelterHazardEscaping() && !WarriorDuty.mobilized(this) && !this.isSleeping() && (shelterGoal==null||!shelterGoal.restrictsRoutine()))) return;
         if (this.eatCooldown > 0) {
             this.eatCooldown--;
         }
@@ -4387,6 +4400,10 @@ public class Resident extends PathfinderMob {
         if (this.isUsingItem()) {
             return;
         }
+        if ((diningMeal.active() || status.hungerMissing()>0) && diningMeal.handle(this,(getHealth()>=getMaxHealth() && status.hunger()>0 || !MealStock.hasUsableFood(this,true)) && !identity.isForeignVisitor() && sleepState==SleepState.AWAKE
+                && getWorkMode()!=WorkMode.FOLLOW && getBookkeeperFindTarget()==null && !WarriorDuty.mobilized(this)
+                && !isShelterHazardEscaping() && (shelterGoal==null||!shelterGoal.restrictsRoutine())
+                && forageState==ForageState.NONE && !leisureGoal.isPerformingTavernSong())) return;
         this.startBite();
     }
 
@@ -4476,7 +4493,7 @@ public class Resident extends PathfinderMob {
         // "回血优先"：血没满且饥饿够不到回血线时，溢出也吃（浪费换回血）。
         // 否则饥饿 16 拿着牛排(8)会因为"吃了溢出"永远不开口，卡死在回血线下。
         boolean allowWaste = this.wantsMedicalEat();
-        int slot = HungerSystem.findFoodSlot(this.inventory, this, allowWaste);
+        int slot = diningMeal.seated()?diningMeal.mealSlot(this):HungerSystem.findFoodSlot(this.inventory, this, allowWaste);
         if (slot < 0) {
             return;
         }
@@ -4611,6 +4628,7 @@ public class Resident extends PathfinderMob {
                 && eaten!=null && eaten.usingConvertsTo().isEmpty())
             returnMealContainer(new ItemStack(net.minecraft.world.item.Items.GLASS_BOTTLE));
         if (this.level() instanceof ServerLevel server) {
+            diningMeal.finished(this,server,consumed);
             this.status.noteFed(this, server);
             com.bmf.bmfstown.leisure.LifeStories.ate(server, this, consumed);
             this.notePreferenceFood(FoodPreferenceIndex.get(server).consumed(consumed), consumed);
@@ -4702,6 +4720,7 @@ public class Resident extends PathfinderMob {
      * <b>原来那一格</b>（覆盖前先把剑挪走），玩家打开面板就能对上账。
      */
     private void settleBite() {
+        diningMeal.reset(this);
         int slot = this.eatingSlot;
         this.eatingSlot = -1;
         this.awaitingSettle = 0;
@@ -4714,6 +4733,7 @@ public class Resident extends PathfinderMob {
             // hand item can merge into itself in the reserved slot and be overwritten.
             ItemStack displaced = this.inventory.removeItemNoUpdate(slot);
             this.inventory.setItem(slot, hand.isEmpty() ? ItemStack.EMPTY : hand.copy());
+            diningMeal.deposited(this, slot, hand);
             if (!displaced.isEmpty()) {
                 ItemStack over = this.inventory.addItem(displaced);
                 if (!over.isEmpty()) this.spawnAtLocation(over);

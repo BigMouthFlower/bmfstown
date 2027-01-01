@@ -74,6 +74,7 @@ public class TownSaveData extends SavedData {
      * 那一条子区域删掉（不依赖 townIdText——手册可能只传了区域 ID）。
      */
     public boolean remove(String townIdText, String zoneIdText) {
+        if(townIdText==null)return false;
         if (zoneIdText == null) {
             Town town = findTown(townIdText);
             if (town == null) {
@@ -83,15 +84,13 @@ public class TownSaveData extends SavedData {
             setDirty();
             return true;
         }
-        UUID zoneId = UUID.fromString(zoneIdText);
-        for (Town town : towns.values()) {
-            for (TownWandMode mode : TownWandMode.values()) {
-                List<TownZone> list = town.zonesForWrite(mode);
-                if (list.removeIf(z -> z.id().equals(zoneId))) {
-                    setDirty();
-                    return true;
-                }
-            }
+        // A selection is a (town, area) pair. This also keeps a stale household draft
+        // from affecting a different town after the owner changes active towns.
+        Town town=findTown(townIdText);if(town==null)return false;
+        final UUID zoneId;
+        try{zoneId=UUID.fromString(zoneIdText);}catch(IllegalArgumentException e){return false;}
+        for(TownWandMode mode:TownWandMode.values()){
+            if(town.zonesForWrite(mode).removeIf(z->z.id().equals(zoneId))){setDirty();return true;}
         }
         return false;
     }
@@ -335,6 +334,7 @@ public class TownSaveData extends SavedData {
         StringBuilder sb = new StringBuilder();
         // Optional S|entityId|skinId prefix. Keep M rows unchanged: names may contain pipes.
         StringBuilder faces = new StringBuilder();
+        StringBuilder homes=new StringBuilder();
         // 仅同步当前有管理权的城镇，旧档空名单仍沿用开放规则。
         for (Town town : allTowns()) {
             if (!town.canManage(level, viewer)) {
@@ -380,6 +380,9 @@ public class TownSaveData extends SavedData {
                     if (!seenResidents.add(r.getId())) {
                         continue; // 区块重叠时同一个人可能被扫到两次
                     }
+                    // An optional handbook hint links an already visible member to their actual assigned house.
+                    UUID home=r.getIdentity().housingZoneId();
+                    if(home!=null)homes.append("H|").append(r.getId()).append('|').append(home).append('\n');
                     if (!r.getSkinId().isEmpty()) {
                         faces.append("S|").append(r.getId()).append('|')
                                 .append(sanitizeBlobText(r.getSkinId())).append('\n');
@@ -443,8 +446,9 @@ public class TownSaveData extends SavedData {
             }
         }
         // Never let optional portraits break the STRING_UTF8 limit for an existing handbook.
-        if (faces.length() > 0 && sb.length() + faces.length() <= 32_767) return faces.append(sb).toString();
-        return sb.toString();
+        if(sb.length()+faces.length()>32_767)faces.setLength(0);
+        if(sb.length()+faces.length()+homes.length()<=32_767)faces.append(homes);
+        return faces.append(sb).toString();
     }
 
     /**

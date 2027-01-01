@@ -24,7 +24,7 @@ public final class KnowledgeBooks {
             case FLOW -> CRAFT;
             case PRACTICE -> JOBS;
             case TOGETHER, GRADIENT -> WORK;
-            case DESERT -> List.of(); // Cook is not the tavernkeeper.
+            case DESERT -> List.of(CHEF);
             default -> {
                 var j = ProfessionType.byName(p.professionId());
                 yield j.isReal() ? List.of(j) : List.of();
@@ -62,6 +62,7 @@ public final class KnowledgeBooks {
         for (String id: sampledBiomeIds) {
             switch(id) {
                 case "minecraft:snowy_plains","minecraft:ice_spikes","minecraft:snowy_taiga","minecraft:snowy_slopes" -> found.add(SNOW);
+                case "minecraft:desert" -> found.add(DESERT);
                 case "minecraft:swamp","minecraft:mangrove_swamp" -> found.add(POISON);
                 case "minecraft:jagged_peaks","minecraft:frozen_peaks","minecraft:stony_peaks","minecraft:meadow",
                      "minecraft:grove","minecraft:windswept_hills","minecraft:windswept_gravelly_hills","minecraft:windswept_forest" -> found.add(FALL);
@@ -79,12 +80,12 @@ public final class KnowledgeBooks {
         return !r.getGrowth().abilitiesSuppressed() && id.equals(r.getKnowledge().equippedBookId()) && r.getKnowledge().isLearned(id);
     }
     public static boolean isRegional(String id) {
-        return SNOW.equals(id)||POISON.equals(id)||FALL.equals(id)||AIR.equals(id);
+        return SNOW.equals(id)||POISON.equals(id)||FALL.equals(id)||AIR.equals(id)||DESERT.equals(id);
     }
     static void register() {
         for(String id:List.of(RETREAT,FLOW,PRACTICE,TOGETHER,LAST,GRADIENT))
             SpecialBookRegistry.define(book(id,switch(id){case RETREAT,LAST->"warrior";default->"worker";}));
-        // The future cook book has no registered/manufacturable instance in this version.
+        SpecialBookRegistry.defineOutsideLocalPool(book(DESERT,"chef"));
         for(String id:List.of(SNOW,POISON,FALL,AIR))
             SpecialBookRegistry.defineOutsideLocalPool(book(id,"warrior"));
     }

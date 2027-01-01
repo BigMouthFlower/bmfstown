@@ -33,10 +33,10 @@ public final class KnowledgeVolumeTests {
     public static void regionalAndSharedBookPools(GameTestHelper h){
         for(String id:List.of(KnowledgeBooks.RETREAT,KnowledgeBooks.FLOW,KnowledgeBooks.PRACTICE,KnowledgeBooks.TOGETHER,KnowledgeBooks.LAST,KnowledgeBooks.GRADIENT))
             h.assertTrue(SpecialBookRegistry.all().containsKey(id),"missing local book "+id);
-        for(String id:List.of(KnowledgeBooks.SNOW,KnowledgeBooks.POISON,KnowledgeBooks.FALL,KnowledgeBooks.AIR))
+        for(String id:List.of(KnowledgeBooks.SNOW,KnowledgeBooks.POISON,KnowledgeBooks.FALL,KnowledgeBooks.AIR,KnowledgeBooks.DESERT))
             h.assertTrue(KnowledgeBooks.isRegional(id) && !SpecialBookRegistry.all().containsKey(id) && SpecialBookRegistry.byId(id)!=null,"local/foreign separation "+id);
-        h.assertTrue(SpecialBookRegistry.byId(KnowledgeBooks.DESERT)==null,"unimplemented cook must not publish");
-        h.assertTrue(KnowledgeBooks.regionalCandidates(List.of("minecraft:desert","unknown:ocean","minecraft:plains")).isEmpty(),"do not guess habitats");
+        h.assertTrue(KnowledgeBooks.disciplines((BookDraft.Perk)SpecialBookRegistry.byId(KnowledgeBooks.DESERT).draft()).equals(List.of(ProfessionType.CHEF)),"chef discipline");
+        h.assertTrue(KnowledgeBooks.regionalCandidates(List.of("minecraft:desert","unknown:ocean","minecraft:plains")).equals(List.of(KnowledgeBooks.DESERT)),"do not guess habitats");
         h.assertTrue(KnowledgeBooks.regionalCandidates(List.of("minecraft:mangrove_swamp","minecraft:swamp")).equals(List.of(KnowledgeBooks.POISON)),"same habitat is not multiple entries");
         h.assertTrue(KnowledgeBooks.regionalCandidates(List.of("minecraft:snowy_slopes")).size()==2,"snowy mountain supports two regional sources");
         var flow=(BookDraft.Perk)SpecialBookRegistry.byId(KnowledgeBooks.FLOW).draft();
@@ -75,6 +75,9 @@ public final class KnowledgeVolumeTests {
     @GameTest(template=ROOM)
     @PrefixGameTestTemplate(false)
     public static void trueFallPoisonAndSnowBoundaries(GameTestHelper h){
+        var cook=resident(h,2,ProfessionType.CHEF,KnowledgeBooks.DESERT);
+        h.assertTrue(!cook.addEffect(new MobEffectInstance(MobEffects.HUNGER,60)),"hunger effect rejected");
+        h.assertTrue(cook.addEffect(new MobEffectInstance(MobEffects.POISON,60)),"other effects still apply");
         var r=resident(h,3,ProfessionType.WARRIOR,KnowledgeBooks.POISON);
         h.assertTrue(!r.addEffect(new MobEffectInstance(MobEffects.POISON,60)),"actual poison application rejected");
         h.assertTrue(r.addEffect(new MobEffectInstance(MobEffects.WITHER,60)),"other effects unchanged");
@@ -89,6 +92,9 @@ public final class KnowledgeVolumeTests {
     @GameTest(template=ROOM)
     @PrefixGameTestTemplate(false)
     public static void selectingPoisonBookClearsOnlyExistingPoison(GameTestHelper h){
+        var cook=resident(h,2,ProfessionType.CHEF,KnowledgeBooks.DESERT);
+        h.assertTrue(!cook.addEffect(new MobEffectInstance(MobEffects.HUNGER,60)),"hunger effect rejected");
+        h.assertTrue(cook.addEffect(new MobEffectInstance(MobEffects.POISON,60)),"other effects still apply");
         var r=resident(h,3,ProfessionType.WARRIOR,KnowledgeBooks.POISON);
         r.getKnowledge().unequip();
         h.assertTrue(r.addEffect(new MobEffectInstance(MobEffects.POISON,200)), "unequipped can be poisoned");
@@ -105,7 +111,7 @@ public final class KnowledgeVolumeTests {
     @PrefixGameTestTemplate(false)
     public static void regularAndRegionalStudyReentry(GameTestHelper h){
         var books=List.of(KnowledgeBooks.RETREAT,KnowledgeBooks.FLOW,KnowledgeBooks.PRACTICE,KnowledgeBooks.TOGETHER,
-            KnowledgeBooks.LAST,KnowledgeBooks.GRADIENT,KnowledgeBooks.SNOW,KnowledgeBooks.POISON,KnowledgeBooks.FALL,KnowledgeBooks.AIR);
+            KnowledgeBooks.LAST,KnowledgeBooks.GRADIENT,KnowledgeBooks.SNOW,KnowledgeBooks.POISON,KnowledgeBooks.FALL,KnowledgeBooks.AIR,KnowledgeBooks.DESERT);
         for(String id:books){
             var k=new com.bmf.bmfstown.entity.domain.KnowledgeState();
             var book=SpecialBookRegistry.byId(id);
@@ -135,7 +141,7 @@ public final class KnowledgeVolumeTests {
         r.getIdentity().setTownId(town.id());r.syncClient();
         var k=r.getKnowledge();long seed=0;
         for(String id:List.of(KnowledgeBooks.RETREAT,KnowledgeBooks.FLOW,KnowledgeBooks.PRACTICE,KnowledgeBooks.TOGETHER,
-                KnowledgeBooks.LAST,KnowledgeBooks.GRADIENT,KnowledgeBooks.SNOW,KnowledgeBooks.POISON,KnowledgeBooks.FALL,KnowledgeBooks.AIR)){
+                KnowledgeBooks.LAST,KnowledgeBooks.GRADIENT,KnowledgeBooks.SNOW,KnowledgeBooks.POISON,KnowledgeBooks.FALL,KnowledgeBooks.AIR,KnowledgeBooks.DESERT)){
             var b=SpecialBookRegistry.byId(id);
             var original=new net.minecraft.world.item.ItemStack(com.bmf.bmfstown.ModItems.FINISHED_BOOK.get());
             original.set(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get(),new BookContent(town.id(),List.of("Author"),b.draft(),1000L,1000L,true,false));

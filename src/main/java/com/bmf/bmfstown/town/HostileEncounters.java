@@ -574,8 +574,7 @@ public final class HostileEncounters {
         else withdraw(level,data,t);
     }
 
-    /** Every contract is counted independently of the number of residents sent.
-     * The first five contracts introduce one vanilla role each; further contracts add infantry. */
+    /** New rosters use up to five roles. Keep the extra infantry slots for saved expeditions. */
     static EntityType<? extends Raider> mercenaryType(int seat) {
         return switch (seat) {
             case 0 -> EntityType.PILLAGER;

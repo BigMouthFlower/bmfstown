@@ -105,7 +105,9 @@ public enum ProfessionType implements StringRepresentable {
      * 簿记员工作页统筹配装和维修；维修 AI、订单与分发界面由后续任务接入。
      * 暂不设天赋与新书。
      */
-    BLACKSMITH("blacksmith", "铁匠", 10);
+    BLACKSMITH("blacksmith", "铁匠", 10),
+    FARMER("farmer", "农牧者", 10),
+    CHEF("chef", "厨师", 10);
 
     private final String name;
     private final String zhName;
@@ -157,6 +159,8 @@ public enum ProfessionType implements StringRepresentable {
             case TAVERNKEEP -> SkillType.COOKING; // #112：酒+肉干都是饮食产出，原 GATHERING 是无来源占位
             case STONEMASON -> SkillType.MASONRY;
             case BLACKSMITH -> SkillType.SMITHING;
+            case FARMER -> SkillType.GATHERING;
+            case CHEF -> SkillType.COOKING;
             default -> null;
         };
     }

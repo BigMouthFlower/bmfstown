@@ -24,6 +24,8 @@ final class ForeignCareers {
         boolean stone=local.stream().anyMatch(x->x.equals("minecraft:stone")||x.equals("minecraft:granite")||x.equals("minecraft:andesite")||x.equals("minecraft:diorite"));
         if(timber){jobs.add(ProfessionType.WORKER);if(row.population>=20)jobs.add(ProfessionType.SCHOLAR);}
         if(ores)jobs.add(ProfessionType.BLACKSMITH);if(stone)jobs.add(ProfessionType.STONEMASON);
+        if (local.stream().anyMatch(x -> java.util.Set.of("minecraft:beef","minecraft:porkchop","minecraft:cod","minecraft:salmon","minecraft:potato","minecraft:chicken","minecraft:mutton","minecraft:rabbit").contains(x))) jobs.add(ProfessionType.CHEF);
+        if (local.stream().anyMatch(x -> java.util.Set.of("minecraft:wheat","minecraft:potato","minecraft:carrot","minecraft:beetroot").contains(x))) jobs.add(ProfessionType.FARMER);
         jobs.removeIf(count::containsKey);if(jobs.isEmpty())return null;
         var candidates=people.stream().filter(p->!p.leader&&day-p.started>=96&&count.get(p.job)>1).sorted(Comparator.comparing(Worker::id)).toList();
         return candidates.isEmpty()?null:new Choice(candidates.get(rand.nextInt(candidates.size())).id,jobs.get(rand.nextInt(jobs.size())));

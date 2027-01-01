@@ -17,6 +17,19 @@ import java.util.UUID;
 @GameTestHolder(BmfTown.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class TownProductionSessionTests {
+    @GameTest(template="fireworkstests.room13x6x11",batch="townProduction")
+    public static void personalOrderReplayCannotCreateTwoOrders(GameTestHelper h) {
+        var level=h.getLevel();
+        var a=new ServerPlayer(level.getServer(),level,new GameProfile(UUID.randomUUID(),"FarmPlanner"),ClientInformation.createDefault());
+        var b=new ServerPlayer(level.getServer(),level,new GameProfile(UUID.randomUUID(),"CookPlanner"),ClientInformation.createDefault());
+        int draft=TownProductionNetwork.newOrderRevision(a),other=TownProductionNetwork.newOrderRevision(b);
+        h.assertTrue(!TownProductionNetwork.consumeOrderRevision(b,draft),"Two managers have distinct edit sessions");
+        h.assertTrue(TownProductionNetwork.consumeOrderRevision(a,draft) && !TownProductionNetwork.consumeOrderRevision(a,draft),"Duplicate packets never place two commissions");
+        TownProductionNetwork.newOrderRevision(b);
+        h.assertTrue(!TownProductionNetwork.consumeOrderRevision(b,other),"Closing and reopening invalidates a stale editor");
+        h.succeed();
+    }
+
     @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
     public static void remoteSourceSwitchChecksAuthorityNotDistance(GameTestHelper h){
         var level=h.getLevel();

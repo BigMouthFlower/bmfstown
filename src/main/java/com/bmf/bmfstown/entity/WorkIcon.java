@@ -3,12 +3,12 @@ package com.bmf.bmfstown.entity;
 /** Server-selected work in progress, not an occupation badge. Writing retains the dedicated scholar flag. */
 public enum WorkIcon {
     CRAFT(1), FIREWORKS(2), BREW(3), MASONRY(4), FIND(5), TAVERN(6), PATROL(7), MUSIC(8),
-    SMITH(9);
+    SMITH(9), FARMING(18), COOKING(19);
 
     private final int id;
     // The wire ID is stable, not an ordinal. Retired smith stages 10..16
     // resolve to the same active-work icon; obsolete wait (17) has no bubble.
-    private static final WorkIcon[] BY_ID = new WorkIcon[18];
+    private static final WorkIcon[] BY_ID = new WorkIcon[20];
     static {
         for (WorkIcon icon : values()) BY_ID[icon.id] = icon;
         java.util.Arrays.fill(BY_ID, 10, 17, SMITH);

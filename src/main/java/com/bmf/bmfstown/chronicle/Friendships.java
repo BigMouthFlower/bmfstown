@@ -99,7 +99,7 @@ public final class Friendships extends SavedData {
     }
 
     public enum JointActivity {
-        SPARRING("sparring"), TEACHING("teaching");
+        SPARRING("sparring"), TEACHING("teaching"), SHARED_MEAL("shared_meal");
 
         private final String id;
 

@@ -11,6 +11,7 @@ import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.fireworks.FireworksCatalog;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.network.TownProductionNetwork;
+import com.bmf.bmfstown.town.TownProduction;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -40,6 +41,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private static java.lang.ref.WeakReference<Screen> opener = new java.lang.ref.WeakReference<>(null);
     private static int openingEntity;
     private static String openingToken = "";
+    private static final net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId ORDER_OPEN_FAILURE =
+            new net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId(5000L);
     private final int entity;
     private BookkeepingDeskScreen desk;
     private final FireworkOrderEditor recipeEditor = new FireworkOrderEditor(true);
@@ -72,6 +75,73 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private int ticks;
     private int first;
     private int selected;
+    private String assignOrder = "", assignBefore = "", assignChoice = "";
+    private int staffPage;
+    private EditBox revisedQuantity;
+    private String reviseOrder="", reviseDraft="";
+    private int reviseBefore;
+    private int requestedQuantity(){try{return Integer.parseInt(reviseDraft);}catch(NumberFormatException e){return 0;}}
+    private void reviseQuantity(CompoundTag row){
+        reviseOrder=row.getUUID("Id").toString(); reviseBefore=row.getInt("Target");reviseDraft=Integer.toString(reviseBefore);rebuild();
+    }
+    private void quantityButtons(){
+        int x=left+(panelWidth-96)/2,y=top+panelHeight/2;
+        revisedQuantity=paperField(x,y,96,19,label("quantity"));
+        revisedQuantity.setMaxLength(4);revisedQuantity.setFilter(v->v.matches("[0-9]*"));revisedQuantity.setValue(reviseDraft);
+        addRenderableWidget(revisedQuantity);
+        button("back",left+8,top+panelHeight-27,66,()->{reviseOrder="";rebuild();});
+        var ok=button("submit",left+panelWidth-85,top+panelHeight-27,77,()->{
+            int desired=requestedQuantity();String id=reviseOrder;reviseOrder="";rebuild();send("revise",id,desired,reviseBefore);
+        });
+        ok.active=false;
+        revisedQuantity.setResponder(v->{
+            reviseDraft=v;int requested=requestedQuantity();var row=rows().getCompound(selected);
+            ok.active=requested!=reviseBefore && requested>=Math.max(1,row.getInt("Delivered")+row.getInt("InFlight")) && requested<=TownProduction.MAX_COUNT;
+        });
+    }
+    private List<CompoundTag> staff() {
+        var row = rows().getCompound(selected);
+        var role=TownProduction.professionFor(row.getString("Product")).getSerializedName();
+        List<CompoundTag> result=new ArrayList<>();
+        result.add(new CompoundTag());
+        for(var value:snapshot.getList("Assignees",Tag.TAG_COMPOUND)){
+            var candidate=(CompoundTag)value;
+            if(role.equals(candidate.getString("Role")))result.add(candidate);
+        }
+        result.subList(1,result.size()).sort(java.util.Comparator.comparing(x->x.getString("Name")));
+        return result;
+    }
+    private String staffId(CompoundTag t){return t.hasUUID("Id")?t.getUUID("Id").toString():"";}
+    private void chooseAssignee(CompoundTag row){
+        assignOrder=row.getUUID("Id").toString();
+        assignBefore=assignChoice=row.hasUUID("Assignee")?row.getUUID("Assignee").toString():"";
+        staffPage=0;
+        feedback="";rebuild();
+    }
+    private int staffPerPage(){return Math.max(1,(panelHeight-95)/24);}
+    private void assignmentButtons(){
+        var roster=staff();
+        int count=staffPerPage(),pages=(roster.size()+count-1)/count;
+        staffPage=Math.clamp(staffPage,0,pages-1);
+        int x=left+20,w=panelWidth-40;
+        for(int i=staffPage*count;i<Math.min((staffPage+1)*count,roster.size());i++){
+            var row=roster.get(i);String id=staffId(row);
+            var caption=id.isEmpty()?label("unassigned"):Component.literal(row.getString("Name"));
+            var control=addRenderableWidget(Button.builder(caption,b->{assignChoice=id;rebuild();})
+                .bounds(x,top+42+(i%count)*24,w,20).build(b->new LedgerControl(b,"staff")));
+            control.active=!assignChoice.equals(id);
+        }
+        int y=top+panelHeight-27;
+        button("back",left+8,y,65,()->{assignOrder="";rebuild();});
+        if(pages>1){
+            button("previous",left+82,y,30,()->{staffPage--;rebuild();}).active=staffPage>0;
+            button("next",left+114,y,30,()->{staffPage++;rebuild();}).active=staffPage+1<pages;
+        }
+        button("submit",left+panelWidth-86,y,78,()->{
+            String payload=assignOrder+"|"+assignBefore+"|"+assignChoice;
+            assignOrder="";rebuild();send("reassign",payload,0,0);
+        }).active=!assignChoice.equals(assignBefore);
+    }
     private String savedBinding = "";
     private java.util.UUID smithRequest;
     private String pickedProduct = "";
@@ -90,7 +160,10 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         int x=box.getX()-3, y=box.getY()-(h-9)/2, w=box.getWidth()+6;
         g.fill(x,y,x+w,y+h,0xfffdf8e8);
         g.renderOutline(x,y,w,h,box.isFocused()?PAPER.accent():PAPER.edge());
-        if (box == search) RegisterArt.hint(g,font,box,label("search"));
+        if (box == search) RegisterArt.hint(g,font,box,searchLabel());
+    }
+    private Component searchLabel(){
+        return label(TownProduction.livelihood(producer) ? "search_products" : "search");
     }
     private EditBox search;
     private EditBox amount;
@@ -111,6 +184,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         this.entity = packet.entity();
         this.returnPoint = returnPoint;
         this.snapshot = packet.data();
+        this.personalRole=ProfessionType.byName(snapshot.getString("PersonalRole"));
         for (Tag key : snapshot.getList("Catalog", Tag.TAG_STRING)) {
             products.add(key.getAsString());
         }
@@ -142,6 +216,12 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 && game.screen != null && game.screen == opener.get()) {
             opener.clear();
             openingToken = "";
+            if(packet.data().getBoolean("Rejected")){
+                String reason=packet.data().getString("Error");
+                game.getToasts().addToast(net.minecraft.client.gui.components.toasts.SystemToast.multiline(game,ORDER_OPEN_FAILURE,
+                        label("cannot_open"),label(reason.isBlank()?"unavailable":reason)));
+                return;
+            }
             if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) return;
             if (game.screen instanceof BookkeepingDeskScreen desk && packet.entity() < 0) {
                 var screen = new TownProductionScreen(packet, null);
@@ -219,6 +299,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             return;
         }
         snapshot = data;
+        if((reply.equals("reassign")||reply.equals("revise")) && !data.getBoolean("Rejected"))showFeedback("saved",false);
         if (!pendingSave.isEmpty() && reply.equals(pendingSave)) {
             pendingSave = "";
             if (!data.getBoolean("Rejected")) {
@@ -231,6 +312,13 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             }
         } else if (!editing) {
             restoreSelection(previousSelection);
+            if(!reviseOrder.isEmpty() && !reviseOrder.equals(staffId(rows().getCompound(selected))))reviseOrder="";
+            if(!assignOrder.isEmpty()){
+                var row=rows().getCompound(selected);
+                if(!assignOrder.equals(staffId(row)) || !assignBefore.equals(row.hasUUID("Assignee")?row.getUUID("Assignee").toString():"") || row.getInt("InFlight")>0 || !canCancelSelected()){
+                    assignOrder="";showFeedback("rejected",true);
+                }
+            }
             if (!savedBinding.isEmpty()) {
                 ListTag updated = rows();
                 for (int i = 0; i < updated.size(); i++) {
@@ -333,7 +421,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public void tick() {
-        if (!editing && !supplyOpen && !supplyPending && !supplySubmitting && ++ticks % 40 == 0) {
+        if (reviseOrder.isEmpty() && !editing && !supplyOpen && !supplyPending && !supplySubmitting && ++ticks % 40 == 0) {
             send("read", "", 0, 0);
         }
         if (editing && producer == ProfessionType.ALCHEMIST && !knownPotions.equals(alchemyEntries())) {
@@ -381,6 +469,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 boolean chosen = switch (role) {
                     case "orders" -> !automatic;
                     case "rules" -> automatic;
+                    case "kind.farm" -> producer==ProfessionType.FARMER;
+                    case "kind.chef" -> producer==ProfessionType.CHEF;
                     case "kind.workshop" -> producer == ProfessionType.WORKER;
                     case "kind.alchemy" -> producer == ProfessionType.ALCHEMIST;
                     case "kind.fireworks" -> producer == ProfessionType.FIREWORKSMAN;
@@ -407,7 +497,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         for (int index = 0; index < current.size(); index++) {
             CompoundTag row = current.getCompound(index);
             if (automatic ? row.getString("Product").equals(previous.getString("Product"))
-                    : previous.hasUUID("Id") && previous.getUUID("Id").equals(row.getUUID("Id"))) {
+                    : previous.hasUUID("Id") && row.hasUUID("Id") && previous.getUUID("Id").equals(row.getUUID("Id"))) {
                 selected = index;
                 return;
             }
@@ -415,12 +505,17 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         selected = 0;
     }
 
+    private int policyTabWidth(){return Math.clamp((panelWidth-120)/4,44,70);}
+
     private int visibleRows() {
         return Math.max(1, Math.min(5, (panelHeight - 90) / ROW_HEIGHT));
     }
 
+    private final ProfessionType personalRole;
+    private ProfessionType personalRole(){return personalRole;}
+    private boolean personal(){return TownProduction.livelihood(personalRole());}
     private int producerTabWidth() {
-        int tabs = automatic ? 4 : 5;
+        int tabs = automatic ? 6 : 7;
         return (panelWidth - 22 - (tabs - 1) * 2) / tabs;
     }
 
@@ -445,6 +540,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         detailTrack = supplyTrack = null;
         detailGrab = supplyGrab = -1;
         int right = left + panelWidth;
+        if(!reviseOrder.isEmpty()){quantityButtons();return;}
+        if(!assignOrder.isEmpty()){assignmentButtons();return;}
         if (supplyOpen) {
             int[] layout = supplyLayout();
             int backX = layout[0] + 11, y = layout[4], inner = layout[2] - 22, backW = (inner - 6) / 2;
@@ -457,6 +554,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         }
         if (editing) {
             int tabWidth = producerTabWidth();
+            if (!personal()) {
             button("kind.workshop", left + 11, top + 24, tabWidth, () -> chooseProducer(ProfessionType.WORKER));
             button("kind.alchemy", left + 13 + tabWidth, top + 24, tabWidth, () -> chooseProducer(ProfessionType.ALCHEMIST));
             button("kind.fireworks", left + 15 + tabWidth * 2, top + 24, tabWidth, () -> chooseProducer(ProfessionType.FIREWORKSMAN));
@@ -467,8 +565,15 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 var smith = button("kind.smith", left + 19 + tabWidth * 4, top + 24, tabWidth, this::openSmithOrder);
                 smith.setTooltip(net.minecraft.client.gui.components.Tooltip.create(label("smith_personal")));
             }
+            int next=automatic?4:5;
+            button("kind.farm",left+11+(tabWidth+2)*next,top+24,tabWidth,()->chooseProducer(ProfessionType.FARMER));
+            button("kind.chef",left+11+(tabWidth+2)*(next+1),top+24,tabWidth,()->chooseProducer(ProfessionType.CHEF));
+            }
+            if (!personal() && TownProduction.livelihood(producer)) {
+                button("settings", left+86,top+panelHeight-27,75,()->{if(producer==ProfessionType.CHEF)ChefManage.open(this,entity,true);else FarmManage.open(this,entity,true);});
+            }
             int searchWidth = producer == ProfessionType.ALCHEMIST ? productWidth() : panelWidth - 22;
-            search = paperField(left + 11, top + 49, searchWidth, 19, label("search"));
+            search = paperField(left + 11, top + 49, searchWidth, 19, searchLabel());
 
             search.setResponder(this::filterProducts);
             if (producer != ProfessionType.FIREWORKSMAN) {
@@ -525,6 +630,11 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             return;
         }
         button("back", left + 8, top + panelHeight - 27, 66, this::onClose);
+        if(!personal()){
+            int w=policyTabWidth();
+            button("farm_overview",right-10-2*w,top+2,w,()->FarmManage.open(this,entity,true)).setHeight(17);
+            button("kitchen_overview",right-8-w,top+2,w,()->ChefManage.open(this,entity,true)).setHeight(17);
+        }
         int gap = topGap();
         String[] topKeys = automatic ? new String[]{"orders", "rules", "new"}
                 : new String[]{"orders", "rules", "supply", "new"};
@@ -532,10 +642,10 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         int ordersX = left + 8;
         int rulesX = ordersX + topWidths[0] + gap;
         button("orders", ordersX, top + 25, topWidths[0], () -> switchTab(false));
-        button("rules", rulesX, top + 25, topWidths[1], () -> switchTab(true));
+        if (!personal()) button("rules", rulesX, top + 25, topWidths[1], () -> switchTab(true));
         int newWidth = automatic ? topWidths[2] : topWidths[3];
         int newX = right - 8 - newWidth;
-        if (!automatic) {
+        if (!automatic && !personal()) {
             int supplyX = newX - gap - topWidths[2];
             button("supply", supplyX, top + 25, topWidths[2], () -> {
                 if (!pendingSave.isEmpty() || supplyPending || supplySubmitting || supplyOpen) {
@@ -553,7 +663,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             }
             editing = true;
             pickedByPlayer = false;
-            producer = ProfessionType.WORKER;
+            producer = personal()?personalRole():ProfessionType.WORKER;
             pickedProduct = "";
             fireworksKey = "";
             potionStrength = 0;
@@ -572,7 +682,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             Button choice = Button.builder(Component.literal(name), ignored -> {
                         if (this.selected != index) detailScroll = 0;
                         this.selected = index;
-                        updateCancelButton();
+                        rebuild();
                     })
                     .bounds(left + 8, top + 48 + (i - first) * ROW_HEIGHT, rowWidth, 24).build();
             addWidget(choice);
@@ -580,6 +690,19 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         if (rows.size() > visibleRows()) {
             button("previous", left + 80, top + panelHeight - 27, 26, () -> scroll(-1));
             button("next", left + 108, top + panelHeight - 27, 26, () -> scroll(1));
+        }
+        if(!automatic && !rows.isEmpty()){
+            var row=rows.getCompound(selected);
+            if(row.hasUUID("Id") && !row.getBoolean("Automatic") && TownProduction.livelihood(TownProduction.professionFor(row.getString("Product")))){
+                button("revise_quantity",left+142+(panelWidth-236)/2,top+panelHeight-27,Math.max(24,(panelWidth-236)/2-4),()->reviseQuantity(rows().getCompound(selected))).active=canCancelSelected();
+            }
+        }
+        if(!automatic && !personal() && !rows.isEmpty()){
+            CompoundTag row=rows.getCompound(selected);
+            if(row.hasUUID("Id") && TownProduction.livelihood(TownProduction.professionFor(row.getString("Product")))){
+                var assign=button("reassign",left+140,top+panelHeight-27,Math.max(24,(panelWidth-236)/2-4),()->chooseAssignee(rows().getCompound(selected)));
+                assign.active=row.getInt("InFlight")==0 && canCancelSelected();
+            }
         }
         if (!rows.isEmpty()) {
             cancelButton = button(automatic ? "remove" : "cancel", right - 88, top + panelHeight - 27, 80, () -> {
@@ -687,7 +810,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         knownPotions = alchemyEntries();
         var source = producer == ProfessionType.ALCHEMIST
                 ? knownPotions.stream().map(entry -> "alch|" + entry.potionId() + "|none").toList() : products;
-        matches = source.stream().filter(key -> key.toLowerCase(Locale.ROOT).contains(query)
+        matches = source.stream().filter(key->TownProduction.professionFor(key)==producer).filter(key -> key.toLowerCase(Locale.ROOT).contains(query)
                 || itemName(key).toLowerCase(Locale.ROOT).contains(query)).toList();
         productPage = 0;
         if (!matches.contains(pickedProduct)) {
@@ -905,7 +1028,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         }
         pendingSave = automatic ? "rule" : "add";
         showFeedback("saving", false);
-        send(pendingSave, product, count, lower);
+        send(pendingSave, product, count, !automatic && TownProduction.livelihood(TownProduction.professionFor(product)) ? snapshot.getInt("OrderRevision") : lower);
     }
 
     private static String itemName(String key) {
@@ -919,6 +1042,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         if (key.startsWith("fw|")) {
             return FireworksCatalog.displayStack(key);
         }
+        if(key.startsWith("cook|")||key.startsWith("farm|")) return supplyStack(key.substring(5));
         return new ItemStack(WorkshopCrafts.BuiltInItemKey.item(key));
     }
 
@@ -1062,6 +1186,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double x, double y) {
+        if(!reviseOrder.isEmpty())return true;
+        if(!assignOrder.isEmpty()){if(y!=0){staffPage-=(int)Math.signum(y);rebuild();}return true;}
         if (supplyOpen) {
             if (y != 0) {
                 int[] layout = supplyLayout();
@@ -1100,6 +1226,10 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if(!assignOrder.isEmpty()||!reviseOrder.isEmpty()){
+            if(!(getFocused() instanceof EditBox)&&UiNavigation.inventoryMouse(minecraft, button)){onClose();return true;}
+            return super.mouseClicked(mouseX,mouseY,button);
+        }
         if (supplyOpen) {
             if (UiNavigation.inventoryMouse(minecraft, button)) {
                 onClose();
@@ -1156,6 +1286,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public void onClose() {
+        if(!reviseOrder.isEmpty()){reviseOrder="";rebuild();return;}
+        if(!assignOrder.isEmpty()){assignOrder="";rebuild();return;}
         if (supplyOpen) {
             clearSupplyPreview();
             rebuild();
@@ -1208,6 +1340,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         reasonMouseX = mouseX;
         reasonMouseY = mouseY;
         super.render(gfx, mouseX, mouseY, partialTick);
+        if(!reviseOrder.isEmpty()){center(gfx,label("revise_quantity"),top+panelHeight/2-18,HEADING);return;}
+        if(!assignOrder.isEmpty()){center(gfx,label("reassign"),top+15,HEADING);return;}
         // Do not draw items on the obscured list (their elevated Z leaks through the overlay).
         if (supplyOpen) {
             renderSupply(gfx, mouseX, mouseY);
@@ -1220,8 +1354,9 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         String town = snapshot.getString("Town");
         gfx.drawString(font, heading, left + 8, top + 8, PAPER.title(), false);
         if (!town.isEmpty()) {
-            String shown = font.plainSubstrByWidth(town, Math.max(0, panelWidth - 26 - font.width(heading)));
-            gfx.drawString(font, shown, left + panelWidth - 8 - font.width(shown), top + 8, 0xff386657, false);
+            int reserved=!editing&&!personal()?policyTabWidth()*2+7:0;
+            String shown = font.plainSubstrByWidth(town, Math.max(0, panelWidth - 26 - font.width(heading) - reserved));
+            gfx.drawString(font, shown, left + panelWidth - 8 - reserved - font.width(shown), top + 8, 0xff386657, false);
         }
         if (editing) {
             renderEditor(gfx, mouseX, mouseY);
@@ -1251,6 +1386,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         if (supplyOpen) return;
         RegisterArt.frame(gfx, "hammer", width, height);
         PAPER.rule(gfx, left + 10, top + 20, panelWidth - 20);
+        if(!reviseOrder.isEmpty())fieldPaper(gfx,revisedQuantity,19);
         if (editing && !fireworksOpen) {
             fieldPaper(gfx,search,19);
             fieldPaper(gfx,amount,16);
@@ -1278,7 +1414,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             drawFitted(gfx, picked.getHoverName(), x + 20, w - 20, gridY() + 2, HEADING, false);
             if (inBox(mouseX, mouseY, x, gridY() - 2, w, 18)) gfx.renderTooltip(font, picked, mouseX, mouseY);
         } else if (panelHeight >= 180) drawFitted(gfx, label("pick_product"), x, w, gridY() + 2, HEADING, false);
-        if (producer != ProfessionType.WORKER) {
+        if (producer == ProfessionType.ALCHEMIST || producer == ProfessionType.FIREWORKSMAN) {
             drawFitted(gfx, label(producer == ProfessionType.ALCHEMIST ? "batch.alchemy" : "batch.fireworks"),
                     x, w, top + 54, TEXT, false);
         }
@@ -1361,6 +1497,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 if (row.getInt("InFlight") > 0) append.accept(label("in_flight", row.getInt("InFlight")), HEADING);
                 append.accept(label("status." + row.getString("Status")), rowColor(row));
                 append.accept(Component.literal(row.getString("Worker")), TEXT);
+                if(row.hasUUID("Assignee"))append.accept(label("assigned_to",row.getString("AssigneeName")),TEXT);
             }
         }
         Component reason = reasonFor(row);

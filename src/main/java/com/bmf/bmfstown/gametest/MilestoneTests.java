@@ -5,6 +5,9 @@ import com.bmf.bmfstown.ModEntities;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.chronicle.Friendships;
 import com.bmf.bmfstown.chronicle.Milestones;
+import com.bmf.bmfstown.config.Config;
+import com.bmf.bmfstown.entity.WarriorCombatHandler;
+import com.bmf.bmfstown.entity.domain.ResidentLedger;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Events;
@@ -203,6 +206,32 @@ public class MilestoneTests {
 
         TownSaveData.get(level).remove(town.id().toString(), null);
         c.throwIfAny(helper, "maxTierGivesMoodThoughtAndChronicle");
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)
+    public static void zeroKillXpKeepsLedgerWithoutPromotion(GameTestHelper helper) {
+        Resident r = spawnResident(helper, new BlockPos(2, 1, 2));
+        int top = SkillTiers.floorXp(SkillTiers.MAX_TIER);
+        r.getGrowth().setSkillXp(SkillType.COMBAT, top - 1);
+        var victim = helper.spawn(net.minecraft.world.entity.EntityType.PIG, new BlockPos(4, 1, 2));
+        var source = r.damageSources().mobAttack(r);
+        int previous = Config.WARRIOR_XP_PER_KILL.get();
+        try {
+            Config.WARRIOR_XP_PER_KILL.set(0);
+            WarriorCombatHandler.onLivingDeath(victim, source);
+        } finally {
+            Config.WARRIOR_XP_PER_KILL.set(previous);
+        }
+        helper.assertTrue(r.getLedger().get(ResidentLedger.Keys.MOBS_KILLED) == 1, "零经验仍计入击杀统计");
+        helper.assertTrue(r.getGrowth().skillXp(SkillType.COMBAT) == top - 1
+                && r.getStatus().mood() == 50 && r.getStatus().thoughts().isEmpty(), "零经验不能触发晋级");
+        r.addSkillXp(SkillType.COMBAT, 1);
+        helper.assertTrue(r.getGrowth().skillTier(SkillType.COMBAT) == SkillTiers.MAX_TIER
+                && r.getStatus().mood() == 53, "恢复正值后应正常晋级");
+        r.addSkillXp(SkillType.COMBAT, 0);
+        helper.assertTrue(r.getGrowth().skillXp(SkillType.COMBAT) == top
+                && r.getStatus().thoughts().size() == 1, "满级后零经验不增加累计值或重复晋级");
+        helper.succeed();
     }
 
     @GameTest(template = "fireworkstests.room13x6x11", timeoutTicks = 200)

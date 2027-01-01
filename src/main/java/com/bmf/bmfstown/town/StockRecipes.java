@@ -43,6 +43,11 @@ final class StockRecipes {
 
     private static Key expected(ServerLevel level, String product) {
         return switch (TownProduction.professionFor(product)) {
+            case FARMER, CHEF -> {
+                var id=ResourceLocation.tryParse(product.substring(5));
+                var item=id==null?Items.AIR:BuiltInRegistries.ITEM.get(id);
+                yield item==Items.AIR?null:new Key(item,null);
+            }
             case ALCHEMIST -> {
                 var recipe = AlchemyCatalog.resolve(level, product);
                 if (recipe == null) {

@@ -39,10 +39,41 @@ public final class TownProductionNetwork {
     }
 
     private TownProductionNetwork() {}
+    private static int revision;
+    private static final Map<ServerPlayer,Integer> ORDER_REVISIONS=new WeakHashMap<>();
+    static int newOrderRevision(ServerPlayer player) {
+        if(++revision<=0)revision=1;
+        ORDER_REVISIONS.put(player,revision);
+        return revision;
+    }
+    static boolean consumeOrderRevision(ServerPlayer player,int presented) {
+        if(presented<=0 || !Integer.valueOf(presented).equals(ORDER_REVISIONS.get(player)))return false;
+        newOrderRevision(player);return true;
+    }
+    private static final Map<ServerPlayer,ProfessionType> PERSONAL = new WeakHashMap<>();
+    private static boolean reassign(net.minecraft.server.level.ServerLevel level,Town town,TownProduction plans,String request){
+        String[] fields=request.split("\\|",-1);
+        if(fields.length!=3)return false;
+        try {
+            var order=plans.find(town.id(),UUID.fromString(fields[0]));
+            if(order==null || !java.util.Objects.equals(order.assignee(),fields[1].isEmpty()?null:UUID.fromString(fields[1])))return false;
+            var role=TownProduction.professionFor(order.product());
+            UUID next=fields[2].isEmpty()?null:UUID.fromString(fields[2]);
+            if(next!=null && com.bmf.bmfstown.town.TownResidentDirectory.get(level).residents(town.id()).stream()
+                    .noneMatch(r->r.id().equals(next) && r.profession()==role))return false;
+            if(next!=null && level.getEntity(next)!=null && !(level.getEntity(next) instanceof Resident candidate && candidate.isAlive()
+                    && role==candidate.getProfession() && town.id().equals(candidate.getIdentity().townId()) && !candidate.getIdentity().isForeignVisitor())) return false;
+            return plans.reassign(town.id(),order.id(),next);
+        } catch(IllegalArgumentException malformed){return false;}
+    }
+
+    public static Town planningTown(ServerPlayer player,int handle) {
+        Town town=bindingTown(player,handle);return town!=null&&town.canManage(player)?town:null;
+    }
 
     static Town bindingTown(ServerPlayer player, int handle) {
         PlanningSession session = SESSIONS.get(player);
-        if (session == null || session.handle() != handle) return null;
+        if (PERSONAL.containsKey(player) || session == null || session.handle() != handle) return null;
         if (handle < 0) {
             var access = BookkeepingDesk.resolve(player, handle);
             return access != null && session.bookkeeper().equals(access.clerkId())
@@ -57,7 +88,7 @@ public final class TownProductionNetwork {
 
     static PlanningSession beginPlanning(ServerPlayer p, UUID clerk, Town town, int handle) {
         var session = new PlanningSession(clerk,town.id(),p.blockPosition(),handle);
-        SESSIONS.put(p,session);
+        SESSIONS.put(p,session); PERSONAL.remove(p);newOrderRevision(p);
         return session;
     }
 
@@ -109,11 +140,11 @@ public final class TownProductionNetwork {
                 return;
             }
             Town town = desk ? access.town() : resident.boundTown();
-            if (town == null || (!desk && opening && player.distanceToSqr(resident) > 64)) {
+            if (town == null) {
                 reject(player, message, "unavailable");
                 return;
             }
-            if (!town.canManage(player)) {
+            if (!player.isAlive() || player.isSpectator() || !town.canManage(player)) {
                 reject(player, message, "permission");
                 return;
             }
@@ -125,15 +156,29 @@ public final class TownProductionNetwork {
             }
             // Common desk/handbook/NPC handles are revalidated by the originating authority above.
             // The legacy entity route still requires its own open planning view.
-            if (!desk && resident.getIdentity().profession() != ProfessionType.BOOKKEEPER) {
+            boolean personal=!desk && TownProduction.livelihood(resident.getProfession()) && town.id().equals(resident.getIdentity().townId())
+                    && !resident.getIdentity().isForeignVisitor();
+            // A handbook opened through a real ResidentMenu may legitimately be remote.
+            // A local packet cannot invent that route: canReadLedger checks the actual
+            // menu owner, same live loaded entity and handbook management permission.
+            if(!desk && !personal && opening && player.distanceToSqr(resident)>64){
+                reject(player,message,"approach");return;
+            }
+            if (personal && ((!opening && player.containerMenu!=player.inventoryMenu)
+                    || !java.util.Set.of("open","read","add","cancel","revise").contains(message.action())
+                    || (opening && !(player.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu && menu.canReadLedger(player,resident) && menu.getCarried().isEmpty())))) {
+                reject(player,message,"permission");return;
+            }
+            if (!desk && !personal && resident.getIdentity().profession() != ProfessionType.BOOKKEEPER) {
                 reject(player, message, "unavailable");
                 return;
             }
             if (opening) {
                 beginPlanning(player,desk ? access.clerkId() : resident.getUUID(),town,message.entity());
+                if (personal) PERSONAL.put(player,resident.getProfession());
             } else {
                 PlanningSession session = SESSIONS.get(player);
-                if (session == null || session.handle() != message.entity() || (desk
+                if ((personal ? PERSONAL.get(player)!=resident.getProfession() : PERSONAL.containsKey(player)) || session == null || session.handle() != message.entity() || (desk
                         ? !session.bookkeeper().equals(access.clerkId()) || !session.town().equals(town.id())
                         : !session.allows(player, resident, town))) {
                     reject(player, message, "unavailable");
@@ -154,15 +199,22 @@ public final class TownProductionNetwork {
             var plans = TownProduction.get(level);
             UUID townId = town.id();
             // A remote configuration change is not an AI work heartbeat for an unloaded resident.
-            if (!desk) plans.reportBookkeeper(townId, level.getGameTime());
+            if (!desk && !personal) plans.reportBookkeeper(townId, level.getGameTime());
             List<String> products = switch (message.action()) {
-                case "open", "add", "rule", "supplyPreview", "supply" -> WorkshopCrafts.catalog(level.getServer().getRecipeManager(), level.registryAccess()).stream()
+                case "open", "add", "rule", "supplyPreview", "supply" -> personal ||
+                        ((message.action().equals("add")||message.action().equals("rule")) && TownProduction.professionFor(message.key())!=ProfessionType.WORKER) ? List.of() : WorkshopCrafts.catalog(level.getServer().getRecipeManager(), level.registryAccess()).stream()
                     .map(craft -> WorkshopCrafts.keyOf(craft.result())).distinct().toList();
                 default -> List.of();
             };
             CompoundTag data = new CompoundTag();
+            if (personal) data.putString("PersonalRole",resident.getProfession().getSerializedName());
+            boolean catalogRead=opening || message.action().equals("add") || message.action().equals("rule");
+            var farm=catalogRead && (opening||TownProduction.professionFor(message.key())==ProfessionType.FARMER) && (!personal||resident.getProfession()==ProfessionType.FARMER)?com.bmf.bmfstown.town.FarmProducts.catalog(level,town):List.<String>of();
+            var cook=catalogRead && (opening||TownProduction.professionFor(message.key())==ProfessionType.CHEF) && (!personal||resident.getProfession()==ProfessionType.CHEF)?com.bmf.bmfstown.town.ChefProducts.catalog(level,town):List.<String>of();
             boolean validProduct = switch (message.action()) {
-                case "add", "rule" -> switch (TownProduction.professionFor(message.key())) {
+                case "add", "rule" -> (!personal || TownProduction.professionFor(message.key())==resident.getProfession()) && switch (TownProduction.professionFor(message.key())) {
+                    case FARMER -> farm.contains(message.key());
+                    case CHEF -> cook.contains(message.key());
                     case ALCHEMIST -> com.bmf.bmfstown.alchemy.AlchemyCatalog.canOrder(level, townId, message.key());
                     case FIREWORKSMAN -> com.bmf.bmfstown.fireworks.FireworksCatalog.parse(message.key()) != null;
                     default -> products.contains(message.key());
@@ -174,7 +226,8 @@ public final class TownProductionNetwork {
                 case "supplyPreview", "supply" -> ArmorySupply.process(level,town,plans,products,
                         message.action().equals("supply"),message.key(),data);
                 case "add" -> {
-                    var order = validProduct ? plans.add(townId, message.key(), message.count(), false) : null;
+                    if(TownProduction.livelihood(TownProduction.professionFor(message.key())) && !consumeOrderRevision(player,message.minimum()))yield false;
+                    var order = validProduct ? (personal ? plans.addAssigned(townId,message.key(),message.count(),resident.getUUID()) : plans.add(townId, message.key(), message.count(), false)) : null;
                     if (order != null) {
                         data.putUUID("SavedOrder", order.id());
                     }
@@ -182,6 +235,12 @@ public final class TownProductionNetwork {
                 }
                 case "rule" -> validProduct
                         && plans.setRule(townId, message.key(), message.minimum(), message.count());
+                case "revise" -> {
+                    try { var id=UUID.fromString(message.key());var order=plans.find(townId,id);
+                        yield order!=null && (!personal || resident.getUUID().equals(order.assignee())) && plans.revise(townId,id,message.minimum(),message.count());
+                    }catch(IllegalArgumentException ex){yield false;}
+                }
+                case "reassign" -> !personal && reassign(level,town,plans,message.key());
                 case "cancelBinding" -> {
                     CompoundTag cancel = new CompoundTag();
                     if (com.bmf.bmfstown.book.ScholarPlans.cancel(level, townId, message.key())) yield true;
@@ -195,13 +254,15 @@ public final class TownProductionNetwork {
                 }
                 case "cancel" -> {
                     try {
-                        yield plans.cancel(townId, UUID.fromString(message.key()));
+                        var target=plans.find(townId,UUID.fromString(message.key()));
+                        yield target!=null && (!personal || resident.getUUID().equals(target.assignee())) && plans.cancel(townId,target.id());
                     } catch (IllegalArgumentException exception) {
                         yield false;
                     }
                 }
                 default -> false;
             };
+            data.putInt("OrderRevision",ORDER_REVISIONS.getOrDefault(player,0));
             data.putString("Town", town.name());
             data.putUUID("TownId", townId);
             data.putBoolean("Rejected", !applied);
@@ -209,14 +270,29 @@ public final class TownProductionNetwork {
             data.putString("Product", message.key());
             if (message.action().equals("open")) {
                 ListTag catalog = new ListTag();
-                products.forEach(product -> catalog.add(net.minecraft.nbt.StringTag.valueOf(product)));
+                java.util.stream.Stream.of(personal?List.<String>of():products,farm,cook).flatMap(List::stream).forEach(product -> catalog.add(net.minecraft.nbt.StringTag.valueOf(product)));
                 data.put("Catalog", catalog);
             }
             ListTag entries = new ListTag();
             var workforce = new java.util.HashSet<ProfessionType>();
             var unloadedRoles = java.util.EnumSet.noneOf(ProfessionType.class);
+            var names=new java.util.HashMap<UUID,String>();
+            var assignees=new ListTag();
+            var loadedStaff = new java.util.HashSet<UUID>();
+            var rosterRoles = new java.util.HashMap<UUID,ProfessionType>();
             for (var member : com.bmf.bmfstown.town.TownResidentDirectory.get(level).residents(townId)) {
+                names.put(member.id(),member.name());
                 var entity = level.getEntity(member.id());
+                boolean loadedHere=entity instanceof Resident r && r.isAlive() && townId.equals(r.getIdentity().townId()) && !r.getIdentity().isForeignVisitor();
+                if(entity==null || loadedHere) {
+                    var effectiveRole=loadedHere ? ((Resident)entity).getProfession() : member.profession();
+                    rosterRoles.put(member.id(),effectiveRole);
+                    if(loadedHere) loadedStaff.add(member.id());
+                    if(!personal && TownProduction.livelihood(effectiveRole)){
+                        var tag=new CompoundTag();tag.putUUID("Id",member.id());tag.putString("Role",effectiveRole.getSerializedName());tag.putString("Name",member.name());
+                        assignees.add(tag);
+                    }
+                }
                 if (entity == null) {
                     unloadedRoles.add(member.profession());
                     continue;
@@ -228,13 +304,17 @@ public final class TownProductionNetwork {
                     var mode = worker.getWorkMode();
                     if (mode == com.bmf.bmfstown.entity.WorkMode.WRITE || mode == com.bmf.bmfstown.entity.WorkMode.COPY)
                         workforce.add(role);
-                } else if (worker.getJobState().takesTownOrders() && worker.getJobState().workerEnabled())
+                } else if (TownProduction.livelihood(role) || worker.getJobState().takesTownOrders() && worker.getJobState().workerEnabled())
                     workforce.add(role);
             }
+            if(!personal)data.put("Assignees",assignees);
             var shortages = new java.util.HashMap<String, String>();
             for (var entry : plans.entries(townId)) {
+                if(personal&&!resident.getUUID().equals(plans.find(townId,entry.id()).assignee()))continue;
                 CompoundTag tag = new CompoundTag();
                 tag.putUUID("Id", entry.id());
+                UUID assigned=plans.find(townId,entry.id()).assignee();
+                if(assigned!=null){tag.putUUID("Assignee",assigned);tag.putString("AssigneeName",names.getOrDefault(assigned,assigned.toString()));}
                 tag.putString("Product", entry.product());
                 tag.putInt("Target", entry.target());
                 tag.putInt("Delivered", entry.delivered());
@@ -243,7 +323,9 @@ public final class TownProductionNetwork {
                 var reason = com.bmf.bmfstown.entity.WorkReasons.order(level, townId, entry);
                 if ("waiting".equals(entry.status())) {
                     var role = TownProduction.professionFor(entry.product());
-                    if (!workforce.contains(role)) reason = unavailableWorkforce(role, unloadedRoles);
+                    if (assigned!=null && rosterRoles.get(assigned)!=role) reason=Component.translatable("gui.bmfstown.production.assignee_missing");
+                    else if(assigned!=null && !loadedStaff.contains(assigned)) reason=Component.translatable("gui.bmfstown.production.assignee_away");
+                    else if (!workforce.contains(role)) reason = unavailableWorkforce(role, unloadedRoles);
                 }
                 if (reason != null && !reason.getString().isBlank()) {
                     String description = Component.Serializer.toJson(reason, level.registryAccess());
@@ -256,7 +338,7 @@ public final class TownProductionNetwork {
             }
             data.put("Orders", entries);
             ListTag rules = new ListTag();
-            for (var rule : plans.rules(townId)) {
+            for (var rule : personal?List.<TownProduction.Rule>of():plans.rules(townId)) {
                 CompoundTag tag = new CompoundTag();
                 tag.putString("Product", rule.product());
                 if (shortages.containsKey(rule.product())) tag.putString("Reason", shortages.get(rule.product()));
@@ -265,8 +347,8 @@ public final class TownProductionNetwork {
                 tag.putInt("Stock", plans.lastStock(townId, rule.product()));
                 rules.add(tag);
             }
-            com.bmf.bmfstown.book.BindingOrders.appendPlan(level, town, entries, rules);
-            com.bmf.bmfstown.book.ScholarPlans.append(level, townId, entries, rules);
+            if(!personal) com.bmf.bmfstown.book.BindingOrders.appendPlan(level, town, entries, rules);
+            if(!personal) com.bmf.bmfstown.book.ScholarPlans.append(level, townId, entries, rules);
             if (!workforce.contains(ProfessionType.SCHOLAR)) {
                 String missing = Component.Serializer.toJson(unavailableWorkforce(ProfessionType.SCHOLAR, unloadedRoles), level.registryAccess());
                 for (var list : java.util.List.of(entries, rules)) {
@@ -304,9 +386,16 @@ public final class TownProductionNetwork {
     }
 
     private static void reject(ServerPlayer player, Request message, String reason) {
-        if (message.action().equals("open") || message.action().equals("toggle")) {
+        if (message.action().equals("toggle")) {
             player.displayClientMessage(Component.translatable("gui.bmfstown.production." + reason), true);
             return;
+        }
+        if(message.action().equals("open")){
+            var denied=new CompoundTag();
+            denied.putString("Product",message.key());
+            denied.putString("Error",reason);
+            denied.putBoolean("Rejected",true);
+            player.connection.send(new Snapshot(message.entity(),true,denied));return;
         }
         CompoundTag data = new CompoundTag();
         data.putString("Reply", message.action());

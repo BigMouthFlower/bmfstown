@@ -95,7 +95,7 @@ public final class HousingNetwork {
             }
         }
         var view=TownHousing.view(level,town);
-        publish(player,req.handle,req.token,town.id(),view,code,changed,available);
+        publish(player,req.handle,req.token,town,view,code,changed,available);
         if(changed>0) notifyReaders(level,town,view,player);
         return code.isEmpty()?"ok":code;
     }
@@ -113,16 +113,19 @@ public final class HousingNetwork {
                 sessions.remove(other);closed(other,session.handle,session.token);continue;
             }
             if(view==null)view=TownHousing.view(level,town);
-            publish(other,session.handle,session.token,session.town,view,"updated",0,0);
+            publish(other,session.handle,session.token,town,view,"updated",0,0);
         }
     }
-    private static void publish(ServerPlayer player,int handle,UUID token,UUID town,TownHousing.View v,String code,int changed,int available){
-        sessions.put(player,new Session(handle,token,town,v.revision(),v.residents().stream().map(TownHousing.Person::id).toList()));
+    private static void publish(ServerPlayer player,int handle,UUID token,com.bmf.bmfstown.town.Town town,TownHousing.View v,String code,int changed,int available){
+        sessions.put(player,new Session(handle,token,town.id(),v.revision(),v.residents().stream().map(TownHousing.Person::id).toList()));
         if(player.connection==null)return;
+        var areas=new HashMap<UUID,com.bmf.bmfstown.town.TownZone>();
+        for(var z:town.zones(com.bmf.bmfstown.town.TownWandMode.HOUSING))areas.put(z.id(),z);
+        var blocks=new HashMap<UUID,String>();for(var b:town.townBlocks())blocks.put(b.id(),b.name());
         // Pagination only limits bytes per packet, not how many residents can live in town.
         int count=Math.max(v.residents().size(),v.homes().size()),batch=32;
         for(int start=0;start<Math.max(1,count);start+=batch){
-            var n=new CompoundTag();n.putLong("Revision",v.revision());n.putBoolean("First",start==0);n.putBoolean("Last",start+batch>=count);
+            var n=new CompoundTag();n.putString("Dimension",town.dimension());n.putLong("Revision",v.revision());n.putBoolean("First",start==0);n.putBoolean("Last",start+batch>=count);
             n.putString("Code",code);n.putInt("Changed",changed);n.putInt("Available",available);
             ListTag people=new ListTag(),homes=new ListTag();
             for(int i=start;i<Math.min(start+batch,v.residents().size());i++){
@@ -133,7 +136,11 @@ public final class HousingNetwork {
             for(int i=start;i<Math.min(start+batch,v.homes().size());i++){
                 var h=v.homes().get(i);var row=new CompoundTag();row.putUUID("Id",h.id());row.putString("Name",h.name());
                 row.putInt("Beds",h.beds());row.putInt("Occupants",h.occupants());row.putBoolean("Verified",h.verified());
-                row.putBoolean("Loaded",h.loaded());homes.add(row);
+                row.putBoolean("Loaded",h.loaded());
+                var z=areas.get(h.id());if(z!=null){
+                    row.putLong("Min",z.min().asLong());row.putLong("Max",z.max().asLong());
+                    row.putString("Block",z.parentBlock()==null?"":blocks.getOrDefault(z.parentBlock(),"?"));}
+                homes.add(row);
             }
             n.put("People",people);n.put("Homes",homes);player.connection.send(new Page(handle,token,n));
         }

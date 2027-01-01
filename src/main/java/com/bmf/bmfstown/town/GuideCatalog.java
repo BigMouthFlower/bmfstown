@@ -74,6 +74,8 @@ public final class GuideCatalog {
             entry("workshop", "work", Tier.BASIC, "workshop", "work"),
             entry("promotion", "work", Tier.ADVANCED, null, "work"),
             entry("mason", "work", Tier.ADVANCED, "mason", "work"),
+            entry("farmer", "work", Tier.ADVANCED, null, "work"),
+            entry("chef", "work", Tier.ADVANCED, null, "work"),
             entry("scholar", "work", Tier.ADVANCED, "scholar", "work"),
             entry("bookkeeper", "work", Tier.ADVANCED, "bookkeeper", "work"),
             entry("alchemist", "work", Tier.ADVANCED, "alchemist", "work"),
@@ -121,7 +123,7 @@ public final class GuideCatalog {
      */
     private static final java.util.Set<String> CLIENT_REPORTABLE = java.util.Set.of(
             "traits", "perks", "memory", "thoughts", "books",
-            "mason", "scholar", "bookkeeper", "alchemist", "fireworks", "tavernkeep", "warrior");
+            "mason", "farmer", "chef", "scholar", "bookkeeper", "alchemist", "fireworks", "tavernkeep", "warrior");
 
     static {
         for (Category c : CATEGORIES) CATEGORY_BY_ID.put(c.id(), c);

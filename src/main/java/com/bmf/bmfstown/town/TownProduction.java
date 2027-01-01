@@ -62,6 +62,8 @@ public final class TownProduction extends SavedData {
         private int target;
         private final boolean automatic;
         private int delivered;
+        @Nullable private UUID assignee;
+        @Nullable public UUID assignee() { return assignee; }
         private final Map<UUID, Claim> claims = new LinkedHashMap<>();
         private boolean cancelled;
         private boolean stockCovered;
@@ -97,11 +99,15 @@ public final class TownProduction extends SavedData {
     }
 
     public static ProfessionType professionFor(String product) {
+        if (product.startsWith("farm|")) return ProfessionType.FARMER;
+        if (product.startsWith("cook|")) return ProfessionType.CHEF;
         if (product.startsWith("alch|")) {
             return ProfessionType.ALCHEMIST;
         }
         return product.startsWith("fw|") ? ProfessionType.FIREWORKSMAN : ProfessionType.WORKER;
     }
+
+    public static boolean livelihood(ProfessionType role) { return role == ProfessionType.FARMER || role == ProfessionType.CHEF; }
 
     public static boolean isProducer(ProfessionType profession) {
         return profession == ProfessionType.WORKER || profession == ProfessionType.ALCHEMIST
@@ -134,7 +140,6 @@ public final class TownProduction extends SavedData {
         }
     }
 
-    @Nullable
     /** Count undelivered units once, including reserved and staged cargo. */
     public void subtractOpenOrders(UUID town, Map<String,Integer> demand) {
         var q=towns.get(town);
@@ -160,6 +165,27 @@ public final class TownProduction extends SavedData {
         trim(queue);
         setDirty();
         return order;
+    }
+
+    public Order addAssigned(UUID town,String product,int count,UUID worker) {
+        if (worker == null || !livelihood(professionFor(product))) return null;
+        Order order = add(town,product,count,false);
+        if (order != null) order.assignee = worker;
+        return order;
+    }
+
+    /** Manual commissions may be edited without changing the identity of work already completed. */
+    public boolean revise(UUID town,UUID id,int expected,int quantity) {
+        Order order=find(town,id);
+        if(order==null || !order.open() || order.automatic || !livelihood(professionFor(order.product))
+                || order.target!=expected || quantity<1 || quantity>MAX_COUNT || quantity<order.delivered+order.inFlight())return false;
+        order.target=quantity;setDirty();return true;
+    }
+
+    public boolean reassign(UUID town,UUID id,@Nullable UUID worker) {
+        Order order=find(town,id);
+        if (order==null || !order.open() || !livelihood(professionFor(order.product)) || !order.claims.isEmpty()) return false;
+        order.assignee=worker;setDirty();return true;
     }
 
     public boolean setRule(UUID town, String product, int minimum, int target) {
@@ -208,7 +234,9 @@ public final class TownProduction extends SavedData {
         if (queue == null) {
             return null;
         }
-        for (Order order : queue.orders) {
+        for(int pass=0;pass<2;pass++) for (Order order : queue.orders) {
+            if ((order.assignee==null)!=(pass==1))continue;
+            if (order.assignee != null && !worker.equals(order.assignee)) continue;
             int unassigned = order.remaining() - order.inFlight();
             if (!order.open() || unassigned <= 0) {
                 continue;
@@ -239,6 +267,13 @@ public final class TownProduction extends SavedData {
         order.blockedReason = null;
     }
 
+    /** A real departure or role change releases only the reservation, never items in the world or backpack. */
+    public void releaseLivelihoodClaim(@Nullable UUID town, UUID resident){
+        if(town==null)return;
+        Order order=assigned(town,resident);
+        if(order!=null && livelihood(professionFor(order.product)))release(town,order,resident);
+    }
+
     public void release(UUID town, Order order, UUID worker) {
         if (order.claims.remove(worker) != null) {
             trim(queue(town));
@@ -249,6 +284,15 @@ public final class TownProduction extends SavedData {
     public void deliver(Order order, UUID worker, int count) {
         Claim claim = order.claims.get(worker);
         if (count > 0 && claim != null) {
+            if(livelihood(professionFor(order.product))){
+                int credit=Math.min(count,Math.min(order.remaining(),claim.amount()));
+                if(credit<=0)return;
+                order.delivered+=credit;
+                int outstanding=claim.amount()-credit;
+                if(outstanding==0)order.claims.remove(worker);
+                else order.claims.put(worker,new Claim(claim.name(),outstanding,Math.max(0,claim.staged()-credit)));
+                order.blocked="";order.blockedReason=null;setDirty();return;
+            }
             order.delivered += count;
             order.claims.put(worker, new Claim(claim.name(), Math.max(0, claim.amount() - count),
                     Math.max(0, claim.staged() - count)));
@@ -412,6 +456,7 @@ public final class TownProduction extends SavedData {
                 tag.putString("Product", order.product);
                 tag.putInt("Target", order.target);
                 tag.putInt("Delivered", order.delivered);
+                if (order.assignee != null) tag.putUUID("Assignee",order.assignee);
                 tag.putBoolean("Automatic", order.automatic);
                 tag.putBoolean("Cancelled", order.cancelled);
                 tag.putBoolean("StockCovered", order.stockCovered);
@@ -460,6 +505,7 @@ public final class TownProduction extends SavedData {
                 Order order = new Order(tag.getUUID("Id"), tag.getString("Product"), tag.getInt("Target"), tag.getBoolean("Automatic"));
                 order.delivered = Math.max(0, tag.getInt("Delivered"));
                 order.cancelled = tag.getBoolean("Cancelled");
+                if(tag.hasUUID("Assignee")) order.assignee=tag.getUUID("Assignee");
                 order.stockCovered = covered;
                 if (tag.hasUUID("Worker")) {
                     order.claims.put(tag.getUUID("Worker"), new Claim(tag.getString("WorkerName"), order.remaining(), 0));

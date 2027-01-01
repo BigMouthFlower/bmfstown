@@ -474,7 +474,7 @@ public class LibraryPracticeTests {
                 && growth.skillXp(SkillType.SCHOLARSHIP) == 0, "合成传奇不能顶替炼金资历或提前结算");
         growth.setSkillXp(SkillType.ALCHEMY, legend);
         advanceToPublication(goal, scholar);
-        int reward = Math.max(1, Config.SCHOLAR_XP_PER_SPECIAL_BOOK.get());
+        int reward = Config.SCHOLAR_XP_PER_SPECIAL_BOOK.get();
         helper.assertTrue(sc.shelf().getItem(0).is(ModItems.FINISHED_BOOK.get())
                 && growth.skillXp(SkillType.ALCHEMY) == legend + reward
                 && growth.skillXp(SkillType.SCHOLARSHIP) == reward

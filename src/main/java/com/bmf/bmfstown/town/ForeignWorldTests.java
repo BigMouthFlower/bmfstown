@@ -82,7 +82,7 @@ public final class ForeignWorldTests {
         for(int q=180;q<380;q++)c.advance(market,List.of(experts),List.of(),24L*q,100,5);
         h.assertTrue(shelf.volumes.values().stream().anyMatch(v->"snow_steps".equals(v.special())&&v.author().equals(author.id())&&v.origin().equals(town)),
               "an eligible home author and legend at a full snowy-town library could not publish the snow title");
-        h.assertTrue(shelf.volumes.values().stream().noneMatch(v->"poison_field_guide".equals(v.special())||"wilderness_survival".equals(v.special())),"wrong biome or reserved profession original");
+        h.assertTrue(shelf.volumes.values().stream().noneMatch(v->"poison_field_guide".equals(v.special())||"wilderness_survival".equals(v.special())),"incorrect biome for original");
         h.assertTrue(shelf.volumes.size()<=before+com.bmf.bmfstown.book.SpecialBookRegistry.allRegistered().size()&&shelf.authored==1000-goods.get(ForeignEconomy.Good.WOOD),"unbounded or unpaid special volumes");
         h.succeed();
     }
@@ -133,7 +133,7 @@ public final class ForeignWorldTests {
         var c=out.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA,net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("BmfWork");
         h.assertTrue(a.getUUID("Work").equals(b.getUUID("Work"))&&!a.getUUID("Volume").equals(b.getUUID("Volume"))&&b.equals(c),"work/copy identity lost at binding");
         h.assertTrue(c.getLong("Written")==-20&&c.getUUID("Origin").equals(home),"historical authoring lost");
-        h.assertTrue(!ForeignCulture.allowed("unlock.alchemy.nausea")&&!ForeignCulture.allowed("wilderness_survival"),"restricted title in publication pool");
+        h.assertTrue(!ForeignCulture.allowed("unlock.alchemy.nausea")&&ForeignCulture.allowed("wilderness_survival"),"restricted title in publication pool");
         h.succeed();
     }
 

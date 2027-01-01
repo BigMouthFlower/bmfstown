@@ -24,7 +24,7 @@ public enum TownWandMode {
     PLAZA("广场"),
     GRAVEYARD("墓地"),
     SAFE_ZONE("安全区"),
-    STABLE("马厩");
+    STABLE("马厩"), FIELD("种植区"), PASTURE("牧场");
 
     /** 中文名。写死在枚举里（界面提示用的都是字面中文，与项目其它 UI 一致）。 */
     public final String zhName;

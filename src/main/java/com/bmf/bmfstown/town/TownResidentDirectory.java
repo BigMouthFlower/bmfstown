@@ -180,6 +180,9 @@ public final class TownResidentDirectory extends SavedData {
             GuardSquads.forget(level,townId,resident.getUUID());
         if (prev != null && (!prev.equals(townId) || identity.isForeignVisitor() || identity.isWanderer() || identity.profession()!=ProfessionType.WARRIOR))
             GuardSquads.forget(level, prev, resident.getUUID());
+        var priorJob=prev==null?null:directory.peopleByTown.getOrDefault(prev,Map.of()).get(resident.getUUID());
+        if(TownProduction.livelihood(priorJob) && (!prev.equals(townId) || identity.profession()!=priorJob || identity.isForeignVisitor() || identity.isWanderer()))
+            TownProduction.get(level).releaseLivelihoodClaim(prev,resident.getUUID());
         boolean atHome=town!=null && town.dimension().equals(level.dimension().location().toString());
         if (identity.isForeignVisitor() || identity.isWanderer() || town == null
                 || (!atHome && !keepsTownWhileAway(resident,town))) {
@@ -196,6 +199,7 @@ public final class TownResidentDirectory extends SavedData {
     /** 已越过可取消的原版死亡入口；不会因为一次取消的死亡或暂时零血清除镇籍。 */
     public static void acceptedDeath(ServerLevel level, Resident resident) {
         if (level.getEntity(resident.getUUID()) == resident) {
+            TownProduction.get(level).releaseLivelihoodClaim(resident.getIdentity().townId(),resident.getUUID());
             GuardSquads.forget(level,resident.getIdentity().townId(),resident.getUUID());
             get(level).forget(resident.getUUID());
         }
@@ -232,6 +236,7 @@ public final class TownResidentDirectory extends SavedData {
             return;
         }
         if (town != null) {
+            TownProduction.get(level).releaseLivelihoodClaim(townId,resident.getUUID());
             if (reason.shouldDestroy()) GuardSquads.forget(level,townId,resident.getUUID());
             directory.forget(resident.getUUID());
         }

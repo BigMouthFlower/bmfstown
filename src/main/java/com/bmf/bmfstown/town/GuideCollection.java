@@ -62,7 +62,7 @@ public final class GuideCollection {
             "warrior_missile_guard",
             "warrior_sword_shield",
             "warrior_shield_formation", "tactical_retreat", "flow_state", "ten_thousand_hours", "collective_wisdom",
-            "last_stand", "gradient_descent", "snow_steps", "poison_field_guide", "leap_of_faith", "twenty_thousand_leagues"
+            "last_stand", "gradient_descent", "snow_steps", "poison_field_guide", "leap_of_faith", "twenty_thousand_leagues", "wilderness_survival"
     };
 
     /** 数据包配方定义中的 10 条 mod 配方；顺序固定，供显示与测试核对。 */
@@ -180,6 +180,8 @@ public final class GuideCollection {
             case BLACKSMITH -> "smith_workshop";
             case SCHOLAR -> "scholar";
             case ALCHEMIST -> "alchemist";
+            case FARMER -> "farmer";
+            case CHEF -> "chef";
             case FIREWORKSMAN -> "fireworks";
             case TAVERNKEEP -> "tavernkeep";
             case STONEMASON -> "mason";

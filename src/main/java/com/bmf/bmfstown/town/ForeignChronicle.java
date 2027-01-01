@@ -254,7 +254,7 @@ public final class ForeignChronicle {
             int age = AgingRolls.rollWithinCap(r, AgingRolls.lifespanCapYears(life, minimum, ageCap));
             long birth = AgingRolls.birthDayFrom(day, age, AgingRolls.rollDayOffset(r, AgingRolls.maxDayOffset(life, age, minimum)));
             site.roster.add(new Career(new UUID(r.nextLong(),r.nextLong()), day, birth, (long)(life * YEAR),
-                    r.nextInt(BACKGROUND_PROFESSIONS.length)));
+                    r.nextInt(ForeignWorld.INITIAL_CAREER_COUNT)));
             people++;
         }
 

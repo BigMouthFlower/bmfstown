@@ -29,7 +29,8 @@ public final class ArtFit {
             case "GravePickScreen" -> ratio(w,h,440,294);
             case "GraveEpitaphScreen" -> ratio(w,h,292,294);
             case "ResidentScreen", "TownProductionScreen" -> ratio(w,h,482,286);
-            case "BindingScreen", "PracticeSelectScreen" -> ratio(w,h,476,286);
+            case "FarmManage" -> ratio(w,h,480,286);
+            case "ChefManage", "BindingScreen", "PracticeSelectScreen" -> ratio(w,h,476,286);
             case "TownMemberScreen", "BuildingNameScreen", "TownHandbookScreen", "GuideScreen" -> ratio(w,h,424,270);
             case "ArmoryScreen", "ArmoryPicker", "BookkeeperSearchScreen", "BookkeepingDeskScreen",
                  "GuardDesk", "HousingDeskScreen", "TownProductionScreen$DraftDecision",

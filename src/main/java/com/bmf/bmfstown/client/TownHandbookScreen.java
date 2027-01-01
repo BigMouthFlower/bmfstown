@@ -3,6 +3,7 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.TownHandbookClient.TownView;
 import com.bmf.bmfstown.client.TownHandbookClient.ZoneView;
+import com.bmf.bmfstown.client.TownHandbookClient.MemberView;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.client.ui.JournalArt;
@@ -48,6 +49,11 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     private Track grabbing;
     private double grabOffset;
     private final List<Note> notes = new ArrayList<>();
+    private final ZoneAtlas atlas = new ZoneAtlas();
+    public static void atlasWorker(com.bmf.bmfstown.network.AtlasLocate.WorkerFact q){
+        if(net.minecraft.client.Minecraft.getInstance().screen instanceof TownHandbookScreen s&&s.chapter==Chapter.ZONES)s.atlas.workerFact(q);
+    }
+    private boolean atlasHere;
     private Chapter chapter = Chapter.TOWN;
     private Prompt prompt = Prompt.NONE;
     private EditBox nameBox;
@@ -94,12 +100,20 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
 
     boolean showingMembers(UUID id, int resident) {
         var t = town();
-        return chapter == Chapter.TOWN && t != null && t.id().equals(id)
+        return (chapter==Chapter.TOWN || (chapter==Chapter.ZONES && t!=null&&zone(t)!=null&&atlas.focusedResident()==resident)) && t != null && t.id().equals(id)
                 && t.members().stream().anyMatch(m -> m.entityId() == resident);
     }
 
+    record AtlasPage(UUID town, UUID block, UUID zone,TownWandMode kind,boolean nearby,int row,ZoneAtlas.Angle angle){}
+    private ZoneAtlas.Angle pendingAngle;
+    AtlasPage atlasPage(){return chapter==Chapter.ZONES?new AtlasPage(currentId,selectedBlock,selectedZone,zoneKind,atlasHere,entriesAt,atlas.angle()):null;}
+    void restoreAtlas(AtlasPage a){
+        if(a==null)return;currentId=a.town;selectedBlock=a.block;selectedZone=a.zone;zoneKind=a.kind;
+        atlasHere=a.nearby;entriesAt=a.row;pendingAngle=a.angle;chapter=Chapter.ZONES;
+    }
+
     private void clearSelection() {
-        TownHandbookClient.cancelVisit();
+        TownHandbookClient.cancelVisit();pendingAngle=null;atlas.release();
         chapter = Chapter.TOWN;
         prompt = Prompt.NONE;
         nameBox = null;
@@ -240,7 +254,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             String label = switch (chapter) {
                 case ADMIN -> tr("admin");
                 case BLOCK -> tr("manage_header");
-                case ZONES -> I18n.get(zoneKind.displayName());
+                case ZONES -> atlasHere?ZoneAtlas.tr("near"):I18n.get(zoneKind.displayName());
                 case BUILDINGS -> tr("buildings");
                 default -> "";
             };
@@ -302,6 +316,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void go(Chapter next) {
+        if(chapter==Chapter.ZONES&&next!=Chapter.ZONES)atlas.release();
         TownHandbookClient.cancelVisit();
         chapter = next;
         pendingProfile = null;
@@ -444,20 +459,23 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
 
     private ZoneView zone(TownView t) {
         return t.zones().stream().filter(z -> z.id().equals(selectedZone)
-                && z.kind() == zoneKind.ordinal() && belongs(z)).findFirst().orElse(null);
+                && (atlasHere || (z.kind() == zoneKind.ordinal() && belongs(z)))).findFirst().orElse(null);
     }
 
     private void blockDetails(TownView t) {
         ZoneView b = block(t);
         text(left, body + 4, col, b == null ? tr("block_main") : b.name(), INK);
         int y = bounds(left, body + 23, b == null ? t.min() : b.min(), b == null ? t.max() : b.max());
-        prose(left, y + 7, col, foot - 6, tr(b == null ? "primary_hint" : "extra_hint"), FAINT);
+        button(left, foot-19, col, 16, ZoneAtlas.tr("near"), Mark.LINK, ()->{atlasHere=true;zoneKind=TownWandMode.HOUSING;selectedZone=null;go(Chapter.ZONES);});
+        prose(left, y + 7, col, foot - 24, tr(b == null ? "primary_hint" : "extra_hint"), FAINT);
         int at = body + 3;
-        for (TownWandMode mode : TownWandMode.values()) {
-            if (mode == TownWandMode.TOWN) continue;
+        var modes = java.util.Arrays.stream(TownWandMode.values()).filter(mode->mode!=TownWandMode.TOWN).toList();
+        int visible=Math.max(1,(foot-at-3)/(ROW+2));
+        entriesAt=track(right,at,col,visible,ROW+2,modes.size(),entriesAt,n->entriesAt=n);
+        for(int i=entriesAt;i<modes.size()&&i<entriesAt+visible;i++){TownWandMode mode=modes.get(i);
             long count = t.zones().stream().filter(z -> z.kind() == mode.ordinal() && belongs(z)).count();
             row(right, at, I18n.get(mode.displayName()), "× " + count, col - 39, false, () -> {
-                zoneKind = mode;
+                atlasHere=false; zoneKind = mode;
                 selectedZone = null;
                 go(Chapter.ZONES);
             });
@@ -467,25 +485,50 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void zones(TownView t) {
-        var zones = t.zones().stream().filter(z -> z.kind() == zoneKind.ordinal() && belongs(z)).toList();
+        var standing=ZoneAtlas.local(t)?com.bmf.bmfstown.town.AtlasSupports.occupiedAnchor(minecraft.player):null;
+        var zones = t.zones().stream().filter(z -> atlasHere ? standing!=null&&ZoneAtlas.contains(z,standing):z.kind() == zoneKind.ordinal() && belongs(z)).toList();
+        var selected = zone(t);
+        if(selected!=null){atlas.select(t,selected);if(pendingAngle!=null){atlas.restore(pendingAngle);pendingAngle=null;}}
+        if(!atlas.expanded || selected==null){
         text(left, body + 3, col, tr("zone_count", zones.size()), SEPIA);
-        int count = (foot - 5 - body - 19) / ROW;
-        entriesAt = list(left, body + 19, count, zones.size(), entriesAt, value -> entriesAt = value);
+        int count = (foot - 5 - body - 19) / 26;
+        entriesAt = track(left, body + 19, col,count,26, zones.size(), entriesAt, value -> entriesAt = value);
         if (zones.isEmpty()) text(left, body + 22, col, tr("zones_empty"), FAINT);
         for (int i = 0; i < count && i + entriesAt < zones.size(); i++) {
             var z = zones.get(i + entriesAt);
-            row(left, body + 19 + i * ROW, z.name(), "", col - 5, z.id().equals(selectedZone), () -> {
+            row(left, body + 19 + i * 26, z.name(), ZoneAtlas.position(t,z), col*6/10, z.id().equals(selectedZone), () -> {
                 selectedZone = z.id();
+                if(atlasHere){zoneKind=TownWandMode.byIndex(z.kind());selectedBlock=z.parentBlock()==null||z.parentBlock().isEmpty()?null:UUID.fromString(z.parentBlock());}
                 rebuildWidgets();
             });
+            String where=ZoneAtlas.block(t,z)+" · "+(1+z.max().getX()-z.min().getX())+"×"+(1+z.max().getZ()-z.min().getZ())+" · Y "+z.min().getY()+"–"+z.max().getY();
+            if(z.kind()==TownWandMode.HOUSING.ordinal()){
+                String people=t.members().stream().filter(m->z.id().equals(m.housing())).map(MemberView::name).collect(java.util.stream.Collectors.joining("、"));
+                if(!people.isEmpty())where=people+" · "+ZoneAtlas.block(t,z);
+            }
+            text(left,body+32+i*26,col-7,where,FAINT);
         }
-        ZoneView z = zone(t);
+        }
+        ZoneView z = selected;
         if (z == null) {
+            atlas.release();
             prose(right, body + 5, col, foot - 6, tr("zone_select_hint"), FAINT);
         } else {
-            text(right, body + 5, col, z.name(), INK);
-            text(right, body + 21, col, tr("type", I18n.get(zoneKind.displayName())), FAINT);
-            bounds(right, body + 40, z.min(), z.max());
+            boolean wide=atlas.expanded;
+            int ax=wide?left:right,aw=wide?right+col-left:col;
+            String typ=I18n.get(zoneKind.displayName());
+            if(zoneKind==TownWandMode.HOUSING)typ+=" · "+ZoneAtlas.tr("occupancy",z.occupants(),z.beds()<0?"?":Integer.toString(z.beds()));
+            text(ax,body+1,col,z.name()+" · "+typ,INK);
+            text(wide?right:ax,body+(wide?1:12),col,z.min().toShortString()+" / "+z.max().toShortString(),SEPIA);
+            int py=body+(wide?14:24),edge=foot-(wide?2:37),rail=wide?Math.min(46,col/3):0;
+            ink.add(g->atlas.draw(g,ax+rail,py,aw-rail,Math.max(1,edge-py)));
+            int wd=col/5;
+            String[] labels={ZoneAtlas.tr(wide?"contract":"expand"),"Y−","Y+",ZoneAtlas.tr("lower"),ZoneAtlas.tr("higher")};
+            Runnable[] actions={()->{atlas.expanded=!wide;rebuildWidgets();},()->atlas.step(-1,false),()->atlas.step(1,false),()->atlas.step(-1,true),()->atlas.step(1,true)};
+            String[] hints={"model_controls","slice_down","slice_up","level_down","level_up"};
+            for(int i=0;i<5;i++)button(wide?ax:ax+i*wd,wide?py+16*i:foot-37,wide?rail-3:wd-1,15,labels[i],Mark.MODE,actions[i]).setTooltip(Tooltip.create(Component.literal(ZoneAtlas.tr(hints[i]))));
+            button(ax,wide?py+80:foot-20,wide?rail-3:aw/2-1,15,atlas.wholeLabel(),Mark.MODE,()->{atlas.whole();rebuildWidgets();});
+            button(wide?ax:ax+aw/2,wide?py+96:foot-20,wide?rail-3:aw/2,15,ZoneAtlas.tr("locate"),Mark.COMMAND,()->ZoneLocator.start(this,t.id(),z.id())).active=ZoneAtlas.local(t);
             editFooter();
         }
     }
@@ -854,6 +897,9 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         ink.forEach(draw -> draw.accept(g));
         tracks.forEach(track -> track.draw(g, mx, my));
         super.render(g, mx, my, delta);
+        if(chapter==Chapter.ZONES&&prompt==Prompt.NONE&&selectedZone!=null){
+            String marker=atlas.hover(mx,my);if(!marker.isEmpty())g.renderTooltip(font,Component.literal(marker),mx,my);
+        }
         for (var note : notes) {
             if (mx >= note.x && mx < note.x + note.width && my >= note.y && my < note.y + 10) {
                 g.renderTooltip(font, Component.literal(note.text), mx, my);
@@ -865,6 +911,14 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     @Override public void renderBackground(GuiGraphics g, int mx, int my, float delta) {}
 
     @Override public boolean mouseClicked(double mx, double my, int button) {
+        if(chapter==Chapter.ZONES&&prompt==Prompt.NONE&&selectedZone!=null){
+            if(button==0 && atlas.opensProfile(mx,my)){
+                int id=atlas.focusedResident();
+                TownHandbookClient.visitResident(new ReadingPlace(currentId,sortColumn,sortDirection,membersAt,blocksAt,id),id);
+                return true;
+            }
+            if(atlas.press(mx,my,button))return true;
+        }
         if (prompt == Prompt.NONE && UiNavigation.inventoryMouse(minecraft, button)) {
             onClose();
             return true;
@@ -889,6 +943,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     @Override public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if(chapter==Chapter.ZONES && selectedZone!=null && prompt==Prompt.NONE && atlas.drag(mx,my,button,dx,dy))return true;
         if (button == 0 && grabbing != null) {
             drag(my);
             return true;
@@ -897,6 +952,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     @Override public boolean mouseReleased(double mx, double my, int button) {
+        if(chapter==Chapter.ZONES && selectedZone!=null && prompt==Prompt.NONE && atlas.lift(mx,my,button))return true;
         if (button == 0 && grabbing != null) {
             grabbing = null;
             return true;
@@ -905,6 +961,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     @Override public boolean mouseScrolled(double mx, double my, double dx, double dy) {
+        if(chapter==Chapter.ZONES && selectedZone!=null && prompt==Prompt.NONE && atlas.wheel(mx,my,dy,hasControlDown()))return true;
         for (var track : tracks) {
             if (track.inside(mx, my)) {
                 track.update().accept(Mth.clamp(track.offset() - (int) Math.signum(dy), 0, track.max()));
@@ -942,6 +999,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     @Override public void removed() {
+        if(ZoneLocator.holds(this))atlas.suspend();else atlas.release();
         grabbing = null;
         pendingProfile = null;
         TownHandbookClient.screenClosed(this);

@@ -598,7 +598,7 @@ public class AlchemyPerkGateTests {
                     s, helper, Items.POTION) < 4) {
                 throw new net.minecraft.gametest.framework.GameTestAssertException("等待 4 瓶成品");
             }
-            int expected = Math.max(1, 2 * com.bmf.bmfstown.config.Config.CRAFT_XP_PER_BREW_STEP.get());
+            int expected = 2 * com.bmf.bmfstown.config.Config.CRAFT_XP_PER_BREW_STEP.get();
             if (r.getGrowth().skillXp(SkillType.ALCHEMY) != before + expected
                     || r.getGrowth().skillXp(SkillType.CRAFTING) != 0) {
                 helper.fail("迅捷药水两步整批结算一次，只应增长炼金经验");

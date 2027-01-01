@@ -31,6 +31,7 @@ public final class TownHandbookClient {
     static final HandbookPin PIN = new HandbookPin();
     private static boolean snapshot;
     private static TownHandbookScreen.ReadingPlace residentPlace;
+    private static TownHandbookScreen.AtlasPage atlasReturn;
     private static TownHandbookScreen.ReadingPlace pendingPlace;
     private static long lastVisit;
     private static int lastVisitor = -1;
@@ -56,6 +57,7 @@ public final class TownHandbookClient {
                 || net.minecraft.Util.getMillis() - lastVisit > 5000L
                 || !openScreen.showingMembers(place.town(), entityId)) return false;
         residentPlace = place;
+        atlasReturn=openScreen.atlasPage();
         return true;
     }
 
@@ -64,14 +66,15 @@ public final class TownHandbookClient {
     public static void returnFromResident() {
         var place = residentPlace;
         residentPlace = null;
-        Minecraft.getInstance().setScreen(new TownHandbookScreen(place));
+        var book=new TownHandbookScreen(place);book.restoreAtlas(atlasReturn);atlasReturn=null;
+        Minecraft.getInstance().setScreen(book);
     }
 
     @net.neoforged.bus.api.SubscribeEvent
     public static void disconnect(net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
         towns = List.of();
         snapshot = false;
-        lastTown = null;
+        atlasReturn=null;lastTown = null;
         lastVisitor = -1;
         pendingPlace = null;
         residentPlace = null;
@@ -139,7 +142,8 @@ public final class TownHandbookClient {
     }
 
     /** 一条居民展示数据（手册"居民列表"用）。 */
-    public record MemberView(int entityId, String name, String professionId, String skinId) {
+    public record MemberView(int entityId, String name, String professionId, String skinId, UUID housing) {
+        public MemberView(int entityId,String name,String professionId,String skinId){this(entityId,name,professionId,skinId,null);}
     }
 
     private static volatile List<TownView> towns = List.of();
@@ -435,6 +439,7 @@ public final class TownHandbookClient {
     private static List<TownView> parseBlob(String blob) {
         Map<UUID, Builder> byId = new HashMap<>();
         Map<Integer, String> faces = new HashMap<>();
+        Map<Integer,UUID> homes=new HashMap<>();
         List<Builder> order = new ArrayList<>();
         for (String line : blob.split("\n")) {
             if (line.isEmpty()) {
@@ -465,13 +470,15 @@ public final class TownHandbookClient {
                     }
                     byId.put(b.id, b);
                     order.add(b);
+                } else if(f[0].equals("H")&&f.length==3){
+                    homes.put(Integer.parseInt(f[1]),UUID.fromString(f[2]));
                 } else if (f[0].equals("M") && f.length >= 5) {
                     Builder b = byId.get(UUID.fromString(f[1]));
                     if (b != null) {
                         // 名字在最后一段（玩家可重命名，可能带 |）
                         String[] limited = line.split("\\|", 5);
                         int id = Integer.parseInt(limited[2]);
-                        b.members.add(new MemberView(id, limited[4], limited[3], faces.getOrDefault(id, "")));
+                        b.members.add(new MemberView(id, limited[4], limited[3], faces.getOrDefault(id, ""),homes.get(id)));
                     }
                 } else if (f[0].equals("B") && f.length == 6) {
                     // 追加城镇区块（v0.9.1）：B|城镇ID|区块ID|名字|min|max

@@ -54,6 +54,7 @@ public final class WorkerBubbleClient {
     private static ResourceLocation workTexture(WorkIcon work) {
         return switch (work) {
             case null -> null;
+            case FARMING, COOKING -> null; // No dedicated overhead artwork yet.
             case CRAFT -> WORK;
             case FIREWORKS -> FIREWORKS;
             case BREW -> BREW;

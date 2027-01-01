@@ -147,6 +147,7 @@ public final class Milestones {
         String action = switch (activity) {
             case "sparring" -> "切磋过好几回。";
             case "teaching" -> "有过几回授课和听课的经历。";
+            case "shared_meal" -> "曾多次同桌用餐。";
             default -> null;
         };
         if (action == null) return;

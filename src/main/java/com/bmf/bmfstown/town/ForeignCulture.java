@@ -81,7 +81,7 @@ public final class ForeignCulture {
         return b!=null && !"unlock.alchemy.nausea".equals(b.draft().bookId())
             && (SpecialBookRegistry.all().containsKey(b.id())||regional(b.id()));
     }
-    static boolean regional(String id){return switch(id){case "snow_steps","poison_field_guide","leap_of_faith","twenty_thousand_leagues"->true;default->false;};}
+    static boolean regional(String id){return KnowledgeBooks.isRegional(id);}
     static boolean valid(ItemStack book){
         if(book==null||!book.is(ModItems.FINISHED_BOOK.get()))return false;
         var c=book.get(ModDataComponents.BOOK_CONTENT.get());return c!=null && c.isFinished()

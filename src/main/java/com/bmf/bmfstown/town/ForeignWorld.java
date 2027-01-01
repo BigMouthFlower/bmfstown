@@ -39,7 +39,9 @@ public final class ForeignWorld {
     static final ProfessionType[] BACKGROUND_PROFESSIONS = {ProfessionType.WARRIOR,
             ProfessionType.WORKER, ProfessionType.BOOKKEEPER, ProfessionType.SCHOLAR,
             ProfessionType.STONEMASON, ProfessionType.TAVERNKEEP, ProfessionType.ALCHEMIST,
-            ProfessionType.FIREWORKSMAN, ProfessionType.BLACKSMITH};
+            ProfessionType.FIREWORKSMAN, ProfessionType.BLACKSMITH, ProfessionType.FARMER, ProfessionType.CHEF};
+    // Preserve the original draw for initial careers. Later specializations use local resources.
+    static final int INITIAL_CAREER_COUNT = 9;
     private static final int CATCH_UP = 48;
     private static final String ROOT = "World";
     private static final String[] FIRST = {"松", "白", "青", "晚", "秋", "云", "暮", "枫", "鸣", "碧", "赤", "江"};
@@ -702,7 +704,7 @@ public final class ForeignWorld {
 
     private static void assignBackgroundProfession(com.bmf.bmfstown.entity.Resident resident, RandomSource random) {
         // A foreign occupation is not a novel unlock or quota for any local player settlement.
-        resident.getIdentity().setProfession(BACKGROUND_PROFESSIONS[random.nextInt(BACKGROUND_PROFESSIONS.length)]);
+        resident.getIdentity().setProfession(BACKGROUND_PROFESSIONS[random.nextInt(INITIAL_CAREER_COUNT)]);
     }
 
     private static void setAge(CompoundTag archive, long entry, RandomSource draw) {
@@ -794,7 +796,7 @@ public final class ForeignWorld {
         var data = ForeignVisitsData.get(level);
         var p = data.world.places.get(id);
         if (p == null || p.fallen) return new RaidForces(0, 0);
-        return RaidForces.plan(p.scale, p.population, Migrants.ordinary(data,id), POP_MIN[p.scale]);
+        return RaidForces.plan(p.population, Migrants.ordinary(data,id));
     }
 
     public static int availableNativePopulation(ServerLevel level, UUID faction) {

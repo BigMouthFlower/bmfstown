@@ -205,7 +205,7 @@ public final class WorkshopRegisterEvents {
      */
     private static boolean toggleStation(ServerPlayer player,
             Town.WorkshopRegister register, BlockPos pos, BlockState state) {
-        if (state.is(Blocks.CRAFTING_TABLE) || state.is(Blocks.BLAST_FURNACE) || state.is(Blocks.SMITHING_TABLE) || state.is(net.minecraft.tags.BlockTags.ANVIL)) {
+        if (ChefProducts.station(state) || state.is(Blocks.CRAFTING_TABLE) || state.is(Blocks.BLAST_FURNACE) || state.is(Blocks.SMITHING_TABLE) || state.is(net.minecraft.tags.BlockTags.ANVIL)) {
             if (register.stations.remove(pos.asLong())) {
                 player.displayClientMessage(Component.translatable(
                         "msg.bmfstown.register.station_off", pos.toShortString()), true);

@@ -26,10 +26,15 @@ public final class KnowledgeDefenses {
     // A resident can select the field guide after a spider has already poisoned them.
     // Remove only poison, before vanilla applies the next effect tick.
     @SubscribeEvent public static void clearExistingPoison(net.neoforged.neoforge.event.tick.EntityTickEvent.Pre e) {
+        if (e.getEntity() instanceof Resident cook && !cook.level().isClientSide && cook.hasEffect(MobEffects.HUNGER)
+                && KnowledgeBooks.equipped(cook, KnowledgeBooks.DESERT)) cook.removeEffect(MobEffects.HUNGER);
         if (e.getEntity() instanceof Resident r && !r.level().isClientSide && r.hasEffect(MobEffects.POISON)
                 && KnowledgeBooks.equipped(r, KnowledgeBooks.POISON)) r.removeEffect(MobEffects.POISON);
     }
     @SubscribeEvent public static void effect(MobEffectEvent.Applicable e){
+        if(e.getEntity() instanceof Resident cook && !cook.level().isClientSide && e.getEffectInstance().getEffect().equals(MobEffects.HUNGER)
+                && KnowledgeBooks.equipped(cook,KnowledgeBooks.DESERT))
+            e.setResult(MobEffectEvent.Applicable.Result.DO_NOT_APPLY);
         if(e.getEntity() instanceof Resident r && !r.level().isClientSide && e.getEffectInstance().getEffect().equals(MobEffects.POISON)
                 && KnowledgeBooks.equipped(r,KnowledgeBooks.POISON))
             e.setResult(MobEffectEvent.Applicable.Result.DO_NOT_APPLY);
