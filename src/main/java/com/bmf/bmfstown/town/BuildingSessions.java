@@ -119,6 +119,14 @@ public final class BuildingSessions {
         private int yFloor;
         private int yCeil;
         private long lastAction;
+        private int handbookSlot=-1;
+        @Nullable private net.minecraft.world.item.ItemStack handbook;
+
+        boolean heldBy(net.minecraft.server.level.ServerPlayer p) {
+            return p.getMainHandItem().getItem() instanceof TownHandbookItem &&
+                   (handbookSlot<0 || p.getInventory().selected==handbookSlot && p.getMainHandItem()==handbook);
+        }
+
 
         /**
          * 正在编辑的<b>已有</b>建筑 id；{@code null} = 这次是新建。
@@ -457,6 +465,13 @@ public final class BuildingSessions {
     /** 开启（或重置）会话。 */
     public static void start(UUID playerId, UUID townId) {
         SESSIONS.put(playerId, new Session(townId, System.currentTimeMillis()));
+    }
+
+    public static void start(net.minecraft.server.level.ServerPlayer player, UUID townId) {
+        Session session=new Session(townId,System.currentTimeMillis());
+        session.handbookSlot=player.getInventory().selected;
+        session.handbook=player.getMainHandItem();
+        SESSIONS.put(player.getUUID(),session);
     }
 
     /** 续期。 */

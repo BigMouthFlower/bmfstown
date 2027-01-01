@@ -1,0 +1,13 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "bmfstown:gui/art10/identity.png",
+      "height": 11,
+      "ascent": 9,
+      "chars": [
+        ""
+      ]
+    }
+  ]
+}

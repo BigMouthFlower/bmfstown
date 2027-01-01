@@ -47,7 +47,7 @@ public final class LocatorPackets {
             if(!(c.player() instanceof ServerPlayer p) || !net.neoforged.neoforge.network.registration.NetworkRegistry.hasChannel(p.connection,Page.TYPE.id()))return;
             int tick=p.getServer().getTickCount(); Integer prev=last.get(p);
             if(prev!=null&&tick-prev<4)return;
-            last.put(p,tick);p.connection.send(LocatorDirectory.page(p,q));
+            last.put(p,tick);var page=LocatorDirectory.page(p,q);p.connection.send(page);NameBadgePackets.directory(p,page);
         }));
         r.playToClient(Page.TYPE,Page.CODEC,(p,c)->c.enqueueWork(()->com.bmf.bmfstown.client.speech.ClientLocator.receive(p)));
     }

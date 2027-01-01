@@ -91,15 +91,7 @@ public enum UiTheme {
     }
 
     public void scroll(GuiGraphics g, int x, int w, UiScroll bar) {
-        if (w < 3 || bar.height() <= 0) return;
-        int r = x + w, bottom = bar.top() + bar.height();
-        g.fill(x, bar.top(), r, bottom, outline);
-        g.fill(x + 1, bar.top(), r, bottom, this == CHARCOAL ? 0xff242427 : recess);
-        if (bar.maximum() > 0) {
-            g.fill(x, bar.y(), r, bar.y() + bar.thumb(), rule);
-            g.fill(x, bar.y(), r - 1, bar.y() + bar.thumb() - 1, this == CHARCOAL ? 0xffa8a8ad : row);
-            g.fill(x, bar.y(), r - 1, bar.y() + 1, this == CHARCOAL ? 0xffd1d1d6 : light);
-        }
+        if (w >= 3 && bar.maximum() > 0) JournalArt.scroll(g, x + Math.max(0, (w-4)/2), bar);
     }
 
     /** All positions and extents are logical GUI pixels. */

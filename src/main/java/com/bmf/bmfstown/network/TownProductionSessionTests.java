@@ -18,6 +18,37 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public final class TownProductionSessionTests {
     @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
+    public static void remoteSourceSwitchChecksAuthorityNotDistance(GameTestHelper h){
+        var level=h.getLevel();
+        var at=h.absolutePos(new BlockPos(1,1,1));
+        var manager=new ServerPlayer(level.getServer(),level,new GameProfile(UUID.randomUUID(),"RemoteOrders"),ClientInformation.createDefault());
+        manager.setPos(at.getX()+0.5,at.getY(),at.getZ()+0.5);
+        var town=new Town(UUID.randomUUID(),"Orders","fixture",level.dimension().location().toString(),at,at.offset(12,3,9));
+        var data=com.bmf.bmfstown.town.TownSaveData.get(level);data.add(town);
+        town.addMember(UUID.randomUUID(),"Resident manager");
+        try{
+            var worker=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(11,1,2));worker.setNoAi(true);
+            worker.getIdentity().setTownId(town.id());
+            var fire=com.bmf.bmfstown.entity.profile.ProfessionType.FIREWORKSMAN;
+            worker.changeProfession(fire);worker.syncClient();
+            h.assertTrue(manager.distanceToSqr(worker)>64,"remote fixture");
+            h.assertTrue(!TownProductionNetwork.setOrderSource(manager,worker,town,"town"),"outsider denied");
+            town.addMember(manager.getUUID(),"RemoteOrders");
+            h.assertTrue(TownProductionNetwork.setOrderSource(manager,worker,town,"town") && worker.getJobState().takesTownOrders(),"remote fireworks producer");
+            h.assertTrue(TownProductionNetwork.setOrderSource(manager,worker,town,"town") && worker.getJobState().takesTownOrders(),"replay is idempotent");
+            h.assertTrue(!TownProductionNetwork.setOrderSource(manager,worker,town,"invalid") && worker.getJobState().takesTownOrders(),"invalid mode");
+            worker.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WORKER);
+            h.assertTrue(TownProductionNetwork.setOrderSource(manager,worker,town,"personal") && !worker.getJobState().takesTownOrders(),"remote workshop producer");
+            worker.changeProfession(com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR);
+            h.assertTrue(worker.getIdentity().profession()==com.bmf.bmfstown.entity.profile.ProfessionType.WARRIOR,"authoritative reassignment");
+            h.assertTrue(!TownProductionNetwork.setOrderSource(manager,worker,town,"town") && !worker.getJobState().takesTownOrders(),"not a production profession before sync");
+            worker.syncClient();
+            h.assertTrue(!TownProductionNetwork.setOrderSource(manager,worker,town,"town") && !worker.getJobState().takesTownOrders(),"not a production profession after sync");
+            h.succeed();
+        }finally{data.remove(town.id().toString(),null);}
+    }
+
+    @GameTest(template = "fireworkstests.room13x6x11", batch = "townProduction")
     public static void ordinaryEquipmentShortages(GameTestHelper h) {
         var level=h.getLevel();
         var catalog=com.bmf.bmfstown.entity.profile.WorkshopCrafts.catalog(level.getServer().getRecipeManager(),level.registryAccess())

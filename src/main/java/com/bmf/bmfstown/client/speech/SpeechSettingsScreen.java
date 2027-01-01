@@ -14,7 +14,7 @@ import net.minecraft.network.chat.Component;
 import java.util.Locale;
 
 /** Native controls retain keyboard navigation, narration, reverse cycling and mouse-wheel support. */
-public final class SpeechSettingsScreen extends Screen {
+public final class SpeechSettingsScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.LocalCloseControl {
     private final Screen parent;
     private CycleButton<SpeechSettings.Mode> mode;
     private CycleButton<Integer> subtitleSeconds, bubbleSeconds, limit;
@@ -58,7 +58,7 @@ public final class SpeechSettingsScreen extends Screen {
         arrow = toggle(right, top + 3 * step, half, "arrow", s.showArrow());
         heightHint = toggle(left, top + 4 * step, half, "height", s.showHeight());
         recent = toggle(right, top + 4 * step, half, "recent", s.recentEnabled());
-        addRenderableWidget(Button.builder(tr("history"), button -> minecraft.setScreen(new SpeechHistoryScreen(this)))
+        addRenderableWidget(Button.builder(tr("history"), button -> minecraft.setScreen(parent instanceof SpeechHistoryScreen ? parent : new SpeechHistoryScreen(this)))
                 .bounds(left, top + 5 * step + 6, half, 20).build());
         addRenderableWidget(Button.builder(tr("defaults"), button -> {
             saveFailed = !SpeechSettings.apply(SpeechSettings.DEFAULTS);

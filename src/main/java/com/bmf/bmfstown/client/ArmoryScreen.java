@@ -62,11 +62,13 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
     private BookkeepingDeskScreen deskParent;
     private GuardDesk equipmentParent;
     void fromEquipment(GuardDesk screen){equipmentParent=screen;discardConfirmed=false;}
-    void closeService(){
+    void closeService(Screen owner){
+        var game = Minecraft.getInstance();
+        if (!ownsActivePage(game, owner)) return;
         equipmentParent=null;
         if(deskParent!=null)deskParent.backFromService();
-        else if(returnPoint!=null)returnPoint.reopen(this);
-        else super.onClose();
+        else if(returnPoint!=null)returnPoint.reopen(owner);
+        else game.setScreen(null);
     }
     private CompoundTag snapshot = new CompoundTag();
     private final Set<UUID> selected = new LinkedHashSet<>();
@@ -161,10 +163,22 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             else if (receiver instanceof DraftConfirmation confirmation) receiver = confirmation.armory;
             else break;
         }
-        if (receiver instanceof GuardDesk desk && desk.host.entity == packet.entity()) {
-            if (receiver == game.screen || !packet.data().getBoolean("SessionEnded")) desk.receive(packet.data());
-        } else if (receiver instanceof ArmoryScreen screen && screen.entity == packet.entity()) {
-            screen.receiveSnapshot(packet.data());
+        ArmoryScreen session = receiver instanceof GuardDesk desk ? desk.host
+                : receiver instanceof ArmoryScreen armory ? armory : null;
+        if (session == null || session.entity != packet.entity()) return;
+        CompoundTag reply = packet.data();
+        // Several service entries share an entity key. Never mix two towns' inventories.
+        if (reply.hasUUID("TownId") && session.snapshot.hasUUID("TownId")
+                && !reply.getUUID("TownId").equals(session.snapshot.getUUID("TownId"))) return;
+        if (receiver instanceof GuardDesk desk) {
+            if (receiver != game.screen && reply.getBoolean("SessionEnded")) return;
+            desk.receive(reply);
+        } else session.receiveSnapshot(reply);
+        if (game.screen instanceof ArmoryPicker picker && picker.parentScreen() == receiver) {
+            if (reply.contains("Options", Tag.TAG_LIST) && reply.contains("Residents", Tag.TAG_LIST))
+                picker.updateStock(session.countsFor(picker.slotKey()), session.stockComplete());
+            else if (reply.getBoolean("Rejected") && "read".equals(reply.getString("Reply")))
+                game.setScreen(receiver);
         }
     }
 
@@ -481,11 +495,25 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
         feedbackError = false;
     }
 
+    // A service session can be backed by this screen without ever displaying it.
+    private boolean ownsActivePage(Minecraft game, Screen page) {
+        return game.screen == page && (page == this || page instanceof GuardDesk desk && desk.host == this);
+    }
+
     void pick(Screen parent,String slot,String initial,java.util.function.Consumer<String> accept){
+        Minecraft game = Minecraft.getInstance();
+        if (!ownsActivePage(game, parent) || game.player == null || game.level == null) return;
+        game.setScreen(new ArmoryPicker(parent, slot, countsFor(slot), stockComplete(), initial, accept));
+    }
+
+    private Map<String, Integer> countsFor(String slot) {
         var counts = new LinkedHashMap<String, Integer>();
         for (Option option : options.getOrDefault(slot, List.of())) counts.put(option.id(), option.count());
-        boolean stockComplete = !snapshot.contains("StockComplete") || snapshot.getBoolean("StockComplete");
-        minecraft.setScreen(new ArmoryPicker(parent, slot, counts, stockComplete, initial, accept));
+        return counts;
+    }
+
+    private boolean stockComplete(){
+        return !snapshot.contains("StockComplete") || snapshot.getBoolean("StockComplete");
     }
 
     private void toggleRepair(CompoundTag row) {
@@ -951,7 +979,7 @@ public final class ArmoryScreen extends Screen implements ResidentReturn.Source,
             dirty=false;discardConfirmed=false;applySnapshot(snapshot,false);
         }
         if(equipmentParent!=null){minecraft.setScreen(equipmentParent);return;}
-        closeService();
+        closeService(this);
     }
 
     @Override public void exitAll() {

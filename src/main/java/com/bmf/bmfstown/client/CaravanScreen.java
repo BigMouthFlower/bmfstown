@@ -93,7 +93,7 @@ public final class CaravanScreen extends Screen implements UiNavigation.LocalClo
     }
 
     private Button button(int left, int top, int size, Component caption, boolean enabled, Runnable action) {
-        var button = Button.builder(caption, b -> action.run()).bounds(x + left, y + top, size, 18).build(UiButton.painter(THEME));
+        var button = Button.builder(caption, b -> action.run()).bounds(x + left, y + top, size, 18).build(com.bmf.bmfstown.client.ui.JournalArt.painter("plain"));
         if (font.width(caption) > size - 4) button.setTooltip(Tooltip.create(caption));
         button.active = enabled && (!waiting || caption.equals(t("leave")));
         return addRenderableWidget(button);

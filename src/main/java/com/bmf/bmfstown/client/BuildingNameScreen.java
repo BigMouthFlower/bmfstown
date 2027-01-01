@@ -47,14 +47,10 @@ import java.util.List;
  * <p>修法：<b>状态全部实例化</b>，并且只留两个静态工厂方法，删掉无参构造。
  * 现在没有任何一条路径能构造出"带着上一次用途"的屏——想构造就必须说清楚用途。
  */
-public class BuildingNameScreen extends Screen {
+public class BuildingNameScreen extends Screen implements UiNavigation.PaperNavigation {
 
-    private static final int W = 268;
-    private static final int H = 190;
-    private static final int PAD = 12;
-    private static final int LINE_H = 11;
-    private static final int TITLE_H = 25;
-    private static final int FIELD_H = 18;
+    private HandbookPaper paper;
+    private static Component ledger(String key) { return Component.translatable("gui.bmfstown.ledger." + key); }
 
     /** 这个屏是干什么用的——决定提交哪个包。 */
     public enum Purpose {
@@ -123,39 +119,28 @@ public class BuildingNameScreen extends Screen {
 
     @Override
     protected void init() {
-        int cx = this.width / 2;
-        int top = (height - H) / 2;
-
-        String nameDraft = nameBox == null ? prefillName : nameBox.getValue();
-        String storyDraft = storyBox == null ? prefillStory : storyBox.getValue();
-        boolean editingStory = storyBox != null && storyBox.isFocused();
-        nameBox = new EditBox(this.font, cx - W / 2 + PAD, top + TITLE_H + 14,
-                W - PAD * 2, FIELD_H,
-                Component.translatable("gui.bmfstown.handbook.name_label"));
-        nameBox.setMaxLength(Building.MAX_NAME_LENGTH);
-        nameBox.setValue(nameDraft);
-        nameBox.setHint(Component.translatable("gui.bmfstown.building.name_hint"));
-        addRenderableWidget(nameBox);
-
-        storyBox = new EditBox(this.font, cx - W / 2 + PAD, top + TITLE_H + 54,
-                W - PAD * 2, FIELD_H,
-                Component.translatable("gui.bmfstown.building.story_label"));
-        storyBox.setMaxLength(Building.MAX_STORY_LENGTH);
-        storyBox.setValue(storyDraft);
-        storyBox.setHint(Component.translatable("gui.bmfstown.building.story_hint"));
-        addRenderableWidget(storyBox);
-
-        setInitialFocus(editingStory ? storyBox : nameBox);
-
-        int btnY = top + H - 31;
-        addRenderableWidget(Button.builder(
-                        Component.translatable("gui.bmfstown.building.confirm_save"),
-                        b -> save())
-                .bounds(cx - 100, btnY, 96, 20).build());
-        addRenderableWidget(Button.builder(
-                        Component.translatable("gui.bmfstown.building.confirm_cancel"),
-                        b -> onClose())
-                .bounds(cx + 4, btnY, 96, 20).build());
+        paper = HandbookPaper.fit(width, height);
+        int right=paper.right(), body=paper.body(), col=paper.column();
+        if (purpose != Purpose.EDIT_SHAPE) {
+            String nameDraft=nameBox==null?prefillName:nameBox.getValue();
+            String storyDraft=storyBox==null?prefillStory:storyBox.getValue();
+            boolean wasStory=storyBox!=null && storyBox.isFocused();
+            nameBox=addRenderableWidget(new PaperEditBox(font,right,body+25,col,18,Component.translatable("gui.bmfstown.handbook.name_label")));
+            nameBox.setMaxLength(Building.MAX_NAME_LENGTH);
+            nameBox.setValue(nameDraft);
+            nameBox.setHint(Component.translatable("gui.bmfstown.building.name_hint"));
+            storyBox=addRenderableWidget(new PaperEditBox(font,right,body+70,col,18,Component.translatable("gui.bmfstown.building.story_label")));
+            storyBox.setMaxLength(Building.MAX_STORY_LENGTH);
+            storyBox.setValue(storyDraft);
+            storyBox.setHint(Component.translatable("gui.bmfstown.building.story_hint"));
+            setInitialFocus(wasStory?storyBox:nameBox);
+        }
+        int half=(col-6)/2;
+        addRenderableWidget(Button.builder(Component.translatable("gui.bmfstown.building.confirm_cancel"),b->onClose())
+            .bounds(right,paper.foot()-15,half,18).build(com.bmf.bmfstown.client.ui.JournalArt.painter("plain")));
+        Component ok=purpose==Purpose.CREATE?Component.translatable("gui.bmfstown.building.confirm_save"):ledger("save");
+        addRenderableWidget(Button.builder(ok,b->save()).bounds(right+col-half,paper.foot()-15,half,18)
+            .build(com.bmf.bmfstown.client.ui.JournalArt.painter("main")));
     }
 
     /**
@@ -165,8 +150,8 @@ public class BuildingNameScreen extends Screen {
      * 读到了一份过期的值，于是确认发错包、永远落不了档。
      */
     private void save() {
-        String name = nameBox == null ? "" : nameBox.getValue().strip();
-        String story = storyBox == null ? "" : storyBox.getValue().strip();
+        String name = nameBox == null ? prefillName : nameBox.getValue().strip();
+        String story = storyBox == null ? prefillStory : storyBox.getValue().strip();
         switch (purpose) {
             case EDIT_PROFILE -> {
                 if (profileBuildingId != null && !profileBuildingId.isEmpty()) {
@@ -179,49 +164,51 @@ public class BuildingNameScreen extends Screen {
             case CREATE, EDIT_SHAPE ->
                     ModNetworking.sendToServer(new ModNetworking.BuildingConfirmPayload(name, story));
         }
-        onClose();
-    }
-
-    @Override
-    public void onClose() {
-        // ⚠ 不取消会话、不清工作集。Esc 只是"这次不填名字"，
-        // 玩家再潜行右键还能弹回来。丢工作集是不可接受的。
         UiNavigation.back(minecraft, parent);
     }
 
-    @Override
-    public void renderBackground(GuiGraphics gfx, int mx, int my, float tick) {
-        super.renderBackground(gfx, mx, my, tick);
-        int cx = width / 2;
-        int top = (height - H) / 2;
-        int left = cx - W / 2 + PAD;
-        UiStyle.frame(gfx, cx - W / 2, top, W, H);
-        gfx.drawString(font, title, cx - font.width(title) / 2, top + 10, UiStyle.TITLE, false);
-        UiStyle.rule(gfx, left, top + 22, W - 2 * PAD);
-        gfx.drawString(font, I18n.get("gui.bmfstown.handbook.name_label"),
-                left, top + TITLE_H + 2, UiStyle.INK, false);
-        gfx.drawString(font, I18n.get("gui.bmfstown.building.story_label"),
-                left, top + TITLE_H + 42, UiStyle.INK, false);
+    @Override public void onClose() {
+        if (purpose != Purpose.EDIT_PROFILE && BuildingPreviewClient.isSessionActive())
+            ModNetworking.sendToServer(new ModNetworking.BuildingScanPayload(0L,
+                ModNetworking.BuildingScanPayload.ACTION_EXIT,(byte)-1));
+        UiNavigation.back(minecraft,parent);
+    }
 
-        // 描述折行预览：让玩家看到"这段话最终长什么样"
-        String story = storyBox == null ? "" : storyBox.getValue();
-        if (!story.isEmpty()) {
-            List<net.minecraft.util.FormattedCharSequence> lines =
-                    this.font.split(Component.literal(story), W - PAD * 2);
-            int y = top + TITLE_H + 78;
-            for (int i = 0; i < lines.size() && i < 4; i++) {
-                gfx.drawString(this.font, lines.get(i), cx - W / 2 + PAD, y, UiStyle.INK_MUTED, false);
-                y += LINE_H;
-            }
+    @Override public void renderBackground(GuiGraphics g,int mx,int my,float t) {
+        g.fillGradient(0,0,width,height,0x80110c09,0x9f130d09);
+        paper.draw(g);
+        int l=paper.left(), r=paper.right(), b=paper.body(), w=paper.column(), y=paper.top()+4;
+        g.drawString(font,Component.translatable("gui.bmfstown.handbook.buildings"),l,y,UiStyle.TITLE,false);
+        Component heading=switch(purpose){
+            case CREATE -> title;
+            case EDIT_PROFILE -> Component.translatable("gui.bmfstown.handbook.edit_info");
+            case EDIT_SHAPE -> Component.translatable("gui.bmfstown.handbook.edit_shape");
+        };
+        g.drawString(font,heading,r,y,UiStyle.TITLE,false);
+        String town=parent instanceof TownHandbookScreen handbook?handbook.selectedTownName():
+            TownHandbookClient.towns().stream().filter(it->it.id().toString().equals(BuildingPreviewClient.sessionTownId()))
+                .map(TownHandbookClient.TownView::name).findFirst().orElse("");
+        g.drawString(font,font.plainSubstrByWidth(town,w),l,b+10,UiStyle.INK,false);
+        int cy=b+76;
+        g.drawString(font,ledger("section"),l,cy,UiStyle.TITLE,false);
+        g.drawWordWrap(font,Component.translatable("hud.bmfstown.building.scroll_hint"),l,cy+16,w,UiStyle.INK_MUTED);
+        g.drawWordWrap(font,ledger("cancel_slot"),l,cy+52,w,UiStyle.INK_MUTED);
+        if(purpose==Purpose.EDIT_SHAPE){
+            g.drawWordWrap(font,ledger("confirm_shape"),r,b+14,w,UiStyle.INK);
+            g.drawWordWrap(font,ledger("cancel_shape"),r,b+42,w,UiStyle.INK_MUTED);
+            g.drawWordWrap(font,Component.translatable("gui.bmfstown.handbook.editing_count",
+                    BuildingPreviewClient.editCellCount(),BuildingPreviewClient.editSizeText()),l,b+33,w,UiStyle.INK_MUTED);
+        }else {
+            g.drawString(font,Component.translatable("gui.bmfstown.handbook.name_label"),r,b+12,UiStyle.INK,false);
+            g.drawString(font,Component.translatable("gui.bmfstown.building.story_label"),r,b+57,UiStyle.INK,false);
+
         }
-
-        UiStyle.rule(gfx, left, top + H - 38, W - 2 * PAD);
     }
 
     /** 回车 = 保存（玩家在名字框里敲完直接回车，符合直觉）。 */
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if ((nameBox.isFocused() || storyBox.isFocused())
+        if (nameBox != null && (nameBox.isFocused() || storyBox.isFocused())
                 && (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER
                 || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER)) {
             save();

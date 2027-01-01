@@ -6,7 +6,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
 
 /** Open ledger. The leather, stitched binding and outer corners stay at resource pixel scale. */
-record HandbookPaper(int x, int y, int width, int height) {
+public record HandbookPaper(int x, int y, int width, int height) {
     private static final ResourceLocation LEDGER = texture("town_ledger");
     private static final ResourceLocation CURL = texture("town_page_curl");
     private static final ResourceLocation CAMERA = texture("town_camera");
@@ -18,24 +18,24 @@ record HandbookPaper(int x, int y, int width, int height) {
         return ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID, "textures/gui/" + name + ".png");
     }
 
-    static HandbookPaper fit(int screenWidth, int screenHeight) {
+    public static HandbookPaper fit(int screenWidth, int screenHeight) {
         int w = Math.min(416, screenWidth - 8) & ~1;
         int h = Math.min(254, screenHeight - 16);
         return new HandbookPaper((screenWidth - w) / 2, (screenHeight - h) / 2, w, h);
     }
 
-    int left() { return x + 20; }
-    int right() { return x + width / 2 + 13; }
-    int column() { return width / 2 - 33; }
-    int top() { return y + 17; }
-    int body() { return top() + 21; }
-    int foot() { return y + height - 37; }
+    public int left() { return x + 20; }
+    public int right() { return x + width / 2 + 13; }
+    public int column() { return width / 2 - 33; }
+    public int top() { return y + 17; }
+    public int body() { return top() + 21; }
+    public int foot() { return y + height - 37; }
 
     // The ink and pointer rectangle both use these origins. A closed edge has no button.
     int curlX(boolean next) { return x + (next ? width - 9 - CURL_WIDTH : 9); }
     int curlY() { return y + height - 12 - CURL_HEIGHT; }
 
-    void draw(GuiGraphics g) {
+    public void draw(GuiGraphics g) {
         g.fill(x + 6, y + 7, x + width - 3, y + height + 3, 0x630e0905);
         g.fill(x + width - 3, y + 9, x + width + 2, y + height - 2, 0x550e0905);
         int[] dx = {0, 32, width / 2 - 11, width / 2 + 11, width - 32, width};

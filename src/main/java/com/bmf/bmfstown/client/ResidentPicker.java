@@ -1,6 +1,8 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiScroll;
 import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.gui.GuiGraphics;
@@ -18,7 +20,10 @@ import java.util.function.Predicate;
 
 /** The two resident-to-resident selectors share sorting, focus, scrolling and back navigation. */
 abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
-    private static final int WIDTH = 234, HEIGHT = 211, ROW = 16, VISIBLE = 7, COL = 107;
+    private static final int HEIGHT = 211, ROW = 16, VISIBLE = 7;
+    private int panelWidth(){return 234;}
+    private int colWidth(){return 107;}
+    String practiceTitle(){return "";}
     private final ResidentReturn previous;
     final int observer;
     private final int mode;
@@ -26,6 +31,18 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
     private final String hint;
     private int sortBy, first, x, y;
     private int selectedId = -1;
+    private int listGrab=-1;
+    private int railX(){return mode==4?x+413:x+panelWidth()-9;}
+    private int rowHeight(){return mode==4?18:ROW;}
+    private List<TownHandbookClient.TownView> requestedFrom;
+    private List<TownHandbookClient.TownView> cachedSnapshot;
+    private TownHandbookClient.MemberView author;
+    private List<TownHandbookClient.MemberView> cachedRows=List.of();
+    private net.minecraft.locale.Language cachedLanguage;
+    private int cachedSort=-1;
+    private boolean cachedDescending;
+    private final net.minecraft.world.item.ItemStack manuscriptIcon;
+    private UiScroll bar(int count){return UiScroll.of(rowTop(),rowHeight()*VISIBLE,VISIBLE,count,first);}
     private boolean descending, requested;
     private Button back;
 
@@ -33,6 +50,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
                    Predicate<TownHandbookClient.MemberView> eligible) {
         super(Component.translatable(label + ".title"));
         this.hint = label + ".hint";
+        manuscriptIcon=mode==4?com.bmf.bmfstown.ModItems.WRITING_BOOK.get().getDefaultInstance():net.minecraft.world.item.ItemStack.EMPTY;
         this.previous = previous;
         this.observer = observer;
         this.mode = mode;
@@ -46,57 +64,68 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
 
     @Override
     protected void init() {
-        x = (width - WIDTH) / 2;
+        x = (width - panelWidth()) / 2;
         y = (height - HEIGHT) / 2;
+        if(mode==4){x=(width-476)/2;y=(height-286)/2;}
         back = addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> onClose())
-                .bounds(width / 2 - 48, y + HEIGHT - 28, 96, 20).build());
+                .bounds(mode==4?x+273:width/2-48,mode==4?y+216:y+HEIGHT-28,96,mode==4?17:20).build(com.bmf.bmfstown.client.ui.JournalArt.painter("plain")));
         if (!requested) {
             requested = true;
+            requestedFrom = TownHandbookClient.towns();
             ModNetworking.sendToServer(new ModNetworking.HandbookRequestPayload());
         }
     }
 
     private List<TownHandbookClient.MemberView> members() {
-        for (var town : TownHandbookClient.towns()) {
-            if (town.members().stream().noneMatch(m -> m.entityId() == observer)) continue;
+        if(mode==4 && TownHandbookClient.towns()==requestedFrom)return List.of();
+        var snapshot=TownHandbookClient.towns();
+        var language=net.minecraft.locale.Language.getInstance();
+        if(snapshot==cachedSnapshot && cachedSort==sortBy && cachedDescending==descending && cachedLanguage==language)return cachedRows;
+        cachedSnapshot=snapshot;cachedSort=sortBy;cachedDescending=descending;cachedLanguage=language;
+        author=null;
+        for (var town : snapshot) {
+            author=town.members().stream().filter(m->m.entityId()==observer).findFirst().orElse(null);
+            if(author==null)continue;
             Comparator<TownHandbookClient.MemberView> order = Comparator.comparing(
                     m -> sortBy == 0 ? m.name() : profession(m), String.CASE_INSENSITIVE_ORDER);
-            return town.members().stream().filter(m -> m.entityId() != observer).filter(eligible)
+            return cachedRows=town.members().stream().filter(m -> m.entityId() != observer).filter(eligible)
                     .sorted(descending ? order.reversed() : order).toList();
         }
-        return List.of();
+        return cachedRows=List.of();
     }
 
     private static String profession(TownHandbookClient.MemberView m) {
         return I18n.get("profession.bmfstown." + m.professionId());
     }
 
-    private int headerY() { return y + 23; }
-    private int rowTop() { return headerY() + ROW + 1; }
+    private int headerY() { return mode==4?y+63:y+23; }
+    private int rowTop() { return mode==4?y+83:headerY()+ROW+1; }
     private int column(double mx) {
-        if (mx < x + 9 || mx >= x + 9 + 2 * COL) return -1;
-        return (int)(mx - x - 9) / COL;
+        if (mode==4) return mx>=x+226 && mx<x+331?0:mx>=x+334 && mx<x+416?1:-1;
+        if (mx < x + 9 || mx >= x + 9 + 2 * colWidth()) return -1;
+        return (int)(mx - x - 9) / colWidth();
     }
 
     private int item(double mx, double my) {
-        if (column(mx) < 0 || my < rowTop() || my >= rowTop() + VISIBLE * ROW) return -1;
-        return first + (int)(my - rowTop()) / ROW;
+        if ((mode==4 ? mx<x+226 || mx>=x+413 : column(mx)<0) || my < rowTop() || my >= rowTop() + VISIBLE * rowHeight()) return -1;
+        return first + (int)(my - rowTop()) / rowHeight();
     }
 
     private void text(GuiGraphics g, String label, int left, int top, int color) {
-        String t = font.width(label) > COL - 9 ? font.plainSubstrByWidth(label, COL - 9 - font.width("…")) + "…" : label;
+        String t = font.width(label) > colWidth() - 9 ? font.plainSubstrByWidth(label, colWidth() - 9 - font.width("…")) + "…" : label;
         g.drawString(font, t, left + 4, top + 4, color, false);
     }
 
     @Override
     public void render(GuiGraphics g, int mx, int my, float dt) {
         renderBackground(g, mx, my, dt);
-        INVENTORY.frame(g, x, y, WIDTH, HEIGHT);
-        g.drawString(font, title, width / 2 - font.width(title) / 2, y + 9, INVENTORY.title(), false);
-        INVENTORY.well(g, x + 8, headerY() - 1, 2 * COL + 4, ROW * (VISIBLE + 1) + 3);
+        if(mode==4){renderPractice(g,mx,my,dt);return;}
+        INVENTORY.frame(g,x,y,panelWidth(),HEIGHT);
+        g.drawString(font, title, width/2-font.width(title)/2, y + 9, INVENTORY.title(), false);
+        INVENTORY.well(g, x + 8, headerY() - 1, 2 * colWidth() + 4, ROW * (VISIBLE + 1) + 3);
         for (int i = 0; i < 2; i++) {
-            int left = x + 9 + COL * i;
-            INVENTORY.row(g, left, headerY(), COL, ROW, column(mx) == i && my >= headerY()
+            int left = x + 9 + colWidth() * i;
+            INVENTORY.row(g, left, headerY(), colWidth(), ROW, column(mx) == i && my >= headerY()
                     && my < headerY() + ROW, sortBy == i);
             String label = I18n.get(i == 0 ? "gui.bmfstown.handbook.member_name"
                     : "gui.bmfstown.handbook.member_prof");
@@ -108,34 +137,86 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
         first = Mth.clamp(first, 0, max);
         int hover = item(mx, my);
         Component tooltip = null;
-        g.fill(x + 9, rowTop(), x + 9 + COL * 2, rowTop() + VISIBLE * ROW, INVENTORY.surface());
+        g.fill(x + 9, rowTop(), x + 9 + colWidth() * 2, rowTop() + VISIBLE * ROW, INVENTORY.surface());
         for (int i = first; i < Math.min(first + VISIBLE, entries.size()); i++) {
             var m = entries.get(i);
             int top = rowTop() + (i - first) * ROW;
-            INVENTORY.row(g, x + 9, top, COL * 2, ROW, i == hover, selectedId == m.entityId());
+            INVENTORY.row(g, x + 9, top, colWidth() * 2, ROW, i == hover, selectedId == m.entityId());
             text(g, m.name(), x + 9, top, INVENTORY.ink());
-            text(g, profession(m), x + 9 + COL, top, INVENTORY.muted());
-            if (i == hover && (font.width(m.name()) > COL - 9 || font.width(profession(m)) > COL - 9)) {
+            text(g, profession(m), x + 9 + colWidth(), top, INVENTORY.muted());
+            if (i == hover && (font.width(m.name()) > colWidth() - 9 || font.width(profession(m)) > colWidth() - 9)) {
                 tooltip = Component.literal(m.name() + " · " + profession(m));
             }
         }
-        if (max > 0) {
-            int h = Math.max(6, ROW * VISIBLE * VISIBLE / entries.size());
-            int yy = rowTop() + (ROW * VISIBLE - h) * first / max;
-            g.fill(x + WIDTH - 11, yy, x + WIDTH - 9, yy + h, INVENTORY.muted());
-        }
+        JournalArt.scroll(g,railX(),bar(entries.size()));
         if (entries.isEmpty()) {
-            Component empty = Component.translatable(mode == 4 ? "gui.bmfstown.practice.empty"
-                    : "gui.bmfstown.resident.stats.none");
-            g.drawWordWrap(font, empty, x + 17, rowTop() + 40, WIDTH - 34, INVENTORY.muted());
+            Component empty = Component.translatable("gui.bmfstown.resident.stats.none");
+            g.drawWordWrap(font, empty, x + 17, rowTop() + 40, panelWidth() - 34, INVENTORY.muted());
         }
-        var lines = font.split(Component.translatable(hint), WIDTH - 18);
+        var lines = font.split(Component.translatable(hint), panelWidth() - 18);
         for (int i = 0; i < lines.size(); i++) {
             var line = lines.get(i);
-            g.drawString(font, line, width / 2 - font.width(line) / 2, y + 157 + i * 11, INVENTORY.muted(), false);
+            g.drawString(font, line, width/2-font.width(line)/2, y + 157 + i * 11, INVENTORY.muted(), false);
         }
         back.render(g, mx, my, dt);
-        if (tooltip != null) g.renderTooltip(font, font.split(tooltip, WIDTH - 20), mx, my);
+        if (tooltip != null) g.renderTooltip(font, font.split(tooltip, panelWidth() - 20), mx, my);
+    }
+
+    private String fit(String value,int width){
+        return font.width(value)<=width?value:font.plainSubstrByWidth(value,width-font.width("…"))+"…";
+    }
+
+    private void renderPractice(GuiGraphics g,int mx,int my,float dt){
+        com.bmf.bmfstown.client.ui.Art10.draw(g,"plates/bindery",x,y,476,286);
+        int ink=ResidentJournalPaper.INK, muted=ResidentJournalPaper.MUTED;
+        String scholar=I18n.get("profession.bmfstown.scholar");
+        g.drawString(font,scholar,x+238-font.width(scholar)/2,y+17,ink,false);
+        String manuscript=I18n.get("gui.bmfstown.practice.manuscript");
+        g.drawString(font,manuscript,x+53,y+48,ink,false);
+        ResidentJournalPaper.rule(g,x+58+font.width(manuscript),y+52,Math.max(0,134-font.width(manuscript)));
+        String draft=practiceTitle();
+        Component tip=null;
+        if(!draft.isBlank()){
+            g.renderItem(manuscriptIcon,x+53,y+64);
+            g.drawString(font,fit(draft,116),x+74,y+68,ink,false);
+            if(mx>=x+53&&mx<x+191&&my>=y+64&&my<y+81&&font.width(draft)>116)tip=Component.literal(draft);
+        }
+        ResidentJournalPaper.rule(g,x+53,y+91,137);
+        boolean loading=!TownHandbookClient.hasSnapshot() || TownHandbookClient.towns()==requestedFrom;
+        var entries=members();
+        var source=loading?null:author;
+        if(source!=null){
+            ResidentPortrait.drawFace(g,source.skinId(),x+53,y+110,16);
+            g.drawString(font,fit(source.name(),116),x+76,y+110,ink,false);
+            g.drawString(font,fit(profession(source),116),x+76,y+126,muted,false);
+            if(mx>=x+53&&mx<x+191&&my>=y+108&&my<y+137&&font.width(source.name())>116)tip=Component.literal(source.name());
+        }
+        g.drawString(font,title,x+226,y+48,ink,false);
+        ResidentJournalPaper.rule(g,x+231+font.width(title),y+52,Math.max(0,185-font.width(title)));
+        for(int i=0;i<2;i++){
+            int left=x+(i==0?226:334),w=i==0?105:82;
+            boolean active=sortBy==i;
+            String label=I18n.get(i==0?"gui.bmfstown.handbook.member_name":"gui.bmfstown.handbook.member_prof")
+                +(active?(descending?" ▼":" ▲"):"");
+            JournalArt.button(g,left,headerY(),w,16,column(mx)==i && my>=headerY() && my<headerY()+16,true,active?"main":"plain");
+            g.drawCenteredString(font,label,left+w/2,headerY()+4,0xffffeed6);
+        }
+        first=Mth.clamp(first,0,Math.max(0,entries.size()-VISIBLE));
+        int hover=item(mx,my);
+        for(int i=first;i<Math.min(entries.size(),first+VISIBLE);i++){
+            var m=entries.get(i);int top=rowTop()+(i-first)*rowHeight();
+            ResidentJournalPaper.strip(g,x+226,top,187,rowHeight(),i==hover,selectedId==m.entityId());
+            ResidentPortrait.drawFace(g,m.skinId(),x+229,top+4,10);
+            String job=profession(m);
+            g.drawString(font,fit(m.name(),87),x+244,top+5,ink,false);
+            g.drawString(font,fit(job,70),x+337,top+5,muted,false);
+            if(i==hover&&(font.width(m.name())>87||font.width(job)>70))tip=Component.literal(m.name()+" · "+job);
+        }
+        if(entries.size()>VISIBLE)JournalArt.scroll(g,railX(),bar(entries.size()));
+        if(entries.isEmpty())g.drawWordWrap(font,Component.translatable(loading?"gui.bmfstown.handbook.loading":"gui.bmfstown.practice.empty"),x+229,y+100,178,muted);
+        else g.drawWordWrap(font,Component.translatable(hint),x+53,y+182,141,muted);
+        back.render(g,mx,my,dt);
+        if(tip!=null)g.renderTooltip(font,font.split(tip,180),mx,my);
     }
 
     private void inspect(int id) {
@@ -150,6 +231,10 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             return true;
         }
         if (button == 0) {
+            UiScroll track=bar(members().size());
+            if(mx>=railX()-(mode==4?0:1) && mx<railX()+5 && track.contains(my)){
+                listGrab=track.grab(my);first=track.drag(my,listGrab);return true;
+            }
             int col = column(mx);
             if (col >= 0 && my >= headerY() && my < headerY() + ROW) {
                 descending = sortBy != col || !descending;
@@ -166,6 +251,15 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             }
         }
         return super.mouseClicked(mx, my, button);
+    }
+
+    @Override public boolean mouseDragged(double mx,double my,int button,double dx,double dy){
+        if(button==0&&listGrab>=0){first=bar(members().size()).drag(my,listGrab);return true;}
+        return super.mouseDragged(mx,my,button,dx,dy);
+    }
+    @Override public boolean mouseReleased(double mx,double my,int button){
+        if(button==0)listGrab=-1;
+        return super.mouseReleased(mx,my,button);
     }
 
     @Override

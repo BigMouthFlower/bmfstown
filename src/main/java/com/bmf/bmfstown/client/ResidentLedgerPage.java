@@ -17,24 +17,9 @@ import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 final class ResidentLedgerPage extends ResidentPage {
     ResidentLedgerPage(ResidentScreen host) { super(host); }
 
-    private static final int STATS_VISIBLE = ResidentMenu.STATS_VISIBLE_ROWS;
-
-    private static final int STATS_GUI_HEIGHT = ResidentMenu.STATS_GUI_HEIGHT;
-
-    private boolean statsExperienceMode = false;
     private StoryPanel story;
     private int[] storyButton;
     StoryPanel storyPanel() { return story; }
-
-    /** 当前经历页码（0 起；服务端回包会夹紧到有效范围）。 */
-    private int statsExperiencePage = 0;
-
-    /** "经历"/"返回"按钮热区（渲染时更新；null = 本帧无）。 */
-    private int[] statsModeBtnRel;
-
-    /** 经历翻页按钮热区。 */
-    private int[] statsPrevBtnRel;
-    private int[] statsNextBtnRel;
 
     @Override int preferredHeight() { return 264; }
 
@@ -42,13 +27,11 @@ final class ResidentLedgerPage extends ResidentPage {
     void enter() {
         if (menu.getResident() == null) return;
         int id = menu.getResident().getId();
-        ModNetworking.sendToServer(statsExperienceMode
-                ? new ModNetworking.LedgerRequestPayload(id, statsExperiencePage)
-                : new ModNetworking.LedgerRequestPayload(id));
+        ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(id));
     }
 
     @Override public void resize() {
-        storyButton = statsModeBtnRel = statsPrevBtnRel = statsNextBtnRel = null;
+        storyButton = null;
         release();
     }
 
@@ -62,10 +45,7 @@ final class ResidentLedgerPage extends ResidentPage {
             story = null;
             return true;
         }
-        if (!statsExperienceMode) return false;
-        statsExperienceMode = false;
-        enter();
-        return true;
+        return false;
     }
 
     @Override
@@ -83,53 +63,24 @@ final class ResidentLedgerPage extends ResidentPage {
                     mouseX - host.leftPos(), mouseY - host.topPos(), () -> story = null);
             return;
         }
-        // ---- 标题右端的"经历"/"返回"文字按钮 ----
-        // 右对齐到面板内缘，名字先按可用宽度裁切——两人互不覆盖。
-        String modeLabel = this.statsExperienceMode
-                ? I18n.get("gui.bmfstown.resident.stats.back") : I18n.get("gui.bmfstown.resident.stats.history");
-        int modeW = this.font.width(modeLabel) + 8;
-        int modeH = 12;
-        int modeX = right - modeW;
-        int modeY = rowY - 1;
-        this.statsModeBtnRel = new int[]{modeX, modeY, modeW, modeH};
-        boolean modeHover = mouseX >= host.leftPos() + modeX
-                && mouseX < host.leftPos() + modeX + modeW
-                && mouseY >= host.topPos() + modeY
-                && mouseY < host.topPos() + modeY + modeH;
-        drawStatsMiniButton(gfx, modeX, modeY, modeW, modeH, modeLabel, modeHover, true);
-
+        String heading=I18n.get("gui.bmfstown.resident.tab.stats");
+        gfx.drawString(font,heading,left,rowY,INK,false);
+        rule(gfx,left+font.width(heading)+4,rowY+4,Math.max(0,right-left-font.width(heading)-4));
         storyButton = null;
         if (StoryPanel.supported()) {
             String title = I18n.get("story.bmfstown.open");
-            int w = font.width(title) + 8;
-            modeX -= w + 3;
-            storyButton = new int[]{modeX, modeY, w, modeH};
-            drawStatsMiniButton(gfx, modeX, modeY, w, modeH, title,
-                    host.buttonContains(storyButton, mouseX, mouseY), true);
+            int w = Math.max(84,font.width(title)+12);
+            storyButton = new int[]{right-w,BOTTOM-16,w,16};
+            com.bmf.bmfstown.client.ui.JournalArt.button(gfx,right-w,BOTTOM-16,w,16,
+                    host.buttonContains(storyButton,mouseX,mouseY),true,"main");
+            gfx.drawString(font,title,right-(w+font.width(title))/2,BOTTOM-12,0xfffdf3d4,false);
         }
-        // ---- 第 0 行：名字（这一页不画标题，名字就是标题） ----
-        String fullName = resident.getName().getString();
-        int nameSpace = Math.max(8, modeX - 4 - left);
-        String name = font.width(fullName) <= nameSpace ? fullName
-                : font.plainSubstrByWidth(fullName, Math.max(0, nameSpace - font.width("…"))) + "…";
-        statsNameWidth = name.equals(fullName) ? 0 : nameSpace;
-        gfx.drawString(this.font, name, left, rowY, INK, false);
-        // 用 ResidentMenu.STATS_ROW_H 而不是本类通用的 ROW_H：纵向的账
-        // （STATS_GUI_HEIGHT）是按 STATS_ROW_H 算的，绘制必须同源，
-        // 否则哪天有人调了 ROW_H，文字会溢出面板而高度断言照样绿。
         rowY += ResidentMenu.STATS_ROW_H;
 
         ModNetworking.LedgerDataPayload ledger = ClientLedgerState.of(resident.getId());
         if (ledger == null) {
             gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
                     left, rowY, MUTED, false);
-            return;
-        }
-
-        // ---- "经历"视图：同屏切换成按时间先后的个人经历 ----
-        // 不另开 Screen，菜单/槽位/关闭回跳全部沿用履历页。
-        if (this.statsExperienceMode) {
-            renderStatsExperienceText(gfx, ledger, rowY, left, right, mouseX, mouseY);
             return;
         }
 
@@ -184,7 +135,7 @@ final class ResidentLedgerPage extends ResidentPage {
         entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
 
 
-        int capacity = Math.max(1,(BOTTOM - rowY) / ResidentMenu.STATS_ROW_H);
+        int capacity = Math.max(1,(BOTTOM - 20 - rowY) / ResidentMenu.STATS_ROW_H);
         this.statsRailTop=rowY; this.statsCapacity=capacity;
         statMax = Math.max(0, entries.size()-capacity);
         statScroll = Mth.clamp(statScroll,0,statMax);
@@ -202,8 +153,8 @@ final class ResidentLedgerPage extends ResidentPage {
             rowY = drawLedgerRow(gfx, left, right, rowY, label, e.getValue());
             shown++;
         }
-        if (statMax>0) rail(gfx,scrollbarX()-host.leftPos(),statsRailTop,BOTTOM,
-                UiScroll.of(statsRailTop, BOTTOM-statsRailTop, statsCapacity,entries.size(),statScroll));
+        if (statMax>0) rail(gfx,scrollbarX()-host.leftPos(),statsRailTop,BOTTOM-20,
+                UiScroll.of(statsRailTop, BOTTOM-20-statsRailTop, statsCapacity,entries.size(),statScroll));
     }
 
     /** 画一行"标签 …… 数值"，返回下一行的 y。 */
@@ -228,109 +179,7 @@ final class ResidentLedgerPage extends ResidentPage {
         return rowY + ResidentMenu.STATS_ROW_H;
     }
 
-    /**
-     * 履历页的"经历"视图：按日期先后的个人经历。
-     *
-     * <p>数据只含服务端发来的当前页（至多
-     * {@link ModNetworking.LedgerRequestPayload#EXPERIENCE_PAGE_SIZE} 条），
-     * 日期已由服务端换算，长文本与故事页一样可滚动阅读。
-     */
-    private void renderStatsExperienceText(GuiGraphics gfx,
-            ModNetworking.LedgerDataPayload ledger, int rowY,
-            int left, int right, int mouseX, int mouseY) {
-        // 翻页期间不能用旧页内容冒充新页，也不让旧按钮继续叠发请求。
-        this.statsPrevBtnRel = null;
-        this.statsNextBtnRel = null;
-        int bottom = BOTTOM - 18;
-        rule(gfx, left, rowY+1, right-left);
-        rowY += 5;
-        if (ledger.experiencePage() != this.statsExperiencePage) {
-            gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.syncing"),
-                    left, rowY, MUTED, false);
-            return;
-        }
-        if (ledger.experienceTotal() <= 0) {
-            gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.stats.none"),
-                    left, rowY, MUTED, false);
-            return;
-        }
-
-        if (laidOutLedger != ledger || !experienceLines.matches(font, right - left)) {
-            laidOutLedger = ledger;
-            experienceScroll = 0;
-            experienceLines = new StoryPanel.Reading(font, right - left, UiTheme.PAPER);
-            for (var row : ledger.experiences()) {
-                var date = new TownCalendar.CalendarDate(row.year(), row.month(), row.day(), row.day() - 1);
-                String label = "gui.bmfstown.resident.stats." + (row.milestone() ? "milestone" : "event");
-                experienceLines.dates(date, row.deathDate(), label);
-                experienceLines.body(row.text(), INK);
-            }
-        }
-        maxExperienceScroll = experienceLines.draw(gfx, left, rowY, bottom - 3, experienceScroll);
-        experienceScroll = Mth.clamp(experienceScroll, 0, maxExperienceScroll);
-        drawStatsExperienceNav(gfx, mouseX, mouseY, ledger.experienceTotal());
-    }
-
-    private ModNetworking.LedgerDataPayload laidOutLedger;
-    private StoryPanel.Reading experienceLines;
-    private int experienceScroll, maxExperienceScroll, statsNameWidth, statScroll, statMax;
-    private int statsRailTop, statsCapacity, statsGrab=-1;
-
-    /** 当前经历总条数对应的页数（至少 1 页，避免除零/负页码）。 */
-    private static int statsExperiencePages(int total) {
-        int pageSize = ModNetworking.LedgerRequestPayload.EXPERIENCE_PAGE_SIZE;
-        return Math.max(1, (total + pageSize - 1) / pageSize);
-    }
-
-    /** 上一页 / 下一页 + 页码。 */
-    private void drawStatsExperienceNav(GuiGraphics gfx, int mouseX, int mouseY, int total) {
-        if (total <= 0) {
-            this.statsPrevBtnRel = null;
-            this.statsNextBtnRel = null;
-            return;
-        }
-        int pages = statsExperiencePages(total);
-        this.statsExperiencePage = Mth.clamp(this.statsExperiencePage, 0, pages - 1);
-        int page = this.statsExperiencePage;
-
-        int buttonH = 12;
-        int buttonY = BOTTOM - 14;
-        String prevLabel = I18n.get("gui.bmfstown.resident.stats.prev");
-        String nextLabel = I18n.get("gui.bmfstown.resident.stats.next");
-        int prevW = this.font.width(prevLabel) + 8;
-        int nextW = this.font.width(nextLabel) + 8;
-        int prevX = LEFT;
-        int nextX = RIGHT - nextW;
-        this.statsPrevBtnRel = new int[]{prevX, buttonY, prevW, buttonH};
-        this.statsNextBtnRel = new int[]{nextX, buttonY, nextW, buttonH};
-
-        boolean prevOn = page > 0;
-        boolean nextOn = page < pages - 1;
-        boolean prevHover = prevOn && mouseX >= host.leftPos() + prevX
-                && mouseX < host.leftPos() + prevX + prevW
-                && mouseY >= host.topPos() + buttonY
-                && mouseY < host.topPos() + buttonY + buttonH;
-        boolean nextHover = nextOn && mouseX >= host.leftPos() + nextX
-                && mouseX < host.leftPos() + nextX + nextW
-                && mouseY >= host.topPos() + buttonY
-                && mouseY < host.topPos() + buttonY + buttonH;
-        drawStatsMiniButton(gfx, prevX, buttonY, prevW, buttonH,
-                prevLabel, prevHover, prevOn);
-        drawStatsMiniButton(gfx, nextX, buttonY, nextW, buttonH,
-                nextLabel, nextHover, nextOn);
-
-        String indicator = (page + 1) + " / " + pages;
-        int ix = LEFT + (WIDTH - this.font.width(indicator)) / 2;
-        gfx.drawString(this.font, indicator, ix, buttonY + 2, MUTED, false);
-    }
-
-    /** 面板内的小文字按钮（与原版风格一致的三层棱边）。 */
-    private void drawStatsMiniButton(GuiGraphics gfx, int x, int y, int w, int h,
-            String label, boolean hovered, boolean enabled) {
-        com.bmf.bmfstown.client.ui.JournalArt.button(gfx,x,y,w,h,hovered,enabled,"plain");
-        gfx.drawString(this.font, label, x + 4, y + 2,
-                enabled ? (hovered ? INK : 0xfff7e9d5) : MUTED, false);
-    }
+    private int statScroll, statMax, statsRailTop, statsCapacity, statsGrab=-1;
 
     private static String birthdayText(int year, int month, int day) {
         return com.bmf.bmfstown.calendar.TownCalendar
@@ -350,36 +199,7 @@ final class ResidentLedgerPage extends ResidentPage {
             story = new StoryPanel(r.getId(), false);
             return true;
         }
-        if (r != null && host.buttonContains(this.statsModeBtnRel, mouseX, mouseY)) {
-            this.statsExperienceMode = !this.statsExperienceMode;
-            this.statsExperiencePage = 0;
-            // 去看经历 = 带页码的请求；返回 = 旧式统计请求（兼容既有链路）。
-            ModNetworking.sendToServer(this.statsExperienceMode
-                    ? new ModNetworking.LedgerRequestPayload(r.getId(), 0)
-                    : new ModNetworking.LedgerRequestPayload(r.getId()));
-            return true;
-        }
-        if (r != null && this.statsExperienceMode) {
-            ModNetworking.LedgerDataPayload ledger = ClientLedgerState.of(r.getId());
-            int pages = ledger == null ? 0
-                    : statsExperiencePages(ledger.experienceTotal());
-            if (host.buttonContains(this.statsPrevBtnRel, mouseX, mouseY)
-                    && this.statsExperiencePage > 0) {
-                this.statsExperiencePage--;
-                ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(
-                        r.getId(), this.statsExperiencePage));
-                return true;
-            }
-            if (host.buttonContains(this.statsNextBtnRel, mouseX, mouseY)
-                    && this.statsExperiencePage < pages - 1) {
-                this.statsExperiencePage++;
-                ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(
-                        r.getId(), this.statsExperiencePage));
-                return true;
-            }
-        }
-
-        if (!statsExperienceMode && statMax>0 && mouseX>=scrollbarX() && mouseX<scrollbarX()+SCROLLBAR_WIDTH) {
+        if (statMax>0 && mouseX>=scrollbarX() && mouseX<scrollbarX()+SCROLLBAR_WIDTH) {
             UiScroll b=statsBar();
             if (b.contains(mouseY)) {
                 statsGrab=mouseY>=b.y() && mouseY<b.y()+b.thumb()?b.grab(mouseY):b.thumb()/2;
@@ -390,38 +210,21 @@ final class ResidentLedgerPage extends ResidentPage {
     }
 
     private UiScroll statsBar() { return UiScroll.of(host.topPos()+statsRailTop,
-            BOTTOM-statsRailTop,statsCapacity,statsCapacity+statMax,statScroll); }
+            BOTTOM-20-statsRailTop,statsCapacity,statsCapacity+statMax,statScroll); }
     @Override boolean drag(double y) {
+        if (story!=null) return story.drag(y-host.topPos());
         if (statsGrab<0) return false;
         statScroll=statsBar().drag(y,statsGrab); return true;
     }
-    @Override void release(){statsGrab=-1;}
+    @Override void release(){statsGrab=-1;if(story!=null)story.release();}
     @Override
     boolean scroll(double mouseX, double mouseY, double scrollY) {
         if (story != null) {
             story.scroll(scrollY);
             return true;
         }
-        if (statsExperienceMode) {
-            experienceScroll = Mth.clamp(experienceScroll - (int) Math.signum(scrollY), 0, maxExperienceScroll);
-            return true;
-        }
-
         statScroll = Mth.clamp(statScroll - (int)Math.signum(scrollY),0,statMax);
         return statMax > 0;
-    }
-
-    @Override
-    void tooltip(GuiGraphics gfx, int mouseX, int mouseY) {
-        if (story == null && statsNameWidth > 0 && menu.getResident() != null) {
-            int top = host.topPos() + TOP;
-            if (host.panelY(mouseY) >= top && host.panelY(mouseY) < top + ResidentMenu.STATS_ROW_H
-                    && host.panelX(mouseX) >= host.leftPos() + LEFT && host.panelX(mouseX) < host.leftPos() + LEFT + statsNameWidth) {
-                gfx.renderTooltip(font, font.split(menu.getResident().getName(), Math.min(220, host.width - 40)),
-                        mouseX, mouseY);
-                return;
-            }
-        }
     }
 
 }

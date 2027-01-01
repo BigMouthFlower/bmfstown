@@ -2575,6 +2575,63 @@ public class BuildingScanTests {
         helper.succeed();
     }
 
+    /** A shape draft neither owns the profile nor survives replacing the selected handbook. */
+    @GameTest(template="smoketests.empty3x3x3",batch="handbook_shape_draft")
+    public static void shapeDraftKeepsProfileAndOwnsHand(GameTestHelper h) {
+        var level=h.getLevel();var data=com.bmf.bmfstown.town.TownSaveData.get(level);
+        var players=level.getServer().getPlayerList();
+        var cookie=net.minecraft.server.network.CommonListenerCookie.createInitial(
+                new com.mojang.authlib.GameProfile(UUID.randomUUID(),"ShapeBook"),false);
+        var player=new net.minecraft.server.level.ServerPlayer(level.getServer(),level,cookie.gameProfile(),cookie.clientInformation());
+        var connection=new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.SERVERBOUND);
+        var channel=new io.netty.channel.embedded.EmbeddedChannel(connection);
+        net.neoforged.neoforge.network.registration.NetworkRegistry.configureMockConnection(connection);
+        players.placeNewPlayer(connection,player,cookie);
+        var coCookie=net.minecraft.server.network.CommonListenerCookie.createInitial(
+                new com.mojang.authlib.GameProfile(UUID.randomUUID(),"CoEditor"),false);
+        var coEditor=new net.minecraft.server.level.ServerPlayer(level.getServer(),level,coCookie.gameProfile(),coCookie.clientInformation());
+        var coConnection=new net.minecraft.network.Connection(net.minecraft.network.protocol.PacketFlow.SERVERBOUND);
+        var coChannel=new io.netty.channel.embedded.EmbeddedChannel(coConnection);
+        net.neoforged.neoforge.network.registration.NetworkRegistry.configureMockConnection(coConnection);
+        players.placeNewPlayer(coConnection,coEditor,coCookie);
+        BlockPos at=h.absolutePos(new BlockPos(0,1,0));
+        var town=new Town(UUID.randomUUID(),"Town","ShapeBook",level.dimension().location().toString(),at,at.offset(2,1,2));
+        town.setOwnerId(player.getUUID());town.addMember(player.getUUID(),"ShapeBook");town.addMember(coEditor.getUUID(),"CoEditor");data.add(town);
+        var book=com.bmf.bmfstown.ModItems.TOWN_HANDBOOK.get();
+        try {
+            player.getInventory().selected=0;
+            for(int i=0;i<2;i++)player.getInventory().setItem(i,new net.minecraft.world.item.ItemStack(book));
+            var orig=Building.create("Original","Old notes",town.id(),town.dimension(),BuildingShape.of(List.of(at)));
+            town.buildingsForWrite().add(orig);
+            Runnable start=()->{
+                TownManager.editBuildingSession(player,town.id().toString(),orig.id().toString());
+                TownManager.applyBuildingBox(player,at.east(),at.east(),
+                        com.bmf.bmfstown.network.ModNetworking.BuildingSessionSyncPayload.MODE_ADD);
+            };
+            start.run();
+            player.getInventory().selected=1; // even another copy is a different selection tool
+            TownManager.confirmBuilding(player,"stale","stale");
+            h.assertTrue(!BuildingSessions.active(player.getUUID())&&town.buildings().getFirst().equals(orig),
+                    "switching slots must discard the draft without changing the original");
+            start.run();
+            TownManager.editBuilding(coEditor,orig.id().toString(),"Current","New notes");
+            TownManager.confirmBuilding(player,"Original","Old notes");
+            var edited=town.buildings().getFirst();
+            h.assertTrue(edited.id().equals(orig.id())&&edited.shape().count()==2
+                    && edited.name().equals("Current")&&edited.story().equals("New notes"),
+                    "saving only the range must not overwrite another member's latest profile");
+            start.run();
+            player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND,new net.minecraft.world.item.ItemStack(book));
+            TownManager.confirmBuilding(player,"",""); // same slot, replaced stack
+            h.assertTrue(!BuildingSessions.active(player.getUUID())&&town.buildings().getFirst().equals(edited),
+                    "replacing the held handbook must also discard the draft");
+        } finally {
+            BuildingSessions.cancel(player.getUUID());data.remove(town.id().toString(),null);players.remove(player);players.remove(coEditor);coChannel.finishAndReleaseAll();
+            channel.finishAndReleaseAll();
+        }
+        h.succeed();
+    }
+
     /** 断言相等（失败时把两个数字都报出来）。 */
     private static void assertEq(int expected, int actual, String what) {
         if (expected != actual) {

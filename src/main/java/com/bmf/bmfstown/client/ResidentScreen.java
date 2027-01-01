@@ -142,7 +142,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             onClose();
             return true;
         }
-        if (!escape && active().modal()) return true;
+        if (!escape && active().modal()) {
+            if(active() instanceof ResidentProfilePage profile)profile.keyMimic(key);
+            return true;
+        }
         if (!escape && storyPanel() == null && !holdingOrDragging()
                 && (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT)) {
             switchPage(Math.floorMod(page + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1), TAB_KEYS.length));
@@ -161,6 +164,8 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
         paper.shift(dx, dy); leftPos = paper.left + ResidentJournalGeometry.dx(page); topPos = paper.top + ResidentJournalGeometry.dy(page);
         hoveredSlot = null;
     }
+    private boolean standaloneEditor() { return active() instanceof ResidentWorkPage work && work.fireworkOverlay(); }
+
     private boolean holdingOrDragging() {
         return !menu.getCarried().isEmpty() || isQuickCrafting || pressingRealSlot;
     }
@@ -318,13 +323,15 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
         super.renderTransparentBackground(gfx);
-        boolean inside = paper.paper(mouseX,mouseY);
-        boolean clipped = paper.compact();
+        boolean inside = standaloneEditor() || paper.paper(mouseX,mouseY);
+        boolean clipped = !standaloneEditor() && paper.compact();
         if (clipped) gfx.enableScissor(paper.x,paper.y,paper.x+paper.w,paper.y+paper.h);
         try {
             super.render(gfx,inside ? mouseX : -10000,inside ? mouseY : -10000,partialTick);
         } finally { if (clipped) gfx.disableScissor(); }
-        compactBar(gfx,mouseX,mouseY);
+        if (!standaloneEditor()) compactBar(gfx,mouseX,mouseY);
+        if (inside && active() == work && menu.getResident() != null && menu.getCarried().isEmpty()
+                && work.productTooltip(gfx, mouseX, mouseY)) return;
         if (inside && !active().modal()) renderTooltip(gfx,mouseX,mouseY);
     }
 
@@ -561,6 +568,10 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
             onClose();
             return true;
         }
+        if (standaloneEditor()) {
+            if (button == 0 && menu.getCarried().isEmpty()) active().click(panelX(mouseX),panelY(mouseY));
+            return true;
+        }
         if(button==0 && pressCompact(mouseX,mouseY)) return true;
         if(!paper.paper(mouseX,mouseY) && paper.compact()) return true;
         if (button==0 && footerContains(ResidentJournalGeometry.BACK,mouseX,mouseY)) {
@@ -570,9 +581,6 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
         mouseX = panelX(mouseX);
         mouseY = panelY(mouseY);
         if (!active().modal() && portraitVisible() && ResidentPortrait.contains(paper.left, paper.top, mouseX, mouseY)) {
-            if (button==0 && profilePage() && !holdingOrDragging()) {
-                ((ResidentProfilePage)active()).clickRename(mouseX,mouseY);
-            }
             return true;
         }
 
@@ -619,7 +627,7 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if(paper.compact() && !isQuickCrafting && slotPressButton<0
+        if(!standaloneEditor() && paper.compact() && !isQuickCrafting && slotPressButton<0
                 && (compactIndex(mouseX,mouseY)>=0 || hasShiftDown())) {
             if(hasShiftDown() || Math.abs(scrollX)>Math.abs(scrollY))
                 movePaper((int)Math.round(-32*(scrollX!=0?scrollX:scrollY)),0);

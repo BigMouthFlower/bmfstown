@@ -83,6 +83,12 @@ public final class HostileEncounters {
                 && engaged(level, town, ticket);
     }
 
+    static boolean isDemandEnvoy(ServerLevel level, LivingEntity living) {
+        var t = ticket(level, living);
+        var a = t == null ? null : t.actors.get(living.getUUID());
+        return t != null && t.phase == Phase.DEMAND && a != null && a.role() == Role.ENVOY;
+    }
+
     public static boolean isRaider(LivingEntity living) {
         if (!(living.level() instanceof ServerLevel level)) return false;
         var t = ticket(level, living);

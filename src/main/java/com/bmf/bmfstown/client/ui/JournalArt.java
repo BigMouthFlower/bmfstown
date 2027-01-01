@@ -50,9 +50,14 @@ public final class JournalArt {
         }
     }
 
+    public static void field(GuiGraphics g, int x, int y, int w, int h) {
+        patch(g, "field", x, y, w, h, 18, 16, 3, 3, 3, 3);
+    }
+
     public static void button(GuiGraphics g, int x, int y, int w, int h,
                               boolean hover, boolean enabled, String kind) {
-        String key = !enabled ? "off" : hover ? "hover" : switch (kind) {
+        boolean pressed = hover && enabled && Minecraft.getInstance().mouseHandler.isLeftPressed();
+        String key = !enabled ? "off" : pressed ? "pressed" : hover ? "hover" : switch (kind) {
             case "main", "blue", "danger" -> kind;
             default -> "plain";
         };
@@ -60,7 +65,7 @@ public final class JournalArt {
     }
 
     public static void scroll(GuiGraphics g, int x, UiScroll bar) {
-        if (bar.height() <= 0) return;
+        if (bar.height() <= 0 || bar.maximum() <= 0) return;
         patch(g, "rail", x, bar.top(), 4, bar.height(), 4, 8, 1, 1, 1, 1);
         if (bar.maximum() > 0 && bar.thumb() > 0) {
             patch(g, "thumb", x, bar.y(), 4, bar.thumb(), 4, 23, 0, 3, 0, 3);

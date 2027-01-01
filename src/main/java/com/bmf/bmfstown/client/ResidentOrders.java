@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.menu.ResidentMenu;
@@ -11,7 +12,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.language.I18n;
-import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -31,10 +31,12 @@ final class ResidentOrders {
         this.menu = host.getMenu();
     }
 
+    boolean fireworkOverlay() { return fireworks.open(); }
     boolean open() { return orderPickerOpen || alchPickerOpen || fireworks.open(); }
 
     void dismiss() {
         orderPickerOpen = alchPickerOpen = false;
+        release();
         fireworks.dismiss();
     }
 
@@ -81,28 +83,26 @@ final class ResidentOrders {
     /** 容器修饰档（组 B）：none|splash|lingering——与组 A 自由组合。 */
     private String alchModContainer = "none";
     /** 炼金弹层药水列表滚动行（固定显示 2 行 + 滚动条）。 */
-    private int alchScroll;
+    private int alchScroll, alchGrab=-1;
+    private UiScroll alchBar(){int[] r=alchPickerRect();return UiScroll.of(r[1]+46,38,2,(alchemyEntries().size()+7)/8,alchScroll);}
+    boolean drag(double my){
+        if(fireworks.open())return fireworks.drag(my);
+        if(alchPickerOpen&&alchGrab>=0){alchScroll=alchBar().drag(my-host.topPos(),alchGrab);return true;}
+        return false;
+    }
+    void release(){alchGrab=-1;fireworks.release();}
 
     private int[] modalRect(int pw, int ph) {
-        if (host.panelScale() == 1.0F) {
-            return new int[]{Math.max(2, (host.width - pw) / 2) - host.leftPos(),
-                    Math.max(2, (host.height - ph) / 2) - host.topPos(), pw, ph};
-        }
-        int px = Math.round(((host.width - host.leftPos() * 2) / host.panelScale() - pw) / 2);
-        int py = Math.round(((host.height - host.topPos() * 2) / host.panelScale() - ph) / 2);
-        return new int[]{px, py, pw, ph};
+        return new int[]{178,38,pw,ph};
     }
 
-    /** 模态遮罩：全屏半透明（在 translate(host.leftPos(), host.topPos()) 相对坐标系里盖满屏幕）。 */
+    /** Keep the paper, bookmarks and left page visible; only the working leaf is replaced. */
     private void renderModalBackdrop(GuiGraphics gfx) {
-        gfx.pose().pushPose();
-        host.restoreScreenPose(gfx);
-        gfx.fill(0, 0, host.width, host.height, 0x88000000);
-        gfx.pose().popPose();
+        gfx.fill(174,24,432,243,0xfff7f0dc);
     }
 
     private int[] alchPickerRect() {
-        return modalRect(this.imageWidth - 8, 46 + 2 * 20 + 2);
+        return modalRect(237,46+2*20+2);
     }
 
     private java.util.List<ClientAlchemyCatalog.Entry> alchemyEntries() {
@@ -110,9 +110,26 @@ final class ResidentOrders {
         return ClientAlchemyCatalog.entries(resident == null ? null : resident.getArchive().townId());
     }
 
-    private void drawCenteredInPanel(GuiGraphics gfx, String text, int x, int w, int y, int color) {
-        int available = Math.max(2, w - 4);
-        host.drawFittedInfoText(gfx, text, x + Math.max(2, (w - font.width(text)) / 2), y, available, color);
+    private static final int CHIP_START = 42;
+    private static int chipWidth(int width) { return (width - CHIP_START - 6) / 2; }
+    private void heading(GuiGraphics gfx, String key, int x, int y, int width) {
+        String title = I18n.get(key);
+        gfx.drawString(font, title, x, y, 0xff325f58, false);
+        int rule = x + font.width(title) + 5;
+        if (rule < x + width) gfx.fill(rule, y + 4, x + width, y + 5, 0xffc6b99e);
+    }
+
+    /** Display-only paper slots; never register a container Slot for a preview. */
+    static void drawPaperSlot(GuiGraphics gfx, Font font, int x, int y, ItemStack stack, boolean hovered) {
+        JournalArt.sprite(gfx, "slot", x, y, 18, 18);
+        if (hovered) {
+            gfx.fill(x + 1, y + 1, x + 17, y + 17, 0xffffefd0);
+            gfx.renderOutline(x, y, 18, 18, 0xff3e655c);
+        }
+        if (!stack.isEmpty()) {
+            gfx.renderItem(stack, x + 1, y + 1);
+            gfx.renderItemDecorations(font, stack, x + 1, y + 1);
+        }
     }
 
     private List<Item> unlocked(Resident resident) {
@@ -124,13 +141,13 @@ final class ResidentOrders {
         return products;
     }
 
-    void render(GuiGraphics gfx, int mouseX, int mouseY, Resident resident, ProfessionType current) {
+    ItemStack render(GuiGraphics gfx, int mouseX, int mouseY, Resident resident, ProfessionType current) {
         if (this.orderPickerOpen
                 && current == ProfessionType.WORKER) {
 
             var unlocked = unlocked(resident);
 
-            int cols = 5;
+            int cols = 10;
             int rows = (unlocked.size() + cols - 1) / cols;
             int pw = cols * 20 + 8;
             int ph = 16 + rows * 20 + 6;
@@ -138,42 +155,20 @@ final class ResidentOrders {
             int px = or[0];
             int py = or[1];
             renderModalBackdrop(gfx);
-            INVENTORY.frame(gfx, px - 3, py - 3, pw + 6, ph + 6);
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.picker_title"),
-                    px, pw, py + 3, INVENTORY.title());
-            if (rows > 0) CHARCOAL.well(gfx, px + 1, py + 13, pw - 2, rows * 20 + 4);
-            int hoverIdx = -1;
-            Item hoverProduct = null;
-            int hoverCellX = -1;
-            int hoverCellY = -1;
+
+            heading(gfx, "gui.bmfstown.resident.work.picker_title", px + 4, py + 3, 229);
+
+            ItemStack hovered = ItemStack.EMPTY;
             for (int k = 0; k < unlocked.size(); k++) {
                 int cellX = px + 4 + (k % cols) * 20;
                 int cellY = py + 16 + (k / cols) * 20;
                 boolean hov = mouseX >= host.leftPos() + cellX && mouseX < host.leftPos() + cellX + 18
                         && mouseY >= host.topPos() + cellY && mouseY < host.topPos() + cellY + 18;
-                INVENTORY.well(gfx, cellX, cellY, 18, 18);
-                if (hov) gfx.fill(cellX + 1, cellY + 1, cellX + 17, cellY + 17, INVENTORY.surface());
-                gfx.renderItem(new ItemStack(unlocked.get(k)), cellX + 1, cellY + 1);
-                if (hov) {
-                    hoverIdx = k;
-                    hoverProduct = unlocked.get(k);
-                    hoverCellX = cellX;
-                    hoverCellY = cellY;
-                }
+                ItemStack stack = new ItemStack(unlocked.get(k));
+                drawPaperSlot(gfx, font, cellX, cellY, stack, hov);
+                if (hov) hovered = stack;
             }
-            if (hoverProduct != null) {
-                // tooltip 走 renderScreenTooltip（屏幕绝对坐标 + 右缘保护）
-                host.renderScreenTooltip(gfx, List.of(Component.translatable(
-                        hoverProduct.getDescriptionId())), mouseX + 8, mouseY + 8);
-            }
-            // 悬停高亮的白框最后描一遍
-            if (hoverIdx >= 0) {
-                gfx.fill(hoverCellX, hoverCellY, hoverCellX + 18, hoverCellY + 1, 0xFFFFFFFF);
-                gfx.fill(hoverCellX, hoverCellY + 17, hoverCellX + 18, hoverCellY + 18, 0xFFFFFFFF);
-                gfx.fill(hoverCellX, hoverCellY, hoverCellX + 1, hoverCellY + 18, 0xFFFFFFFF);
-                gfx.fill(hoverCellX + 17, hoverCellY, hoverCellX + 18, hoverCellY + 18, 0xFFFFFFFF);
-            }
-
+            return hovered;
         } else if (fireworks.open()) {
             placeEditor();
             fireworks.renderFireworksPicker(gfx, mouseX, mouseY);
@@ -193,9 +188,8 @@ final class ResidentOrders {
             int px = ar[0];
             int py = ar[1];
             renderModalBackdrop(gfx);
-            INVENTORY.frame(gfx, px - 3, py - 3, pw + 6, ar[3] + 6);
-            drawCenteredInPanel(gfx, I18n.get("gui.bmfstown.resident.work.alch_picker_title"),
-                    px, pw, py + 3, INVENTORY.title());
+
+            heading(gfx, "gui.bmfstown.resident.work.alch_picker_title", px + 4, py + 3, pw - 8);
             // 修饰芯片：两行两组（药效行 / 容器行），行内互斥可全不选，组间自由组合。
             String[] chipMods = {"long", "strong", "splash", "lingering"};
             String[] chipLabels = {I18n.get("gui.bmfstown.resident.work.alch_chip_long"),
@@ -204,37 +198,34 @@ final class ResidentOrders {
                     I18n.get("gui.bmfstown.resident.work.alch_chip_lingering")};
             String[] groupLabels = {I18n.get("gui.bmfstown.resident.work.alch_group_potion"),
                     I18n.get("gui.bmfstown.resident.work.alch_group_container")};
-            int chipW = (pw - 8 - 26 - 4) / 2;
+            int chipW = chipWidth(pw);
             for (int g = 0; g < 2; g++) {
                 int rowY = py + 14 + g * 14;
                 gfx.drawString(this.font, groupLabels[g], px + 4, rowY + 2, INVENTORY.ink(), false);
                 for (int c = 0; c < 2; c++) {
                     int idx = g * 2 + c;
-                    int chipX = px + 30 + c * (chipW + 2);
+                    int chipX = px + CHIP_START + c * (chipW + 2);
                     String cur = g == 0 ? this.alchModPotion : this.alchModContainer;
                     boolean sel = cur.equals(chipMods[idx]);
                     boolean over = mouseX >= host.leftPos() + chipX && mouseX < host.leftPos() + chipX + chipW
                             && mouseY >= host.topPos() + rowY && mouseY < host.topPos() + rowY + 12;
-                    ResidentWorkPage.drawOption(gfx, chipX, rowY, chipW, 12, over, sel);
+                    com.bmf.bmfstown.client.ui.JournalArt.button(gfx,chipX,rowY,chipW,12,over,true,sel?"main":"plain");
                     String t = this.font.plainSubstrByWidth(chipLabels[idx], chipW - 4);
                     gfx.drawString(this.font, t,
                             chipX + (chipW - this.font.width(t)) / 2, rowY + 2,
-                            ResidentWorkPage.optionInk(sel), false);
+                            0xfff9efd9, false);
                 }
             }
-            CHARCOAL.well(gfx, px + 1, py + 43, pw - 1, visRows * 20 + 4);
+
             if (potions.isEmpty()) {
                 gfx.drawString(this.font,
                         I18n.get("gui.bmfstown.resident.work.alch_sync_hint"),
                         px + 6, py + 49, CHARCOAL.muted(), false);
             }
-            // 药水格子（真实瓶图标 + 悬停白框 + tooltip，工人同款）。
+            // 药水格子（真实瓶图标与原版物品提示，工人同款）。
             // 图标 = 按当前芯片实时算出的**最终产物**（延时+喷溅 → 喷溅型延时瓶）——
             // 格子本身就是预览，悬停 tooltip 同名（用户 11-06 定稿）
-            int hoverIdx = -1;
-            int hoverCellX = -1;
-            int hoverCellY = -1;
-            net.minecraft.world.item.ItemStack hoverStack = null;
+            ItemStack hovered = ItemStack.EMPTY;
             int start = this.alchScroll * cols;
             for (int k = start; k < Math.min(potions.size(), start + visRows * cols); k++) {
                 var entry = potions.get(k);
@@ -242,8 +233,6 @@ final class ResidentOrders {
                 int cellY = py + 46 + (k / cols - this.alchScroll) * 20;
                 boolean hov = mouseX >= host.leftPos() + cellX && mouseX < host.leftPos() + cellX + 18
                         && mouseY >= host.topPos() + cellY && mouseY < host.topPos() + cellY + 18;
-                INVENTORY.well(gfx, cellX, cellY, 18, 18);
-                if (hov) gfx.fill(cellX + 1, cellY + 1, cellX + 17, cellY + 17, INVENTORY.surface());
                 String pp = this.alchModPotion;
                 String cc = this.alchModContainer;
                 if (pp.equals("long") && !entry.hasLong()) {
@@ -260,31 +249,16 @@ final class ResidentOrders {
                 }
                 var icon = com.bmf.bmfstown.client.ClientAlchemyCatalog
                         .displayStack(entry.potionId(), pp, cc);
-                gfx.renderItem(icon, cellX + 1, cellY + 1);
-                if (hov) {
-                    hoverIdx = k;
-                    hoverCellX = cellX;
-                    hoverCellY = cellY;
-                    hoverStack = icon;
-                }
-            }
-            if (hoverStack != null) {
-                host.renderScreenTooltip(gfx, List.of(hoverStack.getHoverName()),
-                        mouseX + 8, mouseY + 8);
+                drawPaperSlot(gfx, font, cellX, cellY, icon, hov);
+                if (hov) hovered = icon;
             }
             // 滚动条（超出 2 行才画）
             if (maxScroll > 0) {
-                CHARCOAL.scroll(gfx, px + pw - 4, 3, UiScroll.of(py + 46, visRows * 20 - 2,
-                        visRows, arows, alchScroll));
+                JournalArt.scroll(gfx, px + pw - 5, alchBar());
             }
-            if (hoverIdx >= 0) {
-                gfx.fill(hoverCellX, hoverCellY, hoverCellX + 18, hoverCellY + 1, 0xFFFFFFFF);
-                gfx.fill(hoverCellX, hoverCellY + 17, hoverCellX + 18, hoverCellY + 18, 0xFFFFFFFF);
-                gfx.fill(hoverCellX, hoverCellY, hoverCellX + 1, hoverCellY + 18, 0xFFFFFFFF);
-                gfx.fill(hoverCellX + 17, hoverCellY, hoverCellX + 18, hoverCellY + 18, 0xFFFFFFFF);
-            }
+            return hovered;
         }
-
+        return ItemStack.EMPTY;
     }
 
     void scroll(double mouseX, double mouseY, double scrollY) {
@@ -338,7 +312,7 @@ final class ResidentOrders {
 
             var unlocked = unlocked(r);
 
-            int cols = 5;
+            int cols = 10;
             int rows = (unlocked.size() + cols - 1) / cols;
             int[] or = this.modalRect(cols * 20 + 8, 16 + rows * 20 + 6);
             int px = or[0];
@@ -377,6 +351,8 @@ final class ResidentOrders {
             int px = ar[0];
             int py = ar[1];
             int pw = ar[2];
+            UiScroll bar=alchBar();
+            if(alchemyEntries().size()>16 && relX>=px+pw-7 && relX<px+pw && bar.contains(relY)){alchGrab=bar.grab(relY);alchScroll=bar.drag(relY,alchGrab);return true;}
             int cols = 8;
             String[] chipMods = {"long", "strong", "splash", "lingering"};
             var potions = alchemyEntries();
@@ -386,14 +362,14 @@ final class ResidentOrders {
                     && relY >= py && relY < py + 46 + visRows * 20 + 2;
             if (insidePopup && r != null) {
                 // 芯片带：两行两组（药效/容器），行内互斥可全不选
-                int chipW = (pw - 8 - 26 - 4) / 2;
+                int chipW = chipWidth(pw);
                 if (relY >= py + 14 && relY < py + 40
-                        && relX >= px + 30 && relX < px + 30 + 2 * chipW + 2) {
+                        && relX >= px + CHIP_START && relX < px + CHIP_START + 2 * chipW + 2) {
                     int g = relY >= py + 28 ? 1 : 0;
                     int rowY = py + 14 + g * 14;
                     if (relY >= rowY && relY < rowY + 12) {
-                        int col = relX >= px + 30 + chipW + 2 ? 1 : 0;
-                        if (relX >= px + 30 + col * (chipW + 2) + chipW) return true;
+                        int col = relX >= px + CHIP_START + chipW + 2 ? 1 : 0;
+                        if (relX >= px + CHIP_START + col * (chipW + 2) + chipW) return true;
                         int idx = g * 2 + col;
                         if (g == 0) {
                             this.alchModPotion = this.alchModPotion.equals(chipMods[idx])

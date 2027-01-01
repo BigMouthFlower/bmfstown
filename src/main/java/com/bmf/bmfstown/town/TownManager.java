@@ -678,7 +678,7 @@ public final class TownManager {
         if (ZoneSelectSessions.cancel(player.getUUID())) {
             ModNetworking.sendZoneSelectSync(player, false);
         }
-        BuildingSessions.start(player.getUUID(), town.id());
+        BuildingSessions.start(player, town.id());
         // 起始模式由入口决定（自动识别 / 手动框选）。
         // ⚠ 必须在 start 之后、下发 sync 之前设置，否则客户端收到的
         // 还是默认的 AUTO，"手动框选"入口等于没生效。
@@ -752,7 +752,7 @@ public final class TownManager {
         if (ZoneSelectSessions.cancel(player.getUUID())) {
             ModNetworking.sendZoneSelectSync(player, false);
         }
-        BuildingSessions.start(player.getUUID(), town.id());
+        BuildingSessions.start(player, town.id());
         BuildingSessions.Session session = BuildingSessions.get(player.getUUID());
         if (session == null) {
             return;
@@ -1146,6 +1146,12 @@ public final class TownManager {
                     "msg.bmfstown.building.no_session"), true);
             return;
         }
+        if (!session.heldBy(player)) {
+            BuildingSessions.cancel(player.getUUID());
+            ModNetworking.sendBuildingSync(player, false, "");
+            player.displayClientMessage(Component.translatable("msg.bmfstown.building.canceled"),true);
+            return;
+        }
         if (!session.hasResult()) {
             player.displayClientMessage(Component.translatable(
                     "msg.bmfstown.building.no_result"), true);
@@ -1178,17 +1184,17 @@ public final class TownManager {
 
         UUID editingId = session.editingId();
         if (editingId != null) {
-            // ---- 编辑已有建筑：原 id / createdAt 不变，只换形状、名字、描述 ----
+            // ---- 编辑已有建筑：仅替换形状；身份、登记时间及当前资料不动 ----
             java.util.List<Building> list = town.buildingsForWrite();
             for (int i = 0; i < list.size(); i++) {
                 Building old = list.get(i);
                 if (!old.id().equals(editingId)) {
                     continue;
                 }
-                // 空名 = 保持原名（不套"n 号建筑"）；描述传了就用（空串=主动清空）。
-                // 这两个语义与 editBuilding() 共用同一对纯函数，不许各写一遍。
-                String newName = resolveEditedName(name, old.name());
-                String newStory = resolveEditedStory(story, old.story());
+                // The boundary confirmation does not own profile data. Preserve edits made
+                // by another member while this selection was open.
+                String newName = old.name();
+                String newStory = old.story();
                 Building updated = new Building(old.id(), newName, old.townId(),
                         old.dimension(), shape, newStory, old.createdAt());
                 list.set(i, updated);

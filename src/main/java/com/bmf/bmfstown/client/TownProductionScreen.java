@@ -1136,6 +1136,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button == 0 && fireworksOpen) return recipeEditor.drag(my);
         if (button == 0 && supplyOpen && supplyTrack != null && supplyGrab >= 0) {
             supplyScroll = supplyTrack.drag(my, supplyGrab);
             return true;
@@ -1149,7 +1150,7 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
 
     @Override
     public boolean mouseReleased(double mx, double my, int button) {
-        if (button == 0) detailGrab = supplyGrab = -1;
+        if (button == 0) { detailGrab = supplyGrab = -1; recipeEditor.release(); }
         return super.mouseReleased(mx, my, button);
     }
 

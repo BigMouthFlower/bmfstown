@@ -29,9 +29,17 @@ final class ResidentProfilePage extends ResidentPage {
             return rx >= x && rx < x + width && ry >= y && ry < y + height;
         }
     }
-    private int[] renameBtnRel, teleportBtnRel, gattacaBtnRel;
+    private int[] teleportBtnRel, gattacaBtnRel;
+    private final ResidentMimicPage mimicPage = new ResidentMimicPage(this);
+    @Override boolean modal() { return mimicPage.open; }
+    boolean keyMimic(int key){return mimicPage.key(key);}
+    @Override boolean back() { return mimicPage.back(); }
+    @Override boolean scroll(double x,double y,double dy) { return mimicPage.scroll(x,y,dy); }
+    @Override boolean drag(double y) { return mimicPage.drag(y); }
+    @Override void release() { mimicPage.release(); }
+    @Override void leave() { mimicPage.close(); }
     @Override int preferredHeight() { return 264; }
-    @Override void resize() { hints.clear(); renameBtnRel = teleportBtnRel = gattacaBtnRel = null; }
+    @Override void resize() { hints.clear(); teleportBtnRel = gattacaBtnRel = null; }
 
     private static String tr(String tail, Object... args) {
         return I18n.get("gui.bmfstown.resident." + tail, args);
@@ -89,6 +97,7 @@ final class ResidentProfilePage extends ResidentPage {
 
     @Override void labels(GuiGraphics g, int mx, int my) {
         resize();
+        if (mimicPage.open) { mimicPage.draw(g,mx-host.leftPos(),my-host.topPos()); return; }
         Resident resident = menu.getResident();
         if (resident == null) return;
         ResidentSnapshot p = resident.getArchive();
@@ -136,7 +145,6 @@ final class ResidentProfilePage extends ResidentPage {
             }
         }
 
-        renameBtnRel = action(g, RENAME, tr("rename_btn"), mx, my);
         String task = host.originMode()==2 && host.picker()!=null ? tr("disguise_btn")
                 : host.originMode()==4 && host.picker()!=null ? tr("practice_btn") : host.originMode()==1 ? tr("tp_btn") : null;
         if (task!=null) teleportBtnRel=action(g, TASK, task, mx, my);
@@ -270,27 +278,9 @@ final class ResidentProfilePage extends ResidentPage {
         g.renderTooltip(font,font.split(detail,Math.max(32,Math.min(220,host.width-40))),mx,my);
     }
 
-    boolean clickRename(double mouseX,double mouseY) {
-        if (this.renameBtnRel != null) {
-            int[] b = this.renameBtnRel;
-            if (host.buttonContains(b,mouseX,mouseY)) {
-                Resident r = this.menu.getResident();
-                if (r != null && minecraft != null) {
-                    // 交互锁教训：切到非容器屏前必须显式关容器，
-                    // 否则服务端交互锁残留冻结镇民 AI
-                    host.switchAfterClosingContainer(() -> RenameResidentScreen.open(r.getId(), r.getName().getString(), host.returnPoint()));
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
-    @Override
-    boolean click(double mouseX, double mouseY) {
-        if (!menu.getCarried().isEmpty()) return host.buttonContains(renameBtnRel,mouseX,mouseY)
-                || host.buttonContains(teleportBtnRel,mouseX,mouseY) || host.buttonContains(gattacaBtnRel,mouseX,mouseY);
-        if (clickRename(mouseX,mouseY)) return true;
+    @Override boolean click(double mouseX, double mouseY) {
+        if (mimicPage.open) return mimicPage.click(mouseX-host.leftPos(),mouseY-host.topPos());
+        if (!menu.getCarried().isEmpty()) return false;
         // ---- 爱好页 GATTACA"伪装"按钮：打开模仿选择列表 ----
         // （必须独立于资料页分支：之前嵌在 PAGE_INFO 块内，爱好页永远走不到，
         //   表现为"点伪装没反应"——v0.8.1 实测教训）
@@ -299,7 +289,7 @@ final class ResidentProfilePage extends ResidentPage {
             if (host.buttonContains(gb,mouseX,mouseY)) {
                 Resident r = this.menu.getResident();
                 if (r != null && minecraft != null) {
-                    host.switchAfterClosingContainer(() -> minecraft.setScreen(new GattacaSelectScreen(r.getId(), host.returnPoint())));
+                    mimicPage.begin();
                 }
                 return true;
             }

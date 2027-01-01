@@ -51,7 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 直接回到世界。
  */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
-public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseControl {
+public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigation {
     private static final UiTheme THEME = UiTheme.PAPER;
 
     // ---- 页签（与服务端允许的 kind 一一对应） ----
@@ -121,7 +121,36 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     private int filterY;
 
     private Rect migrationRect;
-    private Rect closeRect;
+    private MigrationPolicyScreen policy;
+    private int boardX, boardY;
+    private Block reading;
+    private int savedScroll;
+    private static final net.minecraft.world.item.Item[] SYMBOLS = {
+            net.minecraft.world.item.Items.BOOK, net.minecraft.world.item.Items.MAP,
+            net.minecraft.world.item.Items.POPPY, net.minecraft.world.item.Items.TRIPWIRE_HOOK,
+            net.minecraft.world.item.Items.WHEAT, net.minecraft.world.item.Items.OAK_SIGN,
+            net.minecraft.world.item.Items.ENDER_EYE, net.minecraft.world.item.Items.EMERALD,
+            net.minecraft.world.item.Items.IRON_SWORD
+    };
+    MigrationPolicyScreen policy() { return policy; }
+    <T extends net.minecraft.client.gui.components.AbstractWidget> T control(T widget) {
+        return addRenderableWidget(widget);
+    }
+    void cancelPolicy() {
+        if (policy == null) return;
+        policy.removed();
+        policy = null;
+        setFocused(null);
+        rebuildWidgets();
+    }
+    @Override public void removed() {
+        if (policy != null) policy.removed();
+        super.removed();
+    }
+    @Override public void tick() {
+        super.tick();
+        if (policy != null) policy.tick();
+    }
     private Rect backRect;
     private Rect refreshRect;
     @Nullable
@@ -277,6 +306,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         }
         loading = false;
         if (!payload.allowed()) {
+            reading = null;
             allowed = false;
             hasMore = false;
             entries.clear();
@@ -317,54 +347,34 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         this.tabs.clear();
         this.blocks.clear();
 
-        panelW = Math.min(440, Math.max(1, this.width - 12));
-        panelH = Math.min(320, Math.max(1, this.height - 12));
-        panelX = (this.width - panelW) / 2;
-        panelY = (this.height - panelH) / 2;
-
-        closeRect = new Rect(panelX + panelW - 20, panelY + 7, 13, 13);
-
-        int policyWidth = Math.min(panelW / 2, font.width(MigrationPolicyScreen.text("title")) + 12);
-        migrationRect = new Rect(closeRect.x() - policyWidth - 5, panelY + 5, policyWidth, 16);
-
-        // ---- 页签：宽度不够就换行（自适应） ----
-        int tabX = panelX + PAD;
-        int tabY = panelY + 25;
-        for (int i = 0; i < TAB_KINDS.length; i++) {
-            int w = this.font.width(tr("tab." + i)) + 8;
-            if (tabX + w > panelX + panelW - PAD) {
-                tabX = panelX + PAD;
-                tabY += 18;
-            }
-            tabs.add(new TabRect(tabX, tabY, w, 16, i));
-            tabX += w + 2;
+        boardX = (width-464)/2;
+        boardY = (height-284)/2;
+        panelX = boardX+158;
+        panelY = boardY+44;
+        panelW = 266;
+        panelH = 195;
+        listX = boardX+170;
+        textW = 239;
+        for (int i=0;i<TAB_KINDS.length;i++)
+            tabs.add(new TabRect(boardX+39,boardY+56+i*20,94,18,i));
+        footerY = boardY+214;
+        listBottom = boardY+206;
+        filterY = boardY+68;
+        clearRect = new Rect(listX+204,filterY,40,13);
+        int y = filterY+15;
+        milestoneRect = new Rect(listX+162,y,84,14);
+        previousDayRect = new Rect(listX,y,14,14);
+        nextDayRect = new Rect(listX+144,y,14,14);
+        dateRect = new Rect(listX+16,y,126,14);
+        listTop = reading == null ? y+18 : boardY+72;
+        backRect = new Rect(listX,footerY,53,18);
+        refreshRect = new Rect(listX+56,footerY,51,18);
+        moreRect = new Rect(listX+110,footerY,54,18);
+        migrationRect = new Rect(listX+167,footerY,80,18);
+        if (policy != null) {
+            policy.init();
+            return;
         }
-        int tabsBottom = tabY + 16;
-
-        // ---- 列表与底栏几何先算：筛选状态行要用 listX / textW ----
-        listX = panelX + PAD;
-        textW = Math.max(50, panelW - PAD * 2 - 10);
-        footerY = panelY + panelH - 24;
-        listBottom = footerY - 6;
-
-        // ---- 人物筛选状态行：只显示"当前筛的是谁"，右侧「清除」 ----
-        // 不再提供输入框：UUID 既背不下来也不该出现在界面上，
-        // 筛人一律点条目旁的名字标签（见 drawList / mouseClicked）。
-        filterY = tabsBottom + 4;
-        clearRect = new Rect(panelX + panelW - PAD - 34, filterY + 1, 34, 12);
-        int y = filterY + FILTER_H + 2;
-        int right = panelX + panelW - PAD;
-        int tierWidth = Math.min((right - listX) / 3, Math.max(72, this.font.width(tr("milestones")) + 10));
-        milestoneRect = new Rect(right - tierWidth, y, tierWidth, 14);
-        previousDayRect = new Rect(listX, y, 14, 14);
-        nextDayRect = new Rect(milestoneRect.x() - 18, y, 14, 14);
-        dateRect = new Rect(listX + 16, y, nextDayRect.x() - listX - 18, 14);
-        listTop = y + 18;
-
-        backRect = new Rect(listX, footerY, 52, 18);
-        refreshRect = new Rect(listX + 58, footerY, 52, 18);
-        moreRect = new Rect(panelX + panelW - PAD - 72, footerY, 72, 18);
-
         layoutEntries();
         if (!requested) {
             requested = true;
@@ -374,6 +384,13 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
 
     @Override
     public void onClose() {
+        if (policy != null) { cancelPolicy(); return; }
+        if (reading != null) {
+            reading = null;
+            scroll = savedScroll;
+            rebuildWidgets();
+            return;
+        }
         if (returnToHandbook && parent != null) {
             UiNavigation.back(minecraft, parent);
             return;
@@ -404,6 +421,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     // ==========================================================
 
     private void reload(boolean reset) {
+        reading = null;
         if (reset) {
             entries.clear();
             blocks.clear();
@@ -468,6 +486,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         blocks.clear();
         int y = 2;
         for (ChroniclePackets.EntryRow entry : entries) {
+            if (reading != null && reading.entry().id() != entry.id()) continue;
             int top = y;
             int kind = java.util.Arrays.asList(TAB_KINDS).indexOf(entry.kind());
             String kindText = kind > 0 ? tr("tab." + kind) : (entry.kind() == null || entry.kind().isEmpty()
@@ -595,35 +614,39 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(graphics, mouseX, mouseY, partialTick);
-        THEME.frame(graphics, panelX, panelY, panelW, panelH);
-        THEME.rule(graphics, listX, listTop - 3, panelW - 2 * PAD);
-        THEME.rule(graphics, listX, listBottom + 1, panelW - 2 * PAD);
-
-        // 标题 + 关闭
-        String title = fit(tr("title") + " · " + townName, migrationRect.x() - panelX - PAD - 4);
-        graphics.drawString(this.font, title, panelX + PAD, panelY + 10, INK, false);
-        drawButton(graphics, migrationRect, MigrationPolicyScreen.text("title").getString(), mouseX, mouseY);
-        boolean closeHover = closeRect.contains(mouseX, mouseY);
-        graphics.drawString(this.font, "×", closeRect.x() + 3, closeRect.y() + 3,
-                closeHover ? 0xFFD05050 : INK_DIM, false);
-
+        com.bmf.bmfstown.client.ui.Art10.draw(graphics,"plates/notice",boardX,boardY,464,284);
+        String name=fit(townName,102);
+        graphics.drawString(font,name,boardX+232-font.width(name)/2,boardY+19,INK,false);
         drawTabs(graphics, mouseX, mouseY);
-        drawFilter(graphics, mouseX, mouseY);
+        if (policy != null) {
+            policy.render(graphics,mouseX,mouseY,partialTick);
+            super.render(graphics,mouseX,mouseY,partialTick);
+            policy.tooltip(graphics,mouseX,mouseY);
+            return;
+        }
+        graphics.drawString(font,fit(reading == null ? tr("title") : reading.kindText(),114),listX,boardY+55,INK,false);
+        String count=Component.translatable("gui.bmfstown.chronicle.loaded",entries.size()).getString();
+        if (reading==null) {
+            String shortCount=fit(count,122);
+            graphics.drawString(font,shortCount,listX+246-font.width(shortCount),boardY+55,INK_DIM,false);
+            drawFilter(graphics,mouseX,mouseY);
+        }
+        THEME.rule(graphics,listX,listTop-3,246);
+        THEME.rule(graphics,listX,listBottom+2,246);
         drawList(graphics, mouseX, mouseY);
         drawFooter(graphics, mouseX, mouseY);
-
-        // 不再有 EditBox；super.render() 只负责其它控件（当前为空）
         super.render(graphics, mouseX, mouseY, partialTick);
+        if (mouseY>=boardY+14 && mouseY<boardY+32 && mouseX>=boardX+172 && mouseX<boardX+292 && !name.equals(townName))
+            graphics.renderTooltip(font,Component.literal(townName),mouseX,mouseY);
     }
 
     private void drawTabs(GuiGraphics graphics, int mouseX, int mouseY) {
         for (TabRect tab : tabs) {
             boolean selected = tab.index() == selectedTab;
-            boolean hover = tab.contains(mouseX, mouseY);
-            THEME.row(graphics, tab.x(), tab.y(), tab.w(), tab.h(), hover, selected);
-            String text = tr("tab." + tab.index());
-            graphics.drawString(this.font, text, tab.x() + (tab.w() - font.width(text)) / 2,
-                    tab.y() + 4, selected ? GOLD : INK, false);
+            boolean hover = policy == null && tab.contains(mouseX,mouseY);
+            THEME.row(graphics,tab.x(),tab.y(),tab.w(),tab.h(),hover,selected);
+            graphics.renderItem(SYMBOLS[tab.index()].getDefaultInstance(),tab.x()+1,tab.y()+1);
+            graphics.drawString(font,fit(tr("tab."+tab.index()),tab.w()-21),tab.x()+20,tab.y()+5,selected ? GOLD:INK,false);
         }
     }
 
@@ -721,10 +744,10 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         if (maxScroll > 0) {
             int trackX = panelX + panelW - 6;
             int trackH = listBottom - listTop;
-            graphics.fill(trackX, listTop, trackX + 3, listTop + trackH, 0x30201508);
             int thumbH = thumbHeight();
-            int thumbY = listTop + (trackH - thumbH) * scroll / maxScroll;
-            graphics.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, 0xFF8A7A55);
+            int thumbY = listTop + (trackH-thumbH)*scroll/maxScroll;
+            com.bmf.bmfstown.client.ui.JournalArt.scroll(graphics,trackX,
+                new com.bmf.bmfstown.client.ui.UiScroll(listTop,trackH,maxScroll,thumbH,thumbY));
         }
 
         String message = null;
@@ -738,37 +761,27 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
             message = tr("empty");
         }
         if (message != null) {
-            graphics.drawString(font, message, panelX + (panelW - font.width(message)) / 2,
+            graphics.drawString(font, fit(message,textW), listX + (textW - font.width(fit(message,textW))) / 2,
                     listTop + 12, messageColor, false);
         }
     }
 
     private void drawFooter(GuiGraphics graphics, int mouseX, int mouseY) {
         drawButton(graphics, backRect, Component.translatable("gui.back").getString(), mouseX, mouseY);
-        drawButton(graphics, refreshRect, tr("refresh"), mouseX, mouseY);
-
-        String status = Component.translatable("gui.bmfstown.chronicle.loaded", entries.size()).getString();
-        int statusX = refreshRect.x() + refreshRect.w() + 10;
-        int statusMax = moreRect == null ? panelW - PAD * 2 : moreRect.x() - statusX - 6;
-        if (statusMax > 0) {
-            graphics.drawString(this.font, fit(status, statusMax),
-                    statusX, footerY + 5, INK_FAINT, false);
-        }
-
-        if (hasMore) {
-            drawButton(graphics, moreRect, loading ? tr("loading") : tr("more"),
-                    mouseX, mouseY);
-        }
+        if (reading!=null) return;
+        drawButton(graphics,refreshRect,tr("refresh"),mouseX,mouseY);
+        if (hasMore) drawButton(graphics,moreRect,loading ? tr("loading") : tr("more"),mouseX,mouseY);
+        drawButton(graphics,migrationRect,MigrationPolicyScreen.text("title").getString(),mouseX,mouseY);
     }
 
     private void drawButton(GuiGraphics graphics, Rect rect, String label,
                             int mouseX, int mouseY) {
         boolean hover = rect.contains(mouseX, mouseY);
-        THEME.row(graphics, rect.x(), rect.y(), rect.w(), rect.h(), hover, false);
-        graphics.renderOutline(rect.x(), rect.y(), rect.w(), rect.h(), 0xffb9a589);
+        com.bmf.bmfstown.client.ui.JournalArt.button(graphics,rect.x(),rect.y(),rect.w(),rect.h(),hover,true,
+                rect==migrationRect?"main":"plain");
         String text = fit(label, rect.w() - 4);
         graphics.drawString(font, text, rect.x() + (rect.w() - font.width(text)) / 2,
-                rect.y() + (rect.h() - 8) / 2, hover ? GOLD : INK, false);
+                rect.y() + (rect.h() - 8) / 2, 0xfffff5d9, false);
     }
 
     private String fit(String text, int width) {
@@ -800,6 +813,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) { onClose(); return true; }
+        if (policy != null) return policy.press(mouseX,mouseY,button) || super.mouseClicked(mouseX,mouseY,button);
         if (button != 0) {
             return super.mouseClicked(mouseX, mouseY, button);
         }
@@ -812,13 +826,11 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
             updateDrag(mouseY);
             return true;
         }
+        if (backRect.contains(mouseX,mouseY)) { onClose(); return true; }
+        if (reading != null) return true;
         if (migrationRect.contains(mouseX, mouseY)) {
-            requested=false; // Recheck access on return; an older response may land while editing.
-            minecraft.setScreen(new MigrationPolicyScreen(this, townId));
-            return true;
-        }
-        if (closeRect.contains(mouseX, mouseY)) {
-            UiNavigation.closeAll(this);
+            policy = new MigrationPolicyScreen(this,townId);
+            rebuildWidgets();
             return true;
         }
         for (TabRect tab : tabs) {
@@ -846,10 +858,6 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
                 filterDay(dayFilter + (previousDayRect.contains(mouseX, mouseY) ? -1L : 1L));
                 return true;
             }
-        }
-        if (backRect.contains(mouseX, mouseY)) {
-            onClose();
-            return true;
         }
         if (refreshRect.contains(mouseX, mouseY)) {
             reload(true);
@@ -880,6 +888,16 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
                 }
             }
         }
+        if (mouseX>=listX && mouseX<listX+textW && mouseY>=listTop && mouseY<listBottom && !loading) {
+            int at=(int)mouseY-listTop+scroll;
+            for(Block block:blocks) if(at>=block.top() && at<block.top()+block.height()-4) {
+                savedScroll=scroll;
+                reading=block;
+                scroll=0;
+                rebuildWidgets();
+                return true;
+            }
+        }
         return false;
     }
 
@@ -894,12 +912,14 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     }
 
     @Override public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (policy != null && policy.drag(my,button)) return true;
         if (button != 0 || dragOffset < 0) return super.mouseDragged(mx, my, button, dx, dy);
         updateDrag(my);
         return true;
     }
 
     @Override public boolean mouseReleased(double mx, double my, int button) {
+        if (policy != null) policy.release();
         if (button == 0 && dragOffset >= 0) {
             dragOffset = -1;
             return true;
@@ -911,6 +931,14 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
         if (UiNavigation.inventoryKey(minecraft, key, scan)) {
             onClose();
             return true;
+        }
+        if (policy != null) return super.keyPressed(key,scan,modifiers);
+        if (reading != null) {
+            if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_UP || key == org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_DOWN) {
+                scroll = Mth.clamp(scroll + (key == org.lwjgl.glfw.GLFW.GLFW_KEY_PAGE_UP ? -1:1)*(listBottom-listTop-12),0,maxScroll);
+                return true;
+            }
+            return super.keyPressed(key,scan,modifiers);
         }
         int step = Math.max(1, listBottom - listTop - 12);
         switch (key) {
@@ -931,6 +959,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.LocalCloseCo
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY,
                                  double dx, double dy) {
+        if (policy != null) return policy.mouseScrolled(mouseX,mouseY,dx,dy);
         if (mouseX >= listX - 2 && mouseX < panelX + panelW - 4
                 && mouseY >= listTop && mouseY < listBottom) {
             scroll -= (int) Math.signum(dy) * 24;

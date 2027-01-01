@@ -103,4 +103,32 @@ public final class TownMemberManagementTests {
         h.assertTrue(reloaded.isMember(other)&&!reloaded.isMember(founder)&&founder.equals(reloaded.ownerId()),"historical founder has no management right after reload");
         h.succeed();
     }
+    @GameTest(template="smoketests.empty3x3x3")
+    public static void delayedRosterReadCannotConsumeLaterIntent(GameTestHelper h){
+        String refresh=UUID.randomUUID().toString(),search=UUID.randomUUID().toString(),challenge=UUID.randomUUID().toString();
+        var r=TownMemberPackets.ReadingRequest.parse(TownMemberPackets.ReadingRequest.pack(refresh,"1,2|Alice"));
+        var s=TownMemberPackets.ReadingRequest.parse(TownMemberPackets.ReadingRequest.pack(search,"0,0|Bob"));
+        var c=TownMemberPackets.ReadingRequest.parse(TownMemberPackets.ReadingRequest.pack(challenge,""));
+        var old=new com.google.gson.JsonObject();r.echo(old);
+        var current=new com.google.gson.JsonObject();s.echo(current);
+        var confirmation=new com.google.gson.JsonObject();c.echo(confirmation);
+        h.assertTrue(r.argument().equals("1,2|Alice")&&TownMemberPackets.ReadingRequest.parse("0|legacy").argument().equals("0|legacy"),
+                "prefix does not change actual query or legacy request format");
+        h.assertTrue(!TownMemberPackets.ReadingRequest.matches(search,old)
+                &&!TownMemberPackets.ReadingRequest.matches(challenge,current)
+                &&TownMemberPackets.ReadingRequest.matches(search,current)
+                &&TownMemberPackets.ReadingRequest.matches(challenge,confirmation)
+                &&!TownMemberPackets.ReadingRequest.matches(challenge,new com.google.gson.JsonObject()),
+                "delayed refresh and search cannot consume a more recent intent");
+        var direct=new com.google.gson.JsonObject();
+        direct.addProperty("nonce",UUID.randomUUID().toString());
+        direct.addProperty("name","Existing Town");
+        h.assertTrue(!TownMemberPackets.ReadingRequest.requiresCorrelation("confirm",direct)
+                    && TownMemberPackets.ReadingRequest.requiresCorrelation("confirm",confirmation)
+                    && TownMemberPackets.ReadingRequest.requiresCorrelation("list",direct)
+                    && !TownMemberPackets.ReadingRequest.requiresCorrelation("invited",direct),
+                "server-initiated confirmation remains available; roster and UI-triggered confirmations still correlate");
+
+        h.succeed();
+    }
 }

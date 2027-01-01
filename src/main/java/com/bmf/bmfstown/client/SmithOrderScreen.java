@@ -367,7 +367,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
     private Button button(int relX, int relY, int width, int height, Component text, Runnable click) {
         Button button = Button.builder(text, pressed -> click.run())
                 .bounds(x + relX, y + relY, width, height)
-                .build(UiButton.painter(THEME));
+                .build(com.bmf.bmfstown.client.ui.JournalArt.painter("plain"));
         addRenderableWidget(button);
         return button;
     }
@@ -751,9 +751,9 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
             String action=services.get(idx);
             int xx=paperX+cell%cols*cw, yy=serviceTop+cell/cols*SERVICE_ROW_H;
             boolean over=inRect(mx,my,x+xx,y+yy,cw-2,18);
-            THEME.button(g,x+xx,y+yy,cw-2,18,over,true);
+            com.bmf.bmfstown.client.ui.JournalArt.button(g,x+xx,y+yy,cw-2,18,over,true,"plain");
             g.renderItem(serviceIcon(action),x+xx+1,y+yy+1);
-            textAt(g,t("op."+action),xx+19,yy+5,cw-23,THEME.ink());
+            textAt(g,t("op."+action),xx+19,yy+5,cw-23,0xfffff5d9);
         }
         if(bar.maximum()>0)THEME.scroll(g,x+paperRight-4,4,bar);
     }

@@ -109,7 +109,7 @@ public final class TownProductionNetwork {
                 return;
             }
             Town town = desk ? access.town() : resident.boundTown();
-            if (town == null || (!desk && (opening || toggling) && player.distanceToSqr(resident) > 64)) {
+            if (town == null || (!desk && opening && player.distanceToSqr(resident) > 64)) {
                 reject(player, message, "unavailable");
                 return;
             }
@@ -118,11 +118,9 @@ public final class TownProductionNetwork {
                 return;
             }
             if (toggling) {
-                if (TownProduction.isProducer(resident.getProfession())) {
-                    var job = resident.getJobState();
-                    job.setTakesTownOrders(!job.takesTownOrders());
-                    resident.syncClient();
-                }
+                if (!setOrderSource(player,resident,town,message.key())) reject(player,message,"unavailable");
+                else player.displayClientMessage(Component.translatable(resident.getJobState().takesTownOrders() ?
+                        "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"), true);
                 return;
             }
             // Common desk/handbook/NPC handles are revalidated by the originating authority above.
@@ -286,6 +284,23 @@ public final class TownProductionNetwork {
     private static Component unavailableWorkforce(ProfessionType role, java.util.Set<ProfessionType> unloaded) {
         return unloaded.contains(role) ? com.bmf.bmfstown.entity.WorkReasons.reason("worker_unknown", role.displayName())
                 : com.bmf.bmfstown.book.ScholarPlans.message("noWorker", role.displayName());
+    }
+
+    /** Loaded producer and current management authority, whether accessed locally or through the handbook. */
+    static boolean setOrderSource(ServerPlayer player,Resident resident,Town town,String source) {
+        if(resident==null || !resident.isAlive() || resident.isRemoved() || resident.level()!=player.serverLevel()
+                || town==null || !town.id().equals(resident.getIdentity().townId()) || !town.canManage(player)
+                || !TownProduction.isProducer(resident.getIdentity().profession())) return false;
+        var job=resident.getJobState();
+        boolean next;
+        switch(source){
+            case "personal" -> next=false;
+            case "town" -> next=true;
+            case "" -> next=!job.takesTownOrders(); // older clients
+            default -> {return false;}
+        }
+        if(next!=job.takesTownOrders()){job.setTakesTownOrders(next);resident.syncClient();}
+        return true;
     }
 
     private static void reject(ServerPlayer player, Request message, String reason) {

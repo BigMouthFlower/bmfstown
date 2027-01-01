@@ -2,6 +2,11 @@ package com.bmf.bmfstown.client.speech;
 
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiStyle;
+import com.bmf.bmfstown.client.ui.Art10;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.client.HandbookPaper;
+import com.bmf.bmfstown.town.NameIdentity;
 import com.bmf.bmfstown.client.speech.ClientSpeech.Received;
 import com.bmf.bmfstown.network.SpeechPackets.Line;
 import com.bmf.bmfstown.network.ModNetworking;
@@ -26,12 +31,13 @@ import java.util.Locale;
 import java.util.Map;
 
 /** 本地收听与城镇记录只共用排版，不合流、不向现场重放。 */
-public final class SpeechHistoryScreen extends Screen {
+public final class SpeechHistoryScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.LocalCloseControl {
     private enum Filter { ALL, PAIRED, SINGLE }
-    private record Row(Received source, int indent, int color, FormattedCharSequence text) {}
+    private record Row(Received source, int indent, int color, boolean badge, FormattedCharSequence text) {}
 
-    private static final int BASE_TOP = 58;
-    private int contentTop(){return BASE_TOP+(com.bmf.bmfstown.client.RaidHud.hasEvents()?14:0);}
+    private HandbookPaper book;
+    private int grab=-1;
+    private int contentTop(){return book==null?0:book.body()+(com.bmf.bmfstown.client.RaidHud.hasEvents()?14:0);}
     private static final int STEP = 12;
     private static final int SPEAKER = 0xff774321;
     private static final int INK = UiStyle.INK;
@@ -115,46 +121,31 @@ public final class SpeechHistoryScreen extends Screen {
     @Override
     protected void init() {
         boolean follow = first >= maxScroll();
-        int panel = Math.min(width - 32, 472);
-        left = (width - panel) / 2;
-        right = left + panel;
-        bottom = height - 42;
-        if (supported()) {
-            addRenderableWidget(Button.builder(tr(townMode ? "local" : "town"), b -> {
-                if (townMode) {
-                    townMode = false;
-                    resetTown();
-                    rebuildWidgets();
-                } else request(TownSpeechPackets.AUTO, Long.MAX_VALUE);
-            }).bounds(left, 9, 86, 20).build());
-            if (townMode && !TownSpeechPackets.AUTO.equals(nextTown)) {
-                addRenderableWidget(Button.builder(tr("next_town"), b -> request(nextTown, Long.MAX_VALUE))
-                        .bounds(right - 86, 9, 86, 20).build()).active = waiting == 0;
-            }
+        book=HandbookPaper.fit(width,height);
+        int x=book.left(), w=book.column(), half=(w-4)/2, y=book.body();
+        left=book.right();right=left+w;bottom=book.foot()-4;
+        button(tr("local"),x,y,half,townMode?"plain":"blue",b->{if(townMode){townMode=false;resetTown();rebuildWidgets();}});
+        button(tr("town"),x+half+4,y,half,townMode?"blue":"plain",b->{if(!townMode)request(TownSpeechPackets.AUTO,Long.MAX_VALUE);}).active=supported();
+        y+=27;
+        for(Filter type:Filter.values()){
+            button(tr(type.name().toLowerCase(Locale.ROOT)),x,y,w,type==filter?"blue":"plain",b->{
+                if(filter!=type){filter=type;first=Integer.MAX_VALUE;rebuildWidgets();}
+            });
+            y+=21;
         }
-        int tabWidth = (panel - 8) / 3;
-        for (Filter type : Filter.values()) {
-            Button tab = addRenderableWidget(Button.builder(tr(type.name().toLowerCase(Locale.ROOT)), b -> {
-                filter = type;
-                first = Integer.MAX_VALUE;
-                rebuildWidgets();
-            }).bounds(left + type.ordinal() * (tabWidth + 4), 32, tabWidth, 20).build());
-            tab.active = type != filter;
+        if(townMode){
+            if(!TownSpeechPackets.AUTO.equals(nextTown))button(tr("next_town"),x,y,half,"plain",b->request(nextTown,Long.MAX_VALUE)).active=waiting==0;
+            button(tr("refresh"),x+half+4,y,half,"plain",b->request(town,Long.MAX_VALUE)).active=waiting==0;
+            button(tr("older"),x,y+21,w,"plain",b->request(town,older)).active=waiting==0&&older>0;
         }
-        int buttonWidth = townMode ? (panel - 12) / 4 : Math.min(136, (panel - 4) / 2);
-        if (townMode) {
-            addRenderableWidget(Button.builder(tr("older"), b -> request(town, older))
-                    .bounds(left + buttonWidth + 4, height - 36, buttonWidth, 20).build())
-                    .active = waiting == 0 && older > 0;
-            addRenderableWidget(Button.builder(tr("refresh"), b -> request(town, Long.MAX_VALUE))
-                    .bounds(left + 2 * (buttonWidth + 4), height - 36, buttonWidth, 20).build())
-                    .active = waiting == 0;
-        }
-        latest = addRenderableWidget(Button.builder(tr("latest"), b -> scroll(maxScroll()))
-                .bounds(left, height - 36, buttonWidth, 20).build());
-        addRenderableWidget(Button.builder(Component.translatable("gui.back"), b -> onClose())
-                .bounds(right - buttonWidth, height - 36, buttonWidth, 20).build());
+        button(Component.translatable("gui.back"),x,book.foot(),half,"plain",b->onClose());
+        button(Component.translatable("options.title"),x+half+4,book.foot(),half,"plain",b->minecraft.setScreen(parent instanceof SpeechSettingsScreen ? parent : new SpeechSettingsScreen(this)));
+        latest=button(tr("latest"),right-Math.min(w,92),book.foot(),Math.min(w,92),"plain",b->scroll(maxScroll()));
         layout(follow);
+    }
+
+    private Button button(Component label,int x,int y,int w,String kind,Button.OnPress press){
+        return addRenderableWidget(Button.builder(label,press).bounds(x,y,w,18).build(JournalArt.painter(kind)));
     }
 
     private int visible() { return Math.max(1, (bottom - contentTop() - 8) / STEP); }
@@ -172,8 +163,11 @@ public final class SpeechHistoryScreen extends Screen {
     }
 
     private void append(Received item, int indent, int color, Component text) {
-        for (FormattedCharSequence part : font.split(text, Math.max(1, right - left - 18 - indent))) {
-            rows.add(new Row(item, indent, color, part));
+        boolean speaker = !townMode && color == SPEAKER;
+        boolean firstPart = true;
+        for (FormattedCharSequence part : font.split(text, Math.max(1, right-left-18-indent-(speaker?13:0)))){
+            rows.add(new Row(item,indent+(speaker?13:0),color,speaker&&firstPart,part));
+            firstPart=false;
         }
     }
 
@@ -238,15 +232,15 @@ public final class SpeechHistoryScreen extends Screen {
                 Row row = rows.get(first + i);
                 boolean hover = hovered == row;
                 if (hover) UiStyle.row(g, left + 4, contentTop() + 3 + i * STEP, right - left - 12, STEP, true, false);
+                if(row.badge && ClientLocator.canTrack(row.source.line())){
+                    var line=row.source.line();
+                    var e=minecraft.level==null?null:minecraft.level.getEntity(line.entityId());
+                    var role=ClientLocator.matches(e,line.speakerUuid())?NameBadges.live(e):NameIdentity.UNKNOWN;
+                    if(role!=NameIdentity.UNKNOWN)Art10.slice(g,"identity",left+6+row.indent-13,contentTop()+3+i*STEP,role.ordinal()*11,0,11,11,99,11);
+                }
                 g.drawString(font, row.text, left + 6 + row.indent, contentTop() + 5 + i * STEP, row.color, false);
             }
-            if (maxScroll() > 0) {
-                int track = bottom - contentTop() - 4;
-                int thumb = Math.max(8, track * visible() / rows.size());
-                int y = contentTop() + 2 + (track - thumb) * first / maxScroll();
-                g.fill(right - 6, contentTop() + 2, right - 2, bottom - 2, 0xffc7b899);
-                g.fill(right - 6, y, right - 2, y + thumb, 0xff805637);
-            }
+            if(maxScroll()>0) JournalArt.scroll(g,right-6,bar());
             g.disableScissor();
             if (hovered != null)
                 g.renderTooltip(font, ClientLocator.tr(ClientLocator.isTrackingSpeech(hovered.source.line()) ? "speech_stop" : "speech_hint"), mouseX, mouseY);
@@ -263,6 +257,10 @@ public final class SpeechHistoryScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
+        UiScroll s=bar();
+        if(button==0 && x>=right-7 && x<right && s.contains(y)){
+            grab=(y>=s.y() && y<s.y()+s.thumb())?s.grab(y):s.thumb()/2;scroll(s.drag(y,grab));return true;
+        }
         Row row = button == 0 ? trackableRow(x, y) : null;
         if (row != null) {
             ClientLocator.chooseSpeech(row.source.line());
@@ -272,6 +270,13 @@ public final class SpeechHistoryScreen extends Screen {
         return super.mouseClicked(x, y, button);
     }
 
+    private UiScroll bar(){return UiScroll.of(contentTop()+2,bottom-contentTop()-4,visible(),rows.size(),first);}
+    @Override public boolean mouseDragged(double x,double y,int b,double dx,double dy){
+        if(b==0&&grab>=0){scroll(bar().drag(y,grab));return true;}return super.mouseDragged(x,y,b,dx,dy);
+    }
+    @Override public boolean mouseReleased(double x,double y,int b){
+        if(b==0&&grab>=0){grab=-1;return true;}return super.mouseReleased(x,y,b);
+    }
     @Override
     public boolean mouseScrolled(double x, double y, double dx, double dy) {
         if (dy == 0 || maxScroll() == 0) return super.mouseScrolled(x, y, dx, dy);
@@ -298,16 +303,14 @@ public final class SpeechHistoryScreen extends Screen {
     @Override
     public void renderBackground(GuiGraphics g, int x, int y, float partial) {
         super.renderBackground(g, x, y, partial);
-        UiStyle.frame(g, left - 9, 4, right - left + 18, height - 8);
-        var source = townMode ? (townName.isEmpty() ? tr("town") : Component.literal(townName)) : tr("local");
-        String suffix = "  " + count + " / " + snapshot.size();
-        String heading = font.plainSubstrByWidth(source.getString(),
-                Math.max(1, right - left - 180 - font.width(suffix))) + suffix;
-        g.drawString(font, heading, width / 2 - font.width(heading) / 2, 15, UiStyle.TITLE, false);
+        book.draw(g);
+        g.drawString(font,title,book.left(),book.top(),UiStyle.TITLE,false);
+        var source=townMode?(townName.isEmpty()?tr("town"):Component.literal(townName)):tr("local");
+        String suffix="  "+count+" / "+(snapshot==null?0:snapshot.size());
+        String heading=ClientLocator.fit(font,source,book.column()-font.width(suffix))+suffix;
+        g.drawString(font,heading,left,book.top(),UiStyle.TITLE,false);
         if(com.bmf.bmfstown.client.RaidHud.hasEvents())
-            com.bmf.bmfstown.client.RaidHud.historyLine(g,left+4,BASE_TOP,right-left-8);
-        UiStyle.rule(g, left, contentTop() - 2, right - left);
-        UiStyle.rule(g, left, bottom, right - left);
+            com.bmf.bmfstown.client.RaidHud.historyLine(g,left,book.body(),book.column());
     }
     @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { UiNavigation.back(minecraft, parent); }

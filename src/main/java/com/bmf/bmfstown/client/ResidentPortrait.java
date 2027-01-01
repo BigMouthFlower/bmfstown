@@ -24,7 +24,7 @@ final class ResidentPortrait {
     }
 
     private static com.bmf.bmfstown.menu.ResidentJournalGeometry.Rect caption(boolean profile) {
-        return profile ? com.bmf.bmfstown.menu.ResidentJournalGeometry.PROFILE_NAME : FULL_NAME;
+        return FULL_NAME;
     }
     private static final com.bmf.bmfstown.menu.ResidentJournalGeometry.Rect FULL_NAME =
             new com.bmf.bmfstown.menu.ResidentJournalGeometry.Rect(42,101,83,13);

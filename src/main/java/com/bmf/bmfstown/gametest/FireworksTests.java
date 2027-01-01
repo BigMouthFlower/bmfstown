@@ -53,6 +53,19 @@ public class FireworksTests {
     //  订单键解析（纯逻辑，tiny 结构即可）
     // ==========================================================
 
+    @GameTest(template = "tiny3x3x3", timeoutTicks = 100)
+    public static void materialRowsPreserveCounts(GameTestHelper helper) {
+        var stacks = FireworksCatalog.materialStacks("fw|2|0,14,14,n|0,14,-,n");
+        if (stacks.size() != 3 || !stacks.get(0).is(Items.PAPER) || stacks.get(0).getCount() != 1
+                || !stacks.get(1).is(Items.GUNPOWDER) || stacks.get(1).getCount() != 4
+                || !stacks.get(2).is(Items.RED_DYE) || stacks.get(2).getCount() != 3
+                || !FireworksCatalog.materialStacks("invalid").isEmpty()) {
+            helper.fail("Firework ingredients lost their order, item identity, or aggregated count.");
+            return;
+        }
+        helper.succeed();
+    }
+
     /** 合法键：全字段解析回来一字不差。 */
     @GameTest(template = "tiny3x3x3", timeoutTicks = 100)
     public static void orderKeyParseValid(GameTestHelper helper) {

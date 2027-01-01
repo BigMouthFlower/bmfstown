@@ -21,8 +21,8 @@ import com.bmf.bmfstown.client.ui.UiScroll;
 final class ArmoryPicker extends Screen implements UiNavigation.ExitChain, UiNavigation.PaperNavigation {
     private final Screen parent;
     private final String slot;
-    private final Map<String, Integer> stock;
-    private final boolean stockComplete;
+    private Map<String, Integer> stock;
+    private boolean stockComplete;
     private final List<String> categories;
     private final Consumer<String> accept;
     private List<ArmoryCatalog.Entry> filtered = List.of();
@@ -42,6 +42,12 @@ final class ArmoryPicker extends Screen implements UiNavigation.ExitChain, UiNav
         this.accept = accept;
         categories = "weapon".equals(slot) ? List.of("all", "melee", "ranged", "vanilla", "modded")
                 : List.of("all", "vanilla", "modded");
+    }
+
+    String slotKey(){return slot;}
+    void updateStock(Map<String,Integer> counts, boolean complete){
+        stock=Map.copyOf(counts);
+        stockComplete=complete;
     }
 
     private static Component label(String key, Object... args) {

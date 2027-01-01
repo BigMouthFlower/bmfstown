@@ -2,9 +2,16 @@ package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.client.TownHandbookClient.TownView;
-import com.bmf.bmfstown.client.ui.UiButton;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.Art10;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvents;
+import com.mojang.blaze3d.platform.GlStateManager;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 import com.bmf.bmfstown.client.ui.UiNavigation;
-import com.bmf.bmfstown.client.ui.UiTheme;
+
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -34,7 +41,10 @@ import java.io.IOException;
  * the camera entity, publish a fake player, or change the user's camera type or HUD settings.
  */
 public final class TownPhotoScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.LocalCloseControl {
-    private static final int[] SIDES = {-1, 1};
+    private ResourceLocation live;
+    private int frameWidth, frameHeight;
+    private long exposed;
+    private boolean clickPlayed;
     private static final String KEY = "bmfstown.camera.";
     private final TownHandbookScreen book;
     private final ClientLevel world;
@@ -211,14 +221,23 @@ public final class TownPhotoScreen extends Screen implements com.bmf.bmfstown.cl
         flight.advance(requestTime);
         flight.stop(requestTime);
         shutter = true;
+        clickPlayed = false;
+        minecraft.player.playSound(SoundEvents.TRIPWIRE_CLICK_ON, .55f, 1.5f);
     }
 
     private void expose() {
-        if (!shutter || !valid() || !minecraft.isWindowActive() || minecraft.getOverlay() != null) return;
+        if (draft != null || !valid() || !minecraft.isWindowActive() || minecraft.getOverlay() != null) return;
+        if (!shutter || System.nanoTime() - requestTime < 140_000_000L) {
+            try { copyFinder(); }
+            catch (RuntimeException failure) { fail("camera_error", failure); }
+            return;
+        }
         shutter = false;
         releasePointer();
         try {
             draft = TownPreviewStore.photograph(minecraft);
+            exposed = System.nanoTime();
+            releaseFinder();
             rebuildWidgets();
         } catch (RuntimeException error) {
             fail("camera_error", error);
@@ -254,6 +273,10 @@ public final class TownPhotoScreen extends Screen implements com.bmf.bmfstown.cl
     @Override public boolean isPauseScreen() { return false; }
 
     @Override public void tick() {
+        if (draft != null && !clickPlayed && System.nanoTime()-exposed >= 100_000_000L && minecraft.player != null) {
+            clickPlayed = true;
+            minecraft.player.playSound(SoundEvents.TRIPWIRE_CLICK_OFF, .45f, 1.45f);
+        }
         if (!valid()) {
             if (minecraft.level != world || minecraft.player == null) dispose();
             else onClose();
@@ -270,6 +293,7 @@ public final class TownPhotoScreen extends Screen implements com.bmf.bmfstown.cl
     private void dispose() {
         if (disposed) return;
         disposed = true;
+        releaseFinder();
         shutter = false;
         releasePointer();
         if (draft != null) {
@@ -283,56 +307,138 @@ public final class TownPhotoScreen extends Screen implements com.bmf.bmfstown.cl
         super.removed();
     }
 
+    /** A separate GPU texture avoids reading the target while drawing back into it.
+     * Only an actual shutter request calls the existing cover encoder. */
+    private void copyFinder() {
+        var target = minecraft.getMainRenderTarget();
+        int w = target.viewWidth, h = target.viewHeight;
+        if (w <= 0 || h <= 0) return;
+        boolean allocate = live == null || frameWidth != w || frameHeight != h;
+        if (allocate) {
+            releaseFinder();
+            frameWidth = w;
+            frameHeight = h;
+            live = ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID,"camera/finder");
+            minecraft.getTextureManager().register(live,new DynamicTexture(w,h,false));
+        }
+        int old = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int read = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        try {
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, target.frameBufferId);
+            GlStateManager._bindTexture(minecraft.getTextureManager().getTexture(live).getId());
+            // The world target uses alpha zero for parts of the sky. The finder, like the
+            // saved photograph, is opaque RGB; alpha must not cut holes in the sky.
+            if (allocate) GL11.glCopyTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGB8,0,0,w,h,0);
+            else GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D,0,0,0,0,0,w,h);
+        } finally {
+            GlStateManager._bindTexture(old);
+            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
+        }
+    }
+
+    private void releaseFinder() {
+        if (live != null) {
+            minecraft.getTextureManager().release(live);
+            live = null;
+        }
+    }
+
+    private record Frame(int x,int y,int w,int h) {}
+    private Frame aperture(int sw,int sh,boolean print) {
+        double ratio = (double)Math.max(1,sw)/Math.max(1,sh);
+        int w = Math.clamp((int)Math.round(216 * ratio), 272, 384);
+        int h = Math.clamp((int)Math.round(384 / ratio), 148, 216);
+        return new Frame((width-w)/2,(height-h-80)/2+(print?23:28),w,h);
+    }
+    /** Remove only straight spans on either side of the brass hardware. */
+    private void frame(GuiGraphics g, Frame frame, boolean print) {
+        int cutX = 384-frame.w, cutY = 216-frame.h;
+        int[] xs={0,112,112+cutX/2,298,298+cutX-cutX/2,480};
+        int[] ys={0,81,81+cutY/2,168,168+cutY-cutY/2,296};
+        int y=frame.y-(print?23:40);
+        for (int j=0;j<6;j+=2) {
+            int x=frame.x-48;
+            int h=ys[j+1]-ys[j];
+            for (int i=0;i<6;i+=2) {
+                int w=xs[i+1]-xs[i];
+                Art10.slice(g,print?"plates/print":"plates/camera",x,y,xs[i],ys[j],w,h,480,296);
+                x+=w;
+            }
+            y+=h;
+        }
+    }
+    private void shutter(GuiGraphics g,Frame a,double fraction) {
+        int extent=(int)Math.round(Math.clamp(fraction,0,1)*(a.h+1)/2.);
+        for (int d=0;d<extent;d+=18) {
+            int strip=Math.min(18,extent-d);
+            Art10.slice(g,"sprites/blind",a.x,a.y+d,0,0,a.w,strip,384,18);
+            Art10.slice(g,"sprites/blind",a.x,a.y+a.h-d-strip,0,18-strip,a.w,strip,384,18);
+        }
+    }
     @Override protected void init() {
-        aiming = false;
-        if (draft == null) return;
-        int w = Math.min(92, (width - 28) / 3);
-        int first = (width - 3 * w - 8) / 2;
-        addRenderableWidget(Button.builder(line("save"), button -> confirm()).bounds(first, height - 29, w, 20).build(UiButton.painter(UiTheme.PAPER)));
-        addRenderableWidget(Button.builder(line("retake"), button -> retake()).bounds(first + w + 4, height - 29, w, 20).build(UiButton.painter(UiTheme.PAPER)));
-        addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, button -> onClose()).bounds(first + 2 * w + 8, height - 29, w, 20).build(UiButton.painter(UiTheme.PAPER)));
+        aiming=false;
+        if (draft==null) return;
+        var photo=draft.preview();
+        Frame a=aperture(photo.width(),photo.height(),true);
+        int w=Math.min(72,(a.w-64)/3), end=a.x+a.w, top=a.y+a.h+10;
+        addRenderableWidget(Button.builder(line("retake"),b->retake()).bounds(end-3*w-8,top,w,18).build(JournalArt.painter("plain")));
+        addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL,b->onClose()).bounds(end-2*w-4,top,w,18).build(JournalArt.painter("plain")));
+        addRenderableWidget(Button.builder(line("save"),b->confirm()).bounds(end-w,top,w,18).build(JournalArt.painter("main")));
     }
+    @Override public void renderBackground(GuiGraphics g,int mx,int my,float partialTick) {}
 
-    @Override public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        if (draft != null) g.fill(0, 0, width, height, 0xe014100d);
-    }
-
-    @Override public void render(GuiGraphics g, int mx, int my, float partialTick) {
-        super.render(g, mx, my, partialTick);
+    @Override public void render(GuiGraphics g,int mx,int my,float partialTick) {
         if (disposed) return;
-        if (draft != null) {
-            var photo = draft.preview();
-            double scale = Math.min((width - 24.0) / photo.width(), (height - 62.0) / photo.height());
-            int w = Math.max(1, (int) (photo.width() * scale));
-            int h = Math.max(1, (int) (photo.height() * scale));
-            int x = (width - w) / 2, y = 23 + (height - 62 - h) / 2;
-            g.fill(x - 3, y - 3, x + w + 3, y + h + 3, 0xffead7af);
-            g.renderOutline(x - 3, y - 3, w + 6, h + 6, 0xff92714b);
-            g.blit(photo.texture(), x, y, w, h, 0f, 0f, photo.width(), photo.height(), photo.width(), photo.height());
-            g.drawCenteredString(font, line("preview"), width / 2, 7, 0xfff8e9c3);
-            return;
-        }
-        // Camera guides are rendered only after the world was sampled, never into the image.
-        int cx = width / 2, cy = height / 2;
-        for (int xs : SIDES) for (int ys : SIDES) {
-            int x = cx + xs * 10, y = cy + ys * 7;
-            g.hLine(Math.min(x, x - xs * 5), Math.max(x, x - xs * 5), y, 0xdfffffff);
-            g.vLine(x, Math.min(y, y - ys * 5), Math.max(y, y - ys * 5), 0xdfffffff);
-        }
-        int longest = Math.max(font.width(hints[0]), Math.max(font.width(hints[1]), font.width(hints[2])));
-        int half = Math.min(width / 2 - 2, longest / 2 + 8);
-        int top = height - 46;
-        g.fill(cx - half, top, cx + half, height - 5, 0x990c0b0a);
-        for (int i = 0; i < hints.length; i++) {
-            float ratio = Math.min(1f, (width - 12f) / Math.max(1, font.width(hints[i])));
-            g.pose().pushPose();
-            g.pose().translate(cx, top + 4 + i * 12, 0);
-            g.pose().scale(ratio, ratio, 1);
-            g.drawCenteredString(font, hints[i], 0, 0, i == 2 ? 0xffffdc86 : 0xffeeeeee);
-            g.pose().popPose();
+        boolean print=draft!=null;
+        var photo=print?draft.preview():null;
+        int sw=print?photo.width():frameWidth, sh=print?photo.height():frameHeight;
+        if (sw<=0 || sh<=0) return;
+        Frame a=aperture(sw,sh,print);
+        g.fill(0,0,width,height,0xcd100e0c);
+        g.fill(a.x,a.y,a.x+a.w,a.y+a.h,0xff160f0b);
+        double zoom=Math.min((double)a.w/sw,(double)a.h/sh);
+        int w=Math.max(1,(int)Math.round(sw*zoom)), h=Math.max(1,(int)Math.round(sh*zoom));
+        int x=a.x+(a.w-w)/2,y=a.y+(a.h-h)/2;
+        if(print) {
+            g.blit(photo.texture(),x,y,w,h,0f,0f,sw,sh,sw,sh);
+            double seconds=(System.nanoTime()-exposed)*1e-9;
+            int wash=(int)(210*Math.clamp(1-seconds/1.4,0,1));
+            if(wash>0) g.fill(x,y,x+w,y+h,(wash<<24)|0xfff6d9);
+            shutter(g,a,1-seconds/.19);
+            frame(g,a,true);
+            int labelW=a.w-3*Math.min(72,(a.w-64)/3)-12;
+            g.drawString(font,font.plainSubstrByWidth(town.name(),labelW),a.x,a.y+a.h+15,0xff534438,false);
+            super.render(g,mx,my,partialTick);
+        } else {
+            if(live!=null) {
+                g.blit(live,x,y,w,h,0f,(float)sh,sw,-sh,sw,sh);
+            }
+            for(int i=0;i<12;i++){
+                int tint=((12-i)*5<<24)|0x251c13;
+                g.renderOutline(x+i,y+i,w-i*2,h-i*2,tint);
+            }
+            g.blit(ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID,"textures/gui/art10/sprites/finder_guides.png"),
+                    x,y,w,h,0f,0f,384,216,384,216);
+            if(shutter) shutter(g,a,(System.nanoTime()-requestTime)/140_000_000.);
+            frame(g,a,false);
+            String label=font.plainSubstrByWidth(title.getString(),84);
+            g.drawString(font,label,width/2-font.width(label)/2,a.y-29,0xff4a311e,false);
+            int lower=a.y+a.h;
+            caption(g,hints[2],lower+10,a.w-10,0xffffdc86);
+            // Keep the full movement instructions outside the photographic area and metalwork.
+            caption(g,hints[0],lower+41,width-12,0xffeeeeee);
+            caption(g,hints[1],lower+52,width-12,0xffeeeeee);
         }
     }
 
+    private void caption(GuiGraphics g,Component line,int y,int space,int color) {
+        float factor=Math.min(1f,space/(float)Math.max(1,font.width(line)));
+        g.pose().pushPose();
+        g.pose().translate(width/2f,y,0);
+        g.pose().scale(factor,factor,1);
+        g.drawCenteredString(font,line,0,0,color);
+        g.pose().popPose();
+    }
     @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
     public static final class Hooks {
         private Hooks() {}

@@ -45,7 +45,7 @@ public final class StoryPanel {
     StoryPanel(int entity, boolean grave) {
         this.entity = entity;
         this.grave = grave;
-        this.theme = grave ? UiTheme.PAPER : UiTheme.INVENTORY;
+        this.theme = UiTheme.PAPER;
         request(0, 0, 0);
     }
 
@@ -53,6 +53,7 @@ public final class StoryPanel {
         this.topic = topic;
         scroll = 0;
         this.reply = null;
+        reading=null;laidOut=null;grab=-1;
         this.buttons.clear();
         token = ++nextToken;
         if (supported()) ModNetworking.sendToServer(new StoryPackets.Request(
@@ -68,9 +69,15 @@ public final class StoryPanel {
 
     void draw(GuiGraphics g, Font font, int x, int y, int w, int h, int mx, int my, Runnable close) {
         buttons.clear();
-        g.fill(x, y, x + w, y + h, theme.surface());
-        button(g, font, x, y, 40, I18n.get("story.bmfstown.back"), mx, my, close, false);
-        center(g, font, x + 40, y + 2, w - 80, I18n.get("story.bmfstown.open"));
+        if (grave) {
+            g.fill(x, y, x + w, y + h, theme.surface());
+            button(g, font, x, y, 40, I18n.get("story.bmfstown.back"), mx, my, close, false);
+            center(g, font, x + 40, y + 2, w - 80, I18n.get("story.bmfstown.open"));
+        } else {
+            String heading=I18n.get("story.bmfstown.open");
+            g.drawString(font,heading,x,y,ResidentJournalPaper.BLUE,false);
+            ResidentJournalPaper.rule(g,x+font.width(heading)+5,y+4,Math.max(0,w-font.width(heading)-5));
+        }
         boolean wide = true;
         for (String key : TOPIC) wide &= font.width(I18n.get("story.bmfstown." + key)) + 4 <= w / 4;
         int cols = wide ? 4 : 2;
@@ -107,8 +114,7 @@ public final class StoryPanel {
             return;
         }
         int bottom = y + h - (page.pages() > 1 ? 15 : 1);
-        UiTheme readingTheme = grave ? theme : UiTheme.CHARCOAL;
-        if (!grave) readingTheme.well(g, x - 5, top, w + 10, bottom - top - 1);
+        UiTheme readingTheme = theme;
         // 同一页只按实际字体排一次。切换语言、字号或宽度后才重新排版。
         if (laidOut != page || !reading.matches(font, w)) {
             laidOut = page;
@@ -143,9 +149,8 @@ public final class StoryPanel {
             center(g, font, x, paperY, w, text);
             return;
         }
-        UiTheme.CHARCOAL.well(g, x - 5, top, w + 10, bottom - top - 2);
         drawFitted(g, font, text, x + Math.max(0, (w - font.width(text)) / 2), top + 6, w,
-                UiTheme.CHARCOAL.muted());
+                theme.muted());
     }
 
     /** 日期是不可拆的副标题；keep 把日期和正文首行放在同一屏，换页不重复计日。 */
@@ -213,6 +218,8 @@ public final class StoryPanel {
             for (String line : wrap(font, text, width)) add(line, color, 1, 0);
         }
 
+        private int trackX;
+        private UiScroll track;
         int draw(GuiGraphics g, int x, int top, int bottom, int first) {
             int available = bottom - top;
             int max = rows.size(), used = 0;
@@ -230,15 +237,14 @@ public final class StoryPanel {
                 drawFitted(g, font, row.text, x, y, width, row.color);
                 y += LINE;
             }
+            track=null;
             if (max > 0) {
                 int thumb = Math.max(6, available * available / height);
                 int sy = top + (available - thumb) * start / max;
-                if (theme == UiTheme.CHARCOAL) {
-                    theme.scroll(g, x + width + 2, 4, new UiScroll(top, available, max, thumb, sy));
-                } else {
-                    g.fill(x + width + 3, top, x + width + 5, bottom, 0x40555555);
-                    g.fill(x + width + 3, sy, x + width + 5, sy + thumb, theme.accent());
-                }
+                track = new UiScroll(top,available,max,thumb,sy);
+                trackX = x + width + 1;
+                com.bmf.bmfstown.client.ui.JournalArt.scroll(g,trackX,track);
+
             }
             return max;
         }
@@ -296,12 +302,12 @@ public final class StoryPanel {
         buttons.add(new Hit(x, y, w, action));
         boolean hover = mx >= x && mx < x + w && my >= y && my < y + 12;
         if (grave) theme.row(g, x, y, w, 12, hover, selected);
-        else if (selected) {
-            UiTheme.CHARCOAL.well(g, x, y, w, 12);
-            String label = font.plainSubstrByWidth(text, w - 4);
-            g.drawString(font, label, x + (w - font.width(label)) / 2, y + 2, UiTheme.CHARCOAL.title(), false);
+        else {
+            com.bmf.bmfstown.client.ui.JournalArt.button(g,x,y,w,12,hover,true,selected?"main":"plain");
+            String label=font.plainSubstrByWidth(text,w-4);
+            g.drawString(font,label,x+(w-font.width(label))/2,y+2,0xfffff1d2,false);
             return;
-        } else theme.button(g, x, y, w, 12, hover, true);
+        }
         center(g, font, x, y + 2, w, text);
     }
 
@@ -310,7 +316,21 @@ public final class StoryPanel {
         g.drawString(font, label, x + (w - font.width(label)) / 2, y, theme.title(), false);
     }
 
+    private int grab=-1;
+    boolean drag(double y) {
+        if(grab<0 || reading==null || reading.track==null) return false;
+        scroll=reading.track.drag(y,grab);
+        return true;
+    }
+    void release() { grab=-1; }
     void click(double x, double y) {
+        if(!grave && reply!=null && reply.allowed() && reading!=null && reading.track!=null
+                && x>=reading.trackX && x<reading.trackX+4 && reading.track.contains(y)) {
+            UiScroll b=reading.track;
+            grab=y>=b.y() && y<b.y()+b.thumb()?b.grab(y):b.thumb()/2;
+            drag(y);
+            return;
+        }
         for (Hit hit : buttons) {
             if (x >= hit.x && x < hit.x + hit.width && y >= hit.y && y < hit.y + 12) {
                 hit.action.run();

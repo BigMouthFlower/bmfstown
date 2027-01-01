@@ -34,6 +34,21 @@ public final class BindingUiTests {
     }
 
     @GameTest(template = TEMPLATE, timeoutTicks = 40)
+    public static void pendingBindingRequiresExactBookAndCancellableOrder(GameTestHelper h) {
+        var books = List.of(new BindingViewModel.BookRow("inv:3:new", ItemStack.EMPTY, ""));
+        var orders = List.of(new BindingViewModel.OrderRow("cancel-me","same",true,false,false),
+                new BindingViewModel.OrderRow("already-done","same",false,true,false));
+        h.assertTrue(BindingViewModel.confirmStillValid("order","inv:3:new",books,orders)
+            && !BindingViewModel.confirmStillValid("order","inv:3:old",books,orders)
+            && BindingViewModel.confirmStillValid("cancel","cancel-me",books,orders)
+            && !BindingViewModel.confirmStillValid("cancel","already-done",books,orders)
+            && !BindingViewModel.confirmStillValid("cancel","missing",books,orders)
+            && BindingViewModel.confirmStillValid("rule","",List.of(),List.of()),
+            "A replaced book, finished or missing order must not be confirmed from the old page");
+        h.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, timeoutTicks = 40)
     public static void viewRowsKeepRealMetadataAndLabels(GameTestHelper h) {
         var registries = h.getLevel().registryAccess();
         ItemStack book = finished(new BookDraft.Idle(147L), "学者甲", "学者乙");

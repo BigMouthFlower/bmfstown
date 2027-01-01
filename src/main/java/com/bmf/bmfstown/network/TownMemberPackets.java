@@ -29,6 +29,26 @@ public final class TownMemberPackets {
         r.playToServer(Action.TYPE,Action.CODEC,(a,c)->c.enqueueWork(()->{if(c.player() instanceof ServerPlayer p) handle(p,a);}));
         r.playToClient(View.TYPE,View.CODEC,(v,c)->c.enqueueWork(()->com.bmf.bmfstown.client.TownMemberScreen.receive(v)));
     }
+    /** Request correlation rides in the existing bounded argument and JSON view.
+     * Legacy requests have no correlation prefix; invitation/confirmation nonces are unchanged. */
+    public record ReadingRequest(String token,String argument) {
+        public static String pack(String token,String argument){return "#"+token+"|"+argument;}
+        public static ReadingRequest parse(String arg){
+            int i=arg.indexOf('|');
+            if(arg.startsWith("#")&&i==37&&id(arg.substring(1,i))!=null)
+                return new ReadingRequest(arg.substring(1,i),arg.substring(i+1));
+            return new ReadingRequest("",arg);
+        }
+        public void echo(com.google.gson.JsonObject view){if(!token.isEmpty())view.addProperty("request",token);}
+        public static boolean requiresCorrelation(String op,com.google.gson.JsonObject view){
+            // A roster list always answers a read. A confirmation can also be
+            // initiated by the server's existing direct disband command.
+            return op.equals("list") || op.equals("confirm") && view.has("request");
+        }
+        public static boolean matches(String expected,com.google.gson.JsonObject view){
+            return expected!=null&&view.has("request")&&expected.equals(view.get("request").getAsString());
+        }
+    }
     private record Ticket(UUID nonce,UUID town,UUID sender,UUID recipient,long expires){}
     private record Confirmation(Ticket ticket,Set<UUID> members){}
     private static final class State {
@@ -67,9 +87,12 @@ public final class TownMemberPackets {
         show(other,t,"invited",j);msg(p,"sent");return true;
     }
     public static boolean challenge(ServerPlayer p,Town t){
+        return challenge(p,t,new ReadingRequest("",""));
+    }
+    private static boolean challenge(ServerPlayer p,Town t,ReadingRequest request){
         if(!t.members().containsKey(p.getUUID())){msg(p,"denied");return false;}
         Ticket x=new Ticket(UUID.randomUUID(),t.id(),p.getUUID(),p.getUUID(),now(p)+1200);
-        state(p).challenges.put(p.getUUID(),new Confirmation(x,Set.copyOf(t.members().keySet())));var j=info(t);j.addProperty("nonce",x.nonce.toString());show(p,t,"confirm",j);return true;
+        state(p).challenges.put(p.getUUID(),new Confirmation(x,Set.copyOf(t.members().keySet())));var j=info(t);j.addProperty("nonce",x.nonce.toString());request.echo(j);show(p,t,"confirm",j);return true;
     }
     public static boolean remove(ServerPlayer p,Town t,UUID target){
         if(!t.canManageRoster(p)||target==null||!t.members().containsKey(target)){msg(p,"denied");return false;}
@@ -82,7 +105,18 @@ public final class TownMemberPackets {
         RaidHudSync.membersChanged(p.getServer());return true;
     }
     private static void handle(ServerPlayer p,Action a){
-        var data=TownSaveData.get(p.serverLevel());var t=data.findTown(a.town);if(t==null){msg(p,"expired");return;}
+        ReadingRequest request=Set.of("list","invite","remove","challenge").contains(a.op)
+                ?ReadingRequest.parse(a.arg):new ReadingRequest("",a.arg);
+        a=new Action(a.town,a.op,request.argument());
+        var data=TownSaveData.get(p.serverLevel());var t=data.findTown(a.town);
+        if(t==null){
+            msg(p,"expired");
+            if(a.op.equals("list")){
+                var payload=new com.google.gson.JsonObject();request.echo(payload);
+                PacketDistributor.sendToPlayer(p,new View(a.town,"closed",payload.toString()));
+            }
+            return;
+        }
         State s=state(p);UUID self=p.getUUID();
         if(a.op.equals("accept")||a.op.equals("reject")){
             var x=s.invites.get(id(a.arg));if(x==null||!x.recipient.equals(self)||!x.town.equals(t.id())){msg(p,"expired");return;}
@@ -93,7 +127,9 @@ public final class TownMemberPackets {
         }
         boolean formal=t.members().containsKey(self);
         if(!formal && (!t.debugManagement(p) || !Set.of("list","invite","remove").contains(a.op))){
-            msg(p,"denied");return;
+            msg(p,"denied");
+            if(a.op.equals("list")){var payload=info(t);request.echo(payload);show(p,t,"closed",payload);}
+            return;
         }
         switch(a.op){
             case "invite" -> invite(p,t,id(a.arg));
@@ -102,7 +138,7 @@ public final class TownMemberPackets {
                 if(!remove(p,t,target))return;
                 if(target.equals(self))return;
             }
-            case "challenge" -> {challenge(p,t);return;}
+            case "challenge" -> {challenge(p,t,request);return;}
             case "cancel" -> {var c=s.challenges.get(self);if(c!=null&&c.ticket.nonce.equals(id(a.arg)))s.challenges.remove(self);return;}
             case "confirm" -> {
                 var c=s.challenges.remove(self);var x=c==null?null:c.ticket;int split=a.arg.indexOf('|');
@@ -114,7 +150,16 @@ public final class TownMemberPackets {
         }
         var j=info(t);var rows=new com.google.gson.JsonArray();
         // Page on the server to keep responses bounded even on long-running public servers.
-        int page=0;String query="";if(a.op.equals("list")){int cut=a.arg.indexOf('|');if(cut>=0){try{page=Integer.parseInt(a.arg.substring(0,cut));}catch(NumberFormatException ignored){}query=a.arg.substring(cut+1).toLowerCase(Locale.ROOT);}}
+        int memberPage=0,guestPage=0;String query="";
+        if(a.op.equals("list")){
+            int cut=a.arg.indexOf('|');
+            if(cut>=0){
+                var offsets=a.arg.substring(0,cut).split(",",2);
+                try{memberPage=Integer.parseInt(offsets[0]);guestPage=offsets.length>1?Integer.parseInt(offsets[1]):memberPage;}
+                catch(NumberFormatException ignored){memberPage=guestPage=0;}
+                query=a.arg.substring(cut+1).toLowerCase(Locale.ROOT);
+            }
+        }
         record Row(UUID id,String name,boolean member,boolean online){}
         var list=new ArrayList<Row>();var players=p.getServer().getPlayerList();
         for(var e:t.members().entrySet()){var online=players.getPlayer(e.getKey());list.add(new Row(e.getKey(),online!=null?online.getGameProfile().getName():e.getValue(),true,online!=null));}
@@ -122,8 +167,26 @@ public final class TownMemberPackets {
         j.addProperty("formal",formal);
         String filter=query;list.removeIf(row->!row.name.toLowerCase(Locale.ROOT).contains(filter)&&!row.id.toString().equalsIgnoreCase(filter));
         list.sort(Comparator.comparing(Row::member).reversed().thenComparing(Row::name,String.CASE_INSENSITIVE_ORDER).thenComparing(Row::id));
-        int pages=Math.max(1,(list.size()+3)/4);page=Math.clamp(page,0,pages-1);
-        for(var row:list.subList(page*4,Math.min(page*4+4,list.size()))){var o=new com.google.gson.JsonObject();o.addProperty("id",row.id.toString());o.addProperty("name",row.name);o.addProperty("member",row.member);o.addProperty("online",row.online);rows.add(o);}
-        j.add("rows",rows);j.addProperty("page",page);j.addProperty("pages",pages);j.addProperty("count",t.members().size());show(p,t,"list",j);
+        var members=list.stream().filter(Row::member).toList();
+        var candidates=list.stream().filter(row->!row.member()).toList();
+        int[] requested={memberPage,guestPage};
+        for(int side=0;side<2;side++){
+            var group=side==0?members:candidates;
+            String key=side==0?"members":"candidates";
+            int pages=Math.max(1,(group.size()+3)/4),page=Math.clamp(requested[side],0,pages-1);
+            var result=new com.google.gson.JsonArray();
+            for(var row:group.subList(page*4,Math.min(page*4+4,group.size()))){
+                var o=new com.google.gson.JsonObject();o.addProperty("id",row.id.toString());o.addProperty("name",row.name);
+                o.addProperty("member",row.member);o.addProperty("online",row.online);result.add(o);
+            }
+            j.add(key,result);j.addProperty(key+"Page",page);j.addProperty(key+"Pages",pages);
+        }
+        // Existing clients consume this original four-row view, not the new independent lists.
+        int pages=Math.max(1,(list.size()+3)/4),page=Math.clamp(memberPage,0,pages-1);
+        for(var row:list.subList(page*4,Math.min(page*4+4,list.size()))){
+            var o=new com.google.gson.JsonObject();o.addProperty("id",row.id.toString());o.addProperty("name",row.name);
+            o.addProperty("member",row.member);o.addProperty("online",row.online);rows.add(o);
+        }
+        j.add("rows",rows);j.addProperty("page",page);j.addProperty("pages",pages);j.addProperty("count",t.members().size());request.echo(j);show(p,t,"list",j);
     }
 }

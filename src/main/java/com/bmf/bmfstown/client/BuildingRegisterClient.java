@@ -94,8 +94,7 @@ public final class BuildingRegisterClient {
     private static final int SUB_G = 70;
     private static final int SUB_B = 70;
 
-    /** 上一次看到的"会话还活着"的主手状态，用来判断玩家是不是把手册换走了。 */
-    private static boolean wasHoldingHandbook = false;
+    private static int heldSlot = -1;
 
     // ==========================================================
     //  退出通道 ①②：切走物品 / 打开界面
@@ -112,20 +111,18 @@ public final class BuildingRegisterClient {
     public static void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null) {
-            wasHoldingHandbook = false;
+        if (player == null || !BuildingPreviewClient.isSessionActive()) {
+            heldSlot = -1;
             return;
         }
-        if (!BuildingPreviewClient.isSessionActive()) {
-            wasHoldingHandbook = false;
+        int slot = player.getInventory().selected;
+        if (!(player.getMainHandItem().getItem() instanceof TownHandbookItem)
+                || heldSlot >= 0 && heldSlot != slot) {
+            if (heldSlot != -2) requestExit();
+            heldSlot = -2;
             return;
         }
-        boolean holding = player.getMainHandItem().getItem() instanceof TownHandbookItem;
-        if (wasHoldingHandbook && !holding) {
-            // 从"拿着"变成"没拿"：这就是用户说的"切到别的物品"
-            requestExit();
-        }
-        wasHoldingHandbook = holding;
+        if (heldSlot != -2) heldSlot = slot;
     }
 
     /**

@@ -152,9 +152,10 @@ public final class ClientLocator {
     static boolean canTrack(Line line) {
         if (line == null) return false;
         if (isTrackingSpeech(line)) return true;
-        var level = Minecraft.getInstance().level;
-        if (level == null || line.entityId() < 0) return false;
-        return matches(level.getEntity(line.entityId()), line.speakerUuid());
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null || line.entityId() < 0) return false;
+        var speaker = mc.level.getEntity(line.entityId());
+        return matches(speaker,line.speakerUuid()) && !speaker.isInvisibleTo(mc.player);
     }
 
     public static boolean isTrackingSpeech(Line line) {

@@ -1,6 +1,6 @@
 package com.bmf.bmfstown.client;
 
-import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.client.ui.*;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.network.TributePackets;
@@ -18,10 +18,10 @@ import java.util.List;
 import java.util.UUID;
 
 /** 平视原版容器风格。截止计时只作提示，付款、拒绝及回执永远由服务端裁定。 */
-public final class TributeScreen extends Screen {
-    private static final UiTheme FRAME = UiTheme.INVENTORY;
-    private static final UiTheme LIST = UiTheme.CHARCOAL;
-    private static final int MIN_WIDTH = 300, MIN_HEIGHT = 195;
+public final class TributeScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.LocalCloseControl {
+    private static final UiTheme FRAME = UiTheme.PAPER;
+    private static final UiTheme LIST = UiTheme.PAPER;
+    private int artX, artY;
     private static final long TICKS_PER_DAY = 24_000;
     private record Row(TributePackets.Line line, List<FormattedCharSequence> name, int height) {}
     private TributePackets.Page page;
@@ -29,7 +29,7 @@ public final class TributeScreen extends Screen {
     private long clientDeadline;
     private int panelX, panelY, panelWidth, panelHeight;
     private int listTop, listHeight, totalHeight, scroll, thumbGrab;
-    private float scale = 1;
+
     private boolean confirming, pending, dragging;
     private boolean lastExpired;
     private Component response;
@@ -90,15 +90,11 @@ public final class TributeScreen extends Screen {
     }
 
     @Override protected void init() {
-        scale = Math.min(1F, Math.min(Math.max(1, width) / (float) MIN_WIDTH, Math.max(1, height) / (float) MIN_HEIGHT));
-        int viewWidth = Math.round(width / scale), viewHeight = Math.round(height / scale);
-        panelWidth = Math.min(370, viewWidth - 22);
-        panelHeight = Math.min(302, viewHeight - 14);
-        panelX = (viewWidth - panelWidth) / 2;
-        panelY = (viewHeight - panelHeight) / 2;
-        listTop = panelY + 56;
-        listHeight = panelHeight - 110;
-        int names = panelWidth - 132;
+        artX = (width - 472) / 2; artY = (height - 282) / 2;
+        panelWidth = 244; panelHeight = 211;
+        panelX = artX + 175; panelY = artY + 45;
+        listTop = panelY + 57; listHeight = 85;
+        int names = panelWidth - 105;
         var rs = new ArrayList<Row>(page.lines().size());
         totalHeight = 0;
         for (var line : page.lines()) {
@@ -117,17 +113,17 @@ public final class TributeScreen extends Screen {
         int right = panelX + panelWidth - 9 - buttonWidth;
         if (confirming) {
             // 二次确认与原来点击的「拒绝」位置不重合，双击不能直接拒绝。
-            button(left, actionsY, buttonWidth, t("confirm_refuse"), t("confirm_help"),
+            button(right, actionsY, buttonWidth, t("confirm_refuse"), t("confirm_help"),
                     !pending && !lastExpired, () -> send(true));
-            button(right, actionsY, buttonWidth, t("return"), null, !pending, () -> {
+            button(left, actionsY, buttonWidth, t("return"), null, !pending, () -> {
                 confirming = false;
                 rebuildWidgets();
             });
         } else {
-            button(left, actionsY, buttonWidth, t("pay"), t("pay_help"),
+            button(right, actionsY, buttonWidth, t("pay"), t("pay_help"),
                     !pending && !lastExpired && !rows.isEmpty(), () -> send(false));
-            button(middle, actionsY, buttonWidth, t("leave"), t("leave_help"), true, this::onClose);
-            button(right, actionsY, buttonWidth, t("refuse"), t("confirm_help"),
+            button(left, actionsY, buttonWidth, t("leave"), t("leave_help"), true, this::onClose);
+            button(middle, actionsY, buttonWidth, t("refuse"), t("confirm_help"),
                     !pending && !lastExpired, () -> {
                         confirming = true;
                         rebuildWidgets();
@@ -138,7 +134,8 @@ public final class TributeScreen extends Screen {
     private void button(int x, int y, int w, Component title, Component help, boolean active, Runnable click) {
         var builder = Button.builder(title, b -> click.run()).bounds(x, y, w, 18);
         if (help != null) builder.tooltip(Tooltip.create(help));
-        Button b = builder.build();
+                String kind=title.equals(t("pay"))?"main":title.equals(t("refuse"))||title.equals(t("confirm_refuse"))?"danger":"plain";
+        Button b = builder.build(JournalArt.painter(kind));
         b.active = active;
         addRenderableWidget(b);
     }
@@ -160,7 +157,7 @@ public final class TributeScreen extends Screen {
     }
 
     @Override public boolean mouseScrolled(double x, double y, double dx, double dy) {
-        double localX = x / scale, localY = y / scale;
+        double localX = x, localY = y;
         if (!confirming && dy != 0 && localX >= panelX + 9 && localX < panelX + panelWidth - 9
                 && scrollBar().contains(localY)) {
             scroll = Math.clamp(scroll - 23 * (int) Math.signum(dy), 0, scrollBar().maximum());
@@ -170,7 +167,7 @@ public final class TributeScreen extends Screen {
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
-        double lx = x / scale, ly = y / scale;
+        double lx = x, ly = y;
         var bar = scrollBar();
         if (!confirming && button == 0 && lx >= panelX + panelWidth - 17 && lx < panelX + panelWidth - 8
                 && bar.contains(ly)) {
@@ -184,15 +181,15 @@ public final class TributeScreen extends Screen {
 
     @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
         if (button == 0 && dragging) {
-            scroll = scrollBar().drag(y / scale, thumbGrab);
+            scroll = scrollBar().drag(y, thumbGrab);
             return true;
         }
-        return super.mouseDragged(x / scale, y / scale, button, dx / scale, dy / scale);
+        return super.mouseDragged(x, y, button, dx, dy);
     }
 
     @Override public boolean mouseReleased(double x, double y, int button) {
         dragging = false;
-        return super.mouseReleased(x / scale, y / scale, button);
+        return super.mouseReleased(x, y, button);
     }
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
@@ -211,40 +208,36 @@ public final class TributeScreen extends Screen {
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partial) {
         super.renderBackground(graphics, mouseX, mouseY, partial);
-        var pose = graphics.pose();
-        pose.pushPose();
-        try {
-            pose.scale(scale, scale, 1F);
-            FRAME.frame(graphics, panelX, panelY, panelWidth, panelHeight);
-            int cx = panelX + panelWidth / 2;
-            graphics.drawString(font, title, cx - font.width(title) / 2, panelY + 9, FRAME.title(), false);
-            String expiry = duration().getString();
-            graphics.drawString(font, expiry, cx - font.width(expiry) / 2, panelY + 25,
-                    lastExpired ? FRAME.negative() : FRAME.ink(), false);
-            FRAME.rule(graphics, panelX + 9, panelY + 37, panelWidth - 18);
-            if (confirming) {
-                drawMessage(graphics, t("confirm_help"), panelY + 55, FRAME.negative());
-                drawMessage(graphics, t("confirm_detail"), panelY + 93, FRAME.ink());
-            } else {
-                int countRight = panelX + panelWidth - 21;
-                String heading = t("held_needed").getString();
-                graphics.drawString(font, heading, countRight - font.width(heading), panelY + 44, FRAME.ink(), false);
-                graphics.drawString(font, t("items"), panelX + 11, panelY + 44, FRAME.ink(), false);
-                renderItems(graphics, countRight);
-            }
-            if (pending) drawMessage(graphics, t("waiting"), panelY + panelHeight - 47, FRAME.muted());
-            else if (!confirming && !lastExpired) {
-                if (response != null) drawMessage(graphics, response, panelY + panelHeight - 47, FRAME.negative());
-                else drawMessage(graphics, t("source"), panelY + panelHeight - 47, FRAME.ink());
-            }
-            // Screen.render invokes renderBackground before widgets. We've already drawn
-            // the scaled panel; another vanilla blur at this point would erase its text.
-            for (var widget : renderables) {
-                widget.render(graphics, (int) (mouseX / scale), (int) (mouseY / scale), partial);
-            }
-        } finally {
-            pose.popPose();
+        Art08.draw(graphics,"layers/folder-open-body",artX,artY,472,282);
+        Art08.draw(graphics,"sprites/bail8",artX+266,artY,72,50);
+        var envoy=t("envoy");
+        graphics.renderItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.RED_BANNER),artX+74,artY+55);
+        graphics.drawString(font,envoy,artX+81-font.width(envoy)/2,artY+86,FRAME.negative(),false);
+        int yy=artY+212;
+        for(var part:font.split(t("leave_note"),114)){
+            graphics.drawString(font,part,artX+80-font.width(part)/2,yy,0xfff7e2bc,false);yy+=font.lineHeight;
         }
+        var heading=confirming?t("confirm_refuse"):title;
+        graphics.drawString(font,heading,panelX+9,panelY+11,FRAME.negative(),false);
+        FRAME.rule(graphics,panelX+10+font.width(heading),panelY+16,Math.max(0,panelWidth-20-font.width(heading)));
+        if(confirming){
+            drawMessage(graphics,t("confirm_help"),panelY+43,FRAME.negative());
+            drawMessage(graphics,t("confirm_detail"),panelY+90,FRAME.ink());
+        }else{
+            int countRight=panelX+panelWidth-21;
+            var held=t("held_needed");
+            graphics.drawString(font,held,countRight-font.width(held),panelY+42,FRAME.ink(),false);
+            graphics.drawString(font,t("items"),panelX+11,panelY+42,FRAME.ink(),false);
+            renderItems(graphics,countRight);
+        }
+        var expiry=duration();
+        int yyTime=panelY+145;
+        for(var part:font.split(expiry,panelWidth-20)){
+            graphics.drawString(font,part,panelX+10,yyTime,lastExpired?FRAME.negative():FRAME.ink(),false);yyTime+=font.lineHeight;
+        }
+        if(pending)drawMessage(graphics,t("waiting"),yyTime+2,FRAME.muted());
+        else if(!confirming&&!lastExpired)drawMessage(graphics,response==null?t("source"):response,yyTime+2,response==null?FRAME.muted():FRAME.negative());
+        for (var widget:renderables)widget.render(graphics,mouseX,mouseY,partial);
     }
 
     private void drawMessage(GuiGraphics g, Component message, int top, int color) {
@@ -257,7 +250,7 @@ public final class TributeScreen extends Screen {
 
     private void renderItems(GuiGraphics g, int countRight) {
         int contentLeft = panelX + 9, avail = panelWidth - 18;
-        LIST.well(g, contentLeft, listTop, avail, listHeight);
+
         g.enableScissor(contentLeft + 2, listTop + 2, countRight + 2, listTop + listHeight - 2);
         try {
             int y = listTop + 2 - scroll;
@@ -283,6 +276,6 @@ public final class TributeScreen extends Screen {
         } finally {
             g.disableScissor();
         }
-        LIST.scroll(g, panelX + panelWidth - 15, 6, scrollBar());
+        if(scrollBar().maximum()>0)LIST.scroll(g, panelX + panelWidth - 15, 6, scrollBar());
     }
 }

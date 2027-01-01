@@ -3736,6 +3736,7 @@ public final class ModNetworking {
         GuidePackets.register(registrar);
         TownMemberPackets.register(registrar);
         LocatorPackets.register(registrar);
+        NameBadgePackets.register(registrar);
         BookshelfPreviewPackets.register(registrar);
         SmithOrderNetwork.register(registrar);
         SmithMaskPayload.register(registrar);

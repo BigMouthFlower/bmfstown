@@ -7,6 +7,8 @@ import com.bmf.bmfstown.book.BookContent;
 import com.bmf.bmfstown.book.BookCredits;
 import com.bmf.bmfstown.book.BookDraft;
 import com.bmf.bmfstown.client.ui.UiNavigation;
+import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.network.BindingNetwork;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -35,7 +37,7 @@ import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
  * stay on the server; the screen only renders the returned view and sends the
  * exact confirmed request.
  */
-public final class BindingScreen extends Screen {
+public final class BindingScreen extends Screen implements com.bmf.bmfstown.client.ui.UiNavigation.LocalCloseControl {
 
     private static final int TEXT = INVENTORY.ink();
     private static final int MUTED = INVENTORY.muted();
@@ -66,7 +68,7 @@ public final class BindingScreen extends Screen {
 
     private final int handle;
     private final boolean personal;
-    private final boolean copyOnly;
+    private boolean copyOnly;
     private final boolean rulesMode;
     private final Screen parent;
     private final HolderLookup.Provider registries;
@@ -89,6 +91,41 @@ public final class BindingScreen extends Screen {
     private String countText = "1";
     private String minText = "1";
     private boolean bookDetail;
+    private int sourceScroll,sourceGrab=-1;
+    private final List<TextHint> clipped=new ArrayList<>();
+    private record TextHint(int x,int y,int width,String text){}
+    private com.bmf.bmfstown.client.ui.UiScroll sourceBar(){
+        return com.bmf.bmfstown.client.ui.UiScroll.of(listY(),SOURCE_H*SOURCE_ROWS,SOURCE_ROWS,sourceBooks().size(),sourceScroll);
+    }
+    @Override public boolean mouseDragged(double x,double y,int button,double dx,double dy){
+        if (confirm != null) {
+            if (button == 0 && confirmGrab >= 0) confirmScroll = confirmBar().drag(y, confirmGrab);
+            return true;
+        }
+        if(button==0&&sourceGrab>=0){sourceScroll=sourceBar().drag(y,sourceGrab);return true;}
+        return super.mouseDragged(x,y,button,dx,dy);
+    }
+    @Override public boolean mouseReleased(double x,double y,int b){sourceGrab=-1;confirmGrab=-1;if(confirm!=null)return true;return super.mouseReleased(x,y,b);}
+    private static int rightPanelWidth(){return 206;}
+    private final List<net.minecraft.client.gui.navigation.ScreenRectangle> paintedButtons=new ArrayList<>();
+    private static WeakReference<ResidentReturn> resumeDraft=new WeakReference<>(null);
+    static boolean returningToDraft(ResidentReturn point){
+        if(point!=null && resumeDraft.get()==point){resumeDraft.clear();return true;}return false;
+    }
+    private boolean personalWrite;
+    private static boolean openingWrite;
+    private int plateX(){return (width-476)/2;}
+    private int plateY(){return (height-286)/2;}
+    static void openWrite(int handle){open(handle,true); if(openingPending && openingHandle==handle)openingWrite=true;}
+    private net.minecraft.world.item.ItemStack manuscript(){
+        return parent instanceof ResidentScreen r ? r.getMenu().getSlot(com.bmf.bmfstown.menu.ResidentMenu.WIP_SLOT_INDEX).getItem():ItemStack.EMPTY;
+    }
+    private com.bmf.bmfstown.book.BookDraft.Perk practice(){
+        if (!personalWrite || !(parent instanceof ResidentScreen p) || p.getMenu().getResident()==null
+                || p.getMenu().getResident().getWorkMode()!=com.bmf.bmfstown.entity.WorkMode.WRITE) return null;
+        var b=manuscript().get(com.bmf.bmfstown.ModDataComponents.BOOK_CONTENT.get());
+        return b!=null && b.isStuck() && b.draft() instanceof com.bmf.bmfstown.book.BookDraft.Perk k ? k:null;
+    }
     private int selectedBook;
     private String selectedBookStem = "";
     private int bookPage;
@@ -101,6 +138,7 @@ public final class BindingScreen extends Screen {
     private String pendingAction = "";
     private boolean waiting;
     private PendingConfirm confirm;
+    private int confirmScroll, confirmGrab = -1;
 
     private record PendingConfirm(String kind, String key, String title, int theme, int inlay, Component message) {}
     private record FieldSlot(int labelX, int labelW, int boxX, int boxY, int boxW, int boxH) {}
@@ -142,6 +180,7 @@ public final class BindingScreen extends Screen {
         } else if (!(game.screen instanceof TownProductionScreen)) {
             return;
         }
+        openingWrite = false;
         openingParent = new WeakReference<>(game.screen);
         openingHandle = handle;
         openingPersonal = personal;
@@ -157,6 +196,7 @@ public final class BindingScreen extends Screen {
         if (!game.player.containerMenu.getCarried().isEmpty()) return;
         if (!(game.screen instanceof ResidentScreen resident)
                 || game.player.containerMenu != resident.getMenu()) return;
+        openingWrite = false;
         openingParent = new WeakReference<>(game.screen);
         openingHandle = handle;
         openingPersonal = true;
@@ -191,7 +231,8 @@ public final class BindingScreen extends Screen {
         }
         if (!game.player.containerMenu.getCarried().isEmpty()) return;
         HolderLookup.Provider regs = game.level == null ? null : game.level.registryAccess();
-        game.setScreen(new BindingScreen(handle, personal, current, data, regs, copy));
+        var view=new BindingScreen(handle,personal,current,data,regs,copy);
+        view.personalWrite=personal && openingWrite;openingWrite=false;game.setScreen(view);
     }
 
     private void applySnapshot(CompoundTag view) {
@@ -212,6 +253,11 @@ public final class BindingScreen extends Screen {
         String previousStem = bookDetail && selectedBook >= 0 && selectedBook < books.size()
                 ? books.get(selectedBook).keyStem() : selectedBookStem;
         applySnapshot(view);
+        if (confirm != null && !BindingViewModel.confirmStillValid(confirm.kind(),confirm.key(),books,orders)) {
+            confirm = null;
+            feedbackError = true;
+            feedback = text("result.changed");
+        }
         if (bookDetail) {
             int found = -1;
             if (!previousStem.isEmpty()) {
@@ -277,10 +323,8 @@ public final class BindingScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-        panelWidth = BindingViewModel.panelWidth(width);
-        panelHeight = BindingViewModel.panelHeight(height);
-        left = (width - panelWidth) / 2;
-        top = (height - panelHeight) / 2;
+        sourceGrab = confirmGrab = -1;
+        panelWidth=rightPanelWidth(); panelHeight=202; left=plateX()+220; top=plateY()+40;
         clampPages();
     }
 
@@ -305,8 +349,7 @@ public final class BindingScreen extends Screen {
     }
 
     private int tabCount() {
-        if (copyOnly) return 0;
-        return personal ? 2 : 3;
+        return personal ? 4 : 3;
     }
 
     private boolean isTown() {
@@ -396,24 +439,8 @@ public final class BindingScreen extends Screen {
     private FieldSlot fieldSlot(int field) {
         if (!(isTownWrite() || isTownCopy())) return null;
         if (field == FIELD_MIN && !rulesMode) return null;
-        int boxW = 48;
-        int boxH = 14;
-        int y = contentTop() + 13;
-        if (!rulesMode) {
-            int bx = innerX() + innerW() - boxW;
-            return new FieldSlot(innerX(), Math.max(8, bx - 4 - innerX()), bx, y, boxW, boxH);
-        }
-        if (innerW() >= 180) {
-            int gap = 4;
-            int colW = (innerW() - gap) / 2;
-            int col = field == FIELD_COUNT ? 0 : 1;
-            int cx = innerX() + col * (colW + gap);
-            int bx = cx + colW - boxW;
-            return new FieldSlot(cx, Math.max(8, bx - 3 - cx), bx, y, boxW, boxH);
-        }
-        int row = field == FIELD_COUNT ? 0 : 1;
-        int bx = innerX() + innerW() - boxW;
-        return new FieldSlot(innerX(), Math.max(8, bx - 4 - innerX()), bx, y + row * 18, boxW, boxH);
+        int bx = plateX() + 354, by = plateY() + (rulesMode && field == FIELD_COUNT ? 148 : 127);
+        return new FieldSlot(innerX(), bx - innerX() - 4, bx, by, 62, 16);
     }
 
     private String fieldValue(int field) {
@@ -446,7 +473,7 @@ public final class BindingScreen extends Screen {
         drawFitted(gfx, text(key), slot.labelX(), slot.labelW(), slot.boxY() + 3, TEXT, false);
         boolean active = activeField == field;
         boolean hover = inBox(mouseX, mouseY, slot.boxX(), slot.boxY(), slot.boxW(), slot.boxH());
-        INVENTORY.well(gfx, slot.boxX(), slot.boxY(), slot.boxW(), slot.boxH());
+        JournalArt.field(gfx, slot.boxX(), slot.boxY(), slot.boxW(), slot.boxH());
         if (active || hover) {
             gfx.renderOutline(slot.boxX(), slot.boxY(), slot.boxW(), slot.boxH(), active ? TEXT : MUTED);
         }
@@ -556,21 +583,37 @@ public final class BindingScreen extends Screen {
     @Override
     public void renderBackground(GuiGraphics gfx, int mx, int my, float partialTick) {
         super.renderBackground(gfx, mx, my, partialTick);
-        INVENTORY.frame(gfx, left, top, panelWidth, panelHeight);
-        INVENTORY.rule(gfx, left + 10, top + 20, panelWidth - 20);
+        com.bmf.bmfstown.client.ui.Art10.draw(gfx,"plates/bindery",plateX(),plateY(),476,286);
     }
 
     @Override
     public void render(GuiGraphics gfx, int mouseX, int mouseY, float partialTick) {
+        clipped.clear();paintedButtons.clear();
         super.render(gfx, mouseX, mouseY, partialTick);
+        if (confirm != null) {
+            drawHeader(gfx, -1, -1);
+            drawSources(gfx, -1, -1);
+            drawConfirm(gfx, mouseX, mouseY);
+            return;
+        }
         drawHeader(gfx, mouseX, mouseY);
+        drawSources(gfx,mouseX,mouseY);
         drawTabs(gfx, mouseX, mouseY);
-        if (copyOnly) {
+        if(personalWrite){
+            var w=manuscript(); var r=parent instanceof ResidentScreen h ? h.getMenu().getResident() : null;
+            if(r!=null){
+                if(!w.isEmpty()){gfx.renderItem(w,innerX(),contentTop());drawFitted(gfx,w.getHoverName().getString(),innerX()+20,innerW()-20,contentTop()+4,TITLE,false);}
+                int v=r.getArchive().writingPercent();
+                drawFitted(gfx,Component.translatable(v<0?"gui.bmfstown.resident.work.scholar_label":"gui.bmfstown.resident.work.scholar_label_percent",v).getString(),innerX(),innerW(),contentTop()+28,TEXT,false);
+                if(v>=0){gfx.fill(innerX(),contentTop()+42,innerX()+innerW(),contentTop()+46,0xffc5b79c);gfx.fill(innerX(),contentTop()+42,innerX()+Math.clamp(v,0,100)*innerW()/100,contentTop()+46,0xff36674e);}
+                if(practice()!=null)drawActionButton(gfx,mouseX,mouseY,Component.translatable("gui.bmfstown.resident.practice_btn").getString(),true);
+            }
+        } else if (copyOnly) {
             drawPersonalCopy(gfx, mouseX, mouseY);
         } else if (personal) {
             if (tab == TAB_BOOKS) {
                 if (bookDetail) drawBookDetail(gfx, mouseX, mouseY);
-                else drawBookList(gfx, mouseX, mouseY);
+                else drawChoose(gfx);
             } else if (tab == TAB_ORDERS) {
                 drawOrders(gfx, mouseX, mouseY);
             } else {
@@ -585,15 +628,9 @@ public final class BindingScreen extends Screen {
         } else if (bookDetail) {
             drawBookDetail(gfx, mouseX, mouseY);
         } else {
-            drawBookList(gfx, mouseX, mouseY);
+            drawChoose(gfx);
         }
         drawFooter(gfx, mouseX, mouseY);
-        if (confirm != null) {
-            gfx.pose().pushPose();
-            gfx.pose().translate(0, 0, 300);
-            drawConfirm(gfx, mouseX, mouseY);
-            gfx.pose().popPose();
-        }
         renderTooltips(gfx, mouseX, mouseY);
     }
 
@@ -601,14 +638,51 @@ public final class BindingScreen extends Screen {
     // Shared drawing
     // ------------------------------------------------------------------
 
+    private void drawChoose(GuiGraphics g){
+        drawFitted(g,text(books.isEmpty()?(personal?"books.empty.personal":"books.empty.town"):"tab.books"),innerX(),innerW(),contentTop()+5,MUTED,false);
+    }
+    private List<BindingViewModel.BookRow> sourceBooks(){return copyOnly?shelfBooks:books;}
+    private int listX(){return plateX()+52;}
+    private int listY(){return plateY()+63;}
+    private static final int SOURCE_ROWS=7,SOURCE_H=21,SOURCE_W=141;
+    private void drawSources(GuiGraphics g,int mx,int my){
+        int x=listX(),y=listY();var rows=sourceBooks();
+        drawFitted(g,text("tab.books"),x,SOURCE_W,y-17,TITLE,false);
+        g.fill(x,y-4,x+SOURCE_W,y-3,0xffbcab8d);
+        if(personalWrite){var w=manuscript();if(!w.isEmpty()){g.renderItem(w,x,y);drawFitted(g,w.getHoverName().getString(),x+21,SOURCE_W-22,y+3,TEXT,false);}return;}
+        sourceScroll=Math.clamp(sourceScroll,0,Math.max(0,rows.size()-SOURCE_ROWS));
+        for(int j=sourceScroll;j<rows.size()&&j<sourceScroll+SOURCE_ROWS;j++){
+            var b=rows.get(j);int yy=y+(j-sourceScroll)*SOURCE_H;
+            boolean active=(isCopyList()?copyBookStem:selectedBookStem).equals(b.keyStem()),hover=inBox(mx,my,x,yy,SOURCE_W,SOURCE_H);
+            if(active||hover)g.fill(x,yy,x+SOURCE_W-5,yy+SOURCE_H-1,active?0xffd8e2d0:0xffeae1c9);
+            g.renderItem(b.stack(),x+2,yy+1);String v=font.plainSubstrByWidth(b.title(),SOURCE_W-27);
+            g.drawString(font,v,x+22,yy+5,TEXT,false);
+
+        }
+        if(rows.isEmpty())drawFitted(g,text(copyOnly?"books.empty.copy":personal?"books.empty.personal":"books.empty.town"),x,SOURCE_W,y+25,MUTED,false);
+        if(rows.size()>SOURCE_ROWS)com.bmf.bmfstown.client.ui.JournalArt.scroll(g,x+SOURCE_W-4,sourceBar());
+    }
+    private boolean sourceAction(double mx,double my){
+        if(!inBox(mx,my,listX(),listY(),SOURCE_W,SOURCE_H*SOURCE_ROWS))return false;
+        if(waiting||personalWrite)return true;
+        var bar=sourceBar();
+        if(mx>=listX()+SOURCE_W-5 && bar.contains(my)){sourceGrab=bar.grab(my);sourceScroll=bar.drag(my,sourceGrab);return true;}
+        var rows=sourceBooks();int index=sourceScroll+(int)((my-listY())/SOURCE_H);
+        if(index>=rows.size())return true;
+        if(isCopyList()){copyBookStem=rows.get(index).keyStem();feedback="";}
+        else if(isBindingBooksTab()){selectedBook=index;selectedBookStem=rows.get(index).keyStem();bookDetail=true;chosenInlay=BindingViewModel.UNSELECTED;feedback="";}
+        return true;
+    }
+
     private void drawHeader(GuiGraphics gfx, int mouseX, int mouseY) {
         int refreshW = 44;
         int refreshX = left + panelWidth - 6 - refreshW;
         int refreshY = top + 5;
-        int titleAvail = Math.max(20, refreshX - 4 - (left + 6));
-        String titleText = personal ? text(copyOnly ? "title.copy" : "title.personal")
+        int titleAvail = 78;
+        String titleText = personalWrite ? Component.translatable("gui.bmfstown.binding.tab.write").getString() : personal ? text(copyOnly ? "title.copy" : "title.personal")
                 : Component.translatable("gui.bmfstown.production.kind.scholar").getString();
-        drawFitted(gfx, titleText, left + 6, titleAvail, top + 8, TITLE, false);
+        drawFitted(gfx, titleText, plateX()+197, titleAvail, plateY()+17, TITLE, true);
+        if (confirm != null) return;
         boolean hover = inBox(mouseX, mouseY, refreshX, refreshY, refreshW, 14);
         boolean enabled = !waiting;
         drawButton(gfx, refreshX, refreshY, refreshW, 14, hover, false, enabled);
@@ -631,19 +705,18 @@ public final class BindingScreen extends Screen {
     }
 
     private void drawTabs(GuiGraphics gfx, int mouseX, int mouseY) {
-        if (copyOnly) return;
         int y = top + 23;
         for (int i = 0; i < tabCount(); i++) {
             int x = tabX(i);
             int w = tabW();
             boolean hover = inBox(mouseX, mouseY, x, y, w, 16);
-            boolean active = personal ? tab == i : townTab == i;
+            boolean active = personal ? (personalWrite?0:copyOnly?1:tab==TAB_BOOKS?2:3)==i : townTab == i;
             drawButton(gfx, x, y, w, 16, hover, active, true);
             String key;
             if (!personal) {
                 key = i == TOWN_WRITE ? "tab.write" : i == TOWN_COPY ? "tab.copy" : "tab.bind";
             } else {
-                key = i == TAB_BOOKS ? "tab.books" : "tab.orders";
+                key = switch(i){case 0->"tab.write";case 1->"tab.copy";case 2->"tab.bind";default->"tab.orders";};
             }
             drawFitted(gfx, text(key), x + 2, w - 4, y + 3,
                     active ? ResidentWorkPage.optionInk(true) : TEXT, true);
@@ -672,11 +745,8 @@ public final class BindingScreen extends Screen {
     private void drawButton(GuiGraphics gfx, int x, int y, int w, int h,
                             boolean hover, boolean active, boolean enabled) {
         if (w < 2 || h < 2) return;
-        if (enabled) {
-            ResidentWorkPage.drawOption(gfx, x, y, w, h, hover, active);
-        } else {
-            INVENTORY.button(gfx, x, y, w, h, false, false);
-        }
+        paintedButtons.add(new net.minecraft.client.gui.navigation.ScreenRectangle(x,y,w,h));
+        com.bmf.bmfstown.client.ui.JournalArt.button(gfx,x,y,w,h,hover,enabled,active?"main":"plain");
     }
 
     private void drawFitted(GuiGraphics gfx, String raw, int x, int width, int y,
@@ -684,16 +754,15 @@ public final class BindingScreen extends Screen {
         if (raw == null || raw.isEmpty() || width <= 0) return;
         int available = Math.max(1, width);
         int measured = font.width(raw);
+        if(centered && (color==TEXT || color==INVENTORY.disabled()))
+            for(var bounds:paintedButtons)if(x>=bounds.left() && x<bounds.right() && y>=bounds.top() && y<bounds.bottom()){color=0xfff9efd9;break;}
         if (measured <= available) {
             gfx.drawString(font, raw, centered ? x + (available - measured) / 2 : x, y, color, false);
             return;
         }
-        float scale = (float) available / Math.max(1, measured);
-        gfx.pose().pushPose();
-        gfx.pose().translate(x, y + font.lineHeight * (1 - scale) / 2, 0);
-        gfx.pose().scale(scale, scale, 1);
-        gfx.drawString(font, raw, 0, 0, color, false);
-        gfx.pose().popPose();
+        String fit=font.plainSubstrByWidth(raw,Math.max(1,available-font.width("…")))+"…";
+        gfx.drawString(font,fit,x+(centered?Math.max(0,(available-font.width(fit))/2):0),y,color,false);
+        clipped.add(new TextHint(x,y,available,raw));
     }
 
     private static boolean inBox(double mouseX, double mouseY, int x, int y, int w, int h) {
@@ -707,6 +776,7 @@ public final class BindingScreen extends Screen {
         String label = count == 0 ? "" : text(tab == TAB_BOOKS ? "books.page" : "orders.page",
                 count, page + 1, pages);
         drawFitted(gfx, label, innerX(), Math.max(1, prevX - 3 - innerX()), y + 2, MUTED, false);
+        if (pages <= 1) return;
         boolean prevEnabled = page > 0;
         boolean nextEnabled = page + 1 < pages;
         boolean prevHover = prevEnabled && inBox(mouseX, mouseY, prevX, y, PAGE_BTN_W, 14);
@@ -721,7 +791,7 @@ public final class BindingScreen extends Screen {
 
     private void drawPreview(GuiGraphics gfx, int x, int y, int w, int h,
                              ItemStack template, int inlay, String previewText) {
-        INVENTORY.well(gfx, x, y, w, h);
+
         if (template == null || template.isEmpty()) {
             drawFitted(gfx, text("preview.empty"), x + 4, w - 8, y + (h - 9) / 2, MUTED, true);
             return;
@@ -753,41 +823,9 @@ public final class BindingScreen extends Screen {
                 enabled ? ResidentWorkPage.optionInk(true) : INVENTORY.disabled(), true);
     }
 
-    private void drawCopyHeader(GuiGraphics gfx, int mouseX, int mouseY, int count, int page, int pages, int y) {
-        int prevX = left + panelWidth - 6 - PAGE_BTN_W * 2 - 3;
-        int nextX = prevX + PAGE_BTN_W + 3;
-        String label = count == 0 ? "" : text("books.page", count, page + 1, pages);
-        drawFitted(gfx, label, innerX(), Math.max(1, prevX - 3 - innerX()), y + 2, MUTED, false);
-        boolean prevEnabled = page > 0;
-        boolean nextEnabled = page + 1 < pages;
-        boolean prevHover = prevEnabled && inBox(mouseX, mouseY, prevX, y, PAGE_BTN_W, 14);
-        boolean nextHover = nextEnabled && inBox(mouseX, mouseY, nextX, y, PAGE_BTN_W, 14);
-        drawButton(gfx, prevX, y, PAGE_BTN_W, 14, prevHover, false, prevEnabled);
-        drawButton(gfx, nextX, y, PAGE_BTN_W, 14, nextHover, false, nextEnabled);
-        drawFitted(gfx, text("previous"), prevX + 1, PAGE_BTN_W - 2, y + 3,
-                prevEnabled ? TEXT : INVENTORY.disabled(), true);
-        drawFitted(gfx, text("next"), nextX + 1, PAGE_BTN_W - 2, y + 3,
-                nextEnabled ? TEXT : INVENTORY.disabled(), true);
-    }
 
-    private void drawCopyRows(GuiGraphics gfx, int mouseX, int mouseY, int visible) {
-        List<BindingViewModel.BookRow> rows = copyRows();
-        int start = BindingViewModel.pageStart(copyPage, visible);
-        int y = copyRowsTop();
-        for (int slot = 0; slot < visible; slot++) {
-            int index = start + slot;
-            if (index >= rows.size()) break;
-            BindingViewModel.BookRow row = rows.get(index);
-            int rowY = y + slot * ROW_BOOK_H;
-            boolean hover = inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_BOOK_H - 1);
-            boolean selected = row.keyStem().equals(copyBookStem);
-            INVENTORY.row(gfx, innerX(), rowY, innerW(), ROW_BOOK_H - 1, hover, selected);
-            gfx.renderItem(row.stack(), innerX() + 4, rowY + 4);
-            drawFitted(gfx, row.title(), innerX() + 24, innerW() - 28, rowY + 3, TITLE, false);
-            String meta = text("book.meta.copy", row.authorOrUnknown(), row.placeOrDash());
-            drawFitted(gfx, meta, innerX() + 24, innerW() - 28, rowY + 13, MUTED, false);
-        }
-    }
+
+
 
     private void drawPersonalCopy(GuiGraphics gfx, int mouseX, int mouseY) {
         int y = contentTop();
@@ -805,25 +843,30 @@ public final class BindingScreen extends Screen {
         } else {
             drawFitted(gfx, text("copy.none"), innerX(), innerW(), y + 3, MUTED, true);
         }
-        int headerY = copyHeaderY();
-        int visible = visibleCopyRows();
-        int pages = BindingViewModel.pageCount(shelfBooks.size(), visible);
-        copyPage = BindingViewModel.clampPage(copyPage, pages);
-        drawCopyHeader(gfx, mouseX, mouseY, shelfBooks.size(), copyPage, pages, headerY);
-        if (shelfBooks.isEmpty()) {
-            drawFitted(gfx, text("books.empty.copy"), innerX(), innerW(),
-                    copyRowsTop() + 10, MUTED, true);
-        } else {
-            drawCopyRows(gfx, mouseX, mouseY, visible);
+        var chosen=copySelected();
+        if(chosen!=null){
+            int yy=copyActionTop()-37;gfx.renderItem(chosen.stack(),innerX(),yy);
+            drawFitted(gfx,chosen.title(),innerX()+21,innerW()-22,yy+3,TEXT,false);
         }
         boolean enabled = !waiting && copySelected() != null;
         drawActionButton(gfx, mouseX, mouseY,
                 text(hasCurrent ? "action.copy.change" : "action.copy.start"), enabled);
     }
 
+    private void drawScholarHint(GuiGraphics gfx, String key) {
+        int y = contentTop();
+        for (FormattedCharSequence line : font.split(tr(key), innerW())) {
+            if (y + 9 > plateY() + 124) {
+                clipped.add(new TextHint(innerX(),contentTop(),innerW(),text(key)));
+                break;
+            }
+            gfx.drawString(font,line,innerX(),y,MUTED,false);
+            y += 10;
+        }
+    }
+
     private void drawTownWrite(GuiGraphics gfx, int mouseX, int mouseY) {
-        drawFitted(gfx, text(rulesMode ? "write.hint.rule" : "write.hint.order"),
-                innerX(), innerW(), contentTop(), MUTED, false);
+        drawScholarHint(gfx,rulesMode ? "write.hint.rule" : "write.hint.order");
         drawFields(gfx, mouseX, mouseY);
         boolean enabled = !waiting;
         drawActionButton(gfx, mouseX, mouseY,
@@ -831,19 +874,12 @@ public final class BindingScreen extends Screen {
     }
 
     private void drawTownCopy(GuiGraphics gfx, int mouseX, int mouseY) {
-        drawFitted(gfx, text(rulesMode ? "copy.hint.rule" : "copy.hint.order"),
-                innerX(), innerW(), contentTop(), MUTED, false);
+        drawScholarHint(gfx,rulesMode ? "copy.hint.rule" : "copy.hint.order");
         drawFields(gfx, mouseX, mouseY);
-        int headerY = copyHeaderY();
-        int visible = visibleCopyRows();
-        int pages = BindingViewModel.pageCount(books.size(), visible);
-        copyPage = BindingViewModel.clampPage(copyPage, pages);
-        drawCopyHeader(gfx, mouseX, mouseY, books.size(), copyPage, pages, headerY);
-        if (books.isEmpty()) {
-            drawFitted(gfx, text("books.empty.town"), innerX(), innerW(),
-                    copyRowsTop() + 10, MUTED, true);
-        } else {
-            drawCopyRows(gfx, mouseX, mouseY, visible);
+        var chosen=copySelected();
+        if(chosen!=null){
+            int yy=copyActionTop()-37;gfx.renderItem(chosen.stack(),innerX(),yy);
+            drawFitted(gfx,chosen.title(),innerX()+21,innerW()-22,yy+3,TEXT,false);
         }
         boolean enabled = !waiting && copySelected() != null;
         drawActionButton(gfx, mouseX, mouseY,
@@ -907,31 +943,7 @@ public final class BindingScreen extends Screen {
     // Books tab
     // ------------------------------------------------------------------
 
-    private void drawBookList(GuiGraphics gfx, int mouseX, int mouseY) {
-        int visible = visibleBookRows();
-        int pages = BindingViewModel.pageCount(books.size(), visible);
-        bookPage = BindingViewModel.clampPage(bookPage, pages);
-        drawPageHeader(gfx, mouseX, mouseY, books.size(), bookPage, pages);
-        if (books.isEmpty()) {
-            drawFitted(gfx, text(personal ? "books.empty.personal" : "books.empty.town"),
-                    innerX(), innerW(), contentTop() + 42, MUTED, true);
-            return;
-        }
-        int start = BindingViewModel.pageStart(bookPage, visible);
-        int y = rowsTop();
-        for (int slot = 0; slot < visible; slot++) {
-            int index = start + slot;
-            if (index >= books.size()) break;
-            BindingViewModel.BookRow row = books.get(index);
-            int rowY = y + slot * ROW_BOOK_H;
-            boolean hover = inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_BOOK_H - 1);
-            INVENTORY.row(gfx, innerX(), rowY, innerW(), ROW_BOOK_H - 1, hover, false);
-            gfx.renderItem(row.stack(), innerX() + 4, rowY + 4);
-            drawFitted(gfx, row.title(), innerX() + 24, innerW() - 28, rowY + 3, TITLE, false);
-            String meta = text("book.meta", row.authorOrUnknown(), row.placeOrDash(), row.decoration());
-            drawFitted(gfx, meta, innerX() + 24, innerW() - 28, rowY + 13, MUTED, false);
-        }
-    }
+
 
     private void drawBookDetail(GuiGraphics gfx, int mouseX, int mouseY) {
         BindingViewModel.BookRow book = selectedBook();
@@ -1001,7 +1013,7 @@ public final class BindingScreen extends Screen {
             BindingViewModel.OrderRow row = orders.get(index);
             int rowY = y + slot * ROW_ORDER_H;
             boolean hover = inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_ORDER_H - 1);
-            INVENTORY.row(gfx, innerX(), rowY, innerW(), ROW_ORDER_H - 1, hover, false);
+            ResidentJournalPaper.strip(gfx, innerX(), rowY, innerW(), ROW_ORDER_H, hover, false);
             RowButtons r = orderButtons(innerX(), rowY, innerW());
             int labelX = innerX() + 5;
             int labelW = Math.max(1, r.cancelX() - 4 - labelX);
@@ -1085,43 +1097,45 @@ public final class BindingScreen extends Screen {
     // Confirmation overlay
     // ------------------------------------------------------------------
 
-    private void drawConfirm(GuiGraphics gfx, int mouseX, int mouseY) {
-        int[] layout = confirmLayout();
-        int mx = layout[0], my = layout[1], mw = layout[2], mh = layout[3], footer = layout[4];
-        gfx.fill(0, 0, width, height, 0x88000000);
-        INVENTORY.frame(gfx, mx, my, mw, mh);
-        drawFitted(gfx, text("confirm.title." + confirm.kind()),
-                mx + 8, mw - 16, my + 7, TITLE, true);
-        INVENTORY.rule(gfx, mx + 10, my + 18, mw - 20);
-        int lineY = my + 23;
-        for (FormattedCharSequence line : font.split(confirm.message(), Math.max(20, mw - 20))) {
-            if (lineY + 9 > footer - 4) break;
-            gfx.drawString(font, line, mx + 10, lineY, TEXT, false);
-            lineY += 10;
-        }
-        int inner = mw - 20;
-        int half = (inner - 6) / 2;
-        int noW = half;
-        int yesW = inner - 6 - half;
-        int noX = mx + 10;
-        int yesX = noX + noW + 6;
-        boolean noHover = inBox(mouseX, mouseY, noX, footer, noW, BTN_H);
-        boolean yesHover = inBox(mouseX, mouseY, yesX, footer, yesW, BTN_H);
-        drawButton(gfx, noX, footer, noW, BTN_H, noHover, false, true);
-        drawButton(gfx, yesX, footer, yesW, BTN_H, yesHover, true, true);
-        drawFitted(gfx, text("confirm.no"), noX + 2, noW - 4, footer + 5, TEXT, true);
-        drawFitted(gfx, text("confirm.yes"), yesX + 2, yesW - 4, footer + 5,
-                ResidentWorkPage.optionInk(true), true);
+    private record ConfirmLayout(int x, int y) {
+        int barX() { return x + 186; }
+        int bodyY() { return y + 34; }
+        int actionY() { return y + 168; }
+        boolean back(double mx, double my) { return inBox(mx,my,x,actionY(),82,BTN_H); }
+        boolean accept(double mx, double my) { return inBox(mx,my,x+95,actionY(),95,BTN_H); }
     }
-
-    private int[] confirmLayout() {
-        int mw = Math.min(300, Math.max(120, width - 12));
-        int lines = confirm == null ? 1
-                : font.split(confirm.message(), Math.max(20, mw - 20)).size();
-        int mh = Math.min(height - 8, Math.max(76, 54 + lines * 10));
-        int mx = (width - mw) / 2;
-        int my = (height - mh) / 2;
-        return new int[]{mx, my, mw, mh, my + mh - 25};
+    private ConfirmLayout confirmLayout() { return new ConfirmLayout(plateX()+226, plateY()+48); }
+    private static final int BODY_LINES = 9, LINE_STEP = 13;
+    private List<FormattedCharSequence> confirmLines() {
+        List<FormattedCharSequence> lines = new ArrayList<>();
+        if ("cancel".equals(confirm.kind())) {
+            lines.addAll(font.split(Component.literal(confirm.title()), 182));
+            lines.add(FormattedCharSequence.EMPTY);
+        }
+        lines.addAll(font.split(confirm.message(), 182));
+        return lines;
+    }
+    private UiScroll confirmBar() {
+        return UiScroll.of(confirmLayout().bodyY(), BODY_LINES*LINE_STEP, BODY_LINES, confirmLines().size(), confirmScroll);
+    }
+    private void drawConfirm(GuiGraphics gfx,int mouseX,int mouseY) {
+        var c = confirmLayout();
+        boolean cancel = "cancel".equals(confirm.kind());
+        boolean remove = !cancel && confirm.inlay() == BindingViewModel.REMOVE;
+        String title = text(remove && "order".equals(confirm.kind()) ? "action.remove" : "confirm.title." + confirm.kind());
+        drawFitted(gfx,title,c.x(),190,c.y(),TITLE,false);
+        gfx.fill(c.x(),c.y()+13,c.x()+190,c.y()+14,0xffcbb693);
+        var lines = confirmLines();
+        var bar = UiScroll.of(c.bodyY(), BODY_LINES*LINE_STEP, BODY_LINES, lines.size(), confirmScroll);
+        confirmScroll = Math.clamp(confirmScroll,0,bar.maximum());
+        for(int i=confirmScroll;i<Math.min(lines.size(),confirmScroll+BODY_LINES);i++)
+            gfx.drawString(font,lines.get(i),c.x()+1,c.bodyY()+(i-confirmScroll)*LINE_STEP,TEXT,false);
+        JournalArt.scroll(gfx,c.barX(),bar);
+        gfx.fill(c.x(),c.actionY()-11,c.x()+190,c.actionY()-10,0xffcbb693);
+        drawButton(gfx,c.x(),c.actionY(),82,BTN_H,c.back(mouseX,mouseY),false,true);
+        JournalArt.button(gfx,c.x()+95,c.actionY(),95,BTN_H,c.accept(mouseX,mouseY),!waiting,cancel || remove ? "danger":"main");
+        drawFitted(gfx,text(cancel?"back":"confirm.no"),c.x()+2,78,c.actionY()+5,0xfff9efd9,true);
+        drawFitted(gfx,text(cancel?"confirm.withdraw":"confirm.yes"),c.x()+97,91,c.actionY()+5,0xfff9efd9,true);
     }
 
     private void openOrderConfirm(BindingViewModel.BookRow book) {
@@ -1135,6 +1149,8 @@ public final class BindingScreen extends Screen {
         } else {
             message = tr("confirm.order", title, BindingViewModel.materialName(chosenInlay));
         }
+        confirmScroll = 0;
+        sourceGrab = confirmGrab = -1;
         confirm = new PendingConfirm("order", book.key(), title,
                 BookBinding.theme(book.stack()).ordinal(), chosenInlay, message);
         feedback = "";
@@ -1149,14 +1165,18 @@ public final class BindingScreen extends Screen {
             message = tr("confirm.rule", BindingViewModel.themeName(ruleTheme),
                     BindingViewModel.materialName(ruleInlay));
         }
+        confirmScroll = 0;
+        sourceGrab = confirmGrab = -1;
         confirm = new PendingConfirm("rule", "", BindingViewModel.themeName(ruleTheme),
                 ruleTheme, ruleInlay, message);
         feedback = "";
     }
 
     private void openCancelConfirm(BindingViewModel.OrderRow row) {
+        confirmScroll = 0;
+        sourceGrab = confirmGrab = -1;
         confirm = new PendingConfirm("cancel", row.key(), row.label(), 0, 0,
-                tr("confirm.cancel", row.label()));
+                tr("confirm.withdraw_question"));
         feedback = "";
     }
 
@@ -1166,38 +1186,14 @@ public final class BindingScreen extends Screen {
 
     private void renderTooltips(GuiGraphics gfx, int mouseX, int mouseY) {
         if (confirm != null) return;
-        if (isCopyList()) {
-            int visible = visibleCopyRows();
-            int start = BindingViewModel.pageStart(copyPage, visible);
-            List<BindingViewModel.BookRow> rows = copyRows();
-            int rowsTop = copyRowsTop();
-            for (int slot = 0; slot < visible; slot++) {
-                int index = start + slot;
-                if (index >= rows.size()) break;
-                int rowY = rowsTop + slot * ROW_BOOK_H;
-                if (!inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_BOOK_H - 1)) continue;
-                BindingViewModel.BookRow row = rows.get(index);
-                String full = text("tooltip.copy", row.title(), row.authorOrUnknown(), row.placeOrDash());
-                tooltip(gfx, full, mouseX, mouseY);
-                return;
+        if(inBox(mouseX,mouseY,listX(),listY(),SOURCE_W-5,SOURCE_H*SOURCE_ROWS)&&!personalWrite){
+            var rows=sourceBooks();int index=sourceScroll+(mouseY-listY())/SOURCE_H;
+            if(index<rows.size()){
+                var row=rows.get(index);tooltip(gfx,text("tooltip.book",row.title(),row.authorOrUnknown(),row.placeOrDash(),row.decoration()),mouseX,mouseY);return;
             }
-            return;
         }
-        if (isBindingBooksTab() && !bookDetail) {
-            int visible = visibleBookRows();
-            int start = BindingViewModel.pageStart(bookPage, visible);
-            for (int slot = 0; slot < visible; slot++) {
-                int index = start + slot;
-                if (index >= books.size()) break;
-                int rowY = rowsTop() + slot * ROW_BOOK_H;
-                if (!inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_BOOK_H - 1)) continue;
-                BindingViewModel.BookRow row = books.get(index);
-                String full = text("tooltip.book", row.title(), row.authorOrUnknown(),
-                        row.placeOrDash(), row.decoration());
-                tooltip(gfx, full, mouseX, mouseY);
-                return;
-            }
-        } else if (personal && !copyOnly && tab == TAB_ORDERS) {
+        for(var h:clipped)if(inBox(mouseX,mouseY,h.x(),h.y(),h.width(),10)){tooltip(gfx,h.text(),mouseX,mouseY);return;}
+        if (personal && !copyOnly && tab == TAB_ORDERS) {
             int visible = visibleOrderRows();
             int start = BindingViewModel.pageStart(orderPage, visible);
             for (int slot = 0; slot < visible; slot++) {
@@ -1227,12 +1223,22 @@ public final class BindingScreen extends Screen {
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) {
-            if (confirm == null) onClose();
+            onClose();
             return true;
         }
         if (button != 0) return true;
         if (confirm != null) {
             clickConfirm(mouseX, mouseY);
+            return true;
+        }
+        if (sourceAction(mouseX,mouseY)) return true;
+        if(personalWrite){
+            if(clickHeader(mouseX,mouseY)||clickTabs(mouseX,mouseY)||clickFooter(mouseX,mouseY))return true;
+            var k=practice();
+            if(k!=null && parent instanceof ResidentScreen p && inBox(mouseX,mouseY,innerX(),copyActionTop(),innerW(),20)){
+                var previous=p.returnPoint();String title=manuscript().getHoverName().getString();resumeDraft=new WeakReference<>(previous);
+                p.switchAfterClosingContainer(()->minecraft.setScreen(new PracticeSelectScreen(handle,k.perkId(),previous).manuscript(title)));
+            }
             return true;
         }
         if (isTownWrite() || isTownCopy()) {
@@ -1254,7 +1260,7 @@ public final class BindingScreen extends Screen {
         if (personal) {
             if (tab == TAB_BOOKS) {
                 if (bookDetail) clickBookDetail(mouseX, mouseY);
-                else clickBookList(mouseX, mouseY);
+                else { /* choose the facing-page volume first */ }
             } else if (tab == TAB_ORDERS) {
                 clickOrders(mouseX, mouseY);
             } else {
@@ -1272,7 +1278,7 @@ public final class BindingScreen extends Screen {
             clickRules(mouseX, mouseY);
         } else {
             if (bookDetail) clickBookDetail(mouseX, mouseY);
-            else clickBookList(mouseX, mouseY);
+            else { /* choose the facing-page volume first */ }
         }
         return true;
     }
@@ -1294,15 +1300,17 @@ public final class BindingScreen extends Screen {
     }
 
     private boolean clickTabs(double mouseX, double mouseY) {
-        if (copyOnly) return false;
         int y = top + 23;
         for (int i = 0; i < tabCount(); i++) {
             if (inBox(mouseX, mouseY, tabX(i), y, tabW(), 16)) {
                 if (personal) {
-                    if (tab != i) {
-                        tab = i;
-                        feedback = "";
-                    }
+                    if(waiting)return true;
+                    if(i==0&&!personalWrite&&parent instanceof ResidentScreen r && r.getMenu().getResident()!=null
+                            && r.getMenu().getResident().getWorkMode()==com.bmf.bmfstown.entity.WorkMode.COPY)
+                        r.clickMenu(com.bmf.bmfstown.menu.ResidentMenu.BTN_TOGGLE_COPY);
+                    personalWrite=i==0;copyOnly=i==1;
+                    tab=i==3?TAB_ORDERS:TAB_BOOKS;sourceScroll=0;feedback="";
+                    if(i!=2){bookDetail=false;chosenInlay=BindingViewModel.UNSELECTED;}
                 } else if (townTab != i) {
                     townTab = i;
                     feedback = "";
@@ -1333,37 +1341,9 @@ public final class BindingScreen extends Screen {
         return false;
     }
 
-    private void clickCopyHeader(double mouseX, double mouseY) {
-        int headerY = copyHeaderY();
-        int nextX = left + panelWidth - 6 - PAGE_BTN_W;
-        int prevX = nextX - PAGE_BTN_W - 3;
-        int pages = BindingViewModel.pageCount(copyRows().size(), visibleCopyRows());
-        if (inBox(mouseX, mouseY, prevX, headerY, PAGE_BTN_W, 14)) {
-            if (copyPage > 0) copyPage--;
-            return;
-        }
-        if (inBox(mouseX, mouseY, nextX, headerY, PAGE_BTN_W, 14)) {
-            if (copyPage + 1 < pages) copyPage++;
-        }
-    }
 
-    private boolean clickCopyRow(double mouseX, double mouseY) {
-        int visible = visibleCopyRows();
-        int start = BindingViewModel.pageStart(copyPage, visible);
-        List<BindingViewModel.BookRow> rows = copyRows();
-        int y = copyRowsTop();
-        for (int slot = 0; slot < visible; slot++) {
-            int index = start + slot;
-            if (index >= rows.size()) break;
-            int rowY = y + slot * ROW_BOOK_H;
-            if (inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_BOOK_H - 1)) {
-                copyBookStem = rows.get(index).keyStem();
-                feedback = "";
-                return true;
-            }
-        }
-        return false;
-    }
+
+
 
     private void clickPersonalCopy(double mouseX, double mouseY) {
         int y = contentTop();
@@ -1375,52 +1355,24 @@ public final class BindingScreen extends Screen {
                 return;
             }
         }
-        clickCopyHeader(mouseX, mouseY);
+
         if (inBox(mouseX, mouseY, innerX(), copyActionTop(), innerW(), 20)) {
             if (!waiting && copySelected() != null) submitPersonalCopy();
             return;
         }
-        clickCopyRow(mouseX, mouseY);
+
     }
 
     private void clickTownCopy(double mouseX, double mouseY) {
-        clickCopyHeader(mouseX, mouseY);
+
         if (inBox(mouseX, mouseY, innerX(), copyActionTop(), innerW(), 20)) {
             if (!waiting && copySelected() != null) submitTownScholar(true);
             return;
         }
-        clickCopyRow(mouseX, mouseY);
+
     }
 
-    private void clickBookList(double mouseX, double mouseY) {
-        int visible = visibleBookRows();
-        int pages = BindingViewModel.pageCount(books.size(), visible);
-        int headerY = contentTop();
-        int nextX = left + panelWidth - 6 - PAGE_BTN_W;
-        int prevX = nextX - PAGE_BTN_W - 3;
-        if (inBox(mouseX, mouseY, prevX, headerY, PAGE_BTN_W, 14)) {
-            if (bookPage > 0) bookPage--;
-            return;
-        }
-        if (inBox(mouseX, mouseY, nextX, headerY, PAGE_BTN_W, 14)) {
-            if (bookPage + 1 < pages) bookPage++;
-            return;
-        }
-        int start = BindingViewModel.pageStart(bookPage, visible);
-        for (int slot = 0; slot < visible; slot++) {
-            int index = start + slot;
-            if (index >= books.size()) break;
-            int rowY = rowsTop() + slot * ROW_BOOK_H;
-            if (inBox(mouseX, mouseY, innerX(), rowY, innerW(), ROW_BOOK_H - 1)) {
-                selectedBook = index;
-                selectedBookStem = books.get(index).keyStem();
-                chosenInlay = BindingViewModel.UNSELECTED;
-                bookDetail = true;
-                feedback = "";
-                return;
-            }
-        }
-    }
+
 
     private void clickBookDetail(double mouseX, double mouseY) {
         BindingViewModel.BookRow book = selectedBook();
@@ -1458,11 +1410,11 @@ public final class BindingScreen extends Screen {
         int headerY = contentTop();
         int nextX = left + panelWidth - 6 - PAGE_BTN_W;
         int prevX = nextX - PAGE_BTN_W - 3;
-        if (inBox(mouseX, mouseY, prevX, headerY, PAGE_BTN_W, 14)) {
+        if (pages > 1 && inBox(mouseX, mouseY, prevX, headerY, PAGE_BTN_W, 14)) {
             if (orderPage > 0) orderPage--;
             return;
         }
-        if (inBox(mouseX, mouseY, nextX, headerY, PAGE_BTN_W, 14)) {
+        if (pages > 1 && inBox(mouseX, mouseY, nextX, headerY, PAGE_BTN_W, 14)) {
             if (orderPage + 1 < pages) orderPage++;
             return;
         }
@@ -1526,19 +1478,15 @@ public final class BindingScreen extends Screen {
     }
 
     private void clickConfirm(double mouseX, double mouseY) {
-        int[] layout = confirmLayout();
-        int mx = layout[0], mw = layout[2], footer = layout[4];
-        int inner = mw - 20;
-        int half = (inner - 6) / 2;
-        int noW = half;
-        int yesW = inner - 6 - half;
-        int noX = mx + 10;
-        int yesX = noX + noW + 6;
-        if (inBox(mouseX, mouseY, noX, footer, noW, BTN_H)) {
-            confirm = null;
+        var c = confirmLayout();
+        var bar = confirmBar();
+        if(inBox(mouseX,mouseY,c.barX(),bar.top(),4,bar.height()) && bar.maximum()>0) {
+            confirmGrab=bar.grab(mouseY);
+            confirmScroll=bar.drag(mouseY,confirmGrab);
             return;
         }
-        if (!inBox(mouseX, mouseY, yesX, footer, yesW, BTN_H)) return;
+        if (c.back(mouseX, mouseY)) { onClose(); return; }
+        if(!c.accept(mouseX,mouseY) || waiting)return;
         PendingConfirm pending = confirm;
         confirm = null;
         if (pending == null) return;
@@ -1552,7 +1500,14 @@ public final class BindingScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (confirm != null) {
+            confirmScroll = Math.clamp(confirmScroll - (int)Math.signum(scrollY), 0, confirmBar().maximum());
+            return true;
+        }
         if (scrollY == 0) return true;
+        if(inBox(mouseX,mouseY,listX(),listY(),SOURCE_W,SOURCE_H*SOURCE_ROWS)){
+            sourceScroll=Math.clamp(sourceScroll-(int)Math.signum(scrollY),0,Math.max(0,sourceBooks().size()-SOURCE_ROWS));return true;
+        }
         int direction = scrollY > 0 ? -1 : 1;
         if (isCopyList()) {
             int pages = BindingViewModel.pageCount(copyRows().size(), visibleCopyRows());
@@ -1569,6 +1524,7 @@ public final class BindingScreen extends Screen {
 
     @Override
     public boolean charTyped(char codePoint, int modifiers) {
+        if (confirm != null) return true;
         if (activeField >= 0 && (isTownWrite() || isTownCopy())) {
             if (Character.isDigit(codePoint)) {
                 appendDigit(codePoint);
@@ -1581,6 +1537,12 @@ public final class BindingScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (confirm != null) {
+            if (key == GLFW.GLFW_KEY_ESCAPE || UiNavigation.inventoryKey(minecraft, key, scanCode)) onClose();
+            else if(key==GLFW.GLFW_KEY_UP || key==GLFW.GLFW_KEY_DOWN)
+                confirmScroll=Math.clamp(confirmScroll+(key==GLFW.GLFW_KEY_UP?-1:1),0,confirmBar().maximum());
+            return true;
+        }
         if (activeField >= 0 && (isTownWrite() || isTownCopy())) {
             if (key == GLFW.GLFW_KEY_BACKSPACE) {
                 String current = fieldValue(activeField);
@@ -1596,9 +1558,7 @@ public final class BindingScreen extends Screen {
             }
         }
         if (key == GLFW.GLFW_KEY_ESCAPE) {
-            if (confirm != null) {
-                confirm = null;
-            } else if (isBindingDetail()) {
+            if (isBindingDetail()) {
                 bookDetail = false;
                 chosenInlay = BindingViewModel.UNSELECTED;
                 selectedBookStem = "";
@@ -1609,7 +1569,7 @@ public final class BindingScreen extends Screen {
             return true;
         }
         if (UiNavigation.inventoryKey(minecraft, key, scanCode)) {
-            if (confirm == null) onClose();
+            onClose();
             return true;
         }
         return super.keyPressed(key, scanCode, modifiers);
@@ -1617,6 +1577,13 @@ public final class BindingScreen extends Screen {
 
     @Override
     public void onClose() {
+        // NavigationInput routes Esc and the inventory key here before keyPressed.
+        if (confirm != null) {
+            confirm = null;
+            confirmGrab = -1;
+            confirmScroll = 0;
+            return;
+        }
         // The parent screen owns the still-open container/menu. Never close it here:
         // personal binding requests keep validating against that live ResidentMenu.
         if (parent != null) {
@@ -1670,6 +1637,15 @@ final class BindingViewModel {
     record OrderRow(String key, String label, boolean canCancel, boolean canClaim, boolean rule) {}
 
     private BindingViewModel() {}
+
+    static boolean confirmStillValid(String kind, String exactKey, List<BookRow> books, List<OrderRow> orders) {
+        return switch(kind) {
+            case "order" -> books.stream().anyMatch(b -> b.key().equals(exactKey));
+            case "cancel" -> orders.stream().anyMatch(o -> o.key().equals(exactKey) && o.canCancel());
+            case "rule" -> true; // Rule replacement is keyed by theme, not by a physical book.
+            default -> false;
+        };
+    }
 
     static List<BookRow> readBooks(CompoundTag data, HolderLookup.Provider registries) {
         return readBookList(data, "Books", registries);

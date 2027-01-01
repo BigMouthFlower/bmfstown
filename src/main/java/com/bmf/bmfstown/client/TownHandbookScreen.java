@@ -211,10 +211,15 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
 
     private void closeControl() {
         String label = I18n.get(chapter == Chapter.TOWN ? "mason.bmfstown.decoration.close" : "gui.back");
-        int x = paper.curlX(false) + HandbookPaper.CURL_WIDTH + 3;
-        button(x, foot + 17, Math.min(col - 17, Math.max(44, font.width(label) + 12)), 14,
-                label, Mark.BACK, this::onClose);
+        int w = Math.min(col / 2, Math.max(44, font.width(label) + 12));
+        button(right + col - w, top, w, 15, label, Mark.BACK, this::onClose);
     }
+
+    private int closeWidth() {
+        String label = I18n.get(chapter == Chapter.TOWN ? "mason.bmfstown.decoration.close" : "gui.back");
+        return Math.min(col / 2, Math.max(44, font.width(label) + 12)) + 3;
+    }
+    String selectedTownName() { var current = town(); return current == null ? "" : current.name(); }
 
     private void header(TownView t, UUID pin) {
         if (chapter == Chapter.TOWN) {
@@ -226,12 +231,6 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             button(left + nameWidth + 3, top, w, 16, label, pinned ? Mark.PINNED : Mark.PIN,
                     () -> setHome(pinned ? null : t.id()))
                     .setTooltip(Tooltip.create(Component.literal(tr(pinned ? "unpin_help" : "pin_help"))));
-            if (TownHandbookClient.towns().size() > 1) {
-                String switchLabel = DiplomacyScreen.tr("choose_town").getString();
-                int numWidth = font.width(pageLabel()) + 4;
-                button(right, top, col - numWidth - 4, 16, switchLabel, Mark.LINK, this::chooseTown);
-                text(right + col - numWidth, top + 4, numWidth, pageLabel(), FAINT);
-            }
         } else {
             text(left, top + 4, col - guideInset, t.name(), FAINT);
             String label = switch (chapter) {
@@ -241,17 +240,11 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
                 case BUILDINGS -> tr("buildings");
                 default -> "";
             };
-            boolean pages = !editingSession && TownHandbookClient.towns().size() > 1;
-            int numWidth = pages ? font.width(pageLabel()) + 4 : 0;
-            text(right, top + 4, col - numWidth, label, SEPIA);
-            if (pages) text(right + col - numWidth, top + 4, numWidth, pageLabel(), FAINT);
+            text(right, top + 4, col - closeWidth(), label, SEPIA);
         }
         closeControl();
     }
 
-    private String pageLabel() {
-        return (pageIndex + 1) + " / " + TownHandbookClient.towns().size();
-    }
 
     private void setHome(UUID id) {
         boolean pinFailed = !TownHandbookClient.PIN.save(minecraft, id);
@@ -272,7 +265,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         if (pin != null) {
             unavailable();
         } else {
-            text(right, top + 4, col, tr("welcome_right_title"), INK);
+            text(right, top + 4, col - closeWidth(), tr("welcome_right_title"), INK);
             int ry = illustration(right, body, col, 66, "textures/guide/visitors.png");
             prose(right, ry + 5, col, foot - 6, tr("welcome_right_body"), FAINT);
         }
@@ -295,12 +288,6 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         return y + ih;
     }
 
-    private void chooseTown() {
-        minecraft.setScreen(new HandbookTownSelection(currentId, result -> {
-            if (result != null) TownHandbookClient.rememberTown(result.id());
-            minecraft.setScreen(this);
-        }));
-    }
 
     private void turn(int direction) {
         if (editingSession || prompt != Prompt.NONE) return;
@@ -632,7 +619,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
                 tr(rename ? "rename_original" : "delete_warn1", name), rename ? INK : RED);
         if (rename) {
             String value = nameBox == null ? name : nameBox.getValue();
-            nameBox = addRenderableWidget(new EditBox(font, right, body + 15, col, 18,
+            nameBox = addRenderableWidget(new PaperEditBox(font, right, body + 15, col, 18,
                     Component.literal(tr("name_label"))));
             nameBox.setMaxLength(24);
             nameBox.setValue(value);
@@ -910,10 +897,6 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     @Override public boolean mouseScrolled(double mx, double my, double dx, double dy) {
-        if (hasShiftDown() && prompt == Prompt.NONE && !editingSession && dy != 0) {
-            turn(dy > 0 ? -1 : 1);
-            return true;
-        }
         for (var track : tracks) {
             if (track.inside(mx, my)) {
                 track.update().accept(Mth.clamp(track.offset() - (int) Math.signum(dy), 0, track.max()));
@@ -937,10 +920,6 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         if (prompt == Prompt.NONE) {
             if (UiNavigation.inventoryKey(minecraft, key, scan)) {
                 onClose();
-                return true;
-            }
-            if (!editingSession && (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT)) {
-                turn(key == GLFW.GLFW_KEY_LEFT ? -1 : 1);
                 return true;
             }
         }

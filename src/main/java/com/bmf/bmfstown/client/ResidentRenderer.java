@@ -79,10 +79,7 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     protected void renderNameTag(Resident resident, net.minecraft.network.chat.Component name, PoseStack pose,
                                  MultiBufferSource buffers, int light, float partial) {
         if (ResidentPortrait.rendering()) return;
-        var label = resident.envoyFaction().isEmpty() ? name :
-                net.minecraft.network.chat.Component.translatable("gui.bmfstown.tribute.envoy_label", resident.envoyFaction())
-                        .withStyle(net.minecraft.ChatFormatting.GOLD).append(" ").append(name.copy().withStyle(net.minecraft.ChatFormatting.WHITE));
-        super.renderNameTag(resident, label, pose, buffers, light, partial);
+        super.renderNameTag(resident, name, pose, buffers, light, partial);
     }
 
     private final ResidentModel classicModel;

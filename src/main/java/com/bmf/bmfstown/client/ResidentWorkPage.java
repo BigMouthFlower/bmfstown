@@ -50,12 +50,14 @@ final class ResidentWorkPage extends ResidentPage {
     }
 
     int skillTop() { return 30; }
+    boolean fireworkOverlay() { return orders.fireworkOverlay(); }
     @Override boolean modal() { return orders.open(); }
     @Override boolean back() { return orders.back(); }
     @Override void leave() { orders.dismiss(); release(); }
     private int jobGrab = -1;
 
     @Override boolean drag(double mouseY) {
+        if (orders.open()) return orders.drag(mouseY);
         if (jobGrab < 0) return perks.drag(mouseY);
         workScroll = jobBar(selectableProfessions().size()).drag(mouseY, jobGrab);
         return true;
@@ -63,6 +65,7 @@ final class ResidentWorkPage extends ResidentPage {
 
     @Override void release() {
         jobGrab = -1;
+        orders.release();
         perks.release();
     }
 
@@ -71,7 +74,9 @@ final class ResidentWorkPage extends ResidentPage {
                 VISIBLE_PROF_ROWS, total, workScroll);
     }
 
+    private boolean reopenDraft;
     void restore(ResidentReturn previous) {
+        reopenDraft = BindingScreen.returningToDraft(previous);
         workScroll = previous.workScroll;
         perks.restore(previous);
     }
@@ -106,14 +111,20 @@ final class ResidentWorkPage extends ResidentPage {
         return x + this.font.width(text);
     }
 
-    /** 18px item well beside (not over) the order button. */
+    private ItemStack hoveredProduct = ItemStack.EMPTY;
+
+    boolean productTooltip(GuiGraphics gfx, int mouseX, int mouseY) {
+        if (hoveredProduct.isEmpty()) return false;
+        gfx.renderTooltip(font, hoveredProduct, mouseX, mouseY);
+        return true;
+    }
+
     private void drawOrderSlot(GuiGraphics gfx, int rowY, ItemStack stack, int mouseX, int mouseY) {
         int x = imageWidth - 23, y = rowY - 2;
         boolean over = !orders.open() && mouseX >= leftX() + x && mouseX < leftX() + x + 18
-                && mouseY >= host.topPos() + rowY && mouseY < host.topPos() + rowY + WORK_BTN_H;
-        INVENTORY.well(gfx, x, y, 18, 18);
-        if (over) gfx.fill(x + 1, y + 1, x + 17, y + 17, INVENTORY.surface());
-        if (!stack.isEmpty()) gfx.renderItem(stack, x + 1, y + 1);
+                && mouseY >= host.topPos() + y && mouseY < host.topPos() + y + 18;
+        ResidentOrders.drawPaperSlot(gfx, font, x, y, stack, over);
+        if (over) hoveredProduct = stack;
     }
 
     private static int orderButtonWidth(boolean townOrders) {
@@ -260,6 +271,13 @@ final class ResidentWorkPage extends ResidentPage {
                         + pref.name().toLowerCase(java.util.Locale.ROOT));
     }
 
+    private void sourceLabels(GuiGraphics gfx,boolean town){
+        for(int i=0;i<2;i++){
+            int x=RIGHT-LEFT+i*111;String txt=I18n.get(i==0?"gui.bmfstown.production.personal_mode":"gui.bmfstown.production.town_mode");
+            host.drawFittedInfoText(gfx,txt,x+Math.max(2,(107-font.width(txt))/2),225,103,0xfff8f0dc);
+        }
+    }
+
     private int productionStatusY() {
         return 219;
     }
@@ -338,8 +356,9 @@ final class ResidentWorkPage extends ResidentPage {
                 int half = (bw - WORK_BTN_GAP) / 2;
                 var resident = this.menu.getResident();
                 boolean townOrders = resident.getArchive().takesTownOrders();
-                drawWorkButton(gfx, bx, half, followY, resident.workerEnabledSynced(), mouseX, mouseY);
-                drawWorkButton(gfx, bx + half + WORK_BTN_GAP, half, followY, townOrders, mouseX, mouseY);
+                drawWorkButton(gfx, bx, bw, followY, resident.workerEnabledSynced(), mouseX, mouseY);
+                drawWorkButton(gfx,host.leftPos()+RIGHT,107,y+222,!townOrders,mouseX,mouseY);
+                drawWorkButton(gfx,host.leftPos()+RIGHT+111,107,y+222,townOrders,mouseX,mouseY);
                 if (townOrders) JournalArt.button(gfx,bx,guardY,bw,WORK_BTN_H,false,false,"plain");
                 else drawWorkButton(gfx, bx, orderButtonWidth(false), guardY, false, mouseX, mouseY);
             } else if(current == ProfessionType.WARRIOR){
@@ -391,7 +410,11 @@ final class ResidentWorkPage extends ResidentPage {
 
     @Override
     void labels(GuiGraphics gfx, int mouseX, int mouseY) {
+        if(reopenDraft && menu.getResident()!=null && minecraft.screen==host){
+            reopenDraft=false;BindingScreen.openWrite(menu.getResident().getId());
+        }
         controlTips.clear();
+        hoveredProduct = ItemStack.EMPTY;
         gfx.pose().pushPose();
         gfx.pose().translate(LEFT,0,0);
         Resident resident = this.menu.getResident();
@@ -538,9 +561,8 @@ final class ResidentWorkPage extends ResidentPage {
             drawCenteredInPanel(gfx, I18n.get(enabled
                             ? "gui.bmfstown.resident.work.ws_toggle_on"
                             : "gui.bmfstown.resident.work.ws_toggle_off"),
-                    5, half, followY + 3, optionInk(enabled));
-            drawCenteredInPanel(gfx, I18n.get(townOrders ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
-                    5 + half + WORK_BTN_GAP, half, followY + 3, optionInk(townOrders));
+                    5, bw, followY + 3, optionInk(enabled));
+            sourceLabels(gfx,townOrders);
             drawCenteredInPanel(gfx, I18n.get(townOrders ? "gui.bmfstown.production.bookkeeper_assigns"
                             : "gui.bmfstown.resident.work.product_label"),
                     5, orderButtonWidth(townOrders), guardY + 3, townOrders ? INVENTORY.disabled() : INVENTORY.ink());
@@ -557,11 +579,11 @@ final class ResidentWorkPage extends ResidentPage {
             String boundTxt = I18n.get(bound == 1
                     ? "gui.bmfstown.resident.work.ws_bound"
                     : "gui.bmfstown.resident.work.ws_unbound");
-            String orderTxt = townOrders ? I18n.get("gui.bmfstown.production.town_mode") : orderStack.isEmpty()
+            String orderTxt = townOrders ? I18n.get("gui.bmfstown.production.from_plan") : orderStack.isEmpty()
                     ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
                     : orderStack.getHoverName().getString();
             // 面板打开时镇民必然被玩家优先交互（不工作中），阶段只在干活时出现
-            String line = I18n.get("gui.bmfstown.resident.work.ws_line", boundTxt, orderTxt);
+            String line = townOrders ? I18n.get("gui.bmfstown.production.workplace_source",boundTxt) : I18n.get("gui.bmfstown.resident.work.ws_line", boundTxt, orderTxt);
             if (phase >= 0) {
                 line += " · " + I18n.get("gui.bmfstown.resident.work.wphase." + phase);
             }
@@ -574,10 +596,8 @@ final class ResidentWorkPage extends ResidentPage {
             drawCenteredInPanel(gfx, I18n.get(enabled
                             ? "gui.bmfstown.resident.work.ws_toggle_on"
                             : "gui.bmfstown.resident.work.ws_toggle_off"),
-                    5, half, followY + 3, optionInk(enabled));
-            drawCenteredInPanel(gfx, I18n.get(townOrders
-                            ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
-                    5 + half + WORK_BTN_GAP, half, followY + 3, optionInk(townOrders));
+                    5, bw, followY + 3, optionInk(enabled));
+            sourceLabels(gfx,townOrders);
             drawCenteredInPanel(gfx, I18n.get(townOrders
                             ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.alch_potion_label"),
                     5, orderButtonWidth(townOrders), guardY + 3, townOrders ? INVENTORY.disabled() : INVENTORY.ink());
@@ -587,11 +607,11 @@ final class ResidentWorkPage extends ResidentPage {
             var alchOrderStack = com.bmf.bmfstown.client.ClientAlchemyCatalog
                     .displayStackForKey(alchOrderKey);
             if (!townOrders) drawOrderSlot(gfx, guardY, alchOrderStack, mouseX, mouseY);
-            String alchOrderTxt = alchOrderStack.isEmpty()
+            String alchOrderTxt = townOrders ? I18n.get("gui.bmfstown.production.from_plan") : alchOrderStack.isEmpty()
                     ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
                     : alchOrderStack.getHoverName().getString();
             drawCenteredInPanel(gfx,
-                    I18n.get("gui.bmfstown.resident.work.alch_order_line", alchOrderTxt),
+                    (townOrders ? I18n.get("gui.bmfstown.production.from_plan") : I18n.get("gui.bmfstown.resident.work.alch_order_line", alchOrderTxt)),
                     5, bw, productionStatusY(), INVENTORY.muted());
         } else if (current == ProfessionType.STONEMASON) {
             // 石匠（v0.17）：岗位=切石机（手册登记），无需订单——见什么拆什么。
@@ -618,10 +638,8 @@ final class ResidentWorkPage extends ResidentPage {
             drawCenteredInPanel(gfx, I18n.get(enabled
                             ? "gui.bmfstown.resident.work.ws_toggle_on"
                             : "gui.bmfstown.resident.work.ws_toggle_off"),
-                    5, half, followY + 3, optionInk(enabled));
-            drawCenteredInPanel(gfx, I18n.get(townOrders
-                            ? "gui.bmfstown.production.town_mode" : "gui.bmfstown.production.personal_mode"),
-                    5 + half + WORK_BTN_GAP, half, followY + 3, optionInk(townOrders));
+                    5, bw, followY + 3, optionInk(enabled));
+            sourceLabels(gfx,townOrders);
             drawCenteredInPanel(gfx, I18n.get(townOrders
                             ? "gui.bmfstown.production.bookkeeper_assigns" : "gui.bmfstown.resident.work.fw_config_label"),
                     5, orderButtonWidth(townOrders), guardY + 3, townOrders ? INVENTORY.disabled() : INVENTORY.ink());
@@ -631,11 +649,11 @@ final class ResidentWorkPage extends ResidentPage {
             var fwOrderStack = com.bmf.bmfstown.fireworks.FireworksCatalog
                     .displayStack(fwOrderKey);
             if (!townOrders) drawOrderSlot(gfx, guardY, fwOrderStack, mouseX, mouseY);
-            String fwOrderTxt = fwOrderStack.isEmpty()
+            String fwOrderTxt = townOrders ? I18n.get("gui.bmfstown.production.from_plan") : fwOrderStack.isEmpty()
                     ? I18n.get("gui.bmfstown.resident.work.ws_no_order")
                     : fwOrderStack.getHoverName().getString();
             drawCenteredInPanel(gfx,
-                    I18n.get("gui.bmfstown.resident.work.fw_order_line", fwOrderTxt),
+                    (townOrders ? I18n.get("gui.bmfstown.production.from_plan") : I18n.get("gui.bmfstown.resident.work.fw_order_line", fwOrderTxt)),
                     5, bw, productionStatusY(), INVENTORY.muted());
         }
 
@@ -695,7 +713,7 @@ final class ResidentWorkPage extends ResidentPage {
                 host.drawFittedInfoText(gfx,I18n.get("container.inventory"),title.x(),title.y(),title.width(),0xff245778);
             }
             perks.labels(gfx, mouseX, mouseY);
-            if (orders.open()) orders.render(gfx, mouseX, mouseY, resident, current);
+            if (orders.open()) hoveredProduct = orders.render(gfx, mouseX, mouseY, resident, current);
         }
     }
 
@@ -720,9 +738,9 @@ final class ResidentWorkPage extends ResidentPage {
         if(y==productionStatusY() && job!=null && (TownProduction.isProducer(job)||job==ProfessionType.STONEMASON)) {
             // Use the empty inventory region of non-scholar pages for the actual workplace/phase text.
             var lines=font.split(Component.literal(text),160);
-            for (int i=0; i<Math.min(7,lines.size());i++)
+            for (int i=0; i<Math.min(5,lines.size());i++)
                 gfx.drawString(font,lines.get(i),RIGHT-LEFT,160+10*i,0xff685542,false);
-            if(lines.size()>7) gfx.drawString(font,"…",RIGHT-LEFT,230,0xff685542,false);
+            if(lines.size()>5) gfx.drawString(font,"…",RIGHT-LEFT,210,0xff685542,false);
             controlTips.add(new ControlTip(RIGHT,160,160,Math.min(80,Math.max(10,lines.size()*10)),Component.literal(text)));
             return;
         }
@@ -815,6 +833,16 @@ final class ResidentWorkPage extends ResidentPage {
             // 按钮带以外放行
         }
 
+        if (workControlsVisible() && TownProduction.isProducer(clickedProf)
+                && mouseY>=host.topPos()+222 && mouseY<host.topPos()+222+WORK_BTN_H){
+            double sx=mouseX-host.leftPos()-RIGHT;
+            if((sx>=0&&sx<107)||(sx>=111&&sx<218)){
+                Resident r=menu.getResident();boolean town=sx>=111;
+                if(r!=null&&town!=r.getArchive().takesTownOrders()) ModNetworking.sendToServer(
+                        new com.bmf.bmfstown.network.TownProductionNetwork.Request(r.getId(),"toggle",town?"town":"personal",0,0));
+                return true;
+            }
+        }
         if (workControlsVisible() && mouseX >= listX && mouseX < listX + listW
                 && TownProduction.isProducer(clickedProf)) {
             Resident r = this.menu.getResident();
@@ -822,17 +850,14 @@ final class ResidentWorkPage extends ResidentPage {
                 return true;
             }
             if (mouseY >= followY && mouseY < followY + WORK_BTN_H) {
-                if (mouseX >= listX + (listW + WORK_BTN_GAP) / 2) {
-                    ModNetworking.sendToServer(new com.bmf.bmfstown.network.TownProductionNetwork.Request(
-                            r.getId(), "toggle", "", 0, 0));
-                } else {
-                    ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
-                }
+                ModNetworking.sendToServer(new ModNetworking.WorkerTogglePayload(r.getId()));
                 return true;
             }
             if (mouseY >= guardY && mouseY < guardY + WORK_BTN_H) {
 
-                orders.begin(clickedProf, r);
+                if (r.getArchive().takesTownOrders()) {
+                    if (net.minecraft.client.Minecraft.getInstance().player != null) net.minecraft.client.Minecraft.getInstance().player.displayClientMessage(Component.translatable("gui.bmfstown.resident.work.town_orders_hint"), true);
+                } else if (mouseX < listX + orderButtonWidth(false)) orders.begin(clickedProf, r);
                 return true;
             }
         }
@@ -859,6 +884,8 @@ final class ResidentWorkPage extends ResidentPage {
                     if (currentWorkMode() == com.bmf.bmfstown.entity.WorkMode.COPY.ordinal()) {
                         host.clickMenu(ResidentMenu.BTN_TOGGLE_COPY);
                     }
+                    Resident writer=menu.getResident();
+                    if(writer!=null)BindingScreen.openWrite(writer.getId());
                     return true;
                 }
             }
@@ -870,7 +897,7 @@ final class ResidentWorkPage extends ResidentPage {
             Resident r = this.menu.getResident();
             if (r != null && minecraft != null) {
                 host.switchAfterClosingContainer(() -> minecraft.setScreen(
-                        new PracticeSelectScreen(r.getId(), practiceBook.perkId(), host.returnPoint())));
+                        new PracticeSelectScreen(r.getId(), practiceBook.perkId(), host.returnPoint()).manuscript(menu.getSlot(ResidentMenu.WIP_SLOT_INDEX).getItem().getHoverName().getString())));
             }
             return true;
         }

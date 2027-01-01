@@ -54,10 +54,11 @@ public final class BuildingRegisterEvents {
             return;
         }
         UUID playerId = player.getUUID();
-        if (!BuildingSessions.active(playerId)) {
+        BuildingSessions.Session session=BuildingSessions.get(playerId);
+        if (session==null) {
             return;
         }
-        if (player.getMainHandItem().getItem() instanceof TownHandbookItem) {
+        if (session.heldBy(player)) {
             return; // 手册还在主手：登记继续
         }
         // 主手换了东西：权威收尸（会话 + 客户端镜像 + 提示，三件一起做）

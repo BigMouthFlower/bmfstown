@@ -125,6 +125,10 @@ public final class CaravanTrade {
         return player.hasLineOfSight(guest) ? "" : "visitor_sight";
     }
 
+    public static boolean ownsCargo(ServerLevel level, Resident guest, Town host) {
+        return host != null && lot(level, guest, host) != null;
+    }
+
     private static Lot lot(ServerLevel level, Resident guest, Town host) {
         var lot = CaravanCargo.get(level).lots.get(guest.getIdentity().foreignVisitId());
         return lot != null && lot.merchant.equals(guest.getUUID()) && lot.host.equals(host.id()) ? lot : null;

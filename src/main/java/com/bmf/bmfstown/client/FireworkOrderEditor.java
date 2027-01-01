@@ -1,655 +1,193 @@
 package com.bmf.bmfstown.client;
 
-import com.bmf.bmfstown.client.ui.UiScroll;
-import com.bmf.bmfstown.client.ui.UiTheme;
-import com.bmf.bmfstown.client.ui.RegisterArt;
+import com.bmf.bmfstown.client.ui.Art10;
 import com.bmf.bmfstown.client.ui.JournalArt;
-import java.util.ArrayList;
-import java.util.List;
+import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.fireworks.FireworksCatalog;
+import com.bmf.bmfstown.fireworks.FireworksCatalog.FwOrder;
+import com.bmf.bmfstown.fireworks.FireworksCatalog.StarSpec;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
-import static com.bmf.bmfstown.client.ui.UiTheme.CHARCOAL;
-import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
+import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.item.DyeItem;
+import net.minecraft.world.item.component.FireworkExplosion.Shape;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import java.util.*;
+import java.util.function.Consumer;
 
-/** Shared by personal orders and town orders. Never retains a closed resident container. */
+/** A private working copy: only the final button calls the owning order form. */
 final class FireworkOrderEditor {
-    private final boolean register;
-    private final UiTheme paper, list;
-    FireworkOrderEditor() { this(false); }
-    FireworkOrderEditor(boolean register) {
-        this.register = register;
-        this.paper = register ? UiTheme.PAPER : INVENTORY;
-        this.list = register ? UiTheme.PAPER : CHARCOAL;
+    static final int W=482,H=286;
+    private static final int INK=0xff44392d;
+    private static final String LANG="gui.bmfstown.resident.work.fw_";
+    private final Font font=Minecraft.getInstance().font;
+    private final List<StarSpec> stars=new ArrayList<>();
+    private final LinkedHashSet<Integer> colors=new LinkedHashSet<>(),fades=new LinkedHashSet<>();
+    private boolean open,editing,trail,twinkle;
+    private int powder,selected,shape,materialScroll,sourceLeft,sourceTop,width,height,editIndex;
+    private String tip;
+    private ItemStack itemTip=ItemStack.EMPTY;
+    private String materialKey;
+    private List<ItemStack> cachedMaterials=List.of();
+    private List<ItemStack> materials(){
+        String current=key();
+        if(!current.equals(materialKey)){cachedMaterials=FireworksCatalog.materialStacks(current);materialKey=current;}
+        return cachedMaterials;
     }
-
-    private final Font font = Minecraft.getInstance().font;
-    private float panelScale = 1;
-    private int leftPos, topPos, width, height;
-
-    void place(int x, int y, int width, int height, float scale) {
-        this.leftPos = x;
-        this.topPos = y;
-        this.width = width;
-        this.height = height;
-        this.panelScale = scale;
+    private int materialGrab=-1;
+    private UiScroll materialBar(int total){return UiScroll.of(69,135,9,total,materialScroll);}
+    boolean drag(double my){if(!open||editing||materialGrab<0)return false;materialScroll=materialBar(materials().size()).drag(my-y(),materialGrab);return true;}
+    void release(){materialGrab=-1;}
+    FireworkOrderEditor(){}
+    FireworkOrderEditor(boolean register){}
+    void place(int x,int y,int w,int h,float scale){sourceLeft=x;sourceTop=y;width=w;height=h;}
+    boolean open(){return open;}
+    void dismiss(){release();open=false;editing=false;}
+    boolean back(){if(editing)editing=false;else dismiss();return open;}
+    void begin(String key){
+        var previous=FireworksCatalog.parse(key);stars.clear();
+        if(previous!=null)stars.addAll(previous.stars());
+        powder=previous==null?1:previous.gunpowder(); selected=stars.isEmpty()?-1:0;
+        release();materialScroll=0;editing=false;open=true;
     }
-
-    boolean open() { return fwPickerOpen; }
-    void dismiss() { fwPickerOpen = false; }
-    boolean back() {
-        if (fwStage == 1) fwStage = 0;
-        else dismiss();
-        return open();
+    private int x(){return(width-W)/2;}
+    private int y(){return(height-H)/2;}
+    private String key(){return new FwOrder(powder,List.copyOf(stars)).encode();}
+    private static String tr(String s,Object... args){return I18n.get(LANG+s,args);}
+    private int cap(){return StarSpec.dyeCap(Shape.values()[shape],trail,twinkle);}
+    private void trim(){while(colors.size()>cap())colors.remove(colors.iterator().next());}
+    private void startEdit(int i){
+        editIndex=i;editing=true;colors.clear();fades.clear();
+        var s=i<0?null:stars.get(i);
+        shape=s==null?0:s.shape().ordinal();trail=s!=null&&s.trail();twinkle=s!=null&&s.twinkle();
+        if(s!=null){for(int v:s.colors())colors.add(v);for(int v:s.fades())fades.add(v);}
     }
-
-    void begin(String selected) {
-        this.fwStage = 0;
-        this.fwScroll = 0;
-        this.fwStars.clear();
-        var previous = com.bmf.bmfstown.fireworks.FireworksCatalog.parse(selected);
-        this.fwGunpowder = previous == null ? 1 : previous.gunpowder();
-        if (previous != null) {
-            this.fwStars.addAll(previous.stars());
+    private StarSpec draft(){
+        return new StarSpec(Shape.values()[shape], colors.stream().mapToInt(Integer::intValue).toArray(),
+                fades.stream().sorted().mapToInt(Integer::intValue).toArray(),trail,twinkle);
+    }
+    private static ItemStack displayStar(StarSpec s){
+        ItemStack stack=new ItemStack(Items.FIREWORK_STAR);
+        stack.set(DataComponents.FIREWORK_EXPLOSION,s.explosion());
+        return stack;
+    }
+    private void saveStar(){
+        var s=draft();
+        if(editIndex<0){stars.add(s);selected=stars.size()-1;}else{stars.set(editIndex,s);selected=editIndex;}
+        editing=false;
+    }
+    void scroll(double d){if(!editing)materialScroll=Math.clamp(materialScroll-(int)Math.signum(d),0,Math.max(0,materials().size()-9));}
+    void renderStandalone(GuiGraphics g,int mx,int my,int w,int h){
+        place(0,0,w,h,1);g.pose().pushPose();g.pose().translate(0,0,350);
+        renderFireworksPicker(g,mx,my);g.pose().popPose();
+    }
+    void renderFireworksPicker(GuiGraphics g,int mx,int my){
+        g.pose().pushPose();g.pose().translate(-sourceLeft,-sourceTop,200);
+        g.fill(0,0,width,height,0xac171919);g.pose().pushPose();g.pose().translate(x(),y(),0);
+        Art10.draw(g,"plates/fireworks",0,0,W,H);tip=null;itemTip=ItemStack.EMPTY;
+        layout(new Face(g,mx-x(),my-y(),false,null));
+        g.pose().popPose();
+        if(!itemTip.isEmpty())g.renderTooltip(font,itemTip,mx,my);
+        else if(tip!=null)g.renderTooltip(font,Component.literal(tip),mx,my);
+        g.pose().popPose();
+    }
+    boolean click(double mx,double my,Consumer<String> accept){
+        layout(new Face(null,(int)Math.floor(mx-x()),(int)Math.floor(my-y()),true,accept));
+        return open;
+    }
+    private final class Face {
+        final GuiGraphics g; final int mx,my;final boolean pressed;final Consumer<String> accept;
+        Face(GuiGraphics g,int mx,int my,boolean pressed,Consumer<String> accept){this.g=g;this.mx=mx;this.my=my;this.pressed=pressed;this.accept=accept;}
+        boolean inside(int x,int y,int w,int h){return mx>=x&&mx<x+w&&my>=y&&my<y+h;}
+        void text(String s,int x,int y,int w,boolean center,int color){
+            if(g==null)return;String fit=font.plainSubstrByWidth(s,w);
+            if(!fit.equals(s)&&inside(x,y,w,10))tip=s;
+            g.drawString(font,fit,x+(center?(w-font.width(fit))/2:0),y,color,false);
         }
-        this.fwPickerOpen = true;
-    }
-
-    void renderStandalone(GuiGraphics gfx, int mouseX, int mouseY, int width, int height) {
-        this.width = width;
-        this.height = height;
-        gfx.pose().pushPose();
-        gfx.pose().translate(this.leftPos, this.topPos, 200);
-        renderFireworksPicker(gfx, mouseX, mouseY);
-        gfx.pose().popPose();
-    }
-
-    boolean click(double mouseX, double mouseY, java.util.function.Consumer<String> accept) {
-        clickFireworksPicker(mouseX, mouseY, () -> {
-            String key = fwDraftKey();
-            if (com.bmf.bmfstown.fireworks.FireworksCatalog.parse(key) != null) {
-                accept.accept(key);
-                this.fwPickerOpen = false;
-            }
-        });
-        return this.fwPickerOpen;
-    }
-
-    void scroll(double delta) {
-        if (this.fwStage == 0) {
-            int maxScroll = Math.max(0, this.fwStars.size() - FW_VIS_STAR_ROWS);
-            this.fwScroll = Mth.clamp(this.fwScroll - (int) Math.signum(delta), 0, maxScroll);
+        void header(String label,String count,int x,int y,int right){
+            if(g==null)return;
+            int cw=font.width(count),limit=right-x-cw-5;
+            text(label,x,y,limit,false,INK);
+            g.drawString(font,count,right-cw,y,INK,false);
+            int line=x+font.width(label)+4;
+            if(line<right-cw-4)g.fill(line,y+4,right-cw-4,y+5,0xffcbbfa6);
         }
-    }
-
-    private boolean fwPickerOpen;
-    /** 展开态两段：0 = 订单概览（火药档位+星列表），1 = 加星（形状/主色/渐变/修饰）。 */
-    private int fwStage;
-    /** 火药档位 1~3（= 飞行时长；星位可用 8−n）。 */
-    private int fwGunpowder = 1;
-    /** 星列表（Screen 客户端暂存；提交时编码成订单键一次性发包）。 */
-    private final java.util.List<com.bmf.bmfstown.fireworks.FireworksCatalog.StarSpec> fwStars
-            = new java.util.ArrayList<>();
-    /** 星列表滚动行（固定显示 3 行）。 */
-    private int fwScroll;
-    // 加星草稿（段二）
-    private int fwShape;
-    /** 主色多选（原版星配方多染料全进主色 colors；上限=8−形状物−钻石−荧石）。 */
-    private final java.util.LinkedHashSet<Integer> fwColors = new java.util.LinkedHashSet<>();
-    private final java.util.LinkedHashSet<Integer> fwFades = new java.util.LinkedHashSet<>();
-    private boolean fwTrail;
-    private boolean fwTwinkle;
-
-    /** 主色上限（原版星配方格子账）：8 − 形状物 − 轨迹钻石 − 闪烁荧石。 */
-    private int fwMaxColors() {
-        int cap = 8;
-        if (this.fwShape != 0) {
-            cap--;
+        boolean button(int x,int y,int w,int h,String s,boolean selected,boolean enabled){
+            boolean hover=inside(x,y,w,h);
+            if(g!=null){JournalArt.button(g,x,y,w,h,hover,enabled,selected?"main":"plain");
+                text(s,x+2,y+(h-8)/2,w-4,true,enabled?0xfff8efd8:0xff766650);}
+            return enabled&&pressed&&hover;
         }
-        if (this.fwTrail) {
-            cap--;
-        }
-        if (this.fwTwinkle) {
-            cap--;
-        }
-        return cap;
-    }
-
-    /** 上限缩水时（切形状/开修饰）裁掉最早选的主色，保持 ≤ 格子账。 */
-    private void fwTrimColors() {
-        while (this.fwColors.size() > fwMaxColors()) {
-            this.fwColors.remove(this.fwColors.iterator().next());
-        }
-    }
-
-    /** 草稿 → 订单键（材料预估与提交共用）。 */
-    private String fwDraftKey() {
-        var order = new com.bmf.bmfstown.fireworks.FireworksCatalog.FwOrder(
-                this.fwGunpowder, List.copyOf(this.fwStars));
-        return order.encode();
-    }
-
-    /** 星摘要行（形状名+主色名+渐变数+修饰）。 */
-    private String fwStarSummary(com.bmf.bmfstown.fireworks.FireworksCatalog.StarSpec star) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(I18n.get("gui.bmfstown.resident.work.fw_shape_" + star.shape().ordinal()));
-        var dyes = net.minecraft.world.item.DyeColor.values();
-        sb.append('·');
-        for (int i = 0; i < star.colors().length; i++) {
-            var dyeStack = new net.minecraft.world.item.ItemStack(
-                    net.minecraft.world.item.DyeItem.byColor(dyes[star.colors()[i]]));
-            String dyeName = net.minecraft.world.item.DyeItem.byColor(dyes[star.colors()[i]])
-                    .getName(dyeStack).getString();
-            // 摘要行求短：去掉染料名尾缀（zh"黄色染料"→"黄色"，en"Yellow Dye"→"Yellow"）
-            sb.append(dyeName.replace("染料", "").replace(" Dye", ""));
-            if (i < star.colors().length - 1) {
-                sb.append('+');
+        void palette(int top,Set<Integer> set,int capacity){
+            for(int i=0;i<16;i++){int x=212+i*13;boolean has=set.contains(i);var dye=DyeColor.values()[i];
+                if(g!=null){g.fill(x,top,x+11,top+12,has?0xff235a48:0xff605747);
+                    g.fill(x+1,top+1,x+10,top+11,0xff000000|dye.getFireworkColor());
+                    if(has)g.drawString(font,"✓",x+1,top+1,0xffffffff,true);
+                    if(inside(x,top,12,13))tip=DyeItem.byColor(dye).getDefaultInstance().getHoverName().getString();}
+                if(pressed&&inside(x,top,12,13)){if(has)set.remove(i);else if(set.size()<capacity)set.add(i);}
             }
         }
-        if (star.fades().length > 0) {
-            sb.append('·').append(I18n.get("gui.bmfstown.resident.work.fw_fade_short",
-                    star.fades().length));
+    }
+    private void layout(Face f){
+        f.text(tr("desk_title"),186,9,67,true,INK);
+        f.header(I18n.get("item.minecraft.firework_rocket.flight"),""+powder,59,51,184);
+        for(int i=1;i<=3;i++)if(f.button(59+(i-1)*43,65,40,16,""+i,i==powder,!editing&&FwOrder.fitsGrid(i,stars.size()))){powder=i;materialScroll=0;return;}
+        String capacity=tr("desk_capacity",8-powder);
+        f.text(font.width(capacity)<=126?capacity:tr("desk_capacity_short",8-powder),59,87,126,false,INK);
+        f.header(tr("desk_stars"),""+stars.size(),59,104,184);
+        for(int i=0;i<stars.size();i++){
+            var s=stars.get(i);int yy=117+i*12; boolean hit=f.inside(59,yy,126,12);
+            if(f.g!=null){if(i==selected||hit)f.g.fill(59,yy,185,yy+12,i==selected?0xffd5dfc9:0xffe7dcc0);
+                f.text((i+1)+"  "+tr("shape_"+s.shape().ordinal()),61,yy+2,87,false,INK);
+                int j=0;for(int dye:s.colors()){if(j==4)break;int xx=149+8*j++;f.g.fill(xx,yy+3,xx+7,yy+10,0xff000000|DyeColor.values()[dye].getFireworkColor());}}
+            if(f.g!=null&&hit)itemTip=displayStar(s);
+            if(!editing&&f.pressed&&hit){selected=i;startEdit(i);return;}
         }
-        if (star.trail()) {
-            sb.append('·').append(I18n.get("gui.bmfstown.resident.work.fw_mod_trail"));
-        }
-        if (star.twinkle()) {
-            sb.append('·').append(I18n.get("gui.bmfstown.resident.work.fw_mod_twinkle"));
-        }
-        return sb.toString();
-    }
-
-    private static final int FW_VIS_STAR_ROWS = 3;
-
-    private int[] modalRect(int pw, int ph) {
-        if (this.panelScale == 1.0F) {
-            return new int[]{Math.max(2, (this.width - pw) / 2) - this.leftPos,
-                    Math.max(2, (this.height - ph) / 2) - this.topPos, pw, ph};
-        }
-        int px = Math.round(((this.width - this.leftPos * 2) / this.panelScale - pw) / 2);
-        int py = Math.round(((this.height - this.topPos * 2) / this.panelScale - ph) / 2);
-        return new int[]{px, py, pw, ph};
-    }
-
-    /** 模态遮罩：全屏半透明（在 translate(leftPos, topPos) 相对坐标系里盖满屏幕）。 */
-    private void renderModalBackdrop(GuiGraphics gfx) {
-        gfx.pose().pushPose();
-        restoreScreenPose(gfx);
-        gfx.fill(0, 0, this.width, this.height, 0x88000000);
-        gfx.pose().popPose();
-    }
-
-    /** 转为绝对坐标，由原版 tooltip 定位器负责贴边保护。 */
-    private void renderClampedTooltip(GuiGraphics gfx, List<Component> tips, int mx, int my) {
-        renderScreenTooltip(gfx, tips, this.leftPos + mx, this.topPos + my);
-    }
-
-    /**
-     * 按钮内居中画字：先按可用宽截断、再以**截断后的实际宽度**求居中起点。
-     * 直接拿原文宽求居中会在文字超宽时把起点算成负偏移、从按钮两侧漏出去。
-     */
-    private void drawAction(GuiGraphics gfx, int x, int y, int w, int h, boolean hover, String kind) {
-        if (register) JournalArt.button(gfx, x, y, w, h, hover, true, kind);
-        else paper.button(gfx, x, y, w, h, hover, true);
-    }
-
-    private int actionInk(boolean hover) {
-        return register ? hover ? 0xffffffff : 0xfffff5d9 : paper.ink();
-    }
-
-    private void drawChipText(GuiGraphics gfx, String raw, int boxX, int textY,
-            int boxW, int color) {
-        String t = this.font.plainSubstrByWidth(raw, boxW - 4);
-        gfx.drawString(this.font, t, boxX + (boxW - this.font.width(t)) / 2,
-                textY, color, false);
-    }
-
-    /** 烟火弹层几何（两段共用）：居中模态，宽度按屏收放（上限 190，短窗自动收窄）。 */
-    private int[] fwPickerRect() {
-        int ph = this.fwStage == 0 ? 98 : 142;
-        return modalRect(Math.min(this.width - 10, 190), ph);
-    }
-
-    private void restoreScreenPose(GuiGraphics gfx) {
-        gfx.pose().scale(1.0F / this.panelScale, 1.0F / this.panelScale, 1);
-        gfx.pose().translate(-this.leftPos, -this.topPos, 0);
-    }
-
-    private void renderScreenTooltip(GuiGraphics gfx, List<Component> lines, int absX, int absY) {
-        gfx.pose().pushPose();
-        restoreScreenPose(gfx);
-        gfx.renderComponentTooltip(this.font, lines,
-                this.leftPos + Math.round((absX - this.leftPos) * this.panelScale),
-                this.topPos + Math.round((absY - this.topPos) * this.panelScale));
-        gfx.pose().popPose();
-    }
-
-    private void drawFittedInfoText(GuiGraphics gfx, String text, int x, int y, int width, int color) {
-        int measured = this.font.width(text);
-        if (measured <= width) {
-            gfx.drawString(this.font, text, x, y, color, false);
-            return;
-        }
-        if (register) {
-            String fitted = this.font.plainSubstrByWidth(text, Math.max(1, width - this.font.width("…"))) + "…";
-            gfx.drawString(this.font, fitted, x, y, color, false);
-            return;
-        }
-        float scale = (float) width / measured;
-        gfx.pose().pushPose();
-        gfx.pose().translate(x, y + this.font.lineHeight * (1 - scale) / 2, 0);
-        gfx.pose().scale(scale, scale, 1);
-        gfx.drawString(this.font, text, 0, 0, color, false);
-        gfx.pose().popPose();
-    }
-
-    private void drawCenteredInPanel(GuiGraphics gfx, String text, int x, int w, int y, int color) {
-        int available = Math.max(2, w - 4);
-        drawFittedInfoText(gfx, text, x + Math.max(2, (w - font.width(text)) / 2), y, available, color);
-    }
-
-    void renderFireworksPicker(GuiGraphics gfx, int mouseX, int mouseY) {
-        int[] r = this.fwPickerRect();
-        int px = r[0];
-        int py = r[1];
-        int pw = r[2];
-        int ph = r[3];
-        renderModalBackdrop(gfx);
-        // The production register stays underneath this inset: no second cover or tab.
-        paper.frame(gfx, px - 3, py - 3, pw + 6, ph + 6);
-        String title = I18n.get(this.fwStage == 0
-                ? "gui.bmfstown.resident.work.fw_picker_title"
-                : "gui.bmfstown.resident.work.fw_stage_add");
-        drawCenteredInPanel(gfx, title, px, pw, py + 3, paper.ink());
-        int mx = mouseX - this.leftPos;
-        int my = mouseY - this.topPos;
-        if (this.fwStage == 0) {
-            renderFireworksStage1(gfx, px, py, pw, ph, mx, my);
-        } else {
-            renderFireworksStage2(gfx, px, py, pw, ph, mx, my);
-        }
-    }
-
-    private void renderFireworksStage1(GuiGraphics gfx, int px, int py, int pw, int ph,
-            int mx, int my) {
-        // ---- 火药档位 chips（1/2/3；飞行时长与星位上限走悬停提示，不塞进按钮） ----
-        List<Component> powderTip = null;
-        int chipW = (pw - 8 - 8) / 3;
-        for (int c = 0; c < 3; c++) {
-            int n = c + 1;
-            int chipX = px + 4 + c * (chipW + 2);
-            boolean sel = this.fwGunpowder == n;
-            boolean hov = mx >= chipX && mx < chipX + chipW && my >= py + 15 && my < py + 27;
-            ResidentWorkPage.drawOption(gfx, chipX, py + 15, chipW, 12, hov, sel);
-            drawChipText(gfx, I18n.get(
-                    "gui.bmfstown.resident.work.fw_chip_powder", n), chipX, py + 18,
-                    chipW, ResidentWorkPage.optionInk(sel));
-            if (hov) {
-                powderTip = List.of(Component.translatable(
-                        "gui.bmfstown.resident.work.fw_chip_powder_tip", n, 8 - n));
+        boolean has=selected>=0&&selected<stars.size(), room=FwOrder.fitsGrid(powder,stars.size()+1);
+        if(f.button(59,204,61,15,tr("btn_copy"),false,has&&room&&!editing)){stars.add(selected+1,stars.get(selected));selected++;materialScroll=0;return;}
+        if(f.button(123,204,62,15,tr("btn_delete"),false,has&&!editing)){stars.remove(selected);selected=Math.min(selected,stars.size()-1);materialScroll=0;return;}
+        if(f.button(59,222,126,17,tr("desk_add"),false,room&&!editing)){startEdit(-1);return;}
+        if(!editing){
+            var materials=materials();
+            materialScroll=Math.clamp(materialScroll,0,Math.max(0,materials.size()-9));
+            UiScroll bar=materialBar(materials.size());
+            if(f.g!=null) JournalArt.scroll(f.g,416,bar);
+            if(f.pressed&&f.inside(414,bar.top(),7,bar.height())&&bar.contains(f.my)){materialGrab=bar.grab(f.my);materialScroll=bar.drag(f.my,materialGrab);return;}
+            f.text(tr("desk_materials"),211,51,208,false,INK);
+            for(int i=materialScroll;i<materials.size()&&i<materialScroll+9;i++){
+                int yy=70+(i-materialScroll)*15;
+                ItemStack material=materials.get(i);
+                String count="×"+material.getCount();
+                f.text(material.getHoverName().getString(),212,yy,198-font.width(count),false,INK);
+                if(f.g!=null)f.g.drawString(font,count,413-font.width(count),yy,INK,false);
+                if(f.g!=null)f.g.fill(211,yy+11,414,yy+12,0xffcbbfa6);
             }
+            if(f.button(211,221,63,17,tr("btn_cancel"),false,true)){dismiss();return;}
+            if(f.button(333,221,86,17,tr("btn_submit"),true,FireworksCatalog.parse(key())!=null)){
+                f.accept.accept(key());dismiss();}return;
         }
-        // ---- 星列表（摘要行 + 删/复制；固定 3 行 + 滚动） ----
-        int rowY0 = py + 31;
-        int rowH = 12;
-        int delW = 20;
-        int rowTextW = pw - 12 - 2 * (delW + 2);
-        list.well(gfx, px + 2, rowY0 - 2, pw - 2, FW_VIS_STAR_ROWS * rowH + 4);
-        if (this.fwStars.isEmpty()) {
-            gfx.drawString(this.font, I18n.get("gui.bmfstown.resident.work.fw_no_star"),
-                    px + 6, rowY0 + 13, list.muted(), false);
+        int right=418;
+        f.header(I18n.get(Items.FIREWORK_STAR.getDescriptionId()),editIndex<0?"":"#"+(editIndex+1),211,51,right);
+        for(int i=0;i<5;i++)if(f.button(SHAPE_X[i],i<3?66:85,SHAPE_W[i],16,tr("shape_"+i),i==shape,true)){shape=i;trim();return;}
+        f.header(tr("desk_colors"),colors.size()+" / "+cap(),211,109,right);
+        f.palette(123,colors,cap());
+        f.header(I18n.get("item.minecraft.firework_star.fade_to"),fades.size()+" / 8",211,144,right);
+        f.palette(158,fades,8);
+        if(f.button(211,179,65,16,I18n.get("item.minecraft.firework_star.trail"),trail,true)){trail=!trail;trim();return;}
+        if(f.button(279,179,65,16,I18n.get("item.minecraft.firework_star.flicker"),twinkle,true)){twinkle=!twinkle;trim();return;}
+        if(f.button(347,179,72,16,tr("desk_clear"),false,!fades.isEmpty())){fades.clear();return;}
+        if(f.button(211,221,64,17,I18n.get("gui.cancel"),false,true)){editing=false;return;}
+        boolean valid=!colors.isEmpty();
+        if(f.g!=null&&f.inside(313,221,106,17)){
+            if(valid)itemTip=displayStar(draft());
+            else tip=tr("desk_need_color");
         }
-        int first = this.fwScroll;
-        for (int v = 0; v < FW_VIS_STAR_ROWS; v++) {
-            int i = first + v;
-            if (i >= this.fwStars.size()) {
-                break;
-            }
-            var star = this.fwStars.get(i);
-            int rowY = rowY0 + v * rowH;
-            boolean rowHov = mx >= px + 4 && mx < px + pw - 4 - 2 * (delW + 2)
-                    && my >= rowY && my < rowY + rowH;
-            list.row(gfx, px + 4, rowY, rowTextW + 4, rowH, rowHov, false);
-            gfx.drawString(this.font, this.font.plainSubstrByWidth(
-                    fwStarSummary(star), rowTextW), px + 8, rowY + 2, list.ink(), false);
-            // [删] [复]
-            for (int b = 0; b < 2; b++) {
-                int bx = px + pw - 4 - (2 - b) * (delW + 2) + 2;
-                boolean hov = mx >= bx && mx < bx + delW && my >= rowY && my < rowY + rowH;
-                drawAction(gfx, bx, rowY, delW, rowH, hov, b == 0 ? "danger" : "plain");
-                String bl = I18n.get(b == 0
-                        ? "gui.bmfstown.resident.work.fw_btn_delete"
-                        : "gui.bmfstown.resident.work.fw_btn_copy");
-                drawChipText(gfx, bl, bx, rowY + 2, delW, actionInk(hov));
-            }
-        }
-        // 滚动条（星 >3 行才画）
-        int maxScroll = Math.max(0, this.fwStars.size() - FW_VIS_STAR_ROWS);
-        if (maxScroll > 0) {
-            list.scroll(gfx, px + pw - 4, 3, UiScroll.of(rowY0, FW_VIS_STAR_ROWS * rowH,
-                    FW_VIS_STAR_ROWS, fwStars.size(), fwScroll));
-        }
-        // ---- 按钮行：+添加星 / 提交订单 / 取消 ----
-        int btnY = py + 71;
-        int btnW = (pw - 8 - 4) / 3;
-        String[] labels = {I18n.get("gui.bmfstown.resident.work.fw_btn_addstar"),
-                I18n.get("gui.bmfstown.resident.work.fw_btn_submit"),
-                I18n.get("gui.bmfstown.resident.work.fw_btn_cancel")};
-        for (int b = 0; b < 3; b++) {
-            int bx = px + 4 + b * (btnW + 2);
-            boolean hov = mx >= bx && mx < bx + btnW && my >= btnY && my < btnY + 14;
-            drawAction(gfx, bx, btnY, btnW, 14, hov, b == 1 ? "main" : "plain");
-            gfx.drawString(this.font,
-                    this.font.plainSubstrByWidth(labels[b], btnW - 4),
-                    bx + (btnW - Math.min(this.font.width(labels[b]), btnW - 4)) / 2,
-                    btnY + 3, actionInk(hov), false);
-        }
-        // ---- 材料预估行（放不下补"…"，悬停看明细；缺料标红不阻塞——补料即下单） ----
-        String key = fwDraftKey();
-        var lines = com.bmf.bmfstown.fireworks.FireworksCatalog.materialLines(key);
-        String matText = lines.isEmpty()
-                ? I18n.get("gui.bmfstown.resident.work.fw_material_none")
-                : I18n.get("gui.bmfstown.resident.work.fw_material_line",
-                        String.join(" ", lines));
-        int matY = py + 86;
-        boolean matHov = mx >= px + 4 && mx < px + pw - 4 && my >= matY && my < matY + 11;
-        // 装不下一行时显式补"…"——让玩家知道材料没列全，悬停有明细
-        boolean matTrunc = this.font.width(matText) > pw - 8;
-        String matShown = matTrunc
-                ? this.font.plainSubstrByWidth(matText, pw - 8 - this.font.width("…")) + "…"
-                : matText;
-        gfx.drawString(this.font, matShown,
-                px + 4, matY + 1, matHov ? paper.notice() : paper.muted(), false);
-        if (matHov && !lines.isEmpty()) {
-            var tooltips = new ArrayList<Component>();
-            tooltips.add(Component.translatable("gui.bmfstown.resident.work.fw_material_title"));
-            for (String line : lines) {
-                tooltips.add(Component.literal(" " + line));
-            }
-            renderClampedTooltip(gfx, tooltips, mx, my);
-        }
-        // 火药档位悬停提示（最后画，避免被星行/按钮覆盖）
-        if (powderTip != null) {
-            renderClampedTooltip(gfx, powderTip, mx, my);
-        }
+        if(f.button(313,221,106,17,I18n.get("gui.done"),true,valid))saveStar();
     }
-
-    private void renderFireworksStage2(GuiGraphics gfx, int px, int py, int pw, int ph,
-            int mx, int my) {
-        var dyeColors = net.minecraft.world.item.DyeColor.values();
-        // ---- 形状 5 chips ----
-        int chipW = (pw - 8 - 8) / 5;
-        for (int c = 0; c < 5; c++) {
-            int chipX = px + 4 + c * (chipW + 2);
-            boolean sel = this.fwShape == c;
-            boolean hov = mx >= chipX && mx < chipX + chipW && my >= py + 15 && my < py + 27;
-            ResidentWorkPage.drawOption(gfx, chipX, py + 15, chipW, 12, hov, sel);
-            String t = I18n.get("gui.bmfstown.resident.work.fw_shape_" + c);
-            drawChipText(gfx, t, chipX, py + 18, chipW,
-                    ResidentWorkPage.optionInk(sel));
-        }
-        // ---- 主色 16 色板（2 行 × 8；多选 ≤格子账上限，悬停即选） ----
-        int cell = 13;
-        int pitch = 16;
-        int cols = 8;
-        int boardW = cols * pitch;
-        int boardX = px + (pw - boardW) / 2;
-        for (int i = 0; i < 16; i++) {
-            int cxx = boardX + (i % cols) * pitch;
-            int cyy = py + 30 + (i / cols) * pitch;
-            boolean hov = mx >= cxx && mx < cxx + cell && my >= cyy && my < cyy + cell;
-            int argb = 0xFF000000 | dyeColors[i].getFireworkColor();
-            gfx.fill(cxx, cyy, cxx + cell, cyy + cell, argb);
-            if (this.fwColors.contains(i)) {
-                gfx.fill(cxx, cyy, cxx + cell, cyy + 1, 0xFFFFFFFF);
-                gfx.fill(cxx, cyy + cell - 1, cxx + cell, cyy + cell, 0xFFFFFFFF);
-                gfx.fill(cxx, cyy, cxx + 1, cyy + cell, 0xFFFFFFFF);
-                gfx.fill(cxx + cell - 1, cyy, cxx + cell, cyy + cell, 0xFFFFFFFF);
-            } else if (hov) {
-                gfx.fill(cxx, cyy, cxx + cell, cyy + 1, 0xFF555555);
-                gfx.fill(cxx, cyy + cell - 1, cxx + cell, cyy + cell, 0xFF555555);
-            }
-        }
-        // 主色计数贴板右上（格子账上限随形状/修饰联动，如 5/7）
-        String colorCount = this.fwColors.size() + "/" + fwMaxColors();
-        gfx.drawString(this.font, colorCount,
-                boardX + boardW + 4, py + 31, paper.muted(), false);
-        // ---- 渐变 16 色板（多选 ≤8；高亮已选；[清空] 一键清空） ----
-        gfx.drawString(this.font,
-                I18n.get("gui.bmfstown.resident.work.fw_fade_label",
-                        this.fwFades.size()),
-                px + 4, py + 65, paper.muted(), false);
-        int clearX = px + pw - 30;
-        boolean clearHov = mx >= clearX && mx < clearX + 26 && my >= py + 64 && my < py + 76;
-        drawAction(gfx, clearX, py + 64, 26, 12, clearHov, "plain");
-        drawChipText(gfx, I18n.get("gui.bmfstown.resident.work.fw_fade_clear"),
-                clearX, py + 66, 26, actionInk(clearHov));
-        for (int i = 0; i < 16; i++) {
-            int cxx = boardX + (i % cols) * pitch;
-            int cyy = py + 77 + (i / cols) * pitch;
-            boolean hov = mx >= cxx && mx < cxx + cell && my >= cyy && my < cyy + cell;
-            int argb = 0xFF000000 | dyeColors[i].getFireworkColor();
-            gfx.fill(cxx, cyy, cxx + cell, cyy + cell, argb);
-            if (this.fwFades.contains(i)) {
-                gfx.fill(cxx, cyy, cxx + cell, cyy + 1, 0xFFFFFFFF);
-                gfx.fill(cxx, cyy + cell - 1, cxx + cell, cyy + cell, 0xFFFFFFFF);
-                gfx.fill(cxx, cyy, cxx + 1, cyy + cell, 0xFFFFFFFF);
-                gfx.fill(cxx + cell - 1, cyy, cxx + cell, cyy + cell, 0xFFFFFFFF);
-            } else if (hov) {
-                gfx.fill(cxx, cyy, cxx + cell, cyy + 1, 0xFF555555);
-                gfx.fill(cxx, cyy + cell - 1, cxx + cell, cyy + cell, 0xFF555555);
-            }
-        }
-        // ---- 修饰 chips（轨迹/闪烁，各 0~1 开关） ----
-        int modY = py + 111;
-        int modW = (pw - 8 - 4) / 2;
-        String[] modLabels = {I18n.get("gui.bmfstown.resident.work.fw_mod_trail"),
-                I18n.get("gui.bmfstown.resident.work.fw_mod_twinkle")};
-        boolean[] modVals = {this.fwTrail, this.fwTwinkle};
-        for (int b = 0; b < 2; b++) {
-            int bx = px + 4 + b * (modW + 2);
-            boolean hov = mx >= bx && mx < bx + modW && my >= modY && my < modY + 13;
-            ResidentWorkPage.drawOption(gfx, bx, modY, modW, 13, hov, modVals[b]);
-            com.bmf.bmfstown.client.ui.UiTheme.checkBox(gfx, bx + 2, modY + 1, modVals[b]);
-            drawChipText(gfx, modLabels[b], bx + 13, modY + 3, modW - 13, ResidentWorkPage.optionInk(modVals[b]));
-        }
-        // ---- 按钮行：确认加星 / 取消 ----
-        int btnY = py + 125;
-        int btnW = (pw - 8 - 4) / 2;
-        String[] btnLabels = {I18n.get("gui.bmfstown.resident.work.fw_btn_confirm"),
-                I18n.get("gui.bmfstown.resident.work.fw_btn_cancel")};
-        for (int b = 0; b < 2; b++) {
-            int bx = px + 4 + b * (btnW + 2);
-            boolean hov = mx >= bx && mx < bx + btnW && my >= btnY && my < btnY + 14;
-            drawAction(gfx, bx, btnY, btnW, 14, hov, b == 0 ? "main" : "plain");
-            gfx.drawString(this.font,
-                    this.font.plainSubstrByWidth(btnLabels[b], btnW - 4),
-                    bx + (btnW - Math.min(this.font.width(btnLabels[b]), btnW - 4)) / 2,
-                    btnY + 3, actionInk(hov), false);
-        }
-    }
-
-    /**
-     * 弹层点击（工作页 mouseClicked 前置调用；返回 true = 已吞）。
-     * 段一：火药档位 / 星删除复制 / 三按钮；段二：形状 / 主色 / 渐变 / 修饰 / 确认取消。
-     */
-    private boolean clickFireworksPicker(double mouseX, double mouseY, Runnable submit) {
-        int[] r = this.fwPickerRect();
-        int px = r[0];
-        int py = r[1];
-        int pw = r[2];
-        int mx = (int) mouseX - this.leftPos;
-        int my = (int) mouseY - this.topPos;
-        if (mx < px || mx >= px + pw || my < py || my >= py + r[3]) {
-            this.fwPickerOpen = false; // 点弹层外：收起
-            return true;
-        }
-        int boardX = px + (pw - 8 * 16) / 2;
-        int boardW = 8 * 16;
-        if (this.fwStage == 0) {
-            // 火药档位
-            int chipW = (pw - 8 - 8) / 3;
-            if (my >= py + 15 && my < py + 27) {
-                for (int c = 0; c < 3; c++) {
-                    int chipX = px + 4 + c * (chipW + 2);
-                    if (mx >= chipX && mx < chipX + chipW) {
-                        this.fwGunpowder = c + 1;
-                        return true;
-                    }
-                }
-                return true;
-            }
-            // 星行（删/复制）
-            int rowY0 = py + 31;
-            int delW = 20;
-            if (my >= rowY0 && my < rowY0 + FW_VIS_STAR_ROWS * 12
-                    && mx >= px + 4 && mx < px + pw - 2) {
-                int v = (my - rowY0) / 12;
-                int i = this.fwScroll + v;
-                if (i < this.fwStars.size()) {
-                    int delZoneX = px + pw - 4 - 2 * (delW + 2) + 2;
-                    if (mx >= delZoneX && mx < delZoneX + 2 * (delW + 2)) {
-                        int b = mx >= delZoneX + delW + 2 ? 1 : 0;
-                        if (b == 0) {
-                            this.fwStars.remove(i);
-                        } else {
-                            this.fwStars.add(i + 1, this.fwStars.get(i));
-                        }
-                        int maxScroll = Math.max(0, this.fwStars.size() - FW_VIS_STAR_ROWS);
-                        this.fwScroll = Mth.clamp(this.fwScroll, 0, maxScroll);
-                        return true;
-                    }
-                }
-                return true;
-            }
-            // 按钮行
-            int btnY = py + 71;
-            if (my >= btnY && my < btnY + 14) {
-                int btnW = (pw - 8 - 4) / 3;
-                for (int b = 0; b < 3; b++) {
-                    int bx = px + 4 + b * (btnW + 2);
-                    if (mx >= bx && mx < bx + btnW) {
-                        if (b == 0) {
-                            // +烟火之星 → 段二（草稿重置）
-                            this.fwStage = 1;
-                            this.fwShape = 0;
-                            this.fwColors.clear();
-                            this.fwFades.clear();
-                            this.fwTrail = false;
-                            this.fwTwinkle = false;
-                        } else if (b == 1) {
-                            submit.run();
-                        } else {
-                            this.fwPickerOpen = false;
-                        }
-                        return true;
-                    }
-                }
-                return true;
-            }
-            return true; // 弹层内其他区域吞掉
-        }
-        // ---- 段二 ----
-        if (my >= py + 15 && my < py + 27) {
-            int chipW = (pw - 8 - 8) / 5;
-            for (int c = 0; c < 5; c++) {
-                int chipX = px + 4 + c * (chipW + 2);
-                if (mx >= chipX && mx < chipX + chipW) {
-                    this.fwShape = c;
-                    fwTrimColors(); // 形状物占格子 → 主色上限可能缩
-                    return true;
-                }
-            }
-            return true;
-        }
-        // 主色色板（多选切换，≤格子账上限）
-        if (my >= py + 30 && my < py + 30 + 2 * 16) {
-            int col = (mx - boardX) / 16;
-            int row = (my - (py + 30)) / 16;
-            if (mx >= boardX && mx < boardX + boardW && col >= 0 && col < 8) {
-                int idx = row * 8 + col;
-                if (this.fwColors.contains(idx)) {
-                    this.fwColors.remove(idx);
-                } else if (this.fwColors.size() < fwMaxColors()) {
-                    this.fwColors.add(idx);
-                }
-                return true;
-            }
-            return true;
-        }
-        // 渐变清空
-        int clearX = px + pw - 30;
-        if (mx >= clearX && mx < clearX + 26 && my >= py + 64 && my < py + 76) {
-            this.fwFades.clear();
-            return true;
-        }
-        // 渐变色板（多选 ≤8）
-        if (my >= py + 77 && my < py + 77 + 2 * 16) {
-            int col = (mx - boardX) / 16;
-            int row = (my - (py + 77)) / 16;
-            if (mx >= boardX && mx < boardX + boardW && col >= 0 && col < 8) {
-                int idx = row * 8 + col;
-                if (this.fwFades.contains(idx)) {
-                    this.fwFades.remove(idx);
-                } else if (this.fwFades.size() < 8) {
-                    this.fwFades.add(idx);
-                }
-                return true;
-            }
-            return true;
-        }
-        // 修饰 chips
-        int modY = py + 111;
-        if (my >= modY && my < modY + 13) {
-            int modW = (pw - 8 - 4) / 2;
-            for (int b = 0; b < 2; b++) {
-                int bx = px + 4 + b * (modW + 2);
-                if (mx >= bx && mx < bx + modW) {
-                    if (b == 0) {
-                        this.fwTrail = !this.fwTrail;
-                    } else {
-                        this.fwTwinkle = !this.fwTwinkle;
-                    }
-                    fwTrimColors(); // 钻石/荧石占格子 → 主色上限可能缩
-                    return true;
-                }
-            }
-            return true;
-        }
-        // 确认/取消
-        int btnY = py + 125;
-        if (my >= btnY && my < btnY + 14) {
-            int btnW = (pw - 8 - 4) / 2;
-            for (int b = 0; b < 2; b++) {
-                int bx = px + 4 + b * (btnW + 2);
-                if (mx >= bx && mx < bx + btnW) {
-                    if (b == 0) {
-                        // 确认加星 → 回段一（主色多选按选择顺序进 colors）
-                        int[] colors = this.fwColors.stream().mapToInt(Integer::intValue)
-                                .toArray();
-                        int[] fades = this.fwFades.stream().mapToInt(Integer::intValue)
-                                .sorted().toArray();
-                        this.fwStars.add(new com.bmf.bmfstown.fireworks.FireworksCatalog.StarSpec(
-                                net.minecraft.world.item.component.FireworkExplosion.Shape
-                                        .values()[this.fwShape],
-                                colors, fades, this.fwTrail, this.fwTwinkle));
-                        int maxScroll = Math.max(0,
-                                this.fwStars.size() - FW_VIS_STAR_ROWS);
-                        this.fwScroll = maxScroll;
-                        this.fwStage = 0;
-                    } else {
-                        this.fwStage = 0;
-                    }
-                    return true;
-                }
-            }
-            return true;
-        }
-        return true;
-    }
-
+    private static final int[] SHAPE_X={211,282,352,211,316},SHAPE_W={68,67,67,102,103};
 }

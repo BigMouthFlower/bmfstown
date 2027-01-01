@@ -19,8 +19,9 @@ import com.bmf.bmfstown.client.ui.RegisterArt;
 import com.bmf.bmfstown.client.ui.JournalArt;
 
 /** Bookkeeper's roster and equipment-pattern notebook. Commands always act on explicit UUIDs. */
-final class GuardDesk extends Screen implements UiNavigation.PaperNavigation, UiNavigation.ExitChain {
+final class GuardDesk extends Screen implements ResidentReturn.Source, UiNavigation.PaperNavigation, UiNavigation.ExitChain {
     final ArmoryScreen host;
+    @Override public ResidentReturn residentReturn(){return host.residentReturn();}
     private CompoundTag root(){return host.state();}
     private List<CompoundTag> list(String key){var out=new ArrayList<CompoundTag>();for(Tag t:root().getList(key,Tag.TAG_COMPOUND)) out.add((CompoundTag)t);return out;}
     private CompoundTag row(String key, UUID id) {
@@ -558,7 +559,7 @@ final class GuardDesk extends Screen implements UiNavigation.PaperNavigation, Ui
             case APPLY, MEMBERS -> switchTo(Tab.SQUADS);
             case EDIT -> leave(()->switchTo(Tab.PROFILES));
             case PROFILES -> { if(equipment||squadRoot)switchTo(Tab.SQUADS); else minecraft.setScreen(host); }
-            case SQUADS -> { if(previous!=null)minecraft.setScreen(previous);else host.closeService(); }
+            case SQUADS -> { if(previous!=null)minecraft.setScreen(previous);else host.closeService(this); }
         }
     }
     @Override public void exitAll(){leave(()->{if(squadRoot)minecraft.setScreen(null);else UiNavigation.closeAll(host);});}

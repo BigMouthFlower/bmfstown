@@ -37,7 +37,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     private static final int LABEL_PAD = 3;
     private static final int UNREAD_GAP = 3;
 
-    private enum Mark { LINK, ENTRY, SELECTED, BACK, PREV, NEXT }
+    private enum Mark { LINK, ENTRY, SELECTED, BACK }
 
     private final Screen parent;
     private final ResidentReturn previous;
@@ -52,8 +52,38 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     private boolean collectionMode;
     private GuideCollection.Group selectedGroup;
     private String openCollectionEntry;
-    private int collectionPage;
-    private int categoryPage, entryPage;
+    private int collectionOffset;
+    private int categoryOffset, entryOffset, groupOffset;
+    private UiScroll leftBar, rightBar;
+    private int draggingColumn, grab;
+
+    private void track(boolean first, int y, int row, int count, int visible, int offset) {
+        if (count <= visible) return;
+        var bar = UiScroll.of(y, visible * row - 1, visible, count, offset);
+        if (first) leftBar = bar; else rightBar = bar;
+        int x = (first ? left : right) + col - 4;
+        ink.add(g -> JournalArt.scroll(g, x, bar));
+    }
+
+    private int offset(boolean first) {
+        if (openEntry != null || openCollectionEntry != null) return detailScroll;
+        if (collectionMode) return first ? groupOffset : collectionOffset;
+        return first ? categoryOffset : entryOffset;
+    }
+
+    private boolean moveColumn(boolean first, int target) {
+        UiScroll bar = first ? leftBar : rightBar;
+        if (bar == null) return false;
+        int n = Mth.clamp(target, 0, bar.maximum());
+        if (n == offset(first)) return true;
+        if (openEntry != null || openCollectionEntry != null) detailScroll = n;
+        else if (collectionMode) {
+            if (first) groupOffset = n; else collectionOffset = n;
+        } else if (first) categoryOffset = n;
+        else entryOffset = n;
+        rebuildWidgets();
+        return true;
+    }
     private List<String> detailLines = List.of();
     private List<Integer> detailLineColors = List.of();
     private int detailScroll;
@@ -96,7 +126,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         top = paper.top();
         body = paper.body();
         foot = paper.foot();
-        if (!collectionMode && openEntry == null) foot -= 16;
+        leftBar = rightBar = null;
         ink.clear();
         notes.clear();
         detailLines = List.of();
@@ -179,21 +209,21 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         text(left, body, col, tr("gui.bmfstown.guide.categories"), SEPIA);
         int y = body + 15;
         int categoryRows = catalogRows(y, CAT_ROW);
-        int categoryPages = pages(GuideCatalog.CATEGORIES.size(), categoryRows);
-        categoryPage = Mth.clamp(categoryPage, 0, categoryPages - 1);
-        for (GuideCatalog.Category category : slice(GuideCatalog.CATEGORIES, categoryPage, categoryRows)) {
+        int categoryOffsets = positions(GuideCatalog.CATEGORIES.size(), categoryRows);
+        categoryOffset = Mth.clamp(categoryOffset, 0, categoryOffsets - 1);
+        for (GuideCatalog.Category category : slice(GuideCatalog.CATEGORIES, categoryOffset, categoryRows)) {
             boolean selected = category.id().equals(selectedCategory);
             InkButton row = button(left, y, col - 5, CAT_ROW, tr(category.titleKey()),
                     selected ? Mark.SELECTED : Mark.ENTRY, () -> {
                         selectedCategory = category.id();
-                        entryPage = 0;
+                        entryOffset = 0;
                         rebuildWidgets();
                     });
             row.setUnread(GuideClient.categoryUnread(category.id()));
             y += CAT_ROW + 1;
         }
 
-        catalogPager(left, true, categoryPage, categoryPages);
+        track(true, body + 15, CAT_ROW + 1, GuideCatalog.CATEGORIES.size(), categoryRows, categoryOffset);
         GuideCatalog.Category current = GuideCatalog.category(selectedCategory);
         if (current == null) {
             current = GuideCatalog.CATEGORIES.get(0);
@@ -209,9 +239,9 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         }
         int listY = body + 35;
         List<GuideCatalog.Entry> visible = GuideCatalog.entriesOf(current.id()).stream().filter(GuideClient::visible).toList();
-        int rows = catalogRows(listY, ROW), entryPages = pages(visible.size(), rows);
-        entryPage = Mth.clamp(entryPage, 0, entryPages - 1);
-        for (GuideCatalog.Entry entry : slice(visible, entryPage, rows)) {
+        int rows = catalogRows(listY, ROW), entryOffsets = positions(visible.size(), rows);
+        entryOffset = Mth.clamp(entryOffset, 0, entryOffsets - 1);
+        for (GuideCatalog.Entry entry : slice(visible, entryOffset, rows)) {
             InkButton row = button(right, listY, col - 5, ROW, tr(entry.titleKey()), Mark.ENTRY, () -> {
                 openEntry = entry.id();
                 detailScroll = 0;
@@ -220,55 +250,27 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             row.setUnread(GuideClient.unread(entry));
             listY += ROW + 1;
         }
-        catalogPager(right, false, entryPage, entryPages);
+        track(false, body + 35, ROW + 1, visible.size(), rows, entryOffset);
     }
 
     private int catalogRows(int start, int rowHeight) {
         return Math.max(1, (foot - 3 - start) / (rowHeight + 1));
     }
 
-    private static int pages(int count, int rows) {
-        return Math.max(1, (count + rows - 1) / rows);
+    private static int positions(int count, int rows) {
+        return Math.max(1, count - rows + 1);
     }
 
-    private static <T> List<T> slice(List<T> items, int page, int rows) {
-        int from = Math.min(items.size(), page * rows);
+    private static <T> List<T> slice(List<T> items, int offset, int rows) {
+        int from = Math.min(items.size(), offset);
         return items.subList(from, Math.min(items.size(), from + rows));
-    }
-
-    private void catalogPager(int x, boolean categories, int page, int count) {
-        if (count < 2) return;
-        int w = HandbookPaper.CURL_WIDTH, h = HandbookPaper.CURL_HEIGHT, y = foot;
-        if (page > 0) button(x, y, w, h, "‹", Mark.PREV, () -> turnCatalog(categories, -1));
-        text(x + w + 3, y + 5, Math.max(1, col - 2 * w - 6),
-                tr("gui.bmfstown.guide.collection.page", page + 1, count), FAINT);
-        if (page + 1 < count) button(x + col - w, y, w, h, "›", Mark.NEXT, () -> turnCatalog(categories, 1));
-    }
-
-    private boolean turnCatalog(boolean categories, int direction) {
-        if (direction == 0) return false;
-        if (categories) {
-            int rows = catalogRows(body + 15, CAT_ROW);
-            int next = Mth.clamp(categoryPage + direction, 0, pages(GuideCatalog.CATEGORIES.size(), rows) - 1);
-            if (next == categoryPage) return false;
-            categoryPage = next;
-            selectedCategory = GuideCatalog.CATEGORIES.get(next * rows).id();
-            entryPage = 0;
-        } else {
-            int count = (int) GuideCatalog.entriesOf(selectedCategory).stream().filter(GuideClient::visible).count();
-            int next = Mth.clamp(entryPage + direction, 0, pages(count, catalogRows(body + 35, ROW)) - 1);
-            if (next == entryPage) return false;
-            entryPage = next;
-        }
-        rebuildWidgets();
-        return true;
     }
 
     private void openCollection() {
         collectionMode = true;
         openEntry = null;
         openCollectionEntry = null;
-        collectionPage = 0;
+        collectionOffset = 0;
         detailScroll = 0;
         selectedGroup = firstUnlockedGroup();
         rebuildWidgets();
@@ -298,36 +300,23 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
                 GuideClient.collectionFound(group), GuideCollection.total(group));
     }
 
-    private int collectionRowsPerPage() {
+    private int collectionVisibleRows() {
         return Math.max(1, (foot - 2 - (body + 25)) / (ROW + 1));
-    }
-
-    private int collectionPages() {
-        if (selectedGroup == null || !GuideClient.collectionGroupUnlocked(selectedGroup)) return 1;
-        int rows = collectionRowsPerPage();
-        int total = GuideCollection.total(selectedGroup);
-        return Math.max(1, (total + rows - 1) / rows);
-    }
-
-    private void turnCollectionPage(int direction) {
-        if (selectedGroup == null || !GuideClient.collectionGroupUnlocked(selectedGroup)) return;
-        int pages = collectionPages();
-        int next = Mth.clamp(collectionPage + direction, 0, pages - 1);
-        if (next == collectionPage) return;
-        collectionPage = next;
-        rebuildWidgets();
     }
 
     private void collectionGroups() {
         text(left, body, col, tr("gui.bmfstown.guide.collection.groups"), SEPIA);
         int y = body + 15;
-        for (GuideCollection.Group group : GuideCollection.GROUPS) {
+        int groupRows = catalogRows(y, CAT_ROW);
+        groupOffset = Mth.clamp(groupOffset, 0, positions(GuideCollection.GROUPS.size(), groupRows)-1);
+        track(true, y, CAT_ROW + 1, GuideCollection.GROUPS.size(), groupRows, groupOffset);
+        for (GuideCollection.Group group : slice(GuideCollection.GROUPS, groupOffset, groupRows)) {
             boolean selected = group == selectedGroup;
             InkButton row = button(left, y, col - 5, CAT_ROW, groupRowLabel(group),
                     selected ? Mark.SELECTED : Mark.ENTRY, () -> {
                         selectedGroup = group;
                         openCollectionEntry = null;
-                        collectionPage = 0;
+                        collectionOffset = 0;
                         detailScroll = 0;
                         rebuildWidgets();
                     });
@@ -372,15 +361,15 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
 
         List<GuideCollection.Entry> entries = GuideCollection.entriesOf(group);
         int total = entries.size();
-        int rows = collectionRowsPerPage();
-        int pages = Math.max(1, (total + rows - 1) / rows);
-        collectionPage = Mth.clamp(collectionPage, 0, pages - 1);
+        int rows = collectionVisibleRows();
+        int pages = positions(total, rows);
+        collectionOffset = Mth.clamp(collectionOffset, 0, pages - 1);
         String progress = tr("gui.bmfstown.guide.collection.count",
                 GuideClient.collectionFound(group), total);
 
         text(right, body + 12, col, progress, FAINT);
         int listTop = body + 25;
-        int from = collectionPage * rows;
+        int from = collectionOffset;
         int to = Math.min(total, from + rows);
         for (int i = from; i < to; i++) {
             GuideCollection.Entry entry = entries.get(i);
@@ -398,20 +387,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
                         rowY + (ROW - 8) / 2, FAINT, false));
             }
         }
-        if (pages > 1) {
-            text(right, paper.curlY() + 5, Math.max(1, paper.curlX(true) - right - 4),
-                    tr("gui.bmfstown.guide.collection.page", collectionPage + 1, pages), FAINT);
-        }
-        if (collectionPage > 0) {
-            button(paper.curlX(false), paper.curlY(),
-                    HandbookPaper.CURL_WIDTH, HandbookPaper.CURL_HEIGHT,
-                    "‹", Mark.PREV, () -> turnCollectionPage(-1));
-        }
-        if (collectionPage + 1 < pages) {
-            button(paper.curlX(true), paper.curlY(),
-                    HandbookPaper.CURL_WIDTH, HandbookPaper.CURL_HEIGHT,
-                    "›", Mark.NEXT, () -> turnCollectionPage(1));
-        }
+        track(false, listTop, ROW + 1, total, rows, collectionOffset);
     }
 
     private void collectionDetail(GuideCollection.Entry entry) {
@@ -516,7 +492,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         relatedPageHint(entry);
     }
 
-    /** 当前详情（普通指南或收藏条目）的左页正文、滚动条与翻页页角。 */
+    /** 当前详情（普通指南或收藏条目）的左页正文和滚动条。 */
     private void drawDetailLines() {
         if (detailLines.isEmpty()) return;
         int lineTop = body;
@@ -530,41 +506,11 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             int color = colorIndex < detailLineColors.size() ? detailLineColors.get(colorIndex) : FAINT;
             ink.add(g -> g.drawString(font, line, left, at, color, false));
         }
-        if (maxScroll > 0) {
-            int trackX = left + col - 4;
-            int trackTop = lineTop;
-            int trackHeight = maxLines * DETAIL_LINE - 2;
-            int thumb = Math.max(7, trackHeight * maxLines / detailLines.size());
-            int thumbY = trackTop + (trackHeight - thumb) * detailScroll
-                    / Math.max(1, maxScroll);
-            ink.add(g -> JournalArt.scroll(g, trackX, new UiScroll(trackTop, trackHeight, maxScroll, thumb, thumbY)));
-            if (detailScroll > 0) {
-                button(paper.curlX(false), paper.curlY(),
-                        HandbookPaper.CURL_WIDTH, HandbookPaper.CURL_HEIGHT,
-                        "‹", Mark.PREV, () -> turnDetail(-1));
-            }
-            if (detailScroll < maxScroll) {
-                button(paper.curlX(true), paper.curlY(),
-                        HandbookPaper.CURL_WIDTH, HandbookPaper.CURL_HEIGHT,
-                        "›", Mark.NEXT, () -> turnDetail(1));
-            }
-        }
+        track(true, lineTop, DETAIL_LINE, detailLines.size(), maxLines, detailScroll);
     }
 
     private int detailVisibleLines() {
         return Math.max(1, (foot - 4 - body) / DETAIL_LINE);
-    }
-
-    private void turnDetail(int direction) {
-        if ((openEntry == null && openCollectionEntry == null) || detailLines.isEmpty()) return;
-        int maxLines = detailVisibleLines();
-        int maxScroll = Math.max(0, detailLines.size() - maxLines);
-        if (maxScroll <= 0) return;
-        // The final page is bottom-aligned and may start between full-page boundaries.
-        int next = direction < 0 ? Math.floorDiv(detailScroll - 1, maxLines) * maxLines
-                : (detailScroll / maxLines + 1) * maxLines;
-        detailScroll = Mth.clamp(next, 0, maxScroll);
-        rebuildWidgets();
     }
 
     private static String residentPageName(String page) {
@@ -644,10 +590,6 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         public void renderWidget(GuiGraphics g, int mx, int my, float delta) {
             int x = getX(), y = getY(), w = getWidth(), h = getHeight();
             boolean hot = isHoveredOrFocused();
-            if (mark == Mark.PREV || mark == Mark.NEXT) {
-                HandbookPaper.curl(g, x, y, mark == Mark.NEXT, hot);
-                return;
-            }
             if (mark == Mark.BACK) JournalArt.button(g, x, y, w, h, hot, active, "plain");
             else if (mark == Mark.SELECTED || (hot && mark != Mark.LINK)) {
                 UiTheme.PAPER.row(g, x, y, w, h, hot, mark == Mark.SELECTED);
@@ -686,34 +628,47 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
 
     @Override
     public boolean mouseScrolled(double mx, double my, double dx, double dy) {
-        if (!collectionMode && openEntry == null && dy != 0 && my >= body && my < foot) {
-            boolean overLeft = mx >= left && mx < left + col;
-            boolean overRight = mx >= right && mx < right + col;
-            if ((overLeft || overRight) && turnCatalog(overLeft, dy > 0 ? -1 : 1)) return true;
-        }
-        if (collectionMode && openCollectionEntry == null) {
-            if (selectedGroup != null && collectionPages() > 1 && dy != 0) {
-                turnCollectionPage(dy > 0 ? -1 : 1);
-                return true;
-            }
-            return super.mouseScrolled(mx, my, dx, dy);
-        }
-        if ((openEntry != null || openCollectionEntry != null) && !detailLines.isEmpty()) {
-            int maxLines = detailVisibleLines();
-            int max = Math.max(0, detailLines.size() - maxLines);
-            if (max > 0) {
-                detailScroll = Mth.clamp(detailScroll - (int) Math.signum(dy), 0, max);
-                rebuildWidgets();
-                return true;
-            }
+        if (dy != 0 && my >= body && my < foot) {
+            boolean first = mx >= left && mx < left + col;
+            if (first || (mx >= right && mx < right + col))
+                return moveColumn(first, offset(first) - (int)Math.signum(dy));
         }
         return super.mouseScrolled(mx, my, dx, dy);
     }
 
-    @Override
-    public boolean mouseClicked(double mx, double my, int button) {
+    @Override public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button == 0 && draggingColumn != 0) {
+            UiScroll bar = draggingColumn == 1 ? leftBar : rightBar;
+            if (bar != null) return moveColumn(draggingColumn == 1, bar.drag(my, grab));
+        }
+        return super.mouseDragged(mx, my, button, dx, dy);
+    }
+
+    @Override public boolean mouseReleased(double mx, double my, int button) {
+        if (button == 0 && draggingColumn != 0) {
+            // The last mouse move may be coalesced with release on a busy frame.
+            boolean first = draggingColumn == 1;
+            draggingColumn = 0;
+            UiScroll bar = first ? leftBar : rightBar;
+            if (bar != null) moveColumn(first, bar.drag(my, grab));
+            return true;
+        }
+        return super.mouseReleased(mx, my, button);
+    }
+
+    @Override public boolean mouseClicked(double mx, double my, int button) {
         if (UiNavigation.inventoryMouse(minecraft, button)) {
             onClose();
+            return true;
+        }
+        draggingColumn = 0;
+        if (button == 0) for (int i = 1; i <= 2; i++) {
+            int edge = (i == 1 ? left : right) + col;
+            UiScroll bar = i == 1 ? leftBar : rightBar;
+            if (bar == null || !bar.contains(my) || mx < edge-5 || mx >= edge+1) continue;
+            draggingColumn = i;
+            grab = my >= bar.y() && my < bar.y()+bar.thumb() ? bar.grab(my) : bar.thumb()/2;
+            if (my < bar.y() || my >= bar.y()+bar.thumb()) moveColumn(i == 1,bar.drag(my,grab));
             return true;
         }
         return super.mouseClicked(mx, my, button);
@@ -729,18 +684,11 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             onClose();
             return true;
         }
-        boolean detailOpen = openEntry != null || openCollectionEntry != null;
-        if (detailOpen && (key == GLFW.GLFW_KEY_PAGE_UP || key == GLFW.GLFW_KEY_PAGE_DOWN)) {
-            turnDetail(key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1);
-            return true;
+        if (key == GLFW.GLFW_KEY_PAGE_UP || key == GLFW.GLFW_KEY_PAGE_DOWN) {
+            boolean first = rightBar == null || (hasShiftDown() && leftBar != null);
+            int step = key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1;
+            if (moveColumn(first, offset(first) + step)) return true;
         }
-        if (!detailOpen && collectionMode && collectionPages() > 1
-                && (key == GLFW.GLFW_KEY_PAGE_UP || key == GLFW.GLFW_KEY_PAGE_DOWN)) {
-            turnCollectionPage(key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1);
-            return true;
-        }
-        if (!detailOpen && !collectionMode && (key == GLFW.GLFW_KEY_PAGE_UP || key == GLFW.GLFW_KEY_PAGE_DOWN)
-                && turnCatalog(false, key == GLFW.GLFW_KEY_PAGE_DOWN ? 1 : -1)) return true;
         return super.keyPressed(key, scan, modifiers);
     }
 
@@ -770,7 +718,7 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         if (collectionMode) {
             collectionMode = false;
             selectedGroup = null;
-            collectionPage = 0;
+            collectionOffset = 0;
             detailScroll = 0;
             rebuildWidgets();
             return;

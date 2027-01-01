@@ -13,38 +13,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 
-/**
- * 建筑登记会话的<b>世界内常驻编辑条</b>。
- *
- * <h2>为什么必须有（2026-11-29 用户第四次报障）</h2>
- * 用户原话：
- * <blockquote>
- * "其次一点是也没有看到在哪能手动去修改，它那个点击之后又回到那个重新选区的地方了。
- * 就完全没有说是让你选是你应该擦还是增，还是说让它识别什么，非常非常非常的混乱。"
- * </blockquote>
- * 上一版把「自动 / 加框 / 擦除」三个按钮放进了<b>手册面板</b>，而打开面板要对空气右键。
- * 结果是：玩家在世界里框选，屏幕上<b>什么提示都没有</b>——
- * 不知道自己现在是哪个模式、刚才那个框算加还是算擦、下一步该点几下。
- * 面板里那三个按钮他根本看不见（要开屏才看得见），于是"手动编辑"在他眼里等于不存在。
- *
- * <p><b>判断依据</b>：一个功能如果要求玩家先打开某个界面才能知道自己在干什么，
- * 那在这个界面之外它就是隐形的。模式是<b>正在生效的规则</b>，必须常驻可见。
- *
- * <h2>提供什么</h2>
- * <ul>
- *   <li><b>常驻一行</b>：当前模式 + 这一模式的右键动作 + 工作集格数 + 退出方式；</li>
- *   <li><b>滚轮切模式</b>：会话中滚一下 = 自动 → 加框 → 擦除循环。
- *       不需要开屏，不需要找按钮。滚轮本来就是"手上正做的事换个方向"，
- *       而且不会和右键（扫描/定角）冲突；</li>
- *   <li><b>着色</b>：自动=金（已识别）、加框=绿、擦除=红——和预览/橡皮筋同一套色，
- *       玩家不用读字就知道自己在加还是在擦。</li>
- * </ul>
- *
- * <h2>为什么滚轮要先 cancel 原版</h2>
- * 会话中滚轮原版是切快捷栏。玩家正拿着手册框楼时切走快捷栏，
- * 会顺带触发"主手不是手册就退出会话"的收尸逻辑——
- * 那等于滚一下就把他辛苦框的东西丢了。所以这个事件必须吃掉。
- */
+/** Selection HUD and Alt-wheel controls. Unmodified scroll remains vanilla hotbar input. */
 @EventBusSubscriber(modid = BmfTown.MOD_ID, value = Dist.CLIENT)
 public final class BuildingEditHud {
 
@@ -135,16 +104,7 @@ public final class BuildingEditHud {
         };
     }
 
-    /**
-     * 会话中滚轮 = 切模式。
-     *
-     * <p>顺序固定 自动 → 加框 → 擦除 → 自动（正向；反向滚就是倒着来）。
-     * 为什么不是"滚轮选盒子大小"之类：<b>切模式是这里唯一会让人卡住的操作</b>，
-     * 而框的大小靠两点选点本来就够精确。滚轮留给最需要的东西。
-     *
-     * <p><b>必须 setCanceled(true)</b>：否则滚轮同时切了快捷栏，
-     * 下一个 tick 客户端检测到"主手不是手册"就发退出包，会话直接没了。
-     */
+    /** The server syncs the selected mode. While a screen is open it owns its scroll input. */
     @SubscribeEvent
     public static void onScroll(InputEvent.MouseScrollingEvent event) {
         Minecraft mc = Minecraft.getInstance();
@@ -152,7 +112,7 @@ public final class BuildingEditHud {
         if (mc.screen != null) {
             return; // 开着界面时滚轮归界面（列表滚动）
         }
-        if (!shouldShow(player)) {
+        if (!shouldShow(player) || !net.minecraft.client.gui.screens.Screen.hasAltDown()) {
             return;
         }
         double dy = event.getScrollDeltaY();

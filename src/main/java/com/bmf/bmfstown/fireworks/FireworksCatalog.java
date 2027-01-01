@@ -402,29 +402,21 @@ public final class FireworksCatalog {
 
     /** 单套材料明细（UI 预估行悬停用）：物品×数量合并同类项。 */
     public static List<String> materialLines(@Nullable String orderKey) {
+        return materialStacks(orderKey).stream()
+                .map(s -> s.getHoverName().getString() + "×" + s.getCount()).toList();
+    }
+
+    /** Ordered, aggregated ingredients for one complete recipe, independent of locale. */
+    public static List<ItemStack> materialStacks(@Nullable String orderKey) {
         FwOrder order = parse(orderKey);
-        if (order == null) {
-            return List.of();
-        }
-        java.util.LinkedHashMap<ItemStack, Integer> merged = new java.util.LinkedHashMap<>();
+        if (order == null) return List.of();
+        List<ItemStack> result = new ArrayList<>();
         for (ItemStack material : order.materialsPerSet()) {
-            boolean found = false;
-            for (java.util.Map.Entry<ItemStack, Integer> e : merged.entrySet()) {
-                if (ItemStack.isSameItemSameComponents(e.getKey(), material)) {
-                    merged.put(e.getKey(), e.getValue() + material.getCount());
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                merged.put(material, material.getCount());
-            }
+            var match = result.stream().filter(s -> ItemStack.isSameItemSameComponents(s, material)).findFirst();
+            if (match.isPresent()) match.get().grow(material.getCount());
+            else result.add(material.copy());
         }
-        List<String> lines = new ArrayList<>();
-        for (var e : merged.entrySet()) {
-            lines.add(e.getKey().getHoverName().getString() + "×" + e.getValue());
-        }
-        return lines;
+        return result;
     }
 
     private FireworksCatalog() {

@@ -13,20 +13,26 @@ public final class ArtFit {
     }
 
     public static double fit(Screen screen, int w, int h) {
-        if (!screen.getClass().getPackageName().equals("com.bmf.bmfstown.client") || w <= 0 || h <= 0)
+        String prefix = "com.bmf.bmfstown.client.";
+        if (!screen.getClass().getName().startsWith(prefix) || w <= 0 || h <= 0)
             return 1;
-        return switch (screen.getClass().getName().substring(screen.getClass().getPackageName().length()+1)) {
-            case "DiplomacyScreen" -> ratio(w,h,472,282);
+        return switch (screen.getClass().getName().substring(prefix.length())) {
+            case "ChronicleScreen" -> ratio(w,h,464,284);
+            case "StableScreen" -> ratio(w,h,472,278);
+            case "TownPhotoScreen" -> ratio(w,h,480,320);
+            case "speech.LocatorScreen", "speech.SpeechHistoryScreen" -> ratio(w,h,424,270);
+            case "TributeScreen", "DiplomacyScreen" -> ratio(w,h,472,282);
             case "SmithOrderScreen" -> ratio(w,h,436,292);
             case "CaravanScreen" -> ratio(w,h,444,292);
             case "MasonDecorationScreen" -> ratio(w,h,396,267);
             case "TavernMenuScreen" -> ratio(w,h,356,288);
             case "GravePickScreen" -> ratio(w,h,440,294);
             case "GraveEpitaphScreen" -> ratio(w,h,292,294);
-            case "ResidentScreen" -> ratio(w,h,480,264);
-            case "TownHandbookScreen", "GuideScreen" -> ratio(w,h,424,270);
+            case "ResidentScreen", "TownProductionScreen" -> ratio(w,h,482,286);
+            case "BindingScreen", "PracticeSelectScreen" -> ratio(w,h,476,286);
+            case "TownMemberScreen", "BuildingNameScreen", "TownHandbookScreen", "GuideScreen" -> ratio(w,h,424,270);
             case "ArmoryScreen", "ArmoryPicker", "BookkeeperSearchScreen", "BookkeepingDeskScreen",
-                 "GuardDesk", "HousingDeskScreen", "TownProductionScreen", "TownProductionScreen$DraftDecision",
+                 "GuardDesk", "HousingDeskScreen", "TownProductionScreen$DraftDecision",
                  "ArmoryScreen$Confirmation", "ArmoryScreen$DraftConfirmation" -> ratio(w,h,480,280);
             default -> 1;
         };
