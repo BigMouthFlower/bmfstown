@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.ModDataComponents;
 import com.bmf.bmfstown.ModItems;
 import com.bmf.bmfstown.book.BookBinding;
@@ -669,8 +670,18 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
         if(mx>=listX()+SOURCE_W-5 && bar.contains(my)){sourceGrab=bar.grab(my);sourceScroll=bar.drag(my,sourceGrab);return true;}
         var rows=sourceBooks();int index=sourceScroll+(int)((my-listY())/SOURCE_H);
         if(index>=rows.size())return true;
-        if(isCopyList()){copyBookStem=rows.get(index).keyStem();feedback="";}
-        else if(isBindingBooksTab()){selectedBook=index;selectedBookStem=rows.get(index).keyStem();bookDetail=true;chosenInlay=BindingViewModel.UNSELECTED;feedback="";}
+        if (isCopyList()) {
+            UiSounds.click();
+            copyBookStem = rows.get(index).keyStem();
+            feedback = "";
+        } else if (isBindingBooksTab()) {
+            UiSounds.click();
+            selectedBook = index;
+            selectedBookStem = rows.get(index).keyStem();
+            bookDetail = true;
+            chosenInlay = BindingViewModel.UNSELECTED;
+            feedback = "";
+        }
         return true;
     }
 
@@ -1236,6 +1247,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             if(clickHeader(mouseX,mouseY)||clickTabs(mouseX,mouseY)||clickFooter(mouseX,mouseY))return true;
             var k=practice();
             if(k!=null && parent instanceof ResidentScreen p && inBox(mouseX,mouseY,innerX(),copyActionTop(),innerW(),20)){
+                UiSounds.click();
                 var previous=p.returnPoint();String title=manuscript().getHoverName().getString();resumeDraft=new WeakReference<>(previous);
                 p.switchAfterClosingContainer(()->minecraft.setScreen(new PracticeSelectScreen(handle,k.perkId(),previous).manuscript(title)));
             }
@@ -1270,6 +1282,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
         }
         if (townTab == TOWN_WRITE) {
             if (!waiting && inBox(mouseX, mouseY, innerX(), copyActionTop(), innerW(), 20)) {
+                UiSounds.click();
                 submitTownScholar(false);
             }
         } else if (townTab == TOWN_COPY) {
@@ -1289,6 +1302,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
         int refreshY = top + 5;
         if (inBox(mouseX, mouseY, refreshX, refreshY, refreshW, 14)) {
             if (!waiting) {
+                UiSounds.click();
                 feedback = "";
                 pendingAction = "open";
                 waiting = true;
@@ -1305,6 +1319,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             if (inBox(mouseX, mouseY, tabX(i), y, tabW(), 16)) {
                 if (personal) {
                     if(waiting)return true;
+                    UiSounds.click();
                     if(i==0&&!personalWrite&&parent instanceof ResidentScreen r && r.getMenu().getResident()!=null
                             && r.getMenu().getResident().getWorkMode()==com.bmf.bmfstown.entity.WorkMode.COPY)
                         r.clickMenu(com.bmf.bmfstown.menu.ResidentMenu.BTN_TOGGLE_COPY);
@@ -1312,6 +1327,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
                     tab=i==3?TAB_ORDERS:TAB_BOOKS;sourceScroll=0;feedback="";
                     if(i!=2){bookDetail=false;chosenInlay=BindingViewModel.UNSELECTED;}
                 } else if (townTab != i) {
+                    UiSounds.click();
                     townTab = i;
                     feedback = "";
                     bookDetail = false;
@@ -1327,11 +1343,13 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
     private boolean clickFooter(double mouseX, double mouseY) {
         int fy = footerY();
         if (inBox(mouseX, mouseY, left + 8, fy, 62, BTN_H)) {
+            UiSounds.click();
             onClose();
             return true;
         }
         if (isBindingDetail()
                 && inBox(mouseX, mouseY, left + 74, fy, 62, BTN_H)) {
+            UiSounds.click();
             bookDetail = false;
             chosenInlay = BindingViewModel.UNSELECTED;
             selectedBookStem = "";
@@ -1351,13 +1369,13 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             int stopW = 54;
             int stopX = innerX() + innerW() - stopW;
             if (inBox(mouseX, mouseY, stopX, y, stopW, 16)) {
-                if (!waiting) stopPersonalCopy();
+                if (!waiting) { UiSounds.click(); stopPersonalCopy(); }
                 return;
             }
         }
 
         if (inBox(mouseX, mouseY, innerX(), copyActionTop(), innerW(), 20)) {
-            if (!waiting && copySelected() != null) submitPersonalCopy();
+            if (!waiting && copySelected() != null) { UiSounds.click(); submitPersonalCopy(); }
             return;
         }
 
@@ -1366,7 +1384,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
     private void clickTownCopy(double mouseX, double mouseY) {
 
         if (inBox(mouseX, mouseY, innerX(), copyActionTop(), innerW(), 20)) {
-            if (!waiting && copySelected() != null) submitTownScholar(true);
+            if (!waiting && copySelected() != null) { UiSounds.click(); submitTownScholar(true); }
             return;
         }
 
@@ -1390,6 +1408,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             int cx = innerX() + i * (cellW + gap);
             if (inBox(mouseX, mouseY, cx, materialTop, cellW, 18)) {
                 if (!waiting) {
+                    UiSounds.click();
                     chosenInlay = options[i];
                     feedback = "";
                 }
@@ -1399,6 +1418,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
         int actionTop = contentBottom() - 20;
         if (inBox(mouseX, mouseY, innerX(), actionTop, innerW(), 20)) {
             if (chosenInlay != BindingViewModel.UNSELECTED && !waiting) {
+                UiSounds.click();
                 openOrderConfirm(book);
             }
         }
@@ -1411,11 +1431,11 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
         int nextX = left + panelWidth - 6 - PAGE_BTN_W;
         int prevX = nextX - PAGE_BTN_W - 3;
         if (pages > 1 && inBox(mouseX, mouseY, prevX, headerY, PAGE_BTN_W, 14)) {
-            if (orderPage > 0) orderPage--;
+            if (orderPage > 0) { UiSounds.click(); orderPage--; }
             return;
         }
         if (pages > 1 && inBox(mouseX, mouseY, nextX, headerY, PAGE_BTN_W, 14)) {
-            if (orderPage + 1 < pages) orderPage++;
+            if (orderPage + 1 < pages) { UiSounds.click(); orderPage++; }
             return;
         }
         int start = BindingViewModel.pageStart(orderPage, visible);
@@ -1426,11 +1446,12 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             int rowY = rowsTop() + slot * ROW_ORDER_H;
             RowButtons r = orderButtons(innerX(), rowY, innerW());
             if (inBox(mouseX, mouseY, r.cancelX(), r.btnY(), r.btnW(), r.btnH())) {
-                if (!waiting && row.canCancel()) openCancelConfirm(row);
+                if (!waiting && row.canCancel()) { UiSounds.click(); openCancelConfirm(row); }
                 return;
             }
             if (personal && inBox(mouseX, mouseY, r.claimX(), r.btnY(), r.btnW(), r.btnH())) {
                 if (!waiting && row.canClaim()) {
+                    UiSounds.click();
                     feedback = "";
                     send("claim", row.key(), 0, 0);
                 }
@@ -1448,6 +1469,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             int cx = innerX() + i * (catW + gap);
             if (inBox(mouseX, mouseY, cx, catY, catW, 18)) {
                 if (!waiting && ruleTheme != RULE_THEMES[i]) {
+                    UiSounds.click();
                     ruleTheme = RULE_THEMES[i];
                     feedback = "";
                 }
@@ -1466,6 +1488,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             int cx = innerX() + i * (cellW + gap);
             if (inBox(mouseX, mouseY, cx, materialTop, cellW, 18)) {
                 if (!waiting) {
+                    UiSounds.click();
                     ruleInlay = options[i];
                     feedback = "";
                 }
@@ -1473,7 +1496,7 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             }
         }
         if (inBox(mouseX, mouseY, innerX(), actionTop, innerW(), 20)) {
-            if (ruleInlay != BindingViewModel.UNSELECTED && !waiting) openRuleConfirm();
+            if (ruleInlay != BindingViewModel.UNSELECTED && !waiting) { UiSounds.click(); openRuleConfirm(); }
         }
     }
 
@@ -1485,11 +1508,12 @@ public final class BindingScreen extends Screen implements com.bmf.bmfstown.clie
             confirmScroll=bar.drag(mouseY,confirmGrab);
             return;
         }
-        if (c.back(mouseX, mouseY)) { onClose(); return; }
+        if (c.back(mouseX, mouseY)) { UiSounds.click(); onClose(); return; }
         if(!c.accept(mouseX,mouseY) || waiting)return;
         PendingConfirm pending = confirm;
         confirm = null;
         if (pending == null) return;
+        UiSounds.click();
         switch (pending.kind()) {
             case "order" -> send("order", pending.key(), pending.theme(), pending.inlay());
             case "rule" -> sendRule(pending.theme(), pending.inlay());

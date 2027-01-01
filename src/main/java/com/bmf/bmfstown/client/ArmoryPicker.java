@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import java.util.ArrayList;
 import java.util.List;
@@ -124,7 +125,7 @@ final class ArmoryPicker extends Screen implements UiNavigation.ExitChain, UiNav
 
     @Override public boolean mouseClicked(double mx, double my, int b) {
         int i = at(mx, my);
-        if (b == 0 && i >= 0) { choose(filtered.get(i).id()); return true; }
+        if (b == 0 && i >= 0) { UiSounds.click(); choose(filtered.get(i).id()); return true; }
         return super.mouseClicked(mx, my, b);
     }
 

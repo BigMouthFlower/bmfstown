@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.entity.Resident;
@@ -329,6 +330,7 @@ final class ResidentOrders {
                     Item product = unlocked.get(cellIndex);
                     String productId = com.bmf.bmfstown.entity.profile.WorkshopCrafts
                             .BuiltInItemKey.of(product);
+                    UiSounds.click();
                     ModNetworking.sendToServer(new ModNetworking.WorkerOrderPayload(
                             r.getId(), productId));
                     com.bmf.bmfstown.client.ClientMoodState.setWorkerOrder(
@@ -370,6 +372,7 @@ final class ResidentOrders {
                     if (relY >= rowY && relY < rowY + 12) {
                         int col = relX >= px + CHIP_START + chipW + 2 ? 1 : 0;
                         if (relX >= px + CHIP_START + col * (chipW + 2) + chipW) return true;
+                        UiSounds.click();
                         int idx = g * 2 + col;
                         if (g == 0) {
                             this.alchModPotion = this.alchModPotion.equals(chipMods[idx])
@@ -416,6 +419,7 @@ final class ResidentOrders {
                             mod = potionPart + "+" + contPart;
                         }
                         String key = "alch|" + entry.potionId() + "|" + mod;
+                        UiSounds.click();
                         ModNetworking.sendToServer(new ModNetworking.AlchemistOrderPayload(
                                 r.getId(), key));
                         // 乐观更新订单缓存（服务端为权威）——订单预览立刻可见

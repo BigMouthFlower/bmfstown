@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.menu.ResidentMenu;
@@ -145,6 +146,7 @@ final class ResidentKnowledgePage extends ResidentPage {
         }
         int row = knowledgeRowAt(mouseX, mouseY, top, visible, count);
         if (row >= 0) {
+            UiSounds.click();
             host.clickMenu(ResidentMenu.BTN_KNOWLEDGE_BASE + row);
             return true;
         }

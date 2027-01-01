@@ -195,6 +195,7 @@ final class ResidentPreferencesPage extends ResidentPage {
     private List<HobbyLine> preferenceLines(ResidentSnapshot snapshot) {
         List<PreferenceView> rows = snapshot.preferenceViews();
         boolean synced = snapshot.hasPreferenceViews();
+        if (!synced && rows.isEmpty() && !host.showLoading()) return List.of();
         int[] axes = synced ? snapshot.axes() : null;
         int width = hobbyContentRight(false) - LEFT - 10;
         var language = net.minecraft.locale.Language.getInstance();

@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.TownHandbookClient.TownView;
 import com.bmf.bmfstown.client.TownHandbookClient.ZoneView;
 import com.bmf.bmfstown.client.ui.UiNavigation;
@@ -16,7 +17,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.sounds.SoundEvents;
+import com.bmf.bmfstown.client.ui.LoadingHint;
 import net.minecraft.util.Mth;
 import org.lwjgl.glfw.GLFW;
 
@@ -28,6 +29,7 @@ import java.util.function.IntConsumer;
 
 /** One spread per town. All hit targets are real widgets, laid out along with the ink. */
 public class TownHandbookScreen extends Screen implements UiNavigation.LocalCloseControl {
+    private final LoadingHint loadingHint = new LoadingHint();
     private static final int INK = UiTheme.PAPER.ink();
     private static final int FAINT = UiTheme.PAPER.muted();
     private static final int RED = 0xff922f1d;
@@ -167,7 +169,9 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         if (t == null) {
             if (!TownHandbookClient.hasSnapshot()) {
                 text(left, top + 4, col - guideInset, title.getString(), INK);
-                prose(left, body, col, foot - 6, tr("loading"), FAINT);
+                ink.add(g -> {
+                    if (loadingHint.visible()) g.drawString(font, fit(tr("loading"), col), left, body, FAINT, false);
+                });
                 closeControl();
                 return;
             }
@@ -294,7 +298,6 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         int next = pageIndex + direction;
         if (next < 0 || next >= TownHandbookClient.towns().size()) return;
         selectTown(next);
-        if (minecraft.player != null) minecraft.player.playSound(SoundEvents.BOOK_PAGE_TURN, 1, 1);
         rebuildWidgets();
     }
 
@@ -784,6 +787,11 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             if (mark == Mark.LEFT || mark == Mark.RIGHT || mark == Mark.COVER || font.width(label) > w - 4) {
                 setTooltip(Tooltip.create(getMessage()));
             }
+        }
+
+        @Override public void playDownSound(net.minecraft.client.sounds.SoundManager manager) {
+            if (mark == Mark.LEFT || mark == Mark.RIGHT) UiSounds.page();
+            else super.playDownSound(manager);
         }
 
         @Override public void renderWidget(GuiGraphics g, int mx, int my, float delta) {

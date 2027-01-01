@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client.speech;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiStyle;
 import com.bmf.bmfstown.client.ui.Art10;
@@ -263,6 +264,7 @@ public final class SpeechHistoryScreen extends Screen implements com.bmf.bmfstow
         }
         Row row = button == 0 ? trackableRow(x, y) : null;
         if (row != null) {
+            UiSounds.click();
             ClientLocator.chooseSpeech(row.source.line());
             minecraft.setScreen(null);
             return true;

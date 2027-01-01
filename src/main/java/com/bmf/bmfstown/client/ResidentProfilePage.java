@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.domain.Status;
@@ -172,6 +173,12 @@ final class ResidentProfilePage extends ResidentPage {
         ModNetworking.sendToServer(new ModNetworking.LedgerRequestPayload(resident.getId()));
     }
 
+    ModNetworking.LedgerDataPayload currentLedger(Resident resident) {
+        if (!resident.getUUID().equals(requestedLedgerResident)) return null;
+        var payload = ClientLedgerState.of(resident.getId());
+        return payload == ledgerBeforeRequest ? null : payload;
+    }
+
     private void identityRow(GuiGraphics g, int x, int y, int w, String label, String value, Component extra) {
         int labelW = Math.min(font.width(label), 47);
         String lhs=fit(label,labelW), rhs=fit(value,w-labelW-6);
@@ -194,7 +201,7 @@ final class ResidentProfilePage extends ResidentPage {
         identityRow(g,29,136,111,tr("stat.profession"),I18n.get(p.profession().displayName()),null);
         String key="stat.town",townText;
         if (p.foreignOrigin()!=null) { key="foreign.origin"; townText=foreignOriginText(p.foreignOrigin()).getString(); }
-        else if (p.townId()!=null) townText=p.townName()!=null ? p.townName() : tr("town.syncing");
+        else if (p.townId()!=null) townText=p.townName()!=null ? p.townName() : host.showLoading() ? tr("town.syncing") : "";
         else if (!p.departure().isEmpty()) { key="foreign.origin"; townText=foreignOriginText(p.departure()).getString(); }
         else if (!p.birthplace().isEmpty()) { key="foreign.provenance"; townText=foreignOriginText(p.birthplace()).getString(); }
         else townText=tr("town.free");
@@ -222,12 +229,11 @@ final class ResidentProfilePage extends ResidentPage {
                 : housing(p, resident.level().dimension().location().toString());
         identityRow(g,29,164,111,tr("section.housing"),house,null);
 
-        var chronicle=ClientLedgerState.of(resident.getId());
-        String date=chronicle!=null && requestedLedgerResident!=null
-                && requestedLedgerResident.equals(resident.getUUID()) && chronicle!=ledgerBeforeRequest && chronicle.hasBirthday()
+        var chronicle = currentLedger(resident);
+        String date = chronicle != null && chronicle.hasBirthday()
                 ? com.bmf.bmfstown.calendar.TownCalendar.formatDate(new com.bmf.bmfstown.calendar.TownCalendar.CalendarDate(
                     chronicle.birthYear(),chronicle.birthMonth(),chronicle.birthDay(),0)).getString()
-                : I18n.get("gui.bmfstown.housing_desk.unknown");
+                : chronicle == null && !host.showLoading() ? "" : I18n.get("gui.bmfstown.housing_desk.unknown");
         // Two actual text lines on the birthday note; never shrink or fake a shorter date.
         String birthLabel=tr("stats.birthday");
         String birthDate=fit(date,105);
@@ -289,6 +295,7 @@ final class ResidentProfilePage extends ResidentPage {
             if (host.buttonContains(gb,mouseX,mouseY)) {
                 Resident r = this.menu.getResident();
                 if (r != null && minecraft != null) {
+                    UiSounds.click();
                     mimicPage.begin();
                 }
                 return true;
@@ -301,6 +308,7 @@ final class ResidentProfilePage extends ResidentPage {
             if (host.buttonContains(tb,mouseX,mouseY)) {
                 Resident r = this.menu.getResident();
                 if (r != null) {
+                    UiSounds.click();
                     if (host.originMode() == 4 && host.picker() != null) {
                         // 跟随见习：指定卡点学者的跟随对象，回学者自己的面板
                         ModNetworking.sendToServer(new ModNetworking.PracticeFollowPayload(

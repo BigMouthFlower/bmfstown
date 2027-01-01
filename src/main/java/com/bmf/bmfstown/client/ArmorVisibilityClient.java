@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.entity.ArmorVisibility;
 import com.bmf.bmfstown.menu.ResidentMenu;
@@ -82,7 +83,14 @@ public final class ArmorVisibilityClient {
                 g.pose().translate(-rs.getGuiLeft(),-rs.getGuiTop(),0);
                 mx=(int)Math.floor(rs.panelX(mx));my=(int)Math.floor(rs.panelY(my));
             }
-        for(int i=0;i<4;i++){Eye e=eye(ev.getScreen(),i);if(e==null)continue;boolean over=e.contains(mx,my); draw(ev.getGuiGraphics(),e,over); if(over)hovered=e;}
+            boolean blocked = ev.getScreen() instanceof ResidentScreen journal && journal.navigationBlocked();
+            for (int i=0; i<4; i++) {
+                Eye eye = eye(ev.getScreen(),i);
+                if (eye == null) continue;
+                boolean over = !blocked && eye.contains(mx,my);
+                draw(g,eye,over);
+                if (over) hovered=eye;
+            }
         } finally {g.pose().popPose();}
         if (hovered!=null) {
             Component state=Component.translatable(!hovered.enabled?"gui.bmfstown.armor_display.read_only":hovered.hidden?"gui.bmfstown.armor_display.show":"gui.bmfstown.armor_display.hide");
@@ -98,7 +106,14 @@ public final class ArmorVisibilityClient {
         double mx=ev.getMouseX(),my=ev.getMouseY();
         if(ev.getScreen() instanceof ResidentScreen rs){mx=rs.panelX(mx);my=rs.panelY(my);}
         for(int i=0;i<4;i++){Eye e=eye(ev.getScreen(),i);if(e==null)continue;
-            if(e.contains(mx,my)) {ev.setCanceled(true);if(e.enabled) PacketDistributor.sendToServer(new ArmorVisibilityPackets.SetSlot(e.menu,1<<i,!e.hidden)); return;}
+            if (!e.contains(mx,my)) continue;
+            if (ev.getScreen() instanceof ResidentScreen journal && journal.navigationBlocked()) return;
+            ev.setCanceled(true);
+            if (e.enabled) {
+                UiSounds.click();
+                PacketDistributor.sendToServer(new ArmorVisibilityPackets.SetSlot(e.menu,1<<i,!e.hidden));
+            }
+            return;
         }
     }
 }

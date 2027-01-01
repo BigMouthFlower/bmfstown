@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.calendar.TownCalendar;
@@ -25,6 +27,9 @@ public final class StoryPanel {
     private int token;
     private int topic;
     private StoryPackets.Response reply;
+    private final LoadingHint loadingHint = new LoadingHint();
+    private boolean pending;
+    private int displayedTopic;
     private int scroll;
     private int maxScroll;
     private Reading reading;
@@ -51,9 +56,9 @@ public final class StoryPanel {
 
     private void request(int topic, int person, int page) {
         this.topic = topic;
-        scroll = 0;
-        this.reply = null;
-        reading=null;laidOut=null;grab=-1;
+        if (!pending) loadingHint.restart();
+        pending = true;
+        grab = -1;
         this.buttons.clear();
         token = ++nextToken;
         if (supported()) ModNetworking.sendToServer(new StoryPackets.Request(
@@ -64,14 +69,21 @@ public final class StoryPanel {
         var screen = Minecraft.getInstance().screen;
         StoryPanel open = screen instanceof ResidentScreen resident ? resident.storyPanel()
                 : screen instanceof GraveEpitaphScreen stone ? stone.storyPanel() : null;
-        if (open != null && open.token == response.token()) open.reply = response;
+        if (open == null || !open.pending || open.token != response.token()) return;
+        open.pending = false;
+        open.reply = response;
+        open.displayedTopic = open.topic;
+        open.scroll = open.maxScroll = 0;
+        open.reading = null;
+        open.laidOut = null;
+        open.buttons.clear();
     }
 
     void draw(GuiGraphics g, Font font, int x, int y, int w, int h, int mx, int my, Runnable close) {
         buttons.clear();
         if (grave) {
             g.fill(x, y, x + w, y + h, theme.surface());
-            button(g, font, x, y, 40, I18n.get("story.bmfstown.back"), mx, my, close, false);
+            button(g, font, x, y, 40, I18n.get("story.bmfstown.back"), mx, my, close, false, true);
             center(g, font, x + 40, y + 2, w - 80, I18n.get("story.bmfstown.open"));
         } else {
             String heading=I18n.get("story.bmfstown.open");
@@ -85,22 +97,24 @@ public final class StoryPanel {
             int index = i;
             button(g, font, x + (i % cols) * (w / cols), y + 15 + 14 * (i / cols), w / cols - 1,
                     I18n.get("story.bmfstown." + TOPIC[i]), mx, my,
-                    () -> request(index, 0, 0), topic == index);
+                    () -> request(index, 0, 0), topic == index, true);
         }
         int top = y + (wide ? 32 : 46);
-        if (reply == null || !reply.allowed()) {
-            placeholder(g, font, x, top, w, y + h, top, I18n.get(reply == null
+        if (pending && reply == null && !loadingHint.visible()) return;
+        if ((pending && loadingHint.visible()) || reply == null || !reply.allowed()) {
+            placeholder(g, font, x, top, w, y + h, top, I18n.get(pending
                     ? "gui.bmfstown.resident.stats.syncing" : "story.bmfstown.unavailable"));
             return;
         }
         PersonalStories.Page page = reply.data();
-        boolean people = topic == PersonalStories.Topic.PEOPLE.ordinal() && page.people() > 0;
+        // A pending page is visual continuity only. Keep the topic and back controls live.
+        boolean people = displayedTopic == PersonalStories.Topic.PEOPLE.ordinal() && page.people() > 0;
         String longName = "";
         if (people) {
             int n = page.people();
             int person = page.person();
-            button(g, font, x, top, 16, "<", mx, my, () -> request(topic, (person+n-1)%n, 0), false);
-            button(g, font, x+w-16, top, 16, ">", mx, my, () -> request(topic, (person+1)%n, 0), false);
+            button(g, font, x, top, 16, "<", mx, my, () -> request(topic, (person+n-1)%n, 0), false, !pending);
+            button(g, font, x+w-16, top, 16, ">", mx, my, () -> request(topic, (person+1)%n, 0), false, !pending);
             String name = page.name().isEmpty() ? I18n.get("story.bmfstown.unknown") : page.name();
             String relation = page.relation().isEmpty() ? ""
                     : I18n.get("story.bmfstown.stage." + page.relation().toLowerCase(java.util.Locale.ROOT));
@@ -138,9 +152,9 @@ public final class StoryPanel {
         scroll = Mth.clamp(scroll, 0, maxScroll);
         if (page.pages() == 1) return;
         if (page.page() > 0) button(g, font, x, bottom, 24, "<", mx, my,
-                () -> request(topic, page.person(), page.page() - 1), false);
+                () -> request(topic, page.person(), page.page() - 1), false, !pending);
         if (page.page()+1 < page.pages()) button(g, font, x + w - 24, bottom, 24, ">", mx, my,
-                () -> request(topic, page.person(), page.page() + 1), false);
+                () -> request(topic, page.person(), page.page() + 1), false, !pending);
         center(g, font, x+25, bottom + 2, w-50, (page.page()+1) + " / " + page.pages());
     }
 
@@ -298,9 +312,9 @@ public final class StoryPanel {
     }
 
     private void button(GuiGraphics g, Font font, int x, int y, int w, String text, int mx, int my,
-                        Runnable action, boolean selected) {
-        buttons.add(new Hit(x, y, w, action));
-        boolean hover = mx >= x && mx < x + w && my >= y && my < y + 12;
+                        Runnable action, boolean selected, boolean interactive) {
+        if (interactive) buttons.add(new Hit(x, y, w, action));
+        boolean hover = interactive && mx >= x && mx < x + w && my >= y && my < y + 12;
         if (grave) theme.row(g, x, y, w, 12, hover, selected);
         else {
             com.bmf.bmfstown.client.ui.JournalArt.button(g,x,y,w,12,hover,true,selected?"main":"plain");
@@ -324,7 +338,7 @@ public final class StoryPanel {
     }
     void release() { grab=-1; }
     void click(double x, double y) {
-        if(!grave && reply!=null && reply.allowed() && reading!=null && reading.track!=null
+        if(!pending && !grave && reply!=null && reply.allowed() && reading!=null && reading.track!=null
                 && x>=reading.trackX && x<reading.trackX+4 && reading.track.contains(y)) {
             UiScroll b=reading.track;
             grab=y>=b.y() && y<b.y()+b.thumb()?b.grab(y):b.thumb()/2;
@@ -333,11 +347,12 @@ public final class StoryPanel {
         }
         for (Hit hit : buttons) {
             if (x >= hit.x && x < hit.x + hit.width && y >= hit.y && y < hit.y + 12) {
+                UiSounds.click();
                 hit.action.run();
                 return;
             }
         }
     }
 
-    void scroll(double dy) { scroll = Mth.clamp(scroll - (int) Math.signum(dy), 0, maxScroll); }
+    void scroll(double dy) { if (!pending) scroll = Mth.clamp(scroll - (int) Math.signum(dy), 0, maxScroll); }
 }

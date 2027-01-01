@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.Minecraft;
@@ -106,8 +107,8 @@ public class GraveEpitaphScreen extends Screen implements UiNavigation.LocalClos
     @Override public boolean mouseClicked(double x,double y,int b){
         if(UiNavigation.inventoryMouse(minecraft,b)){onClose();return true;}
         if(b==0 && story!=null){story.click(x,y);return true;}
-        if(b==0 && overFooter(x,y)){onClose();return true;}
-        if(b==0 && StoryPanel.supported() && overStory(x,y)){story=new StoryPanel(0,true);return true;}
+        if(b==0 && overFooter(x,y)){UiSounds.click();onClose();return true;}
+        if(b==0 && StoryPanel.supported() && overStory(x,y)){UiSounds.click();story=new StoryPanel(0,true);return true;}
         return super.mouseClicked(x,y,b);
     }
     @Override public boolean mouseScrolled(double x,double y,double dx,double dy){

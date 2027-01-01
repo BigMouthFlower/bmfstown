@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.Art10;
 import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.client.ui.UiScroll;
@@ -121,7 +122,9 @@ final class FireworkOrderEditor {
             boolean hover=inside(x,y,w,h);
             if(g!=null){JournalArt.button(g,x,y,w,h,hover,enabled,selected?"main":"plain");
                 text(s,x+2,y+(h-8)/2,w-4,true,enabled?0xfff8efd8:0xff766650);}
-            return enabled&&pressed&&hover;
+            if (!enabled || !pressed || !hover) return false;
+            UiSounds.click();
+            return true;
         }
         void palette(int top,Set<Integer> set,int capacity){
             for(int i=0;i<16;i++){int x=212+i*13;boolean has=set.contains(i);var dye=DyeColor.values()[i];

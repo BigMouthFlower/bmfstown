@@ -1,11 +1,13 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.menu.ResidentJournalGeometry;
 import net.minecraft.client.gui.GuiGraphics;
 
 /** Printable content area on the right leaf of the resident's open journal. */
 final class ResidentJournalPaper {
-    static final int LEFT = 181, RIGHT = 422, TOP = 28, BOTTOM = 235, WIDTH = RIGHT - LEFT;
+    static final int LEFT = 181, RIGHT = 422, WIDTH = RIGHT - LEFT;
+    static final int TOP = ResidentJournalGeometry.CONTENT_TOP, BOTTOM = ResidentJournalGeometry.CONTENT_BOTTOM;
     static final int INK = 0x392a22, MUTED = 0x655240, RULE = 0xffa79068, OCHRE = 0x734f22;
     static final int GREEN = 0x285c31, RED = 0x8b302e, MEMORY = 0x66417a, BLUE = 0x274e73;
     private ResidentJournalPaper() {}

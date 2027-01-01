@@ -434,6 +434,7 @@
   "gui.bmfstown.production.status.cancelled": "Cancelled",
   "gui.bmfstown.production.personal_mode": "Personal work",
   "gui.bmfstown.production.town_mode": "Town orders",
+  "gui.bmfstown.production.source_needs_town": "Assign this resident to a town before switching order sources.",
   "gui.bmfstown.production.bookkeeper_assigns": "Assigned by bookkeeper",
   "gui.bmfstown.bookkeeper.title": "Town goods · %s",
   "gui.bmfstown.gattaca.hint": "Select a resident to view. Click a column to sort.",

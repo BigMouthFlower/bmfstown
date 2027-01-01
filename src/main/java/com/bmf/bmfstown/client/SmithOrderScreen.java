@@ -1,5 +1,6 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.Art08;
 import com.bmf.bmfstown.client.ui.UiButton;
 import com.bmf.bmfstown.client.ui.UiNavigation;
@@ -922,7 +923,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
     private boolean clickTab(double mx, double my) {
         for(int i=0;i<2;i++){
             if(inRect(mx,my,x+tabX(i),y+tabY,tabWidth(i),16)){
-                if(tab!=i)switchTab(i);
+                if (tab != i) { UiSounds.click(); switchTab(i); }
                 return true;
             }
         }
@@ -940,7 +941,7 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
         if(inRect(mx,my,x+gridX,y+gridTop,cellW*GRID_COLS,CELL_H*rowsVisible)){
             int dx=(int)(mx-x-gridX),dy=(int)(my-y-gridTop);
             int idx=(gridOffset+dy/CELL_H)*GRID_COLS+dx/cellW;
-            if(idx<slots.size() && dx%cellW<18 && dy%CELL_H<18){toggleSlot(slots.get(idx));return true;}
+            if(idx<slots.size() && dx%cellW<18 && dy%CELL_H<18){ UiSounds.click(); toggleSlot(slots.get(idx)); return true; }
             return false;
         }
         var services=availableServices();
@@ -953,7 +954,11 @@ public final class SmithOrderScreen extends Screen implements UiNavigation.Paper
         if(inRect(mx,my,x+paperX,y+serviceTop,cw*cols,serviceVisible()*SERVICE_ROW_H)){
             int dx=(int)(mx-x-paperX),dy=(int)(my-y-serviceTop);
             int idx=(serviceOffset+dy/SERVICE_ROW_H)*cols+dx/cw;
-            if(idx<services.size() && dx%cw<cw-2 && dy%SERVICE_ROW_H<18){chooseService(services.get(idx));return true;}
+            if(idx<services.size() && dx%cw<cw-2 && dy%SERVICE_ROW_H<18){
+                UiSounds.click();
+                chooseService(services.get(idx));
+                return true;
+            }
         }
         return false;
     }

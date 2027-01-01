@@ -130,6 +130,7 @@ public final class NavigationInput {
             if (y >= 0 && event.getMouseX() >= x && event.getMouseX() < x + 15
                     && event.getMouseY() >= y && event.getMouseY() < y + 14) {
                 event.setCanceled(true);
+                UiSounds.click();
                 UiNavigation.closeAll(s);
                 return;
             }

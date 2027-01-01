@@ -434,6 +434,7 @@
   "gui.bmfstown.production.status.cancelled": "已取消",
   "gui.bmfstown.production.personal_mode": "个人作业",
   "gui.bmfstown.production.town_mode": "镇订单",
+  "gui.bmfstown.production.source_needs_town": "请先在「归属」页为镇民选择城镇，再切换订单来源。",
   "gui.bmfstown.production.bookkeeper_assigns": "由簿记员安排",
   "gui.bmfstown.bookkeeper.title": "城镇物资 · %s",
   "gui.bmfstown.gattaca.hint": "点击姓名查看资料，点击表头排序。",

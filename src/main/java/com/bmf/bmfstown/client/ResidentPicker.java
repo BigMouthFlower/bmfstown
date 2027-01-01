@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.client.ui.UiScroll;
@@ -44,6 +46,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
     private final net.minecraft.world.item.ItemStack manuscriptIcon;
     private UiScroll bar(int count){return UiScroll.of(rowTop(),rowHeight()*VISIBLE,VISIBLE,count,first);}
     private boolean descending, requested;
+    private final LoadingHint loadingHint = new LoadingHint();
     private Button back;
 
     ResidentPicker(String label, int observer, int mode, ResidentReturn previous,
@@ -213,7 +216,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             if(i==hover&&(font.width(m.name())>87||font.width(job)>70))tip=Component.literal(m.name()+" · "+job);
         }
         if(entries.size()>VISIBLE)JournalArt.scroll(g,railX(),bar(entries.size()));
-        if(entries.isEmpty())g.drawWordWrap(font,Component.translatable(loading?"gui.bmfstown.handbook.loading":"gui.bmfstown.practice.empty"),x+229,y+100,178,muted);
+        if(entries.isEmpty() && (!loading || loadingHint.visible())) g.drawWordWrap(font,Component.translatable(loading?"gui.bmfstown.handbook.loading":"gui.bmfstown.practice.empty"),x+229,y+100,178,muted);
         else g.drawWordWrap(font,Component.translatable(hint),x+53,y+182,141,muted);
         back.render(g,mx,my,dt);
         if(tip!=null)g.renderTooltip(font,font.split(tip,180),mx,my);
@@ -237,6 +240,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             }
             int col = column(mx);
             if (col >= 0 && my >= headerY() && my < headerY() + ROW) {
+                UiSounds.click();
                 descending = sortBy != col || !descending;
                 sortBy = col;
                 first = 0;
@@ -246,6 +250,7 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             int row = item(mx, my);
             var list = members();
             if (row >= 0 && row < list.size()) {
+                UiSounds.click();
                 inspect(list.get(row).entityId());
                 return true;
             }

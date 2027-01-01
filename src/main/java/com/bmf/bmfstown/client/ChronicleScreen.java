@@ -1,5 +1,7 @@
 package com.bmf.bmfstown.client;
 
+import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.BmfTown;
@@ -99,6 +101,12 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
     private int token;
     private boolean requested;
     private boolean loading;
+    private boolean received;
+    private final LoadingHint loadingHint = new LoadingHint();
+
+    private boolean replacing() {
+        return loading && before == Long.MAX_VALUE;
+    }
     private boolean allowed = true;
     private boolean hasMore;
 
@@ -305,6 +313,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
             return;
         }
         loading = false;
+        received = true;
         if (!payload.allowed()) {
             reading = null;
             allowed = false;
@@ -423,16 +432,13 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
     private void reload(boolean reset) {
         reading = null;
         if (reset) {
-            entries.clear();
-            blocks.clear();
-            scroll = 0;
-            contentHeight = 0;
-            maxScroll = 0;
+            // Keep the last complete sheet until the matching reply replaces it in onPage.
+            // Old rows must not accept input under the new filters.
+            dragOffset = -1;
             before = Long.MAX_VALUE;
-            hasMore = false;
         }
+        if (!loading) loadingHint.restart();
         loading = true;
-        allowed = true;
         token = NEXT_TOKEN.incrementAndGet();
         ModNetworking.sendToServer(new ChroniclePackets.Request(
                 townId.toString(), TAB_KINDS[selectedTab], personFilter, before, token,
@@ -443,6 +449,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         if (loading || !hasMore || entries.isEmpty()) {
             return;
         }
+        UiSounds.click();
         reload(false);
     }
 
@@ -450,6 +457,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         if (index < 0 || index >= TAB_KINDS.length || index == selectedTab) {
             return;
         }
+        UiSounds.click();
         selectedTab = index;
         reload(true);
     }
@@ -464,6 +472,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         if (id == null || id.equals(personFilter)) {
             return;
         }
+        UiSounds.click();
         personFilter = id;
         personLabel = label;
         reload(true);
@@ -473,6 +482,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         if (personFilter == null) {
             return;
         }
+        UiSounds.click();
         personFilter = null;
         personLabel = null;
         reload(true);
@@ -627,7 +637,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         graphics.drawString(font,fit(reading == null ? tr("title") : reading.kindText(),114),listX,boardY+55,INK,false);
         String count=Component.translatable("gui.bmfstown.chronicle.loaded",entries.size()).getString();
         if (reading==null) {
-            String shortCount=fit(count,122);
+            String shortCount = replacing() && (!received || loadingHint.visible()) ? "" : fit(count,122);
             graphics.drawString(font,shortCount,listX+246-font.width(shortCount),boardY+55,INK_DIM,false);
             drawFilter(graphics,mouseX,mouseY);
         }
@@ -660,6 +670,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
 
     private void filterDay(@Nullable Long day) {
         if (java.util.Objects.equals(day, dayFilter)) return;
+        UiSounds.click();
         dayFilter = day;
         reload(true);
     }
@@ -700,6 +711,11 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
     }
 
     private void drawList(GuiGraphics graphics, int mouseX, int mouseY) {
+        if (replacing() && loadingHint.visible()) {
+            drawMessage(graphics, tr("loading"), INK_DIM);
+            return;
+        }
+        if (replacing()) mouseX = mouseY = Integer.MIN_VALUE;
         graphics.enableScissor(listX - 2, listTop, panelX + panelW - 6, listBottom);
         for (Block block : blocks) {
             int baseY = listTop - scroll + block.top();
@@ -750,27 +766,23 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
                 new com.bmf.bmfstown.client.ui.UiScroll(listTop,trackH,maxScroll,thumbH,thumbY));
         }
 
-        String message = null;
-        int messageColor = INK_DIM;
-        if (!allowed) {
-            message = tr("denied");
-            messageColor = 0xFFD05050;
-        } else if (loading && entries.isEmpty()) {
-            message = tr("loading");
-        } else if (!loading && entries.isEmpty()) {
-            message = tr("empty");
-        }
-        if (message != null) {
-            graphics.drawString(font, fit(message,textW), listX + (textW - font.width(fit(message,textW))) / 2,
-                    listTop + 12, messageColor, false);
-        }
+        if (!allowed) drawMessage(graphics, tr("denied"), 0xFFD05050);
+        else if (received && entries.isEmpty()) drawMessage(graphics, tr("empty"), INK_DIM);
+    }
+
+    private void drawMessage(GuiGraphics g, String message, int color) {
+        String text = fit(message, textW);
+        g.drawString(font, text, listX + (textW - font.width(text)) / 2, listTop + 12, color, false);
     }
 
     private void drawFooter(GuiGraphics graphics, int mouseX, int mouseY) {
         drawButton(graphics, backRect, Component.translatable("gui.back").getString(), mouseX, mouseY);
         if (reading!=null) return;
         drawButton(graphics,refreshRect,tr("refresh"),mouseX,mouseY);
-        if (hasMore) drawButton(graphics,moreRect,loading ? tr("loading") : tr("more"),mouseX,mouseY);
+        if (hasMore && !(replacing() && loadingHint.visible())) {
+            String label = loading && loadingHint.visible() ? tr("loading") : tr("more");
+            drawButton(graphics, moreRect, label, loading ? Integer.MIN_VALUE : mouseX, mouseY);
+        }
         drawButton(graphics,migrationRect,MigrationPolicyScreen.text("title").getString(),mouseX,mouseY);
     }
 
@@ -817,7 +829,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         if (button != 0) {
             return super.mouseClicked(mouseX, mouseY, button);
         }
-        if (maxScroll > 0 && mouseX >= panelX + panelW - 9 && mouseX < panelX + panelW - 3
+        if (!replacing() && maxScroll > 0 && mouseX >= panelX + panelW - 9 && mouseX < panelX + panelW - 3
                 && mouseY >= listTop && mouseY < listBottom) {
             int track = listBottom - listTop;
             int thumb = thumbHeight();
@@ -826,9 +838,10 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
             updateDrag(mouseY);
             return true;
         }
-        if (backRect.contains(mouseX,mouseY)) { onClose(); return true; }
+        if (backRect.contains(mouseX,mouseY)) { UiSounds.click(); onClose(); return true; }
         if (reading != null) return true;
         if (migrationRect.contains(mouseX, mouseY)) {
+            UiSounds.click();
             policy = new MigrationPolicyScreen(this,townId);
             rebuildWidgets();
             return true;
@@ -845,6 +858,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
             return true;
         }
         if (milestoneRect.contains(mouseX, mouseY)) {
+            UiSounds.click();
             milestonesOnly = !milestonesOnly;
             reload(true);
             return true;
@@ -860,9 +874,11 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
             }
         }
         if (refreshRect.contains(mouseX, mouseY)) {
+            UiSounds.click();
             reload(true);
             return true;
         }
+        if (replacing()) return true;
         if (hasMore && moreRect != null && moreRect.contains(mouseX, mouseY)) {
             loadMore();
             return true;
@@ -891,6 +907,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
         if (mouseX>=listX && mouseX<listX+textW && mouseY>=listTop && mouseY<listBottom && !loading) {
             int at=(int)mouseY-listTop+scroll;
             for(Block block:blocks) if(at>=block.top() && at<block.top()+block.height()-4) {
+                UiSounds.click();
                 savedScroll=scroll;
                 reading=block;
                 scroll=0;
@@ -940,6 +957,8 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
             }
             return super.keyPressed(key,scan,modifiers);
         }
+        if (replacing() && key != org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT
+                && key != org.lwjgl.glfw.GLFW.GLFW_KEY_RIGHT) return super.keyPressed(key, scan, modifiers);
         int step = Math.max(1, listBottom - listTop - 12);
         switch (key) {
             case org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT -> selectTab(Math.max(0, selectedTab - 1));
@@ -960,6 +979,7 @@ public class ChronicleScreen extends Screen implements UiNavigation.PaperNavigat
     public boolean mouseScrolled(double mouseX, double mouseY,
                                  double dx, double dy) {
         if (policy != null) return policy.mouseScrolled(mouseX,mouseY,dx,dy);
+        if (replacing()) return true;
         if (mouseX >= listX - 2 && mouseX < panelX + panelW - 4
                 && mouseY >= listTop && mouseY < listBottom) {
             scroll -= (int) Math.signum(dy) * 24;
