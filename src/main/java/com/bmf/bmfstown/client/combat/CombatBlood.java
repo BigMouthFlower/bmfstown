@@ -183,6 +183,20 @@ public final class CombatBlood {
         float yaw=target.yBodyRot*Mth.DEG_TO_RAD;
         remember(new Wound(target,segment,null,d.yRot(yaw),l.getGameTime(),RaidHudConfig.BLEED_TICKS.get(),s,seed));
     }
+    /**
+     * World-anchored cosmetic separation burst for a lethal death. No wound record
+     * follows the dying entity, so temporary parts keep their own visual lifetime.
+     */
+    public static void separateWorld(ClientLevel l, Vec3 reference, float yawDeg, CombatBodies.Segment segment,
+                                     Vec3 jointWorld, Vec3 launchDirection, float strength, long seed){
+        if(l==null||segment==null||!ready(l,jointWorld)||!finite(launchDirection))return;
+        Vec3 d=launchDirection.normalize();
+        if(d.lengthSqr()<.001)d=new Vec3(0,0,1);
+        float s=unit(strength);
+        emit(l,jointWorld,d,11+(int)(s*15),.13+.21*s,.095,.025,true);
+        emit(l,jointWorld,d.scale(-1),3+(int)(s*5),.05+.09*s,.05,.025,false);
+        stain(l,jointWorld,d,GroundDecals.Mark.SPRAY,s,seed);
+    }
     static void legacyCut(Resident r,Vec3 offset,Vec3 dir,float strength,int ticks){
         if(!(r.level() instanceof ClientLevel l)||r.isInvisible()||ticks<=0||!finite(offset)||!finite(dir)||!ready(l,r.position()))return;
         float yaw=-r.yBodyRot*Mth.DEG_TO_RAD;

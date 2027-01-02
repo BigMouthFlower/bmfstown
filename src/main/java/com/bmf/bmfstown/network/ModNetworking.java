@@ -3721,6 +3721,7 @@ public final class ModNetworking {
         EfficiencyPayload.register(registrar);
         EclipseSync.register(registrar);
         CombatCue.register(registrar);
+        CombatDismemberCue.register(registrar);
         LichenSync.register(registrar);
         FogCue.register(registrar);
         HorrorContentPackets.register(registrar);

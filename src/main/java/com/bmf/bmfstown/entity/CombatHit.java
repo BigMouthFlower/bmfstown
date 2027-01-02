@@ -133,8 +133,9 @@ public record CombatHit(Part part, Type type, Weapon weapon, Action action,
 
     public enum Guard { NONE, PARTIAL, FULL }
 
-    /** Reserved result hooks for later lethal-dismemberment work; not rolled in this phase. */
-    public enum Special { NONE, WAIST_SEPARATION }
+    /** Lethal-separation outcomes; append-only because the enum can be serialized by ordinal. */
+    public enum Special { NONE, WAIST_SEPARATION, HEAD_SEPARATION, LEFT_ARM_SEPARATION,
+        RIGHT_ARM_SEPARATION, LEFT_LEG_SEPARATION, RIGHT_LEG_SEPARATION }
 
     /** Identity, attack and damage type resolved before any body part is selected. */
     public record Attack(UUID attacker, UUID target, Weapon weapon, Action action, Type type) {

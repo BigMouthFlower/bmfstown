@@ -4866,17 +4866,40 @@ public class Resident extends PathfinderMob {
         if (healthLost > 0.0F) HungerSystem.exhaust(this, source.getFoodExhaustion());
         if (attack != null) {
             float armorReduced = damage.getReduction(DamageContainer.Reduction.ARMOR);
+            // Blow power after defense but before the remaining-health clamp. A 1 HP target hit
+            // by a heavy cut loses only 1 health, yet the attack itself was not light.
+            float effectiveStrength = Math.max(0.0F,
+                    damage.getNewDamage() + damage.getReduction(DamageContainer.Reduction.ABSORPTION));
+            if (!Float.isFinite(effectiveStrength)) effectiveStrength = 0.0F;
             CombatHit hit = contact == null ? null : contact.resolve(healthLost, armorReduced);
             CombatHit.Guard guard = CombatOutcome.guardAfterBlock(blocked, remainingAfterBlock);
             boolean lethal = healthLost > 0.0F && (isDeadOrDying() || getHealth() <= 0.0F);
             CombatOutcome outcome = new CombatOutcome(attack.attacker(), attack.target(), attack.action(),
-                    attack.weapon(), attack.type(), guard, healthLost, armorReduced, damage.getBlockedDamage(),
-                    hurtShieldBroken, hurtShieldDisabled, lethal, CombatHit.Special.NONE, hit);
+                    attack.weapon(), attack.type(), guard, healthLost, effectiveStrength, armorReduced,
+                    damage.getBlockedDamage(), hurtShieldBroken, hurtShieldDisabled, lethal,
+                    CombatHit.Special.NONE, hit);
             CombatOutcome.publish(outcome);
+            if (lethal) {
+                // Consumed only when death is finally accepted (not totem, not cancelled).
+                pendingDismemberment = Dismemberment.eligible(outcome) ? outcome : null;
+            }
             if (healthLost > 0.0F || armorReduced > 0.0F || guard != CombatHit.Guard.NONE) {
                 CombatSignals.afterDamage(this, damage, outcome);
             }
         }
+    }
+
+    /** Pending lethal cutting result for this hurt invocation; cleared when death is not accepted. */
+    private CombatOutcome pendingDismemberment;
+    private int hurtNesting;
+
+    /** Called only by the accepted-death completion hook, before real equipment drops. */
+    void resolveDismemberment(net.minecraft.server.level.ServerLevel level, DamageSource source) {
+        CombatOutcome outcome = this.pendingDismemberment;
+        this.pendingDismemberment = null;
+        if (outcome == null) return;
+        Dismemberment.Result result = Dismemberment.roll(outcome);
+        if (result != null) CombatSignals.dismemberment(this, source, result);
     }
 
     @Override
@@ -4929,10 +4952,14 @@ public class Resident extends PathfinderMob {
         inVanillaShieldContact = false;
         hurtShieldBroken = false;
         hurtShieldDisabled = false;
+        boolean outerHurt = this.hurtNesting == 0;
+        if (outerHurt) this.pendingDismemberment = null;
+        this.hurtNesting++;
         boolean result;
         try {
             result = super.hurt(source, amount);
         } finally {
+            this.hurtNesting--;
             // 兼顾 NeoForge 伤害监听器中发起嵌套 hurt 的情况。
             this.fullyBlockedFeedback = previousBlock;
             this.shownVisualBlock = previousVisual;
@@ -4940,6 +4967,9 @@ public class Resident extends PathfinderMob {
             inVanillaShieldContact = previousContact;
             hurtShieldBroken = previousShieldBroken;
             hurtShieldDisabled = previousShieldDisabled;
+            // Accepted death already consumed the pending result inside die(). Anything left
+            // here means the hit was non-lethal, saved by a totem, or death was cancelled.
+            if (outerHurt) this.pendingDismemberment = null;
         }
         if (!this.level().isClientSide && this.isAlive()
                 && this.sleepState == SleepState.SLEEPING) {

@@ -12,9 +12,14 @@ import org.jetbrains.annotations.Nullable;
  */
 public record CombatOutcome(UUID attacker, UUID target,
                             CombatHit.Action action, CombatHit.Weapon weapon, CombatHit.Type type,
-                            CombatHit.Guard guard, float healthLost, float armorReduced,
+                            CombatHit.Guard guard, float healthLost, float effectiveStrength, float armorReduced,
                             float blockedDamage, boolean shieldBroken, boolean shieldDisabled,
                             boolean lethal, CombatHit.Special special, @Nullable CombatHit hit) {
+    /**
+     * healthLost is the real health removed (clamped by remaining health).
+     * effectiveStrength is the blow power left after defense and before that clamp;
+     * it is tracked separately so lethal overkill is not misread as a light attack.
+     */
     private static final CopyOnWriteArrayList<Consumer<CombatOutcome>> OBSERVERS = new CopyOnWriteArrayList<>();
 
     /** Reserved integration point for later injury, logging or remains systems; no production subscriber yet. */

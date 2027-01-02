@@ -21,6 +21,8 @@ public final class DeathCompletion {
                 || !((DeathReceipt) victim).bmfstown$claimDeath()) return;
 
         if (victim instanceof Resident resident) {
+            // Snapshot and send once per accepted death before real drops clear equipment.
+            resident.resolveDismemberment(level, source);
             com.bmf.bmfstown.town.TownResidentDirectory.acceptedDeath(level, resident);
             resident.dropAfterDeath();
         }

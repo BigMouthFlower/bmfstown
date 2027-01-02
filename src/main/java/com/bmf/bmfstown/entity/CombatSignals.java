@@ -2,11 +2,14 @@ package com.bmf.bmfstown.entity;
 
 import com.bmf.bmfstown.network.CombatCue;
 import com.bmf.bmfstown.network.CombatCue.Kind;
+import com.bmf.bmfstown.network.CombatDismemberCue;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.Items;
@@ -194,11 +197,10 @@ public final class CombatSignals {
     }
 
     /**
-     * Explicit visual call interface for a future lethal-bisection result. It sends one
-     * non-ticking cue on the existing combat channel; production hit resolution never
-     * calls it in this phase.
+     * Explicit visual call interface for an already-authoritative lethal-bisection result.
+     * Kept for the P2 fixture path; real lethal deaths use {@link #dismemberment}.
      */
-    public static void waistSeparation(Resident target, Resident attacker, Bisection result) {
+    public static void waistSeparation(Resident target, LivingEntity attacker, Bisection result) {
         if (target == null || result == null || !(target.level() instanceof ServerLevel)) return;
         Vec3 direction = attacker != null
                 ? target.getBoundingBox().getCenter().subtract(attacker.getBoundingBox().getCenter())
@@ -213,5 +215,53 @@ public final class CombatSignals {
         PacketDistributor.sendToPlayersTrackingEntity(target, new CombatCue(target.getId(), target.getUUID(),
                 ++sequence, Kind.BISECTION, (float) direction.x, (float) direction.y, (float) direction.z,
                 strength, 0, Math.max(0F, result.strength()), hit, attackerId));
+    }
+
+    /**
+     * Sends one self-contained lethal-dismemberment cue to tracking clients. Reads only:
+     * it never adds damage, kills, drops items or changes equipment. Equipment and pose
+     * are captured here because death drops clear the real slots in the same tick.
+     */
+    public static void dismemberment(Resident target, DamageSource source, Dismemberment.Result result) {
+        if (target == null || result == null || !(target.level() instanceof ServerLevel)) return;
+        Vec3 direction = source == null ? null : direction(target, source);
+        if (!finite(direction) || direction.lengthSqr() < 1e-6) direction = target.getLookAngle().reverse();
+        if (!finite(direction) || direction.lengthSqr() < 1e-6) direction = new Vec3(0, 0, 1);
+        direction = direction.normalize();
+        LivingEntity attacker = null;
+        if (source != null) {
+            if (source.getEntity() instanceof LivingEntity living) attacker = living;
+            else if (source.getDirectEntity() instanceof LivingEntity living) attacker = living;
+        }
+        Vec3 look = attacker != null ? attacker.getLookAngle() : direction;
+        if (!finite(look) || look.lengthSqr() < 1e-6) look = direction;
+        look = look.normalize();
+        ItemStack head = capture(target, EquipmentSlot.HEAD);
+        ItemStack chest = capture(target, EquipmentSlot.CHEST);
+        ItemStack legs = capture(target, EquipmentSlot.LEGS);
+        ItemStack feet = capture(target, EquipmentSlot.FEET);
+        ItemStack main = capture(target, EquipmentSlot.MAINHAND);
+        ItemStack off = capture(target, EquipmentSlot.OFFHAND);
+        String skin = target.getSkinId() == null ? "" : target.getSkinId();
+        boolean leftHanded = target.getMainArm() == HumanoidArm.LEFT;
+        PacketDistributor.sendToPlayersTrackingEntity(target, new CombatDismemberCue(
+                target.getId(), target.getUUID(), ++sequence,
+                result.special(), result.part(), result.action(), result.weapon(), result.type(),
+                result.healthLost(), result.effectiveStrength(), result.impulse(), result.seed(),
+                (float) direction.x, (float) direction.y, (float) direction.z,
+                (float) look.x, (float) look.y, (float) look.z,
+                (float) target.getX(), (float) target.getY(), (float) target.getZ(),
+                target.yBodyRot, skin, leftHanded,
+                head, chest, legs, feet, main, off,
+                attacker == null ? 0 : attacker.getId()));
+    }
+
+    private static ItemStack capture(LivingEntity entity, EquipmentSlot slot) {
+        ItemStack stack = entity.getItemBySlot(slot);
+        return stack.isEmpty() ? ItemStack.EMPTY : stack.copyWithCount(1);
+    }
+
+    private static boolean finite(Vec3 v) {
+        return v != null && Double.isFinite(v.x) && Double.isFinite(v.y) && Double.isFinite(v.z);
     }
 }

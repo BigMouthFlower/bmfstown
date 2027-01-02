@@ -6,6 +6,7 @@ import com.bmf.bmfstown.book.SpecialBookRegistry;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.network.CombatCue;
 import com.bmf.bmfstown.network.CombatCue.Kind;
+import com.bmf.bmfstown.network.CombatDismemberCue;
 import com.mojang.authlib.GameProfile;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.util.*;
@@ -44,6 +45,7 @@ public final class CombatPresentationTests {
         final ServerPlayer player;
         final EmbeddedChannel channel;
         final List<CombatCue> cues = new ArrayList<>();
+        final List<CombatDismemberCue> dismembers = new ArrayList<>();
         Viewer(Resident subject) {
             level = (ServerLevel) subject.level();
             var cookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(),"CueViewer"), false);
@@ -54,6 +56,8 @@ public final class CombatPresentationTests {
                 @Override public void send(Packet<?> packet) {
                     if (packet instanceof ClientboundCustomPayloadPacket p && p.payload() instanceof CombatCue cue)
                         cues.add(cue);
+                    if (packet instanceof ClientboundCustomPayloadPacket p && p.payload() instanceof CombatDismemberCue dc)
+                        dismembers.add(dc);
                 }
             };
             player.setPos(subject.position().add(0,0,1));
@@ -355,7 +359,7 @@ public final class CombatPresentationTests {
         h.assertTrue(partial!=null && partial.trauma()==3F,"部分格挡仅按剩余真实损失结算创伤");
         h.assertTrue(contact.resolve(0F,0F)==null,"完全格挡无创伤");
         var outcome=new CombatOutcome(attack.attacker(),attack.target(),attack.action(),attack.weapon(),attack.type(),
-                CombatHit.Guard.PARTIAL,3F,0F,7F,false,false,false,CombatHit.Special.NONE,partial);
+                CombatHit.Guard.PARTIAL,3F,3F,0F,7F,false,false,false,CombatHit.Special.NONE,partial);
         h.assertTrue(outcome.guard()==CombatHit.Guard.PARTIAL && outcome.blockedDamage()==7F
                 && outcome.hit()==partial && outcome.hit().trauma()==3F,"挡下部分不重复计算");
         h.succeed();
@@ -457,26 +461,26 @@ public final class CombatPresentationTests {
         CombatHit torsoCut=new CombatHit(CombatHit.Part.TORSO,CombatHit.Type.CUT,CombatHit.Weapon.SWORD,
                 CombatHit.Action.HORIZONTAL,true,true,true,4F);
         CombatOutcome eligible=new CombatOutcome(atk,tgt,CombatHit.Action.HORIZONTAL,CombatHit.Weapon.SWORD,
-                CombatHit.Type.CUT,CombatHit.Guard.NONE,10F,2F,0F,false,false,true,CombatHit.Special.NONE,torsoCut);
+                CombatHit.Type.CUT,CombatHit.Guard.NONE,10F,10F,2F,0F,false,false,true,CombatHit.Special.NONE,torsoCut);
         h.assertTrue(Bisection.eligible(eligible),"横斩致死切割躯干具备腰斩资格");
         h.assertTrue(Bisection.qualify(eligible,777L)!=null,"资格结果可生成");
         h.assertTrue(Bisection.tendency(CombatHit.Action.HORIZONTAL)>Bisection.tendency(CombatHit.Action.NORMAL),
                 "横斩倾向更高");
         CombatOutcome nonLethal=new CombatOutcome(atk,tgt,CombatHit.Action.HORIZONTAL,CombatHit.Weapon.SWORD,
-                CombatHit.Type.CUT,CombatHit.Guard.NONE,8F,2F,0F,false,false,false,CombatHit.Special.NONE,torsoCut);
+                CombatHit.Type.CUT,CombatHit.Guard.NONE,8F,8F,2F,0F,false,false,false,CombatHit.Special.NONE,torsoCut);
         h.assertTrue(!Bisection.eligible(nonLethal),"非致命不触发");
         CombatHit mace=new CombatHit(CombatHit.Part.TORSO,CombatHit.Type.BLUNT,CombatHit.Weapon.MACE,
                 CombatHit.Action.OVERHEAD,false,false,false,10F);
         h.assertTrue(!Bisection.eligible(new CombatOutcome(atk,tgt,CombatHit.Action.OVERHEAD,CombatHit.Weapon.MACE,
-                CombatHit.Type.BLUNT,CombatHit.Guard.NONE,10F,0F,0F,false,false,true,CombatHit.Special.NONE,mace)),"重锤不触发腰斩");
+                CombatHit.Type.BLUNT,CombatHit.Guard.NONE,10F,10F,0F,0F,false,false,true,CombatHit.Special.NONE,mace)),"重锤不触发腰斩");
         CombatHit armCut=new CombatHit(CombatHit.Part.LEFT_ARM,CombatHit.Type.CUT,CombatHit.Weapon.SWORD,
                 CombatHit.Action.NORMAL,false,false,false,5F);
         h.assertTrue(!Bisection.eligible(new CombatOutcome(atk,tgt,CombatHit.Action.NORMAL,CombatHit.Weapon.SWORD,
-                CombatHit.Type.CUT,CombatHit.Guard.NONE,10F,0F,0F,false,false,true,CombatHit.Special.NONE,armCut)),"非躯干不触发");
+                CombatHit.Type.CUT,CombatHit.Guard.NONE,10F,10F,0F,0F,false,false,true,CombatHit.Special.NONE,armCut)),"非躯干不触发");
         CombatHit pierce=new CombatHit(CombatHit.Part.TORSO,CombatHit.Type.PIERCE,CombatHit.Weapon.TRIDENT,
                 CombatHit.Action.THRUST,false,false,false,4F);
         h.assertTrue(!Bisection.eligible(new CombatOutcome(atk,tgt,CombatHit.Action.THRUST,CombatHit.Weapon.TRIDENT,
-                CombatHit.Type.PIERCE,CombatHit.Guard.NONE,10F,0F,0F,false,false,true,CombatHit.Special.NONE,pierce)),"穿刺不触发腰斩");
+                CombatHit.Type.PIERCE,CombatHit.Guard.NONE,10F,10F,0F,0F,false,false,true,CombatHit.Special.NONE,pierce)),"穿刺不触发腰斩");
 
         Resident target=mannequin(h); Zombie attacker=opponent(h);
         try(Viewer a=new Viewer(target);Viewer b=new Viewer(target)) {
@@ -512,6 +516,253 @@ public final class CombatPresentationTests {
         h.succeed();
     }
 
+    private static CombatOutcome cutting(CombatHit.Part part, CombatHit.Weapon weapon, CombatHit.Action action,
+                                         CombatHit.Type type, float healthLost, float effectiveStrength,
+                                         boolean protectedPart, boolean lethal, CombatHit.Guard guard) {
+        UUID atk = UUID.randomUUID(), tgt = UUID.randomUUID();
+        CombatHit hit = new CombatHit(part, type, weapon, action, protectedPart, protectedPart, protectedPart, healthLost);
+        return new CombatOutcome(atk, tgt, action, weapon, type, guard, healthLost, effectiveStrength,
+                protectedPart ? 1F : 0F, 0F, false, false, lethal, CombatHit.Special.NONE, hit);
+    }
+
+    @GameTest(template=ROOM)
+    public static void dismembermentChanceCurvesAndOverflow(GameTestHelper h) {
+        CombatOutcome swordHead = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.SWORD, CombatHit.Action.NORMAL,
+                CombatHit.Type.CUT, 7F, 7F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(Math.abs(Dismemberment.probability(swordHead) - 0.44F) < 1e-4, "剑斩首参考曲线");
+        CombatOutcome axeHead = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.AXE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.CUT, 9F, 9F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(Math.abs(Dismemberment.probability(axeHead) - 0.845F) < 1e-4, "斧斩首参考曲线");
+        CombatOutcome axeHeadArmored = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.AXE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.CUT, 9F, 9F, true, true, CombatHit.Guard.NONE);
+        h.assertTrue(Math.abs(Dismemberment.probability(axeHeadArmored) - 0.845F * 0.60F) < 1e-4, "有效护甲降低概率");
+        CombatOutcome light = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.SWORD, CombatHit.Action.NORMAL,
+                CombatHit.Type.CUT, 2F, 2F, false, true, CombatHit.Guard.NONE);
+        CombatOutcome heavy = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.SWORD, CombatHit.Action.NORMAL,
+                CombatHit.Type.CUT, 12F, 12F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(Dismemberment.probability(light) < Dismemberment.probability(swordHead)
+                && Dismemberment.probability(heavy) > Dismemberment.probability(swordHead), "强力提高、轻微降低");
+        CombatOutcome capped = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.AXE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.CUT, 20F, 20F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(Dismemberment.probability(capped) <= 0.95F + 1e-5, "概率封顶");
+
+        CombatOutcome swordHorizontal = cutting(CombatHit.Part.TORSO, CombatHit.Weapon.SWORD,
+                CombatHit.Action.HORIZONTAL, CombatHit.Type.CUT, 8F, 8F, false, true, CombatHit.Guard.NONE);
+        CombatOutcome swordNormal = cutting(CombatHit.Part.TORSO, CombatHit.Weapon.SWORD,
+                CombatHit.Action.NORMAL, CombatHit.Type.CUT, 8F, 8F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(Dismemberment.probability(swordHorizontal) > Dismemberment.probability(swordNormal), "横斩更易腰斩");
+        h.assertTrue(Math.abs(Dismemberment.probability(swordHorizontal) - 0.12F) < 1e-4, "剑腰斩曲线");
+
+        // Overflow: 1 health lost against a nearly dead target must not read as a light hit.
+        CombatOutcome overflow = cutting(CombatHit.Part.TORSO, CombatHit.Weapon.AXE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.CUT, 1F, 12F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(Bisection.eligible(overflow), "腰斩资格按有效攻击强度复核");
+        h.assertTrue(Math.abs(Dismemberment.probability(overflow) - 0.25F * 0.85F * 1.6F) < 1e-4, "溢出仍按强力攻击");
+        CombatOutcome weakOverflow = cutting(CombatHit.Part.TORSO, CombatHit.Weapon.AXE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.CUT, 1F, 4F, false, true, CombatHit.Guard.NONE);
+        h.assertTrue(!Bisection.eligible(weakOverflow) && Dismemberment.probability(weakOverflow) == 0F, "有效强度不足不腰斩");
+        h.assertTrue(Dismemberment.eligible(cutting(CombatHit.Part.HEAD, CombatHit.Weapon.AXE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.CUT, 1F, 12F, false, true, CombatHit.Guard.NONE)), "头部溢出伤害仍可斩首");
+        h.assertTrue(Dismemberment.resolve(overflow, 0.33F, 1L) != null
+                && Dismemberment.resolve(overflow, 0.341F, 1L) == null, "唯一一次服务器判定阈值");
+
+        CombatOutcome nonLethal = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.SWORD, CombatHit.Action.NORMAL,
+                CombatHit.Type.CUT, 4F, 8F, false, false, CombatHit.Guard.NONE);
+        CombatOutcome fullBlock = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.SWORD, CombatHit.Action.NORMAL,
+                CombatHit.Type.CUT, 0F, 8F, false, true, CombatHit.Guard.FULL);
+        CombatOutcome mace = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.MACE, CombatHit.Action.OVERHEAD,
+                CombatHit.Type.BLUNT, 8F, 8F, false, true, CombatHit.Guard.NONE);
+        CombatOutcome fist = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.FIST, CombatHit.Action.NORMAL,
+                CombatHit.Type.BLUNT, 2F, 2F, false, true, CombatHit.Guard.NONE);
+        CombatOutcome arrow = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.RANGED, CombatHit.Action.NORMAL,
+                CombatHit.Type.PIERCE, 8F, 8F, false, true, CombatHit.Guard.NONE);
+        CombatOutcome trident = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.TRIDENT, CombatHit.Action.THRUST,
+                CombatHit.Type.PIERCE, 8F, 8F, false, true, CombatHit.Guard.NONE);
+        CombatOutcome thrust = cutting(CombatHit.Part.HEAD, CombatHit.Weapon.SWORD, CombatHit.Action.THRUST,
+                CombatHit.Type.PIERCE, 8F, 8F, false, true, CombatHit.Guard.NONE);
+        for (var excluded : List.of(nonLethal, fullBlock, mace, fist, arrow, trident, thrust)) {
+            h.assertTrue(!Dismemberment.eligible(excluded) && Dismemberment.probability(excluded) == 0F,
+                    "非致死/格挡/非切割打击不触发肢解：" + excluded.weapon());
+        }
+        h.succeed();
+    }
+
+    @GameTest(template=ROOM)
+    public static void lethalCutSendsSingleCueAndKeepsUniqueDrops(GameTestHelper h) {
+        Resident target = mannequin(h, new BlockPos(5, 1, 5));
+        Resident attacker = mannequin(h, new BlockPos(3, 1, 5));
+        attacker.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        target.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.DIAMOND_SWORD));
+        target.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+        target.setHealth(1F);
+        target.invulnerableTime = 0;
+        try (Viewer a = new Viewer(target); Viewer b = new Viewer(target)) {
+            forcePart(CombatHit.Part.HEAD);
+            forceDismember(0F, 12345L);
+            try {
+                target.hurt(target.damageSources().mobAttack(attacker), 100F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+            }
+            h.assertTrue(!target.isAlive(), "真实致命攻击由原版判定死亡");
+            h.assertTrue(a.dismembers.size() == 1 && b.dismembers.size() == 1, "每次真实死亡只发一个肢解包");
+            CombatDismemberCue cue = a.dismembers.getFirst();
+            h.assertTrue(cue.equals(b.dismembers.getFirst()), "不同观察者收到相同部位、方向、强度与种子");
+            h.assertTrue(cue.special() == CombatHit.Special.HEAD_SEPARATION && cue.part() == CombatHit.Part.HEAD
+                    && cue.weapon() == CombatHit.Weapon.SWORD && cue.hitType() == CombatHit.Type.CUT, "斩首结果完整");
+            h.assertTrue(cue.entityUuid().equals(target.getUUID()) && cue.attackerId() == attacker.getId(), "目标与攻击者标识");
+            h.assertTrue(cue.chest().is(Items.IRON_CHESTPLATE) && cue.mainHand().is(Items.DIAMOND_SWORD),
+                    "死亡前装备快照随包同步");
+            h.assertTrue(cue.healthLost() <= 1.001F && cue.effectiveStrength() > cue.healthLost(),
+                    "实际损血与有效攻击强度分开");
+            h.assertTrue(cue.seed() == 12345L && Float.isFinite(cue.dirX()) && Float.isFinite(cue.dirZ()), "种子与方向同步");
+            List<net.minecraft.world.entity.item.ItemEntity> drops = h.getLevel().getEntitiesOfClass(
+                    net.minecraft.world.entity.item.ItemEntity.class, target.getBoundingBox().inflate(3));
+            long swords = drops.stream().filter(e -> e.getItem().is(Items.DIAMOND_SWORD)).count();
+            long chests = drops.stream().filter(e -> e.getItem().is(Items.IRON_CHESTPLATE)).count();
+            h.assertTrue(swords == 1 && chests == 1, "真实装备只掉落一次，视觉副本不产生额外物品");
+            target.die(target.damageSources().genericKill());
+            h.assertTrue(a.dismembers.size() == 1, "重复死亡回调不重复肢解");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template=ROOM)
+    public static void overflowTorsoCutStillQualifiesForWaist(GameTestHelper h) {
+        Resident target = mannequin(h, new BlockPos(5, 1, 5));
+        Resident attacker = mannequin(h, new BlockPos(3, 1, 5));
+        attacker.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_AXE));
+        target.setHealth(1F);
+        target.invulnerableTime = 0;
+        try (Viewer a = new Viewer(target)) {
+            forcePart(CombatHit.Part.TORSO);
+            forceDismember(0F, 99L);
+            try {
+                target.hurt(target.damageSources().mobAttack(attacker), 12F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+            }
+            h.assertTrue(!target.isAlive() && a.dismembers.size() == 1, "1 血目标被强斧击杀仍按腰斩判定");
+            CombatDismemberCue cue = a.dismembers.getFirst();
+            h.assertTrue(cue.special() == CombatHit.Special.WAIST_SEPARATION
+                    && cue.healthLost() <= 1.001F && cue.effectiveStrength() >= 6F, "溢出伤害没有被误判为轻击");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template=ROOM)
+    public static void nonLethalTotemCancelInvulnerabilityAndNonCutSkipDismemberment(GameTestHelper h) {
+        Resident attacker = mannequin(h, new BlockPos(2, 1, 5));
+        attacker.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+        Resident target = mannequin(h, new BlockPos(5, 1, 5));
+        target.setHealth(20F);
+        target.invulnerableTime = 0;
+        try (Viewer a = new Viewer(target)) {
+            forcePart(CombatHit.Part.HEAD);
+            forceDismember(0F, 1L);
+            try {
+                target.hurt(target.damageSources().mobAttack(attacker), 2F);
+                target.hurt(target.damageSources().mobAttack(attacker), 0.5F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+            }
+            h.assertTrue(target.isAlive() && a.dismembers.isEmpty(), "非致命与无敌帧不触发肢解");
+        }
+        Resident totemTarget = mannequin(h, new BlockPos(5, 1, 5));
+        totemTarget.setHealth(1F);
+        totemTarget.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.TOTEM_OF_UNDYING));
+        totemTarget.invulnerableTime = 0;
+        try (Viewer b = new Viewer(totemTarget)) {
+            forcePart(CombatHit.Part.HEAD);
+            forceDismember(0F, 2L);
+            try {
+                totemTarget.hurt(totemTarget.damageSources().mobAttack(attacker), 50F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+            }
+            h.assertTrue(totemTarget.isAlive() && totemTarget.getOffhandItem().isEmpty() && b.dismembers.isEmpty(),
+                    "图腾免死不触发肢解");
+        }
+        Resident cancelled = mannequin(h, new BlockPos(5, 1, 5));
+        cancelled.setHealth(1F);
+        cancelled.invulnerableTime = 0;
+        try (Viewer c = new Viewer(cancelled)) {
+            java.util.function.Consumer<net.neoforged.neoforge.event.entity.living.LivingDeathEvent> cancel = event -> {
+                if (event.getEntity() == cancelled) event.setCanceled(true);
+            };
+            net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(cancel);
+            forcePart(CombatHit.Part.HEAD);
+            forceDismember(0F, 3L);
+            try {
+                cancelled.hurt(cancelled.damageSources().mobAttack(attacker), 50F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+                net.neoforged.neoforge.common.NeoForge.EVENT_BUS.unregister(cancel);
+            }
+            h.assertTrue(c.dismembers.isEmpty(), "死亡事件取消不触发肢解");
+        }
+        Resident maceAttacker = mannequin(h, new BlockPos(2, 1, 5));
+        maceAttacker.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.MACE));
+        Resident maceTarget = mannequin(h, new BlockPos(5, 1, 5));
+        maceTarget.setHealth(1F);
+        maceTarget.invulnerableTime = 0;
+        try (Viewer d = new Viewer(maceTarget)) {
+            forcePart(CombatHit.Part.HEAD);
+            forceDismember(0F, 4L);
+            try {
+                maceTarget.hurt(maceTarget.damageSources().mobAttack(maceAttacker), 50F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+            }
+            h.assertTrue(!maceTarget.isAlive() && d.dismembers.isEmpty(), "重锤不触发切割肢解，普通死亡不受干扰");
+        }
+        h.succeed();
+    }
+
+    @GameTest(template=ROOM)
+    public static void playerAttackerTriggersDismembermentAndCueCodec(GameTestHelper h) {
+        Resident target = mannequin(h, new BlockPos(5, 1, 5));
+        target.setHealth(1F);
+        target.invulnerableTime = 0;
+        var player = net.neoforged.neoforge.common.util.FakePlayerFactory.get(h.getLevel(),
+                new GameProfile(UUID.randomUUID(), "P3Player"));
+        player.moveTo(3.5D, 1D, 5.5D, -90F, 0F);
+        player.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_AXE));
+        player.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+        try (Viewer a = new Viewer(target)) {
+            forcePart(CombatHit.Part.HEAD);
+            forceDismember(0F, 777L);
+            try {
+                target.hurt(target.damageSources().playerAttack(player), 50F);
+            } finally {
+                clearForcedPart();
+                clearForcedDismember();
+            }
+            h.assertTrue(!target.isAlive() && a.dismembers.size() == 1, "玩家攻击者不因不是镇民而被跳过");
+            CombatDismemberCue cue = a.dismembers.getFirst();
+            h.assertTrue(cue.attackerId() == player.getId() && cue.weapon() == CombatHit.Weapon.AXE
+                    && cue.special() == CombatHit.Special.HEAD_SEPARATION, "玩家攻击者与武器结果同步");
+            h.assertTrue(Math.hypot(cue.dirX(), cue.dirZ()) > 0.5 && (cue.lookX() != 0 || cue.lookZ() != 0),
+                    "玩家朝向与目标相对位置同步");
+            var buf = new net.minecraft.network.RegistryFriendlyByteBuf(
+                    io.netty.buffer.Unpooled.buffer(), h.getLevel().registryAccess());
+            try {
+                CombatDismemberCue.CODEC.encode(buf, cue);
+                CombatDismemberCue back = CombatDismemberCue.CODEC.decode(buf);
+                h.assertTrue(cue.equals(back) && !buf.isReadable(), "肢解同步包完整往返");
+            } finally {
+                buf.release();
+            }
+        }
+        h.succeed();
+    }
+
     private static int rollFor(CombatHit.Part part) {
         return switch (part) {
             case HEAD -> 0;
@@ -531,6 +782,24 @@ public final class CombatPresentationTests {
             ((ThreadLocal<Random>) field.get(null)).set(new Random() {
                 @Override public int nextInt(int bound) { return Math.min(bound - 1, roll); }
             });
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+    @SuppressWarnings("unchecked")
+    private static void forceDismember(float roll, long seed) {
+        try {
+            var field = Dismemberment.class.getDeclaredField("ROLL");
+            field.setAccessible(true);
+            ((ThreadLocal<Random>) field.get(null)).set(new Random() {
+                @Override public float nextFloat() { return roll; }
+                @Override public long nextLong() { return seed; }
+            });
+        } catch (Exception e) { throw new RuntimeException(e); }
+    }
+    private static void clearForcedDismember() {
+        try {
+            var field = Dismemberment.class.getDeclaredField("ROLL");
+            field.setAccessible(true);
+            ((ThreadLocal<?>) field.get(null)).remove();
         } catch (Exception e) { throw new RuntimeException(e); }
     }
     private static void clearForcedPart() {

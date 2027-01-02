@@ -119,7 +119,7 @@ public final class CombatVisuals {
         if(kind==CombatCue.Kind.BISECTION){
             if(cue.hit()==null)return;
             var attacker=level.getEntity(cue.attackerId());
-            Resident source=attacker instanceof Resident resident?resident:null;
+            net.minecraft.world.entity.LivingEntity source=attacker instanceof net.minecraft.world.entity.LivingEntity living?living:null;
             long seed=cue.serial()^r.getUUID().getLeastSignificantBits();
             CombatSeparation.bisect(r,source,cue.hit().action(),cue.hit().weapon(),
                     cue.healthLost()>0?cue.healthLost():Math.max(6f,cue.strength()*20f),seed,
