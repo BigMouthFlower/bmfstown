@@ -1,9 +1,9 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiSounds;
-import com.bmf.bmfstown.BmfTown;
 import com.bmf.bmfstown.client.ui.RegisterArt;
 import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.client.ui.UiTheme;
@@ -18,7 +18,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.Items;
 import java.util.*;
@@ -206,10 +205,7 @@ public final class HousingDeskScreen extends Screen implements UiNavigation.Loca
         else{PAPER.well(g,x,y,size,size);if(size>=10)g.drawCenteredString(font,"?",x+size/2,y+(size-8)/2,0xffbca47b);}
     }
     private static void jobIcon(GuiGraphics g,Person p,int x,int y){
-        var type=ProfessionType.byName(p.job);if(!type.isReal())return;
-        String file=type==ProfessionType.BLACKSMITH?"smith_work":type.getSerializedName();
-        ResourceLocation tex=ResourceLocation.fromNamespaceAndPath(BmfTown.MOD_ID,"textures/gui/"+file+"_bubble.png");
-        g.blit(tex,x,y,11,11,0,0,16,16,16,16);
+        TownIcons.drawProfession(g, ProfessionType.byName(p.job), x, y);
     }
     private static Stat stat(String key,int number){
         var full=label(key);

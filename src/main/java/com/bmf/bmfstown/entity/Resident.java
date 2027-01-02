@@ -4367,6 +4367,8 @@ public class Resident extends PathfinderMob {
         if (this.eatingSlot >= 0) {
             // ---- 有一口正在进行中的对调 ----
             if (this.isUsingItem()) {
+                // A bite is actually in progress; planning or carrying a meal never signals eating.
+                com.bmf.bmfstown.leisure.LeisureIcon.EAT.signal(this);
                 // 交给原版推进（音效、粒子、举臂动画、32 tick 计时）
                 this.awaitingSettle = 0;
                 return;

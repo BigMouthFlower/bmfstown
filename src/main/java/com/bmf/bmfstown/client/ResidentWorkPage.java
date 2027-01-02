@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import com.bmf.bmfstown.menu.ResidentJournalGeometry.Rect;
 import static com.bmf.bmfstown.menu.ResidentJournalGeometry.PERSONAL_MODE;
 import static com.bmf.bmfstown.menu.ResidentJournalGeometry.TOWN_MODE;
@@ -450,12 +451,19 @@ final class ResidentWorkPage extends ResidentPage {
                 break;
             }
             int rowY = workRowTop() + v * ROW_H + 3;
-            boolean cur = current != null && professions.get(i) == current;
-            String label = I18n.get(professions.get(i).displayName());
+            var profession = professions.get(i);
+            boolean cur = current != null && profession == current;
+            String label = I18n.get(profession.displayName());
             if(cur) gfx.drawString(font, "✓",8,rowY,0xff245778,false);
-            host.drawFittedInfoText(gfx, label, 20, rowY, jobTrackX() - leftX() - 23,
+            int textX = 20;
+            if (profession.isReal()) {
+                TownIcons.drawProfession(gfx, profession, 20, workRowTop() + v * ROW_H + 1);
+                textX += TownIcons.SMALL_SIZE + 3;
+            }
+            int textWidth = jobTrackX() - leftX() - textX - 3;
+            host.drawFittedInfoText(gfx, label, textX, rowY, textWidth,
                     cur ? 0xff245778 : 0xff36291e);
-            if(font.width(label)>jobTrackX()-leftX()-23) controlTips.add(new ControlTip(LEFT+5,rowY-3,imageWidth-10,ROW_H,Component.literal(label)));
+            if(font.width(label)>textWidth) controlTips.add(new ControlTip(LEFT+5,rowY-3,imageWidth-10,ROW_H,Component.literal(label)));
         }
 
         // ---- 按钮文字（水平居中）——仅当前职业有工作控件时渲染 ----

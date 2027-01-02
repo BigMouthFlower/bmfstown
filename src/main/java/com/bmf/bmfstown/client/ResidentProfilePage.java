@@ -1,6 +1,7 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.client.ui.UiSounds;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
 import com.bmf.bmfstown.entity.domain.Status;
@@ -180,10 +181,21 @@ final class ResidentProfilePage extends ResidentPage {
     }
 
     private void identityRow(GuiGraphics g, int x, int y, int w, String label, String value, Component extra) {
+        identityRow(g, x, y, w, label, value, extra, null);
+    }
+
+    private void identityRow(GuiGraphics g, int x, int y, int w, String label, String value, Component extra,
+                             ResourceLocation icon) {
         int labelW = Math.min(font.width(label), 47);
-        String lhs=fit(label,labelW), rhs=fit(value,w-labelW-6);
+        String lhs=fit(label,labelW);
+        int valueX = x + labelW + 6;
+        if (icon != null) {
+            TownIcons.drawSmall(g, icon, valueX, y - 1);
+            valueX += TownIcons.SMALL_SIZE + 2;
+        }
+        String rhs=fit(value, x + w - valueX);
         g.drawString(font,lhs,x,y,MUTED,false);
-        g.drawString(font,rhs,x+labelW+6,y,INK,false);
+        g.drawString(font,rhs,valueX,y,INK,false);
         if (extra != null || !lhs.equals(label) || !rhs.equals(value)) {
             var tip=Component.literal(label + ": " + value);
             if (extra!=null && !extra.getString().isBlank()) tip.append("\n").append(extra);
@@ -198,7 +210,8 @@ final class ResidentProfilePage extends ResidentPage {
         ResidentSnapshot p=resident.getArchive();
         if (paperAvailable==null) paperAvailable=minecraft.getResourceManager().getResource(IDENTITY_NOTES).isPresent();
         if (paperAvailable) g.blit(IDENTITY_NOTES,0,0,0,0,480,264,480,264);
-        identityRow(g,29,136,111,tr("stat.profession"),I18n.get(p.profession().displayName()),null);
+        identityRow(g,29,136,111,tr("stat.profession"),I18n.get(p.profession().displayName()),null,
+                TownIcons.small(p.profession()));
         String key="stat.town",townText;
         if (p.foreignOrigin()!=null) { key="foreign.origin"; townText=foreignOriginText(p.foreignOrigin()).getString(); }
         else if (p.townId()!=null) townText=p.townName()!=null ? p.townName() : host.showLoading() ? tr("town.syncing") : "";

@@ -65,7 +65,10 @@ public final class PracticeObserver {
             wip.set(ModDataComponents.BOOK_CONTENT.get(), after);
             scholar.setWritingBook(wip);
             // This observation advanced the assigned manuscript; merely following is not shared work.
-            if (sharedPractice) com.bmf.bmfstown.leisure.FamiliarFaces.afterSharedAction(level, scholar, worker);
+            if (sharedPractice) {
+                com.bmf.bmfstown.leisure.FamiliarFaces.afterSharedAction(level, scholar, worker);
+                com.bmf.bmfstown.leisure.LeisureIcon.STUDY.signal(scholar);
+            }
             if (after.checkpointPassed()) {
                 scholar.setFollowResidentId(null); // 实践满额：解除跟随，回去写书
             }

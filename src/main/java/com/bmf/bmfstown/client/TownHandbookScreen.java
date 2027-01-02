@@ -7,6 +7,7 @@ import com.bmf.bmfstown.client.TownHandbookClient.MemberView;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.UiTheme;
 import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.network.ModNetworking;
 import com.bmf.bmfstown.town.TownWandMode;
@@ -338,7 +339,10 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         });
         // Let short professions yield space to long generated names, keeping headers legible.
         int jobWidth = font.width(tr("member_prof") + " ▲") + 6;
-        for (var member : members) jobWidth = Math.max(jobWidth, font.width(profession(member)) + 5);
+        for (var member : members) {
+            int badge = TownIcons.small(member.professionId()) == null ? 0 : TownIcons.SMALL_SIZE + 2;
+            jobWidth = Math.max(jobWidth, font.width(profession(member)) + 5 + badge);
+        }
         int available = col - 5;
         int split = Mth.clamp(available - jobWidth, available * 55 / 100, available * 69 / 100);
         for (int i = 0; i < 2; i++) {
@@ -360,7 +364,7 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         for (int v = 0; v < count && v + membersAt < members.size(); v++) {
             var member = members.get(v + membersAt);
             row(left, first + v * ROW, member.name(), profession(member), split, member.skinId(),
-                    lastMember == member.entityId(), () -> TownHandbookClient.visitResident(
+                    member.professionId(), lastMember == member.entityId(), () -> TownHandbookClient.visitResident(
                             new ReadingPlace(currentId, sortColumn, sortDirection, membersAt, blocksAt,
                                     member.entityId()), member.entityId()));
         }
@@ -797,15 +801,17 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     }
 
     private void row(int x, int y, String a, String b, int split, boolean selected, Runnable action) {
-        row(x, y, a, b, split, null, selected, action);
+        row(x, y, a, b, split, null, null, selected, action);
     }
 
-    private void row(int x, int y, String a, String b, int split, String skinId, boolean selected, Runnable action) {
+    private void row(int x, int y, String a, String b, int split, String skinId, String professionId,
+                     boolean selected, Runnable action) {
         var control = button(x, y, col - 5, ROW, a, selected ? Mark.SELECTED : Mark.ENTRY, action);
         control.split = split;
         control.suffix = b;
         control.skinId = skinId;
-        if (font.width(a) > control.labelWidth() || font.width(b) > col - 8 - split) {
+        control.professionId = professionId;
+        if (font.width(a) > control.labelWidth() || font.width(b) > control.suffixWidth()) {
             control.setTooltip(Tooltip.create(Component.literal(a + (b.isEmpty() ? "" : " · " + b))));
         }
     }
@@ -820,8 +826,17 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         int split;
         String suffix;
         String skinId;
+        String professionId;
 
-        int labelInset() { return skinId == null ? 3 : FACE + 4; }
+        int labelInset() {
+            return skinId == null ? 3 : FACE + 4;
+        }
+        int suffixInset() {
+            return TownIcons.small(professionId) == null ? 0 : TownIcons.SMALL_SIZE + 2;
+        }
+        int suffixWidth() {
+            return getWidth() - split - suffixInset() - 2;
+        }
         int labelWidth() { return split - labelInset() - 2; }
 
         InkButton(int x, int y, int w, int h, String label, Mark mark, Runnable action) {
@@ -880,8 +895,12 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             int baseline = y + (h - 8) / 2;
             if (suffix != null) {
                 if (skinId != null) ResidentPortrait.drawFace(g, skinId, x + 2, y + (h - FACE) / 2, FACE);
+                var jobIcon = TownIcons.small(professionId);
+                if (jobIcon != null) {
+                    TownIcons.drawSmall(g, jobIcon, x + split, y + (h - TownIcons.SMALL_SIZE) / 2);
+                }
                 g.drawString(font, fit(getMessage().getString(), labelWidth()), x + labelInset(), baseline, color, false);
-                g.drawString(font, fit(suffix, w - split - 2), x + split, baseline, FAINT, false);
+                g.drawString(font, fit(suffix, suffixWidth()), x + split + suffixInset(), baseline, FAINT, false);
             } else {
                 int inset = pin ? 11 : 0;
                 String label = fit(getMessage().getString(), w - inset - 4);

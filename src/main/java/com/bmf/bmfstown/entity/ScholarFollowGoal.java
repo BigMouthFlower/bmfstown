@@ -46,6 +46,8 @@ public class ScholarFollowGoal extends Goal {
             this.resident.setFollowResidentId(null);
             return;
         }
+        // Real mentor-following practice signals the study cap through the shared icon slot.
+        com.bmf.bmfstown.leisure.LeisureIcon.STUDY.signal(this.resident);
         double dist = this.resident.distanceToSqr(target);
         if (dist > 6.0D * 6.0D) {
             boolean sprint = LandGait.followSprint(this.resident.isSprinting(), dist);

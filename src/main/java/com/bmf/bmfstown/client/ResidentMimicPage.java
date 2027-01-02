@@ -3,6 +3,7 @@ package com.bmf.bmfstown.client;
 import com.bmf.bmfstown.client.ui.UiSounds;
 import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.client.ui.JournalArt;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.entity.Resident;
 import com.bmf.bmfstown.entity.profile.PersonalitySummary;
@@ -110,7 +111,11 @@ final class ResidentMimicPage {
             ResidentJournalPaper.strip(g,X,y,R-X-8,ROW,box(mx,my,X,y,R-X-8,ROW),selected==m.entityId());
             ResidentPortrait.drawFace(g,m.skinId(),X+3,y+4,10);
             text(g,m.name(),X+18,y+5,126,ResidentJournalPaper.INK);
-            text(g,job(m),X+151,y+5,79,ResidentJournalPaper.MUTED);
+            var jobIcon=TownIcons.small(m.professionId());
+            if(jobIcon!=null){
+                TownIcons.drawSmall(g,jobIcon,X+151,y+(ROW-TownIcons.SMALL_SIZE)/2);
+                text(g,job(m),X+151+TownIcons.SMALL_SIZE+2,y+5,79-TownIcons.SMALL_SIZE-2,ResidentJournalPaper.MUTED);
+            }else text(g,job(m),X+151,y+5,79,ResidentJournalPaper.MUTED);
         }
         boolean waiting = TownHandbookClient.towns() == before;
         if (rows.isEmpty() && (!waiting || loadingHint.visible())) text(g,I18n.get(waiting?
@@ -122,7 +127,13 @@ final class ResidentMimicPage {
     private static Detail field(String label,String value){return new Detail(I18n.get(label),value);}
     private void details(GuiGraphics g,int mx,int my){
         ResidentPortrait.drawFace(g,target.skinId(),X+2,53,16);
-        text(g,job(target),X+24,57,R-X-24,ResidentJournalPaper.INK);
+        var targetJobIcon=TownIcons.small(target.professionId());
+        int targetJobX=X+24;
+        if(targetJobIcon!=null){
+            TownIcons.drawSmall(g,targetJobIcon,targetJobX,56);
+            targetJobX+=TownIcons.SMALL_SIZE+2;
+        }
+        text(g,job(target),targetJobX,57,R-targetJobX,ResidentJournalPaper.INK);
         var t=town();
         Resident r=loadedTarget();
         String none=I18n.get("gui.bmfstown.housing_desk.unknown");

@@ -5,6 +5,7 @@ import com.bmf.bmfstown.client.ui.LoadingHint;
 import com.bmf.bmfstown.client.ui.UiNavigation;
 import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.client.ui.UiScroll;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import static com.bmf.bmfstown.client.ui.UiTheme.INVENTORY;
 import com.bmf.bmfstown.network.ModNetworking;
 import net.minecraft.client.gui.GuiGraphics;
@@ -115,7 +116,10 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
     }
 
     private void text(GuiGraphics g, String label, int left, int top, int color) {
-        String t = font.width(label) > colWidth() - 9 ? font.plainSubstrByWidth(label, colWidth() - 9 - font.width("…")) + "…" : label;
+        text(g, label, left, top, colWidth() - 9, color);
+    }
+    private void text(GuiGraphics g, String label, int left, int top, int room, int color) {
+        String t = font.width(label) > room ? font.plainSubstrByWidth(label, room - font.width("…")) + "…" : label;
         g.drawString(font, t, left + 4, top + 4, color, false);
     }
 
@@ -146,8 +150,17 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             int top = rowTop() + (i - first) * ROW;
             INVENTORY.row(g, x + 9, top, colWidth() * 2, ROW, i == hover, selectedId == m.entityId());
             text(g, m.name(), x + 9, top, INVENTORY.ink());
-            text(g, profession(m), x + 9 + colWidth(), top, INVENTORY.muted());
-            if (i == hover && (font.width(m.name()) > colWidth() - 9 || font.width(profession(m)) > colWidth() - 9)) {
+            int jobX = x + 9 + colWidth();
+            var jobIcon = TownIcons.small(m.professionId());
+            int jobRoom = colWidth() - 9;
+            if (jobIcon != null) {
+                TownIcons.drawSmall(g, jobIcon, jobX + 3, top + (ROW - TownIcons.SMALL_SIZE) / 2);
+                jobRoom -= TownIcons.SMALL_SIZE + 1;
+                text(g, profession(m), jobX + TownIcons.SMALL_SIZE + 1, top, jobRoom, INVENTORY.muted());
+            } else {
+                text(g, profession(m), jobX, top, jobRoom, INVENTORY.muted());
+            }
+            if (i == hover && (font.width(m.name()) > colWidth() - 9 || font.width(profession(m)) > jobRoom)) {
                 tooltip = Component.literal(m.name() + " · " + profession(m));
             }
         }
@@ -191,7 +204,13 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
         if(source!=null){
             ResidentPortrait.drawFace(g,source.skinId(),x+53,y+110,16);
             g.drawString(font,fit(source.name(),116),x+76,y+110,ink,false);
-            g.drawString(font,fit(profession(source),116),x+76,y+126,muted,false);
+            var authorIcon = TownIcons.small(source.professionId());
+            int authorJobX = x + 76;
+            if (authorIcon != null) {
+                TownIcons.drawSmall(g, authorIcon, authorJobX, y + 127);
+                authorJobX += TownIcons.SMALL_SIZE + 2;
+            }
+            g.drawString(font,fit(profession(source),x+192-authorJobX),authorJobX,y+126,muted,false);
             if(mx>=x+53&&mx<x+191&&my>=y+108&&my<y+137&&font.width(source.name())>116)tip=Component.literal(source.name());
         }
         g.drawString(font,title,x+226,y+48,ink,false);
@@ -212,8 +231,16 @@ abstract class ResidentPicker extends Screen implements ResidentReturn.Source {
             ResidentPortrait.drawFace(g,m.skinId(),x+229,top+4,10);
             String job=profession(m);
             g.drawString(font,fit(m.name(),87),x+244,top+5,ink,false);
-            g.drawString(font,fit(job,70),x+337,top+5,muted,false);
-            if(i==hover&&(font.width(m.name())>87||font.width(job)>70))tip=Component.literal(m.name()+" · "+job);
+            var jobIcon = TownIcons.small(m.professionId());
+            int jobRoom = 70;
+            if (jobIcon != null) {
+                TownIcons.drawSmall(g, jobIcon, x + 337, top + (rowHeight() - TownIcons.SMALL_SIZE) / 2);
+                jobRoom -= TownIcons.SMALL_SIZE + 2;
+                g.drawString(font,fit(job,jobRoom),x+337+TownIcons.SMALL_SIZE+2,top+5,muted,false);
+            } else {
+                g.drawString(font,fit(job,jobRoom),x+337,top+5,muted,false);
+            }
+            if(i==hover&&(font.width(m.name())>87||font.width(job)>jobRoom))tip=Component.literal(m.name()+" · "+job);
         }
         if(entries.size()>VISIBLE)JournalArt.scroll(g,railX(),bar(entries.size()));
         if(entries.isEmpty() && (!loading || loadingHint.visible())) g.drawWordWrap(font,Component.translatable(loading?"gui.bmfstown.handbook.loading":"gui.bmfstown.practice.empty"),x+229,y+100,178,muted);

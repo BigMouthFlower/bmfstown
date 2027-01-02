@@ -5,7 +5,7 @@ import net.minecraft.server.level.ServerLevel;
 
 /** Ephemeral activity signals; no activity is selected, advanced or credited here. */
 public enum LeisureIcon {
-    WALK, PAIR, OUTING, WAIT, FIRE, DRINK, LOUNGE, READ, STUDY, TEACH, LEARN, PLAZA, SPAR, WATCH, PET, SHELTER, PREPARE;
+    WALK, PAIR, OUTING, WAIT, FIRE, DRINK, LOUNGE, READ, STUDY, TEACH, LEARN, PLAZA, SPAR, WATCH, PET, SHELTER, PREPARE, COLLECT, EAT;
 
     private static final LeisureIcon[] ALL = values();
 

@@ -5,6 +5,7 @@ import com.bmf.bmfstown.client.ui.UiScroll;
 import com.bmf.bmfstown.client.ui.RegisterArt;
 import com.bmf.bmfstown.client.ui.JournalArt;
 import com.bmf.bmfstown.client.ui.UiButton;
+import com.bmf.bmfstown.client.ui.TownIcons;
 import static com.bmf.bmfstown.client.ui.UiTheme.PAPER;
 import com.bmf.bmfstown.entity.profile.WorkshopCrafts;
 import com.bmf.bmfstown.entity.profile.ProfessionType;
@@ -461,6 +462,18 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
     private final class LedgerControl extends Button {
         private final String role;
         LedgerControl(Button.Builder builder, String role) { super(builder); this.role = role; }
+        private ProfessionType tabProfession() {
+            return switch (role) {
+                case "kind.workshop" -> ProfessionType.WORKER;
+                case "kind.alchemy" -> ProfessionType.ALCHEMIST;
+                case "kind.fireworks" -> ProfessionType.FIREWORKSMAN;
+                case "kind.scholar" -> ProfessionType.SCHOLAR;
+                case "kind.smith" -> ProfessionType.BLACKSMITH;
+                case "kind.farm" -> ProfessionType.FARMER;
+                case "kind.chef" -> ProfessionType.CHEF;
+                default -> null;
+            };
+        }
         @Override protected void renderWidget(GuiGraphics g, int mx, int my, float tick) {
             int x = getX(), y = getY(), w = getWidth(), h = getHeight();
             boolean over = active && isHoveredOrFocused();
@@ -478,7 +491,18 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 };
                 PAPER.tab(g, x, y, w, h, over, chosen);
                 if (chosen) g.fill(x + 1, y, x + w - 1, y + 2, 0xff386657);
-                UiButton.caption(g, font, this, PAPER.ink());
+                var icon = TownIcons.small(tabProfession());
+                int labelW = font.width(getMessage());
+                if (icon != null && labelW + TownIcons.SMALL_SIZE + 2 <= w - 4) {
+                    // Only spend tab width on the profession icon when the label still fits without scrolling.
+                    int contentW = labelW + TownIcons.SMALL_SIZE + 2;
+                    int ix = x + (w - contentW) / 2;
+                    TownIcons.drawSmall(g, icon, ix, y + (h - TownIcons.SMALL_SIZE) / 2);
+                    g.drawString(font, getMessage(), ix + TownIcons.SMALL_SIZE + 2,
+                            y + (h - font.lineHeight) / 2 + 1, PAPER.ink(), false);
+                } else {
+                    UiButton.caption(g, font, this, PAPER.ink());
+                }
             } else {
                 boolean positive = role.equals("new") || role.equals("submit");
                 boolean negative = role.equals("cancel") || role.equals("remove");
@@ -1512,7 +1536,13 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             int y = start - detailScroll;
             ItemStack icon = binding ? new ItemStack(net.minecraft.world.item.Items.BOOK) : stack(row.getString("Product"));
             gfx.renderItem(icon, x + 1, y + 1);
-            drawFitted(gfx, heading, x + 21, textW - 21, y + 5, HEADING, false);
+            int headX = x + 21, headW = textW - 21;
+            if (binding && row.getBoolean("Scholar")) {
+                TownIcons.drawSmall(gfx, TownIcons.small(ProfessionType.SCHOLAR), headX, y + 4);
+                headX += TownIcons.SMALL_SIZE + 2;
+                headW -= TownIcons.SMALL_SIZE + 2;
+            }
+            drawFitted(gfx, heading, headX, headW, y + 5, HEADING, false);
             if (!binding) {
                 int target = row.getInt("Target"), current = row.getInt(automatic ? "Stock" : "Delivered");
                 meter(gfx, x + 1, y + 21, textW - 1, 4, current, target, rowColor(row));

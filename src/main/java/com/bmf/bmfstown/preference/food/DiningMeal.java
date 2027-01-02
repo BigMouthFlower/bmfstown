@@ -315,6 +315,10 @@ public final class DiningMeal {
             mounted.ping();
             return false;
         }
+        if (phase == Phase.CHAIR) {
+            // Carrying the already collected portion to the seat keeps the collection icon, not a new pickup.
+            com.bmf.bmfstown.leisure.LeisureIcon.COLLECT.signal(r);
+        }
         if (now % 5 != 0) return true;
         var z =
                 t.zones(TownWandMode.DINING).stream()
@@ -380,6 +384,8 @@ public final class DiningMeal {
             }
             inv.setItem(slot, portion);
             c.setChanged();
+            // Only a real hand-off from the serving counter counts as collecting the meal.
+            com.bmf.bmfstown.leisure.LeisureIcon.COLLECT.signal(r);
             phase = Phase.CHAIR;
             claims(l).put(chair, new Claim(r.getUUID(), deadline, box, ItemStack.EMPTY));
             if (!walk(r, chair, 1.8)) {
