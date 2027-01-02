@@ -33,6 +33,30 @@ public final class TownProduction extends SavedData {
     private final Map<UUID, StockPass> stockPasses = new LinkedHashMap<>();
     private final Map<UUID, Map<String, Integer>> lastStock = new LinkedHashMap<>();
     private int nextTown;
+    private transient java.lang.ref.WeakReference<ServerLevel> noticeLevel;
+
+    @Nullable
+    private ServerLevel noticeLevel() {
+        return noticeLevel == null ? null : noticeLevel.get();
+    }
+
+    @Nullable
+    private UUID townOf(Order order) {
+        for (Map.Entry<UUID, Queue> e : towns.entrySet()) {
+            if (e.getValue().orders.contains(order)) return e.getKey();
+        }
+        return null;
+    }
+
+    private void afterDeliver(Order order, int beforeRemaining) {
+        ServerLevel level = noticeLevel();
+        UUID town = townOf(order);
+        if (level == null || town == null) return;
+        com.bmf.bmfstown.notice.NoticeSources.orderCleared(order);
+        if (beforeRemaining > 0 && order.remaining() == 0 && !order.cancelled && !order.stockCovered) {
+            com.bmf.bmfstown.notice.NoticeSources.orderCompleted(level, town, order);
+        }
+    }
 
     private static final class Queue {
         final List<Order> orders = new ArrayList<>();
@@ -94,8 +118,10 @@ public final class TownProduction extends SavedData {
     }
 
     public static TownProduction get(ServerLevel level) {
-        return level.getServer().overworld().getDataStorage().computeIfAbsent(
+        TownProduction data = level.getServer().overworld().getDataStorage().computeIfAbsent(
                 new Factory<>(TownProduction::new, TownProduction::load), "bmfstown_production");
+        data.noticeLevel = new java.lang.ref.WeakReference<>(level);
+        return data;
     }
 
     public static ProfessionType professionFor(String product) {
@@ -247,6 +273,8 @@ public final class TownProduction extends SavedData {
                 order.blocked = "";
                 order.blockedReason = null;
                 setDirty();
+                // 只认领名额不算阻塞解除：通知状态由实际开工/交付/清障清除，
+                // 否则“认领后立刻失败并释放”会让同一条受阻通知每轮重发。
                 return order;
             }
         }
@@ -260,11 +288,21 @@ public final class TownProduction extends SavedData {
     public void report(Order order, String state, @Nullable Component reason) {
         order.blocked = state == null ? "" : state;
         order.blockedReason = reason;
+        ServerLevel level = noticeLevel();
+        UUID town = townOf(order);
+        if (level != null && town != null) {
+            com.bmf.bmfstown.notice.NoticeSources.orderReported(level, town, order, state, reason);
+        }
     }
 
     public void clearReport(Order order) {
         order.blocked = "";
         order.blockedReason = null;
+        ServerLevel level = noticeLevel();
+        UUID town = townOf(order);
+        if (level != null && town != null) {
+            com.bmf.bmfstown.notice.NoticeSources.orderCleared(order);
+        }
     }
 
     /** A real departure or role change releases only the reservation, never items in the world or backpack. */
@@ -282,6 +320,7 @@ public final class TownProduction extends SavedData {
     }
 
     public void deliver(Order order, UUID worker, int count) {
+        int beforeRemaining = order.remaining();
         Claim claim = order.claims.get(worker);
         if (count > 0 && claim != null) {
             if(livelihood(professionFor(order.product))){
@@ -291,7 +330,9 @@ public final class TownProduction extends SavedData {
                 int outstanding=claim.amount()-credit;
                 if(outstanding==0)order.claims.remove(worker);
                 else order.claims.put(worker,new Claim(claim.name(),outstanding,Math.max(0,claim.staged()-credit)));
-                order.blocked="";order.blockedReason=null;setDirty();return;
+                order.blocked="";order.blockedReason=null;setDirty();
+                afterDeliver(order, beforeRemaining);
+                return;
             }
             order.delivered += count;
             order.claims.put(worker, new Claim(claim.name(), Math.max(0, claim.amount() - count),
@@ -299,6 +340,7 @@ public final class TownProduction extends SavedData {
             order.blocked = "";
             order.blockedReason = null;
             setDirty();
+            afterDeliver(order, beforeRemaining);
         }
     }
 
@@ -320,6 +362,9 @@ public final class TownProduction extends SavedData {
         order.blockedReason = null;
         trim(queue(town));
         setDirty();
+        if (noticeLevel() != null) {
+            com.bmf.bmfstown.notice.NoticeSources.orderCleared(order);
+        }
         return true;
     }
 
@@ -416,6 +461,9 @@ public final class TownProduction extends SavedData {
         if (active.stockCovered) {
             active.blocked = "";
             active.blockedReason = null;
+            if (noticeLevel() != null) {
+                com.bmf.bmfstown.notice.NoticeSources.orderCleared(active);
+            }
         }
         int allowance = Math.max(0, needed - active.claims.values().stream().mapToInt(Claim::staged).sum());
         for (var entry : active.claims.entrySet()) {

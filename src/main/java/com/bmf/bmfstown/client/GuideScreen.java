@@ -103,7 +103,14 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
         super(Component.translatable("gui.bmfstown.guide.title"));
         this.parent = parent;
         this.previous = previous;
-        this.openEntry = entryId;
+        GuideCollection.Entry collected = GuideCollection.entry(entryId);
+        if (collected != null && GuideCatalog.entry(entryId) == null) {
+            collectionMode = true;
+            selectedGroup = collected.group();
+            openCollectionEntry = entryId;
+        } else {
+            this.openEntry = entryId;
+        }
         this.directOpen = entryId != null;
     }
 
@@ -138,10 +145,12 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
             directOpen = false;
             detailScroll = 0;
         }
-        if (openCollectionEntry != null) {
+        if (openCollectionEntry != null && GuideClient.synced()) {
             GuideCollection.Entry collected = GuideCollection.entry(openCollectionEntry);
             if (collected == null || !GuideClient.collectionVisible(collected)) {
                 openCollectionEntry = null;
+                directOpen = false;
+                selectedGroup = null;
                 detailScroll = 0;
                 detailLines = List.of();
                 detailLineColors = List.of();
@@ -705,6 +714,10 @@ public class GuideScreen extends Screen implements ResidentReturn.Source, UiNavi
     public void onClose() {
         if (previous != null && directOpen) {
             requestReturn();
+            return;
+        }
+        if (directOpen && openCollectionEntry != null) {
+            closeScreen();
             return;
         }
         if (openCollectionEntry != null) {

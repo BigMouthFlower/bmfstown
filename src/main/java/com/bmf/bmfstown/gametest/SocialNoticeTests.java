@@ -28,12 +28,14 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public final class SocialNoticeTests {
     private static final class Listener extends FakePlayer {
+        final ServerLevel level;
         int meetings;
-        int friendships;
+        int chatFriendships;
         int chimes;
 
         Listener(ServerLevel level, String name, BlockPos pos) {
             super(level, new GameProfile(UUID.randomUUID(), name));
+            this.level = level;
             setPos(pos.getBottomCenter());
         }
 
@@ -43,10 +45,7 @@ public final class SocialNoticeTests {
             String message = text.getString();
             if (message.contains("初次相识")) meetings++;
             if (text.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents notice
-                    && notice.getKey().equals("chronicle.bmfstown.local.friendship")
-                    && notice.getArgs().length == 2
-                    && !String.valueOf(notice.getArgs()[0]).isBlank()
-                    && !String.valueOf(notice.getArgs()[1]).isBlank()) friendships++;
+                    && notice.getKey().equals("chronicle.bmfstown.local.friendship")) chatFriendships++;
         }
 
         @Override
@@ -54,9 +53,26 @@ public final class SocialNoticeTests {
             if (sound == SoundEvents.EXPERIENCE_ORB_PICKUP && source == SoundSource.PLAYERS) chimes++;
         }
 
+        /** 结友公告已迁移到通知：只认发给本人的社交类结友记录，且名字参数非空。 */
+        int friendships() {
+            int n = 0;
+            for (var r : NoticeTests.records(level, getUUID())) {
+                if (r.category != com.bmf.bmfstown.notice.NoticeCategory.SOCIAL) continue;
+                var text = r.text;
+                if (text.kind() == com.bmf.bmfstown.notice.NoticeNode.Kind.TRANS
+                        && text.key().equals("chronicle.bmfstown.local.friendship")
+                        && text.children().size() == 2
+                        && !text.children().get(0).text().isBlank()
+                        && !text.children().get(1).text().isBlank()) n++;
+            }
+            return n;
+        }
+
         void check(GameTestHelper h, int first, int friends) {
-            h.assertTrue(meetings == first && friendships == friends && chimes == first + friends,
-                    getGameProfile().getName() + " 相识/结友/提示音=" + meetings + "/" + friendships + "/" + chimes);
+            h.assertTrue(meetings == first && chatFriendships == 0 && friendships() == friends
+                            && chimes == first + friends,
+                    getGameProfile().getName() + " 相识/结友通知/聊天旧入口/提示音=" + meetings + "/"
+                            + friendships() + "/" + chatFriendships + "/" + chimes);
         }
     }
 
@@ -102,7 +118,10 @@ public final class SocialNoticeTests {
             for (int day = 2; day <= 5; day++) data.record(level, a, b, day);
             audience.forEach(player -> player.check(h, 0, 0));
             data.record(level, b, a, 6, true);
-            audience.forEach(player -> player.check(h, 0, 1));
+            owner.check(h, 0, 1);
+            member.check(h, 0, 1);
+            both.check(h, 0, 1);
+            visitor.check(h, 0, 0);
             unrelated.check(h, 0, 0);
 
             // 读回已结友的关系；再用独立空账本反序重放跨线，单验镇史键对公告的保护。
@@ -114,7 +133,10 @@ public final class SocialNoticeTests {
             for (int day = 1; day <= 5; day++) replay.record(level, b, a, day);
             replay.record(level, a, b, 6, true);
             h.assertTrue(replay.areFriends(a.getUUID(), b.getUUID()), "反序重放确实达到结友条件");
-            audience.forEach(player -> player.check(h, 0, 1));
+            owner.check(h, 0, 1);
+            member.check(h, 0, 1);
+            both.check(h, 0, 1);
+            visitor.check(h, 0, 0);
             unrelated.check(h, 0, 0);
             h.assertTrue(Chronicle.entries(level, town.id()).size() == 2
                     && Chronicle.testOnlyHasAfterReload(level, town.id(), firstKey)

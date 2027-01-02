@@ -80,6 +80,9 @@ public final class WaterEscapeTests {
                     y<=3 ? x>=10?Blocks.STONE:Blocks.WATER : Blocks.AIR);
         }
         var r=h.spawn(ModEntities.RESIDENT.get(),new BlockPos(2,1,5));
+        // Pin a non-teleporting trait so the route exercises real swimming and
+        // landfall instead of being cut short by a random 末影步 blink.
+        r.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.WALRUS);
         r.setAirSupply(100);
         final double[] first={Double.NaN,0}; final boolean[] breaths={false};
         var shore=h.absolutePos(new BlockPos(10,4,5));

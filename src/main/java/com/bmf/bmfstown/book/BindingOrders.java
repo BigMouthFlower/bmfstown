@@ -758,10 +758,10 @@ public final class BindingOrders extends SavedData {
         ServerPlayer owner = level.getServer().getPlayerList().getPlayer(order.owner);
         if (owner != null && owner.isAlive() && !owner.isRemoved()) {
             if (!returnOrderContents(owner, order)) {
-                owner.displayClientMessage(Component.translatable("gui.bmfstown.binding.result.full"), false);
+                com.bmf.bmfstown.notice.NoticeSources.bindingResult(level, owner.getUUID(), town.id(), true);
                 return true;
             }
-            owner.displayClientMessage(Component.translatable("gui.bmfstown.binding.delivered"), false);
+            com.bmf.bmfstown.notice.NoticeSources.bindingResult(level, owner.getUUID(), town.id(), false);
             data.orders.remove(order);
             setDirty();
         }

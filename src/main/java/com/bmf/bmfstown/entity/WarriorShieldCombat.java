@@ -235,7 +235,8 @@ final class WarriorShieldCombat {
      * 原版 {@code blockedByShield} 的 0.5 击退之后，额外施加原版
      * 击退 I 等效强度 0.5。
      */
-    static void onBlock(Resident resident, LivingEntity attacker) {
+    /** @return true only when this block actually disabled the shield (axe contact). */
+    static boolean onBlock(Resident resident, LivingEntity attacker) {
         long now = resident.level().getGameTime();
 
         if (activeBook(resident) == ShieldBook.FORMATION) {
@@ -252,7 +253,9 @@ final class WarriorShieldCombat {
             state.shieldDisabledUntil = now + AXE_DISABLE_TICKS;
             resident.stopUsingItem();
             resident.level().broadcastEntityEvent(resident, (byte) 30);
+            return true;
         }
+        return false;
     }
 
     /** 死亡/卸载时立即结束盾牌使用，避免尸体或实体移除后残留格挡状态。 */
@@ -589,7 +592,7 @@ final class WarriorShieldCombat {
             Resident resident = (Resident) this.mob;
             if (activeBook(resident) == ShieldBook.FORMATION) {
                 if (hasUsableShield(resident, resident.level().getGameTime())) {
-                    if (guardAlly(resident)) return;
+                    if (guardAlly(resident)) { CombatSignals.cancel(resident); return; }
                 } else if (ward != null) {
                     // 清除护卫寻路，允许原版近战 Goal 重新追击目标。
                     ward = null;
@@ -634,6 +637,7 @@ final class WarriorShieldCombat {
 
         @Override
         public void stop() {
+            CombatSignals.cancel((Resident)this.mob);
             super.stop();
             ward = null;
             nextWardSearch = nextEscortPath = 0;
@@ -642,12 +646,21 @@ final class WarriorShieldCombat {
         @Override
         public void checkAndPerformAttack(LivingEntity target) {
             // 先走原版 canPerformAttack：冷却、近战距离、视线任一不满足就保持原行为。
+            Resident resident = (Resident) this.mob;
             if (!this.canPerformAttack(target)) {
+                int left = cooldownTicks(); // already decremented by the original goal this tick
+                if (left > 0 && left <= 12 && target == resident.getTarget() && target.isAlive()
+                        && !resident.isSleeping() && resident.isWithinMeleeAttackRange(target)
+                        && resident.getSensing().hasLineOfSight(target)
+                        && (!resident.isUsingItem() || isShield(resident.getUseItem())
+                            && activeBook(resident) == ShieldBook.SWORD_AND_SHIELD)) {
+                    CombatSignals.prepare(resident, target, left);
+                } else CombatSignals.cancel(resident);
                 return;
             }
-            Resident resident = (Resident) this.mob;
             if (WarriorShieldCombat.suppressesMelee(resident, target)) {
                 // 被策略拦下：不 resetAttackCooldown，不挥击，不结算伤害。
+                CombatSignals.cancel(resident);
                 WarriorShieldCombat.holdForMelee(resident, target);
                 return;
             }

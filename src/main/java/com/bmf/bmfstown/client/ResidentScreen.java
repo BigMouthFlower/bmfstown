@@ -117,8 +117,19 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     @Override
     public void onClose() {
         if (active().back()) return;
-        if (minecraft == null || minecraft.player == null || minecraft.level == null
-                || (picker == null && squadDesk == null && originMode != 1)) {
+        if (minecraft == null || minecraft.player == null || minecraft.level == null) {
+            super.onClose();
+            return;
+        }
+        if (picker == null && squadDesk == null && originMode != 1) {
+            if (com.bmf.bmfstown.client.notice.ClientNotices.hasResidentNoticeReturn()) {
+                final Screen back = com.bmf.bmfstown.client.notice.ClientNotices.takeResidentNoticeReturn();
+                com.bmf.bmfstown.client.ui.CursorHandoff.run(() -> {
+                    super.onClose();
+                    minecraft.setScreen(new NoticeScreen(back));
+                });
+                return;
+            }
             super.onClose();
             return;
         }
@@ -176,7 +187,9 @@ public class ResidentScreen extends AbstractContainerScreen<ResidentMenu> implem
     private static final int[] COMPACT = {0,1,2,3,4,5,6,11,7,8,9,10,12};
     private int columns(int row) { return row==0 ? 7 : COMPACT.length-7; }
     private String backCaption() {
-        boolean hasParent = picker != null || squadDesk != null || originMode == 1 || storyPanel() != null || active().modal();
+        boolean hasParent = picker != null || squadDesk != null || originMode == 1
+                || com.bmf.bmfstown.client.notice.ClientNotices.hasResidentNoticeReturn()
+                || storyPanel() != null || active().modal();
         return I18n.get(hasParent ? "gui.back" : "mason.bmfstown.decoration.close");
     }
     private int compactIndex(double mx, double my) {

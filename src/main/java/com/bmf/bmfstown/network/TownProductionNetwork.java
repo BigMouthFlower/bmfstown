@@ -6,6 +6,7 @@ import com.bmf.bmfstown.entity.profile.ProfessionType;
 import com.bmf.bmfstown.entity.profile.WorkshopCrafts;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownProduction;
+import com.bmf.bmfstown.town.TownSaveData;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -15,10 +16,12 @@ import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
+import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -26,6 +29,8 @@ import java.util.WeakHashMap;
 
 public final class TownProductionNetwork {
     private static final Map<ServerPlayer, PlanningSession> SESSIONS = new WeakHashMap<>();
+    /** 通知直开生产页的会话句柄；书桌句柄为递减负整数，不会与之冲突。 */
+    public static final int NOTICE_HANDLE = Integer.MIN_VALUE;
 
     record PlanningSession(UUID bookkeeper, UUID town, BlockPos openedAt, int handle) {
         PlanningSession(UUID bookkeeper, UUID town, BlockPos openedAt) {
@@ -74,6 +79,12 @@ public final class TownProductionNetwork {
     static Town bindingTown(ServerPlayer player, int handle) {
         PlanningSession session = SESSIONS.get(player);
         if (PERSONAL.containsKey(player) || session == null || session.handle() != handle) return null;
+        if (handle == NOTICE_HANDLE) {
+            // 通知直达只证明管理权限与同维度，不要求书桌、职员在旁或手持手册。
+            Town town = TownSaveData.get(player.serverLevel()).findTown(session.town());
+            return town != null && town.dimension().equals(player.serverLevel().dimension().location().toString())
+                    && town.canManage(player) ? town : null;
+        }
         if (handle < 0) {
             var access = BookkeepingDesk.resolve(player, handle);
             return access != null && session.bookkeeper().equals(access.clerkId())
@@ -130,16 +141,17 @@ public final class TownProductionNetwork {
             if (!(context.player() instanceof ServerPlayer player)) {
                 return;
             }
-            boolean opening = message.action().equals("open");
+            boolean notice = message.entity() == NOTICE_HANDLE;
+            boolean opening = message.action().equals("open") || message.action().equals("openNotice");
             boolean toggling = message.action().equals("toggle");
-            boolean desk = message.entity() < 0;
+            boolean desk = message.entity() < 0 && !notice;
             BookkeepingDesk.Access access = desk ? BookkeepingDesk.resolve(player, message.entity()) : null;
-            Resident resident = desk ? null : player.serverLevel().getEntity(message.entity()) instanceof Resident r ? r : null;
-            if (desk ? access == null || toggling : resident == null || !resident.isAlive()) {
+            Resident resident = desk || notice ? null : player.serverLevel().getEntity(message.entity()) instanceof Resident r ? r : null;
+            if (desk ? access == null || toggling : notice ? toggling : resident == null || !resident.isAlive()) {
                 reject(player, message, "unavailable");
                 return;
             }
-            Town town = desk ? access.town() : resident.boundTown();
+            Town town = desk ? access.town() : notice ? noticeTown(player, message) : resident.boundTown();
             if (town == null) {
                 reject(player, message, "unavailable");
                 return;
@@ -156,12 +168,12 @@ public final class TownProductionNetwork {
             }
             // Common desk/handbook/NPC handles are revalidated by the originating authority above.
             // The legacy entity route still requires its own open planning view.
-            boolean personal=!desk && TownProduction.livelihood(resident.getProfession()) && town.id().equals(resident.getIdentity().townId())
+            boolean personal=!desk && !notice && TownProduction.livelihood(resident.getProfession()) && town.id().equals(resident.getIdentity().townId())
                     && !resident.getIdentity().isForeignVisitor();
             // A handbook opened through a real ResidentMenu may legitimately be remote.
             // A local packet cannot invent that route: canReadLedger checks the actual
             // menu owner, same live loaded entity and handbook management permission.
-            if(!desk && !personal && opening && player.distanceToSqr(resident)>64){
+            if(!desk && !notice && !personal && opening && player.distanceToSqr(resident)>64){
                 reject(player,message,"approach");return;
             }
             if (personal && ((!opening && player.containerMenu!=player.inventoryMenu)
@@ -169,17 +181,18 @@ public final class TownProductionNetwork {
                     || (opening && !(player.containerMenu instanceof com.bmf.bmfstown.menu.ResidentMenu menu && menu.canReadLedger(player,resident) && menu.getCarried().isEmpty())))) {
                 reject(player,message,"permission");return;
             }
-            if (!desk && !personal && resident.getIdentity().profession() != ProfessionType.BOOKKEEPER) {
+            if (!desk && !notice && !personal && resident.getIdentity().profession() != ProfessionType.BOOKKEEPER) {
                 reject(player, message, "unavailable");
                 return;
             }
             if (opening) {
-                beginPlanning(player,desk ? access.clerkId() : resident.getUUID(),town,message.entity());
+                beginPlanning(player,desk ? access.clerkId() : notice ? null : resident.getUUID(),town,message.entity());
                 if (personal) PERSONAL.put(player,resident.getProfession());
             } else {
                 PlanningSession session = SESSIONS.get(player);
                 if ((personal ? PERSONAL.get(player)!=resident.getProfession() : PERSONAL.containsKey(player)) || session == null || session.handle() != message.entity() || (desk
                         ? !session.bookkeeper().equals(access.clerkId()) || !session.town().equals(town.id())
+                        : notice ? !session.town().equals(town.id())
                         : !session.allows(player, resident, town))) {
                     reject(player, message, "unavailable");
                     return;
@@ -199,9 +212,9 @@ public final class TownProductionNetwork {
             var plans = TownProduction.get(level);
             UUID townId = town.id();
             // A remote configuration change is not an AI work heartbeat for an unloaded resident.
-            if (!desk && !personal) plans.reportBookkeeper(townId, level.getGameTime());
+            if (!desk && !personal && !notice) plans.reportBookkeeper(townId, level.getGameTime());
             List<String> products = switch (message.action()) {
-                case "open", "add", "rule", "supplyPreview", "supply" -> personal ||
+                case "open", "openNotice", "add", "rule", "supplyPreview", "supply" -> personal ||
                         ((message.action().equals("add")||message.action().equals("rule")) && TownProduction.professionFor(message.key())!=ProfessionType.WORKER) ? List.of() : WorkshopCrafts.catalog(level.getServer().getRecipeManager(), level.registryAccess()).stream()
                     .map(craft -> WorkshopCrafts.keyOf(craft.result())).distinct().toList();
                 default -> List.of();
@@ -222,7 +235,7 @@ public final class TownProductionNetwork {
                 default -> false;
             };
             boolean applied = switch (message.action()) {
-                case "open", "read" -> true;
+                case "open", "openNotice", "read" -> true;
                 case "supplyPreview", "supply" -> ArmorySupply.process(level,town,plans,products,
                         message.action().equals("supply"),message.key(),data);
                 case "add" -> {
@@ -267,8 +280,12 @@ public final class TownProductionNetwork {
             data.putUUID("TownId", townId);
             data.putBoolean("Rejected", !applied);
             data.putString("Reply", message.action());
-            data.putString("Product", message.key());
-            if (message.action().equals("open")) {
+            data.putString("Product", notice && opening ? noticeToken(message.key()) : message.key());
+            if (notice && opening) {
+                UUID savedOrder = noticeOrder(message.key());
+                if (savedOrder != null) data.putUUID("SavedOrder", savedOrder);
+            }
+            if (opening) {
                 ListTag catalog = new ListTag();
                 java.util.stream.Stream.of(personal?List.<String>of():products,farm,cook).flatMap(List::stream).forEach(product -> catalog.add(net.minecraft.nbt.StringTag.valueOf(product)));
                 data.put("Catalog", catalog);
@@ -359,8 +376,45 @@ public final class TownProductionNetwork {
                 }
             }
             data.put("Rules", rules);
-            player.connection.send(new Snapshot(message.entity(), message.action().equals("open"), data));
+            player.connection.send(new Snapshot(message.entity(), opening, data));
         });
+    }
+
+    /** "token|townId|orderId" 中的回显令牌；打开握手按它匹配首个回复。 */
+    private static String noticeToken(String key) {
+        int split = key.indexOf('|');
+        return split < 0 ? key : key.substring(0, split);
+    }
+
+    @Nullable
+    private static UUID noticeOrder(String key) {
+        String[] fields = key.split("\\|", -1);
+        if (fields.length != 3) return null;
+        try {
+            UUID.fromString(fields[1]);
+            return UUID.fromString(fields[2]);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    /** 通知订单直达：从请求中重验城镇、同维度、管理权限与订单仍存在；后续操作仍走会话校验。 */
+    @Nullable
+    private static Town noticeTown(ServerPlayer player, Request message) {
+        if (!message.action().equals("openNotice")) return bindingTown(player, message.entity());
+        String[] fields = message.key().split("\\|", -1);
+        if (fields.length != 3) return null;
+        UUID townId, orderId;
+        try {
+            townId = UUID.fromString(fields[1]);
+            orderId = UUID.fromString(fields[2]);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+        ServerLevel level = player.serverLevel();
+        Town town = TownSaveData.get(level).findTown(townId);
+        if (town == null || !town.dimension().equals(level.dimension().location().toString())) return null;
+        return TownProduction.get(level).find(townId, orderId) == null ? null : town;
     }
 
     private static Component unavailableWorkforce(ProfessionType role, java.util.Set<ProfessionType> unloaded) {
@@ -390,9 +444,9 @@ public final class TownProductionNetwork {
             player.displayClientMessage(Component.translatable("gui.bmfstown.production." + reason), true);
             return;
         }
-        if(message.action().equals("open")){
+        if(message.action().equals("open") || message.action().equals("openNotice")){
             var denied=new CompoundTag();
-            denied.putString("Product",message.key());
+            denied.putString("Product",message.action().equals("openNotice") ? noticeToken(message.key()) : message.key());
             denied.putString("Error",reason);
             denied.putBoolean("Rejected",true);
             player.connection.send(new Snapshot(message.entity(),true,denied));return;

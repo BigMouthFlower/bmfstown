@@ -40,8 +40,8 @@ import java.util.function.Predicate;
  *       不丢不刷；归还自带开盖→倒货→延迟关盖表演）、
  *       {@link #stowOrDrop}（背包兜底再满掉脚边）、{@link #isPersonal}
  *       （私人物品过滤器：食物/书不归公）；</li>
- *   <li><b>缺料播报</b>：{@link #shortage}（16 格 actionbar + 30 秒节流，
- *       #37 口径）、{@link #label}（"展示名×缺口"一段）。</li>
+ *   <li><b>缺料播报</b>：已迁至城镇通知，由 {@link WorkReasons} 在真实尝试失败时记录；本类保留
+ *       {@link #label}（"展示名×缺口"一段）。</li>
  * </ol>
  *
  * <h2>开容器表演</h2>
@@ -51,14 +51,6 @@ import java.util.function.Predicate;
  * {@link Resident#containerFxOpenThenClose} 开盖后由实体心跳延迟代发关盖。
  */
 public final class JobKit {
-
-    /** 缺料播报节流：30 秒一次（炼金/酒保既有口径）。 */
-    private static final long SHORTAGE_THROTTLE_MS = 30_000L;
-    /** 播报半径 16 格（平方距离）。 */
-    private static final double ANNOUNCE_RANGE_SQR = 256.0D;
-
-    /** 每镇民一条播报节流游标。 */
-    private static final Map<UUID, Long> LAST_SHORTAGE_MS = new HashMap<>();
 
     private JobKit() {
     }
@@ -373,7 +365,7 @@ public final class JobKit {
     }
 
     // ==========================================================
-    //  3. 缺料播报（#37 口径：点名缺什么）
+    //  3. 缺料通知（已迁至城镇通知事件）
     // ==========================================================
 
     /** "展示名×缺口" 一段（拼句用）。 */
@@ -381,22 +373,7 @@ public final class JobKit {
         return sample.getHoverName().getString() + "×" + gap;
     }
 
-    /**
-     * 缺料播报：16 格内玩家 actionbar，30 秒节流（每镇民独立游标）。
-     * 消息文本由调用方组（各职业自己的 lang 键），本方法只管半径/节流/展示。
-     */
+    /** 旧快捷栏播报入口，已停用；缺料提示改由 WorkReasons 记录的城镇通知事件承担。 */
     public static void shortage(ServerLevel level, Resident who, Component msg) {
-        long now = System.currentTimeMillis();
-        Long last = LAST_SHORTAGE_MS.get(who.getUUID());
-        if (last != null && now - last < SHORTAGE_THROTTLE_MS) {
-            return;
-        }
-        LAST_SHORTAGE_MS.put(who.getUUID(), now);
-        for (var p : level.players()) {
-            if (p instanceof net.minecraft.server.level.ServerPlayer sp
-                    && sp.distanceToSqr(who) < ANNOUNCE_RANGE_SQR) {
-                sp.displayClientMessage(msg, true);
-            }
-        }
     }
 }

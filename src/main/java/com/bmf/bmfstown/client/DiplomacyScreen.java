@@ -35,6 +35,8 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
     private static final UiTheme THEME = UiTheme.PAPER;
     private final TownHandbookClient.TownView town;
     private final TownHandbookScreen parent;
+    private final Screen noticeBack;
+    private final boolean fromNotice;
     private boolean paging() {
         if (response == null || !response.allowed() || response.pages() <= 1) return false;
         int first = history && !milestones ? Math.max(0, historyStart) : 0;
@@ -99,10 +101,26 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
     }
 
     public DiplomacyScreen(TownHandbookClient.TownView town, TownHandbookScreen parent) {
+        this(town, parent, null, false, null, null);
+    }
+
+    private DiplomacyScreen(TownHandbookClient.TownView town, TownHandbookScreen parent, Screen noticeBack,
+                            boolean fromNotice, UUID foreignId, String foreignName) {
         super(tr("title"));
         this.parent = parent;
+        this.noticeBack = noticeBack;
+        this.fromNotice = fromNotice;
         this.town = town;
+        this.foreignId = foreignId;
+        this.foreignName = foreignName;
+        this.selected = foreignId;
         begin();
+    }
+
+    /** 通知链接直达：可跳过名录直接打开外镇档案，关闭时回到通知屏并恢复浏览位置。 */
+    public static void openFromNotice(TownHandbookClient.TownView town, UUID factionId, String factionName, Screen noticeBack) {
+        if (town == null) return;
+        Minecraft.getInstance().setScreen(new DiplomacyScreen(town, null, noticeBack, true, factionId, factionName));
     }
 
     private static Component displayForeign(String name) {
@@ -264,7 +282,7 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
             if (chosen == null || chosen.id().equals(town.id())) minecraft.setScreen(this);
             else {
                 TownHandbookClient.rememberTown(chosen.id());
-                minecraft.setScreen(new DiplomacyScreen(chosen, parent));
+                minecraft.setScreen(new DiplomacyScreen(chosen, parent, noticeBack, fromNotice, null, null));
             }
         }));
     }
@@ -1129,12 +1147,17 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
         page = dossierPage; restoring = true; navigate();
     }
 
+    private void leaveToNotice() {
+        UiNavigation.back(minecraft, new NoticeScreen(noticeBack));
+    }
+
     @Override public void onClose() {
         if (milestones) {
             milestones = false; page = historyPage; restoring = true; navigate(); return;
         }
         if (history) { returnToDossier(); return; }
         if (foreignId != null) {
+            if (fromNotice) { leaveToNotice(); return; }
             foreignId = null;
             foreignName = null;
             page = listPage;
@@ -1142,6 +1165,7 @@ public final class DiplomacyScreen extends Screen implements UiNavigation.PaperN
             navigate(); // refresh permissions, but keep the previous local range, page and selected UUID
             return;
         }
+        if (fromNotice) { leaveToNotice(); return; }
         TownHandbookClient.rememberTown(town.id());
         UiNavigation.back(minecraft, parent == null ? new TownHandbookScreen() : parent);
     }

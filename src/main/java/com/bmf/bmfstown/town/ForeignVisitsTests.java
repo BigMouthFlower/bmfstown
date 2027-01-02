@@ -10,6 +10,10 @@ import com.bmf.bmfstown.entity.domain.EventSpecs;
 import com.bmf.bmfstown.entity.domain.EventType;
 import com.bmf.bmfstown.entity.domain.Identity;
 import com.bmf.bmfstown.entity.domain.ResidentSnapshot;
+import com.bmf.bmfstown.gametest.NoticeTests;
+import com.bmf.bmfstown.notice.NoticeActions;
+import com.bmf.bmfstown.notice.NoticeNode;
+import com.bmf.bmfstown.notice.NoticeRecord;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -1020,6 +1024,73 @@ public final class ForeignVisitsTests {
         helper.succeed();
     }
 
+    @GameTest(template = TEMPLATE, batch = "notice_foreign")
+    public static void visitArrivalNoticeLinksToKnownForeignDossier(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        ForeignVisitsData data = ForeignVisitsData.get(level);
+        Town host = town(helper);
+        TownSaveData towns = TownSaveData.get(level);
+        towns.add(host);
+        plaza(helper, host);
+        UUID source = UUID.randomUUID();
+        addFaction(data, level, source, "Foreign");
+        var geo = new ForeignGeography(host.dimension(), host.min().getX() + 3000, host.min().getZ(),
+                List.of(), List.of());
+        data.world.places.put(source, new ForeignWorld.Place(source, geo, 0, 0, 100, 0));
+        ForeignWorld.markKnown(data, host.id(), source, START);
+        var route = new ForeignVisitsData.Route(source, host.id());
+        var owner = viewer(level, host.min().above());
+        var member = viewer(level, host.min().above());
+        host.setOwnerId(owner.getUUID());
+        host.addMember(owner.getUUID(), "registered");
+        host.addMember(member.getUUID(), "member");
+        ForeignVisitsData.Visit visit = null;
+        try {
+            level.addNewPlayer(owner);
+            level.addNewPlayer(member);
+            visit = start(helper, data, host, route, START);
+            Resident guest = (Resident) level.getEntity(visit.remaining().keySet().iterator().next());
+            ForeignVisits.announce(guest, "arrived");
+            NoticeRecord arrival = NoticeTests.records(level, owner.getUUID()).stream()
+                    .filter(r -> NoticeTests.hasKey(r.text, "msg.bmfstown.foreign.arrived"))
+                    .findFirst().orElse(null);
+            helper.assertTrue(arrival != null, "真实来访到达写入贸易/迁徙通知");
+            int factionIndex = NoticeTests.linkIndex(arrival.text, NoticeNode.LinkType.FOREIGN);
+            helper.assertTrue(factionIndex >= 0, "来访通知把商团名做成外镇档案链接");
+            NoticeNode link = NoticeActions.linkAt(arrival.text, factionIndex);
+            helper.assertTrue(link != null && source.equals(link.refA()) && host.id().equals(link.refB()),
+                    "外镇档案链接携带商团与接待镇编号");
+            var opened = NoticeActions.activate(owner, arrival.id, factionIndex);
+            helper.assertTrue(opened.ok() && opened.message() == null && opened.waypoint() == null,
+                    "管理者点击来访通知外镇链接可直达已知外镇档案");
+            NoticeRecord memberArrival = NoticeTests.records(level, member.getUUID()).stream()
+                    .filter(r -> NoticeTests.hasKey(r.text, "msg.bmfstown.foreign.arrived"))
+                    .findFirst().orElse(null);
+            helper.assertTrue(memberArrival != null
+                            && NoticeTests.linkIndex(memberArrival.text, NoticeNode.LinkType.FOREIGN) >= 0
+                            && NoticeTests.linkIndex(memberArrival.text, NoticeNode.LinkType.FOREIGN) == factionIndex,
+                    "同一来访通知对每名成员使用一致的可点击外镇档案入口");
+            // 本模组成员即拥有档案查看权限；非成员根本不写入城镇通知，
+            // 点击重验的拒绝路径由 NoticeTests.activateRevalidatesAndWaypointsFollowLiveObjects 覆盖。
+            var openedMember = NoticeActions.activate(member, memberArrival.id, factionIndex);
+            helper.assertTrue(openedMember.ok() && openedMember.message() == null && openedMember.waypoint() == null,
+                    "普通成员点击来访通知外镇链接同样可打开档案");
+        } finally {
+            if (visit != null) {
+                discard(level, visit);
+                data.visits.remove(visit.id());
+            }
+            data.nextVisit.remove(route);
+            data.world.places.remove(source);
+            data.factions.remove(source);
+            data.world.discovered.remove(route);
+            towns.remove(host.id().toString(), null);
+            level.removePlayerImmediately(owner, Entity.RemovalReason.DISCARDED);
+            level.removePlayerImmediately(member, Entity.RemovalReason.DISCARDED);
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = TEMPLATE, batch = "visitor_warning")
     public static void visitorWarningRequiresHost(GameTestHelper helper) {
         var level = helper.getLevel();
@@ -1027,13 +1098,7 @@ public final class ForeignVisitsTests {
         var data = data(helper);
         var passer = viewer(level, host.min().above());
         var member = new net.neoforged.neoforge.common.util.FakePlayer(level,
-                new com.mojang.authlib.GameProfile(UUID.randomUUID(), "HostMember")) {
-            int warnings;
-            @Override public void displayClientMessage(Component message, boolean overlay) {
-                if (message.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents text
-                        && text.getKey().equals("town.bmfstown.foreign.warning")) warnings++;
-            }
-        };
+                new com.mojang.authlib.GameProfile(UUID.randomUUID(), "HostMember"));
         member.setPos(host.min().above().getBottomCenter());
         try {
             level.addNewPlayer(passer);
@@ -1043,7 +1108,8 @@ public final class ForeignVisitsTests {
         host.addMember(member.getUUID(),"registered");
             level.addNewPlayer(member);
             ForeignVisits.warning(data, level, host, true);
-            helper.assertTrue(member.warnings == 1 && data.alerts.get(host.id()) == 72000, "责任人首次回镇预警一次");
+            helper.assertTrue(NoticeTests.countKey(level, member.getUUID(),
+                    "town.bmfstown.foreign.warning") == 1 && data.alerts.get(host.id()) == 72000, "责任人首次回镇预警一次");
             ForeignVisits.warning(data, level, host, true);
             helper.assertTrue(data.alerts.get(host.id()) == 71960, "每轮只扣实际模拟刻");
             member.setPos(host.min().offset(10, 1, 0).getBottomCenter());
@@ -1051,7 +1117,8 @@ public final class ForeignVisitsTests {
             member.setPos(host.min().above().getBottomCenter());
             data = reload(data, level);
             ForeignVisits.warning(data, level, host, true);
-            helper.assertTrue(member.warnings == 1 && data.alerts.get(host.id()) == 71960, "跨界和重载不重复提示");
+            helper.assertTrue(NoticeTests.countKey(level, member.getUUID(),
+                    "town.bmfstown.foreign.warning") == 1 && data.alerts.get(host.id()) == 71960, "跨界和重载不重复提示");
             for (int i = 1; i < 1800; i++) ForeignVisits.warning(data, level, host, true);
             helper.assertTrue(data.alerts.get(host.id()) == 0 && data.visits.isEmpty(), "期满不实施未定义的袭扰");
         } finally {

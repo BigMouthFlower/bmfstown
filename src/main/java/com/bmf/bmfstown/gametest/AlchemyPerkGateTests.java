@@ -151,13 +151,22 @@ public class AlchemyPerkGateTests {
         int[] other = {0, 0};
         var inTown = addNoticeListener(level, pos, local);
         var inOtherTown = addNoticeListener(level, otherPos, other);
+        town.addMember(inTown.getUUID(), "member");
         try {
             var state = com.bmf.bmfstown.unlock.UnlockState.get(level);
             String secret = "unlock.alchemy.levitation";
             helper.assertTrue(state.unlockIfNew(level, town.id(), secret), "First secret discovery succeeds");
             helper.assertTrue(!state.unlockIfNew(level, town.id(), secret), "Repeat discovery is idempotent");
-            helper.assertTrue(local[0] == 1 && local[1] == 1 && other[0] == 0 && other[1] == 0,
-                    "Only the unlocking town receives the named recipe announcement and the chime");
+            helper.assertTrue(local[1] == 1 && other[1] == 0, "Only the unlocking town hears the chime");
+            helper.assertTrue(local[0] == 0 && other[0] == 0, "旧聊天公告已撤下，不再同时刷聊天");
+            helper.assertTrue(NoticeTests.countKey(level, inTown.getUUID(),
+                            "msg.bmfstown.unlock.notice.town") == 1
+                            && NoticeTests.countKey(level, inTown.getUUID(),
+                            "msg.bmfstown.unlock.notice.unlocked") == 1
+                            && NoticeTests.countKey(level, inTown.getUUID(),
+                            "unlock.bmfstown.alchemy.levitation.name") == 1
+                            && NoticeTests.records(level, inOtherTown.getUUID()).isEmpty(),
+                    "Only the unlocking town receives one knowledge notice naming the recipe");
         } finally {
             level.removePlayerImmediately(inTown, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
             level.removePlayerImmediately(inOtherTown, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);

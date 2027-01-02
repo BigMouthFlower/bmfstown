@@ -93,11 +93,9 @@ public final class SnowfallManager {
             if (level.getGameTime() >= data.endGameTime()) {
                 data.beginMelt();
                 ModNetworking.sendSnowfallSync(level, false, 0, 0);
-                for (ServerPlayer player : level.players()) {
-                    player.displayClientMessage(
-                            net.minecraft.network.chat.Component.translatable(
-                                    "msg.bmfstown.snowfall.ended"), false);
-                }
+                com.bmf.bmfstown.notice.NoticeSources.dimensionNews(level,
+                        com.bmf.bmfstown.notice.NoticeCategory.CALENDAR,
+                        com.bmf.bmfstown.notice.NoticeNode.trans("msg.bmfstown.snowfall.ended"));
             }
         } else {
             melt(level, data);

@@ -3412,13 +3412,12 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
     }
 
     // ==========================================================
-    //  缺货播报 + 秘传通道（决策 #64/#65）
+    //  缺货通知 + 秘传通道（决策 #64/#65）
     // ==========================================================
 
     /**
-     * 缺货播报点名（#37 口径）：现在奶/蜜采集砍给了农业（还没实装）、反胃
-     * 药水和酒类成品一直只能玩家补——所以所有缺口一律点名。半径/节流走
-     * {@link JobKit#shortage}（#68 收编）。
+     * 缺货点名：这里只组织缺口文本并交给 WorkReasons 记录为城镇通知事件，
+     * 不再发快捷栏播报（奶/蜜采集砍给农业、反胃药水和酒类成品需玩家补）。
      */
     private void notifyShortage(ServerLevel level, Stock stock) {
         int target = Math.max(1, Config.TAVERN_STOCK_TARGET.get());
@@ -3457,9 +3456,7 @@ public class TavernkeepGoal extends net.minecraft.world.entity.ai.goal.Goal {
             WorkReasons.set(this.resident, WorkReasons.missing(deficits));
             this.shortageReasonSet = true;
         }
-        JobKit.shortage(level, this.resident, net.minecraft.network.chat.Component
-                .translatable("msg.bmfstown.tavern.shortage",
-                        this.resident.getName().getString(), String.join("、", missing)));
+        // 缺货提示已并入城镇通知 PRODUCTION 事件（由 WorkReasons.set 驱动），不再发快捷栏播报。
     }
 
     /**

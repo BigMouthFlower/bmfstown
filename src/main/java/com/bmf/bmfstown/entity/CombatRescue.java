@@ -145,6 +145,7 @@ public final class CombatRescue {
             var t = record(level, enemy, victim);
             t.latest = t.lastHit = level.getGameTime();
             t.safeSince = -1;
+            com.bmf.bmfstown.notice.NoticeSources.residentHurt(level, victim, enemy);
         }
         if (!(event.getEntity() instanceof Mob enemy) || actor == enemy) return;
         var column = LEVELS.getOrDefault(level, Map.of()).get(enemy.getUUID());

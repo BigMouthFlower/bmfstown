@@ -9,6 +9,7 @@ import com.bmf.bmfstown.entity.profile.SkillType;
 import com.bmf.bmfstown.entity.profile.TraitType;
 import com.bmf.bmfstown.material.MasonMaterials;
 import com.bmf.bmfstown.material.MasonRecycling;
+import com.bmf.bmfstown.gametest.NoticeTests;
 import com.bmf.bmfstown.gametest.SpeechTests.Ear;
 import com.bmf.bmfstown.town.Town;
 import com.bmf.bmfstown.town.TownSaveData;
@@ -85,14 +86,6 @@ public final class MasonWorkflowTests {
         var player = new net.neoforged.neoforge.common.util.FakePlayer(level,
                 new com.mojang.authlib.GameProfile(UUID.randomUUID(), "mason_sample")) {
             @Override
-            public void displayClientMessage(Component message, boolean actionBar) {
-                if (!actionBar && Component.Serializer.toJson(message, level.registryAccess())
-                        .contains("material.bmfstown.family.basalt")) {
-                    notices[0]++;
-                }
-            }
-
-            @Override
             public void playNotifySound(SoundEvent sound, SoundSource source, float volume, float pitch) {
                 if (sound == SoundEvents.EXPERIENCE_ORB_PICKUP) {
                     notices[1]++;
@@ -101,6 +94,7 @@ public final class MasonWorkflowTests {
         };
         player.setPos(scene.post().getX() + 0.5, scene.post().getY(), scene.post().getZ() + 0.5);
         level.addNewPlayer(player);
+        scene.town().addMember(player.getUUID(), "member");
         try (var ear = new Ear(level, scene.mason().position())) {
             player.getInventory().setItem(15, new ItemStack(Items.BASALT));
             com.bmf.bmfstown.unlock.JobHints.sense(scene.mason(), level);
@@ -109,13 +103,17 @@ public final class MasonWorkflowTests {
             helper.assertTrue(unlocks.isUnlocked(scene.town().id(), family), "Sample in unselected inventory slot is noticed");
             helper.assertTrue(!unlocks.isUnlocked(UUID.randomUUID(), family), "Discovery is town-local");
             helper.assertTrue(player.getInventory().getItem(15).getCount() == 1, "Sample must remain in inventory");
-            helper.assertTrue(discoveries(scene, ear).size() == 1 && notices[0] == 1 && notices[1] == 1,
-                    "A material discovery sends a mason line, chat announcement and unlock chime together");
+            helper.assertTrue(discoveries(scene, ear).size() == 1
+                            && NoticeTests.countKey(level, player.getUUID(),
+                                    "material.bmfstown.family.basalt") == 1 && notices[1] == 1,
+                    "A material discovery sends a mason line, one knowledge notice and unlock chime together");
             helper.assertTrue(discoveries(scene, ear).getFirst()
                     .contains("dialog.bmfstown.mason.material_discovery.basalt\""),
                     "The backpack discovery uses the basalt line addressed to the player");
             com.bmf.bmfstown.unlock.JobHints.sense(scene.mason(), level);
-            helper.assertTrue(discoveries(scene, ear).size() == 1 && notices[0] == 1 && notices[1] == 1,
+            helper.assertTrue(discoveries(scene, ear).size() == 1
+                            && NoticeTests.countKey(level, player.getUUID(),
+                                    "material.bmfstown.family.basalt") == 1 && notices[1] == 1,
                     "A known family must not announce again");
             var chest = box(helper, FIRST);
             chest.setItem(0, new ItemStack(Items.TUFF));

@@ -176,8 +176,9 @@ public final class Wanderers {
             if (now - r.getIdentity().wandererSince() >= EXPIRE_DAYS * 24000L) {
                 var opening=MigrationLedger.manualTicket(level,r);
                 if (opening!=null && !MigrationLedger.virtualize(level,r)) continue;
-                broadcast(level, Component.translatable(
-                        "msg.bmfstown.wanderers.left", r.getName().getString()));
+                com.bmf.bmfstown.notice.NoticeSources.worldNews(level,
+                        com.bmf.bmfstown.notice.NoticeCategory.MIGRATION,
+                        com.bmf.bmfstown.notice.NoticeNode.trans("msg.bmfstown.wanderers.left", r.getName().getString()));
                 r.discard();
                 expired++;
             }
@@ -257,8 +258,11 @@ public final class Wanderers {
                 if (i > 0) list.append(Component.translatable("msg.bmfstown.wanderers.separator"));
                 list.append(Component.literal(names.get(i)));
             }
-            broadcast(level, Component.translatable(arrived == 1
-                    ? "msg.bmfstown.wanderers.arrived_one" : "msg.bmfstown.wanderers.arrived", arrived, list));
+            com.bmf.bmfstown.notice.NoticeSources.worldNews(level,
+                    com.bmf.bmfstown.notice.NoticeCategory.MIGRATION,
+                    com.bmf.bmfstown.notice.NoticeNode.trans(arrived == 1
+                            ? "msg.bmfstown.wanderers.arrived_one" : "msg.bmfstown.wanderers.arrived",
+                            arrived, com.bmf.bmfstown.notice.NoticeNode.fromComponent(list)));
         }
         return arrived;
     }
@@ -509,19 +513,15 @@ public final class Wanderers {
         else if(opening==null && dead.getPersistentData().hasUUID(MigrationLedger.LEASE))return;
         ForeignIntelligence.formerDied(data, dead.getUUID(), TownCalendar.absoluteDay(level));
         if (dead.getIdentity().isWanderer()) {
-            broadcast(level, Component.translatable(
-                    "msg.bmfstown.wanderers.died", dead.getName().getString()));
+            com.bmf.bmfstown.notice.NoticeSources.worldNews(level,
+                    com.bmf.bmfstown.notice.NoticeCategory.MIGRATION,
+                    com.bmf.bmfstown.notice.NoticeNode.trans("msg.bmfstown.wanderers.died", dead.getName().getString()));
         }
     }
 
     // ==========================================================
     //  杂项
     // ==========================================================
-
-    /** 全服聊天框播报（过客事件是世界级新闻，人人可见）。 */
-    private static void broadcast(ServerLevel level, Component message) {
-        level.getServer().getPlayerList().broadcastSystemMessage(message, false);
-    }
 
     private Wanderers() {
     }

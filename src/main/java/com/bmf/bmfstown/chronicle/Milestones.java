@@ -242,12 +242,11 @@ public final class Milestones {
             return;
         }
         Component message = text.copy().withStyle(ChatFormatting.GRAY);
+        com.bmf.bmfstown.notice.NoticeSources.socialMilestone(level, town, message);
+        // 提示音只对在线成员实时播放；镇内非成员不再因位置收到提示。
         for (ServerLevel dimension : level.getServer().getAllLevels()) {
             for (ServerPlayer player : dimension.players()) {
-                if (town.members().containsKey(player.getUUID())
-                        || (town.dimension().equals(dimension.dimension().location().toString())
-                        && town.contains(player.blockPosition()))) {
-                    player.displayClientMessage(message, false);
+                if (town.members().containsKey(player.getUUID())) {
                     player.playNotifySound(SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS,
                             0.8F, 1.0F);
                 }

@@ -11,7 +11,10 @@ import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.MobRenderer;
 import net.minecraft.client.renderer.entity.layers.CustomHeadLayer;
 import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
-import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
+import com.bmf.bmfstown.client.combat.ResidentHandLayer;
+import com.bmf.bmfstown.client.combat.CombatVisuals;
+import com.bmf.bmfstown.client.combat.CombatSeparation;
+import com.bmf.bmfstown.client.combat.physics.CombatBodies.Segment;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.HumanoidArm;
@@ -72,6 +75,7 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     // 原版乘客位置扣掉 VEHICLE 锚点高度（镇民为 0，玩家为 0.6）。
     // 以玩家骑马时的髋部为准：LivingEntityRenderer 上移 1.501，腿根 12px，
     // PlayerRenderer 另缩放为 15/16；只补高度差，保持镇民本身和装备的大小。
+    private final ResidentHandLayer combatHands;
     private static final double HORSE_RIDER_Y =
             -Player.DEFAULT_VEHICLE_ATTACHMENT.y - (1.501D - 12.0D / 16.0D) * (1.0D - 0.9375D);
 
@@ -98,10 +102,17 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
         this.addLayer(armorLayer(context, true));
 
         // ---- 层 2：手持物 ----
-        this.addLayer(new ItemInHandLayer<>(this, context.getItemInHandRenderer()));
+        this.combatHands = new ResidentHandLayer(this, context.getItemInHandRenderer());
+        this.addLayer(combatHands);
 
         // ---- 层 3：头部装饰 ----
-        this.addLayer(new CustomHeadLayer<>(this, context.getModelSet(), context.getItemInHandRenderer()));
+        this.addLayer(new CustomHeadLayer<Resident,ResidentModel>(this, context.getModelSet(), context.getItemInHandRenderer()) {
+            @Override public void render(PoseStack pose,MultiBufferSource buffer,int light,Resident r,float walk,float speed,
+                                         float partial,float age,float yaw,float pitch) {
+                if (!ResidentPortrait.rendering() && CombatSeparation.hidden(r,Segment.HEAD)) return;
+                super.render(pose,buffer,light,r,walk,speed,partial,age,yaw,pitch);
+            }
+        });
     }
 
     /**
@@ -116,6 +127,11 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
         HumanoidModel<Resident> outer = new HumanoidModel<>(context.bakeLayer(
                 slim ? ModelLayers.PLAYER_SLIM_OUTER_ARMOR : ModelLayers.PLAYER_OUTER_ARMOR));
         return new HumanoidArmorLayer<>(this, inner, outer, context.getModelManager()) {
+            private Resident current;
+            @Override protected void setPartVisibility(HumanoidModel<Resident> model, net.minecraft.world.entity.EquipmentSlot slot) {
+                super.setPartVisibility(model,slot);
+                if (current!=null) CombatSeparation.mask(current,model);
+            }
             @Override
             public void render(PoseStack poseStack, MultiBufferSource buffer, int packedLight,
                                Resident entity, float limbSwing, float limbSwingAmount,
@@ -123,8 +139,11 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
                 if (ClientSkinCatalog.isSlim(entity.getSkinId()) != slim) {
                     return; // 不是本层的模型变体：跳过（由另一层负责）
                 }
-                super.render(poseStack, buffer, packedLight, entity, limbSwing, limbSwingAmount,
-                        partialTicks, ageInTicks, netHeadYaw, headPitch);
+                current=ResidentPortrait.rendering()?null:entity;
+                try {
+                    super.render(poseStack, buffer, packedLight, entity, limbSwing, limbSwingAmount,
+                            partialTicks, ageInTicks, netHeadYaw, headPitch);
+                } finally { current=null; }
             }
         };
     }
@@ -132,17 +151,51 @@ public class ResidentRenderer extends MobRenderer<Resident, ResidentModel> {
     @Override
     public void render(Resident entity, float entityYaw, float partialTicks,
                        PoseStack poseStack, MultiBufferSource buffer, int packedLight) {
+        if (!ResidentPortrait.rendering() && CombatSeparation.bodyHidden(entity)) return;
+        boolean portrait=ResidentPortrait.rendering();
+        ResidentModel selected=ClientSkinCatalog.isSlim(entity.getSkinId())?slimModel:classicModel;
+        int hidden=portrait?0:CombatSeparation.mask(entity,selected);
+        combatHands.begin(entity, partialTicks, poseStack, portrait, getTextureLocation(entity));
+        try {
+            renderBody(entity, entityYaw, partialTicks, poseStack, buffer, packedLight);
+        } finally {
+            combatHands.end();
+            CombatSeparation.unmask(selected,hidden);
+        }
+    }
+    private void renderBody(Resident entity, float entityYaw, float partialTicks,
+                            PoseStack poseStack, MultiBufferSource buffer, int packedLight) {
         // 本体模型按皮肤 slim 标志切换：动画/手持/头部装饰全跟父渲染链走
         this.model = ClientSkinCatalog.isSlim(entity.getSkinId()) ? this.slimModel : this.classicModel;
         this.model.leftArmPose = HumanoidModel.ArmPose.EMPTY;
         this.model.rightArmPose = HumanoidModel.ArmPose.EMPTY;
-        if (entity.isUsingItem() && entity.getUseItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+        if (entity.isUsingItem() && CombatVisuals.activeItem(entity).canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
             HumanoidArm shieldArm = entity.getUsedItemHand() == InteractionHand.MAIN_HAND
                     ? entity.getMainArm() : entity.getMainArm().getOpposite();
             if (shieldArm == HumanoidArm.LEFT) {
                 this.model.leftArmPose = HumanoidModel.ArmPose.BLOCK;
             } else {
                 this.model.rightArmPose = HumanoidModel.ArmPose.BLOCK;
+            }
+        }
+        if (!ResidentPortrait.rendering() && entity.isUsingItem()) {
+            var use = CombatVisuals.activeItem(entity).getUseAnimation();
+            var armPose = switch (use) {
+                case BOW -> HumanoidModel.ArmPose.BOW_AND_ARROW;
+                case CROSSBOW -> HumanoidModel.ArmPose.CROSSBOW_CHARGE;
+                default -> null;
+            };
+            if (armPose != null) {
+                var arm = entity.getUsedItemHand() == InteractionHand.MAIN_HAND
+                        ? entity.getMainArm() : entity.getMainArm().getOpposite();
+                if (arm == HumanoidArm.LEFT) model.leftArmPose = armPose;
+                else model.rightArmPose = armPose;
+            }
+        } else if (!ResidentPortrait.rendering() && !entity.swinging) {
+            var stack = entity.getMainHandItem();
+            if (stack.getItem() instanceof net.minecraft.world.item.CrossbowItem && net.minecraft.world.item.CrossbowItem.isCharged(stack)) {
+                if (entity.getMainArm() == HumanoidArm.LEFT) model.leftArmPose = HumanoidModel.ArmPose.CROSSBOW_HOLD;
+                else model.rightArmPose = HumanoidModel.ArmPose.CROSSBOW_HOLD;
             }
         }
         if (ResidentPortrait.rendering() && entity.hasPose(net.minecraft.world.entity.Pose.SLEEPING)) {

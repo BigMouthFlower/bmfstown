@@ -897,28 +897,9 @@ public class AlchemistGoal extends Goal {
     }
 
     /**
-     * 等料播报：16 格内玩家 actionbar 提示镇民缺什么。半径/节流走
-     * {@link JobKit#shortage}（#68 收编）。
-     * 龙息缺料且合成材料也不足时，把**配方**一并告诉玩家（"天赋造原料"，
-     * 玩家无从得知配比——2026-11-07 用户实测卡在这里）。
+     * 旧等料播报入口：缺料提示已由 WorkReasons 记录为城镇通知事件，不再发快捷栏播报。
      */
     private void notifyShortage(ServerLevel level, List<Need> needs) {
-        boolean dragonMissing = needs.stream()
-                .anyMatch(n -> n.test().test(new ItemStack(Items.DRAGON_BREATH)));
-        // 点名缺什么（2026-11-07 用户抓出信息断层："等补货"不说缺什么，没法对症下药）
-        StringBuilder missing = new StringBuilder();
-        for (Need n : needs) {
-            if (missing.length() > 0) {
-                missing.append("、");
-            }
-            missing.append(n.label().getString()).append('×').append(n.count());
-        }
-        String key = "msg.bmfstown.alchemy.waiting_materials";
-        if (dragonMissing) {
-            key = "msg.bmfstown.alchemy.waiting_dragon_materials";
-        }
-        JobKit.shortage(level, this.resident, net.minecraft.network.chat.Component
-                .translatable(key, this.resident.getName().getString(), missing.toString()));
     }
 
     /** 缺口 = 需求 − 库存；缺口 ≤ 0 不记。 */

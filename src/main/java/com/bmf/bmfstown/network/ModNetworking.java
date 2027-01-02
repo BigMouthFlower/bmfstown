@@ -2154,16 +2154,22 @@ public final class ModNetworking {
                     || com.bmf.bmfstown.town.HostileEncounters.managedActor(resident)) return;
             int mode = payload.reopenMode();
             if (mode != 0 && mode != 1 && mode != 2 && mode != 4) return;
-            boolean fromHandbook = mode != 0;
-            if (fromHandbook) {
+            boolean near = serverPlayer.isCloseEnough(resident, 8.0D);
+            boolean manage = false;
+            {
                 var identity = resident.getIdentity();
                 var id = identity.isForeignVisitor() ? identity.foreignHostTownId() : identity.townId();
                 var town = id == null ? null : com.bmf.bmfstown.town.TownSaveData.get(serverPlayer.serverLevel()).findTown(id);
-                if (town == null || !town.dimension().equals(serverPlayer.serverLevel().dimension().location().toString())
-                        || !town.canManage(serverPlayer)) return;
-            } else if (!serverPlayer.isCloseEnough(resident, 8.0D)) {
+                manage = town != null && town.dimension().equals(serverPlayer.serverLevel().dimension().location().toString())
+                        && town.canManage(serverPlayer);
+            }
+            if (mode != 0) {
+                if (!manage) return;
+            } else if (!near && !manage) {
+                // 本镇管理者从通知等入口远程打开后，子页返回时同样允许免距离重开。
                 return;
             }
+            boolean fromHandbook = mode != 0 || !near;
             var opened = serverPlayer.openMenu(new com.bmf.bmfstown.menu.ResidentMenuProvider(resident, fromHandbook),
                     buf -> {
                         buf.writeVarInt(resident.getId());
@@ -3714,6 +3720,7 @@ public final class ModNetworking {
         PayloadRegistrar registrar = event.registrar("4");
         EfficiencyPayload.register(registrar);
         EclipseSync.register(registrar);
+        CombatCue.register(registrar);
         LichenSync.register(registrar);
         FogCue.register(registrar);
         HorrorContentPackets.register(registrar);
@@ -3732,6 +3739,7 @@ public final class ModNetworking {
         StablePackets.register(registrar);
         TributePackets.register(registrar);
         RaidHudPackets.register(registrar);
+        com.bmf.bmfstown.notice.NoticePackets.register(registrar);
         PerceptionOverlayPackets.register(registrar);
         SparringNotice.register(registrar);
         TavernBeatPayload.register(registrar);

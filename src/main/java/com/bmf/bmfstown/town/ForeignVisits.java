@@ -292,6 +292,8 @@ public final class ForeignVisits {
             return;
         }
         Integer remaining = data.alerts.get(host.id());
+        // 倒计时只在镇主或登记成员在场时推进（原业务发生条件，不随通知改动）；
+        // 预警一旦发生，投递改为按城镇成员 UUID 分发，不再限于在场的少数在线成员。
         var present = level.players().stream().filter(p -> p.isAlive() && !p.isSpectator()
                 && host.members().containsKey(p.getUUID())
                 && host.containsEntity(p.blockPosition())).toList();
@@ -304,7 +306,7 @@ public final class ForeignVisits {
         }
         if (remaining != null && remaining == 0) return;
         if (remaining == null || remaining < 0) {
-            for (var p : present) p.displayClientMessage(Component.translatable("town.bmfstown.foreign.warning", host.name()), false);
+            com.bmf.bmfstown.notice.NoticeSources.visitWarning(level, host);
             data.alerts.put(host.id(), (int)(3 * DAY));
         } else {
             data.alerts.put(host.id(), Math.max(0, remaining - 40));
@@ -1000,15 +1002,10 @@ public final class ForeignVisits {
         if (host == null || faction == null && !WANDERER.equals(visit.route().factionId())) {
             return;
         }
-        Component message = faction == null ? Component.translatable(
-                "town.bmfstown.foreign.wanderer." + (key.endsWith("arrived") ? "arrived" : "departed"), host.name())
-                : Component.translatable(key,
-                Component.translatable("town.bmfstown.foreign.faction", faction.name()), host.name());
-        for (var player : level.players()) {
-            if (hearsArrival(host, guest, player)) {
-                player.displayClientMessage(message, false);
-            }
-        }
+        boolean arrived = key.endsWith("arrived");
+        boolean trade = CaravanTrade.ownsCargo(level, guest, host);
+        com.bmf.bmfstown.notice.NoticeSources.visitAnnounced(level, host, guest, arrived,
+                faction == null ? null : faction.id(), faction == null ? null : faction.name(), trade);
     }
 
     /** 到访公告的实际接收者：镇内玩家，或访客附近的玩家。 */

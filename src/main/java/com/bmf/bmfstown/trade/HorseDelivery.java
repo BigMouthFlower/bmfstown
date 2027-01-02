@@ -209,7 +209,7 @@ public final class HorseDelivery {
     private static void cancel(ServerLevel level, CaravanCargo.Lot lot, String reason) {
         if (lot.horseOrder == null) return;
         var id = lot.horseOrder;
-        var buyer = lot.horseBuyer == null ? null : level.getServer().getPlayerList().getPlayer(lot.horseBuyer);
+        UUID buyerId = lot.horseBuyer;
         lot.horseOrder = null;
         lot.horseBuyer = null;
         CaravanCargo.get(level).setDirty();
@@ -219,7 +219,10 @@ public final class HorseDelivery {
                 else horse.getPersistentData().remove(KEY);
             }
         }
-        if (buyer != null) buyer.displayClientMessage(Component.translatable("stable.bmfstown." + reason), false);
+        if (buyerId != null) {
+            com.bmf.bmfstown.notice.NoticeSources.tradeResult(level, buyerId, lot.host,
+                    "stable.bmfstown." + reason);
+        }
     }
 
     @SubscribeEvent public static void logout(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
@@ -234,7 +237,6 @@ public final class HorseDelivery {
     @SubscribeEvent public static void login(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer p && p.getPersistentData().getBoolean("BmfCancelledHorseOnLogout")) {
             p.getPersistentData().remove("BmfCancelledHorseOnLogout");
-            p.displayClientMessage(Component.translatable("stable.bmfstown.offline"),false);
         }
     }
 
@@ -322,7 +324,8 @@ public final class HorseDelivery {
     private static void deliveryProgress(ServerPlayer customer, CompoundTag tag, DeliveryWalk.Result result) {
         if (result == DeliveryWalk.Result.BLOCKED && !tag.getBoolean("Obstruction")) {
             tag.putBoolean("Obstruction",true);
-            customer.displayClientMessage(Component.translatable("stable.bmfstown.obstructed"),false);
+            com.bmf.bmfstown.notice.NoticeSources.tradeResult((ServerLevel) customer.level(),
+                    customer.getUUID(), null, "stable.bmfstown.obstructed");
         } else if (result == DeliveryWalk.Result.MOVING) tag.remove("Obstruction");
     }
 
@@ -354,7 +357,8 @@ public final class HorseDelivery {
         merchant.getNavigation().stop();
         player.inventoryMenu.broadcastChanges();
         if (player.containerMenu != player.inventoryMenu) player.containerMenu.broadcastFullState();
-        player.displayClientMessage(Component.translatable("stable.bmfstown.delivered", price), false);
+        com.bmf.bmfstown.notice.NoticeSources.tradeResult((ServerLevel) player.level(),
+                player.getUUID(), town.id(), "stable.bmfstown.delivered", price);
         return true;
     }
 

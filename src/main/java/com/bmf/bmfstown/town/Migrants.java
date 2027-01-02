@@ -21,10 +21,8 @@ final class Migrants {
         return t != null && t.matches(r) ? t : null;
     }
     static void tellTown(ServerLevel level,Town host,Component message){
-        for(var pl:level.getServer().getPlayerList().getPlayers()) {
-            if(host.members().containsKey(pl.getUUID()) || (host.members().isEmpty() && !pl.isSpectator() && host.dimension().equals(pl.level().dimension().location().toString()) && host.containsEntity(pl.blockPosition())))
-                pl.sendSystemMessage(message);
-        }
+        com.bmf.bmfstown.notice.NoticeSources.townNews(level, host, message,
+                com.bmf.bmfstown.notice.NoticeCategory.MIGRATION, host.id());
     }
     static int ordinary(ForeignVisitsData d,UUID id) {
         return ordinary(d,id,d.world.residents(id).size());

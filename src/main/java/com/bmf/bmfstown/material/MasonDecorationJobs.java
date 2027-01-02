@@ -402,12 +402,9 @@ public final class MasonDecorationJobs {
         level.getChunkSource().save(true);
         byMason.remove(job.mason);
         persist();
-        ServerPlayer player = level.getServer().getPlayerList().getPlayer(job.player);
-        if (player != null) {
-            player.displayClientMessage(Component.translatable(
-                    "mason.bmfstown.decoration." + (job.cancel ? "canceled" : "done"),
-                    job.completed, job.changes.size()), false);
-        }
+        // 结算结果迁入通知系统：按委托发起人投递（可离线），不再走聊天框。
+        com.bmf.bmfstown.notice.NoticeSources.decorationResult(
+                level, job.player, job.town, job.cancel, job.completed, job.changes.size());
     }
 
     public static final class Job {

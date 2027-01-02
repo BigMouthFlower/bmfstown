@@ -511,7 +511,6 @@ public class FireworksmanGoal extends Goal {
             releaseClaim();
             this.shortageIdle = true;
             this.nextScanAt = this.resident.tickCount + 60;
-            logShortage(level, containers);
             if (supported <= 0) {
                 Component reason = missingReason(level, containers, 1);
                 WorkReasons.set(this.resident, reason);
@@ -547,7 +546,6 @@ public class FireworksmanGoal extends Goal {
             } else {
                 this.afterPostFetch = true;
                 this.retryCooldown = IDLE_RETRY_TICKS;
-                logShortage(level, containers);
                 Component reason = missingReason(level, containers, 1);
                 WorkReasons.set(this.resident, reason);
                 if (this.townOrder.active()) {
@@ -1566,9 +1564,7 @@ public class FireworksmanGoal extends Goal {
     }
 
     /**
-     * 缺料播报点名（#37 口径：只说等补料不说缺什么=玩家无法对症补料）。
-     * #68 收编：升级为 {@link JobKit#shortage} 的 16 格 actionbar（原先只在
-     * DEBUG 日志里，玩家根本看不到——2026-11-16 用户点名后对齐炼金/酒保口径）。
+     * 缺料提示由 WorkReasons 记录到城镇通知（只说等补料，不在这里重复播报）。
      */
     private Component recipeReason(String key) {
         return WorkReasons.reason("recipe", Component.literal(String.valueOf(key)));
@@ -1640,25 +1636,6 @@ public class FireworksmanGoal extends Goal {
     }
 
     private void logShortage(ServerLevel level, List<BlockPos> containers) {
-        List<Need> needs = buildNeeds(containers);
-        var inv = this.resident.getInventory();
-        StringBuilder sb = new StringBuilder();
-        for (Need need : needs) {
-            int gap = need.star() ? need.want() : need.want() - countItem(inv, need.sample());
-            if (gap <= 0) {
-                continue;
-            }
-            if (sb.length() > 0) {
-                sb.append("、");
-            }
-            sb.append(JobKit.label(need.sample(), gap));
-        }
-        if (sb.length() > 0) {
-            LOGGER.debug("[BmfTown][烟火] {} 没料可做，等补料（缺：{}）",
-                    this.resident.getName().getString(), sb);
-            JobKit.shortage(level, this.resident, net.minecraft.network.chat.Component
-                    .translatable("msg.bmfstown.fireworks.waiting_materials",
-                            this.resident.getName().getString(), sb.toString()));
-        }
+        // 缺料提示已并入城镇通知 PRODUCTION 事件（由 WorkReasons.set 驱动），不再发快捷栏播报。
     }
 }

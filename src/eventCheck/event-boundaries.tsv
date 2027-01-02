@@ -7,7 +7,8 @@
 1	block.GraveStoneBlock.useWithoutItem(net.minecraft.world.level.block.state.BlockState,net.minecraft.world.level.Level,net.minecraft.core.BlockPos,net.minecraft.world.entity.player.Player,net.minecraft.world.phys.BlockHitResult)	town.GraveyardData.get(net.minecraft.server.level.ServerLevel)
 1	book.BookBroadcast.discovered(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String)	book.BookPoolState.markDiscovered(java.util.UUID,java.lang.String)
 1	book.BookBroadcast.discovered(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String)	chronicle.Chronicle.addLocalizedNamed(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,java.lang.String,java.lang.String,java.util.UUID,java.lang.String,java.util.UUID,java.lang.String,java.util.List<chronicle.Chronicle.Guest>,java.lang.String,java.util.List<java.lang.String>)
-1	book.BookBroadcast.discovered(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String)	unlock.UnlockNotices.gained(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,net.minecraft.network.chat.Component,boolean)
+1	book.BookBroadcast.discovered(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String)	unlock.UnlockNotices.gained(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,net.minecraft.network.chat.Component,boolean,java.lang.String)
+1	unlock.UnlockNotices.gained(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,net.minecraft.network.chat.Component,boolean)	unlock.UnlockNotices.gained(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,net.minecraft.network.chat.Component,boolean,java.lang.String)
 1	book.BookCredits.creditWriter(entity.Resident,book.BookContent)	book.KnowledgeWork.completed(entity.Resident,entity.profile.ProfessionType)
 1	book.KnowledgeWork.completed(entity.Resident,entity.profile.ProfessionType)	entity.PracticeObserver.observe(net.minecraft.server.level.ServerLevel,entity.Resident,entity.profile.ProfessionType)
 1	chronicle.Chronicle.add(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,java.lang.String,java.lang.String,java.util.UUID,java.util.UUID)	chronicle.Chronicle.addNamed(net.minecraft.server.level.ServerLevel,java.util.UUID,java.lang.String,java.lang.String,java.lang.String,java.util.UUID,java.lang.String,java.util.UUID,java.lang.String)
@@ -466,6 +467,7 @@
 1	network.ModNetworking.onRegisterPayloads(net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent)	network.StablePackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)
 1	network.ModNetworking.onRegisterPayloads(net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent)	network.StoryPackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)
 1	network.ModNetworking.onRegisterPayloads(net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent)	network.TributePackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)
+1	network.ModNetworking.onRegisterPayloads(net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent)	notice.NoticePackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)
 1	network.ModNetworking.playMoodSync(net.minecraft.server.level.ServerPlayer,entity.Resident)	chronicle.HistoryNames.person(java.util.UUID,java.lang.String) [ref]
 1	network.ModNetworking.register(net.neoforged.bus.api.IEventBus)	network.ModNetworking.onRegisterPayloads(net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent) [ref]
 1	network.ModNetworking.sendEpitaph(net.minecraft.server.level.ServerPlayer,net.minecraft.core.BlockPos,town.GraveyardData.Grave)	town.GraveyardData.forDisplay(town.GraveyardData.Grave,chronicle.HistoryNames)
@@ -482,6 +484,11 @@
 1	network.StoryPackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)	network.StoryPackets.pageFor(net.minecraft.server.level.ServerPlayer,network.StoryPackets.Request) [lambda]
 1	network.TributePackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)	town.HostileEncounters.pay(net.minecraft.server.level.ServerPlayer,java.util.UUID) [lambda]
 1	network.TributePackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)	town.HostileEncounters.refuse(net.minecraft.server.level.ServerPlayer,java.util.UUID) [lambda]
+1	notice.NoticeActions.activate(net.minecraft.server.level.ServerPlayer,long,int)	notice.NoticeActions.openResident(net.minecraft.server.level.ServerPlayer,net.minecraft.server.level.ServerLevel,long,int,notice.NoticeNode)
+1	notice.NoticeActions.activate(net.minecraft.server.level.ServerPlayer,long,int)	notice.NoticeActions.openForeign(net.minecraft.server.level.ServerPlayer,net.minecraft.server.level.ServerLevel,long,int,notice.NoticeNode)
+1	notice.NoticeActions.openForeign(net.minecraft.server.level.ServerPlayer,net.minecraft.server.level.ServerLevel,long,int,notice.NoticeNode)	town.ForeignDiplomacy.detail(net.minecraft.server.level.ServerLevel,town.Town,boolean,java.util.UUID,int)
+1	notice.NoticeActions.openResident(net.minecraft.server.level.ServerPlayer,net.minecraft.server.level.ServerLevel,long,int,notice.NoticeNode)	network.ModNetworking.playMoodSync(net.minecraft.server.level.ServerPlayer,entity.Resident)
+1	notice.NoticePackets.register(net.neoforged.neoforge.network.registration.PayloadRegistrar)	notice.NoticeActions.activate(net.minecraft.server.level.ServerPlayer,long,int) [lambda]
 1	pet.CompanionGoal.canContinueToUse()	town.GraveyardData.get(net.minecraft.server.level.ServerLevel)
 1	pet.CompanionGoal.canUse()	pet.CompanionGoal.grave(net.minecraft.server.level.ServerLevel,java.util.UUID)
 1	pet.CompanionGoal.grave(net.minecraft.server.level.ServerLevel,java.util.UUID)	town.GraveyardData.get(net.minecraft.server.level.ServerLevel)
@@ -737,12 +744,10 @@
 1	town.TownMembership.join(net.minecraft.server.level.ServerLevel,entity.Resident,town.Town,net.minecraft.world.entity.player.Player)	town.Wanderers.onAdopted(entity.Resident,net.minecraft.server.level.ServerLevel)
 1	town.TownMembership.leave(entity.Resident,net.minecraft.world.entity.player.Player)	entity.domain.Identity.clearOwnership()
 1	town.Wanderers.applyVeteran(entity.Resident,town.ForeignWorld.Place,town.ForeignWorld,long,long)	entity.Resident.addSkillXp(entity.profile.SkillType,int)
-1	town.Wanderers.arrive(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos,int)	town.Wanderers.broadcast(net.minecraft.server.level.ServerLevel,net.minecraft.network.chat.Component)
 1	town.Wanderers.arrive(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos,int)	town.Wanderers.spawnOne(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos)
 1	town.Wanderers.assignOrigin(net.minecraft.server.level.ServerLevel,entity.Resident)	town.MigrationLedger.beginOpening(town.MigrationLedger.Ticket)
 1	town.Wanderers.assignOrigin(net.minecraft.server.level.ServerLevel,entity.Resident)	town.Wanderers.applyVeteran(entity.Resident,town.ForeignWorld.Place,town.ForeignWorld,long,long)
 1	town.Wanderers.expireScan(net.minecraft.server.level.ServerLevel)	town.MigrationLedger.virtualize(net.minecraft.server.level.ServerLevel,entity.Resident)
-1	town.Wanderers.expireScan(net.minecraft.server.level.ServerLevel)	town.Wanderers.broadcast(net.minecraft.server.level.ServerLevel,net.minecraft.network.chat.Component)
 1	town.Wanderers.finishManualAdoption(net.minecraft.server.level.ServerLevel,entity.Resident)	town.MigrationLedger.finishOpening(net.minecraft.server.level.ServerLevel,entity.Resident,boolean)
 1	town.Wanderers.onAdopted(entity.Resident,net.minecraft.server.level.ServerLevel)	entity.domain.Identity.clearWanderer()
 1	town.Wanderers.onAdopted(entity.Resident,net.minecraft.server.level.ServerLevel)	entity.domain.Identity.markArrival(long)
@@ -753,7 +758,6 @@
 1	town.Wanderers.onWandererDied(entity.Resident,net.minecraft.server.level.ServerLevel)	town.ForeignWorld.note(town.ForeignVisitsData,java.lang.String,long,java.util.UUID,java.util.UUID,java.util.UUID,java.util.UUID,int)
 1	town.Wanderers.onWandererDied(entity.Resident,net.minecraft.server.level.ServerLevel)	town.Migrants.died(net.minecraft.server.level.ServerLevel,entity.Resident)
 1	town.Wanderers.onWandererDied(entity.Resident,net.minecraft.server.level.ServerLevel)	town.MigrationLedger.finishOpening(net.minecraft.server.level.ServerLevel,entity.Resident,boolean)
-1	town.Wanderers.onWandererDied(entity.Resident,net.minecraft.server.level.ServerLevel)	town.Wanderers.broadcast(net.minecraft.server.level.ServerLevel,net.minecraft.network.chat.Component)
 1	town.Wanderers.spawnOne(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos)	entity.domain.Identity.markWanderer(long)
 1	town.Wanderers.spawnOne(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos)	town.ForeignLife.endDay(town.ForeignVisitsData,net.minecraft.nbt.CompoundTag,java.util.UUID,long) [lambda]
 1	town.Wanderers.spawnOne(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos)	town.ForeignVisits.newResident(net.minecraft.server.level.ServerLevel,net.minecraft.core.BlockPos,net.minecraft.nbt.CompoundTag)

@@ -4,6 +4,7 @@ import com.bmf.bmfstown.event.Occurrence;
 import com.bmf.bmfstown.chronicle.Chronicle;
 import com.bmf.bmfstown.chronicle.ChronicleNames;
 import com.bmf.bmfstown.unlock.UnlockNotices;
+import com.bmf.bmfstown.town.GuideCollection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 
@@ -39,7 +40,7 @@ public final class BookBroadcast {
             return false; // 已发现过：永久闩锁，不重播
         }
         String id = BookPoolState.discoveryId(book);
-        UnlockNotices.gained(level, townId, "book", title(book), true);
+        UnlockNotices.gained(level, townId, "book", title(book), true, guideEntry(book));
         String name = ChronicleNames.bookName(id);
         Chronicle.addLocalizedNamed(level, townId, "book:" + id, "解锁", "镇上第一次出现了《" + name + "》",
                 null, "", null, "", java.util.List.of(), "chronicle.bmfstown.local.first_book",
@@ -52,7 +53,13 @@ public final class BookBroadcast {
     public static void learned(ServerLevel level, UUID townId, String learnerName, String bookId) {
         var book = SpecialBookRegistry.byId(bookId);
         if (book == null) return;
-        UnlockNotices.learned(level, townId, learnerName, title(book));
+        UnlockNotices.learned(level, townId, learnerName, title(book), guideEntry(book));
+    }
+
+    /** 特殊书在图鉴收藏中的真实条目 ID；与登记表对得上才作为链接下发。 */
+    private static String guideEntry(SpecialBookRegistry.SpecialBook book) {
+        String entry = GuideCollection.bookEntryId(BookPoolState.discoveryId(book));
+        return entry != null && GuideCollection.entry(entry) != null ? entry : null;
     }
 
     static Component title(SpecialBookRegistry.SpecialBook book) {

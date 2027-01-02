@@ -67,6 +67,7 @@ public final class ResidentReturn {
     // Drop the old expectation only on an explicit fresh open of that same path.
     static void manualOpen(int entityId, int mode) {
         if (pending != null && pending.entity == entityId && pending.mode == mode) pending = null;
+        com.bmf.bmfstown.client.notice.ClientNotices.clearResidentNoticeReturn();
     }
 
     @SubscribeEvent
@@ -102,10 +103,12 @@ public final class ResidentReturn {
     }
 
     static void inspect(GuardDesk desk, Resident target) {
+        com.bmf.bmfstown.client.notice.ClientNotices.clearResidentNoticeReturn();
         request(desk, target.level(), target.getId(), target.getUUID(), 1);
     }
 
     static void inspect(ResidentPicker picker, int entity, int mode) {
+        com.bmf.bmfstown.client.notice.ClientNotices.clearResidentNoticeReturn();
         Minecraft game = Minecraft.getInstance();
         if (game.level != null && game.level.getEntity(entity) instanceof Resident target) {
             request(picker, game.level, entity, target.getUUID(), mode);

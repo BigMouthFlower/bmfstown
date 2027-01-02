@@ -34,7 +34,7 @@ public final class RaidHudSync {
         // Open workshop access does not make an outsider a recipient of town-wide alerts.
         return town.members().containsKey(player);
     }
-    static boolean mayReceive(Town town, ServerPlayer player) {
+    public static boolean mayReceive(Town town, ServerPlayer player) {
         if(mayView(town,player.getUUID())) return true;
         return player.isAlive() && !player.isSpectator() && !player.isFakePlayer()
                 && player.serverLevel().dimension().location().toString().equals(town.dimension())
@@ -110,6 +110,26 @@ public final class RaidHudSync {
                 }
             }
         }
+        var states=com.bmf.bmfstown.notice.NoticeSources.raidStates(s);
+        var seen=new HashSet<UUID>();
+        for(var e:entries){
+            var v=e.view; seen.add(v.encounter());
+            var prev=states.get(v.encounter());
+            if(prev==v.state())continue;
+            states.put(v.encounter(),v.state());
+            boolean important=switch(v.state()){
+                case WARNING,DEMAND,BATTLE,WON,FAILED,PAID,WITHDREW->true;
+                default->false;
+            };
+            if(!important)continue;
+            // 首次观测到的既有战事不补发旧预警，避免读档重进刷出整批历史。
+            if(prev==null && v.state()!=State.WARNING && v.state()!=State.DEMAND)continue;
+            ServerLevel home=null;
+            for(var l:s.getAllLevels())if(l.dimension().location().toString().equals(e.town.dimension())){home=l;break;}
+            if(home==null)home=s.overworld();
+            com.bmf.bmfstown.notice.NoticeSources.warStateChanged(home,e.town,v);
+        }
+        states.keySet().retainAll(seen);
         for(var p:receivers){
             var sent=c.viewers.get(p); var keep=new HashSet<UUID>();
             for(var e:entries)if(mayReceive(e.town,p)){

@@ -37,11 +37,14 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
     private static final int RED = 0xff922f1d;
     private static final int SEPIA = 0xff744025;
     private static final int LINE = 12;
+    private static final net.minecraft.resources.ResourceLocation NOTICE_MAIL =
+            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                    com.bmf.bmfstown.BmfTown.MOD_ID, "textures/gui/notice/mail.png");
     private static final int ROW = 14;
     private static final int FACE = ROW - 2;
     private enum Chapter { TOWN, ADMIN, BLOCK, ZONES, BUILDINGS }
     private enum Prompt { NONE, RENAME, DELETE }
-    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER, GUIDE, SORT, SORTED, COMMAND, CONFIRM, CANCEL, BACK, MODE, MODE_ACTIVE }
+    private enum Mark { LINK, ENTRY, SELECTED, DANGER, PIN, PINNED, LEFT, RIGHT, COVER, CHAPTER, GUIDE, SORT, SORTED, COMMAND, CONFIRM, CANCEL, BACK, MODE, MODE_ACTIVE, NOTICE }
 
     private HandbookPaper paper;
     private int left, right, col, top, body, foot;
@@ -176,9 +179,17 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
         int guideW = 7 + font.width(guideLabel) + (guideUnread ? font.width("!") + 2 : 0);
         int guideX = left + col - guideW;
         int guideY = top + 2;
+        int noticeSize = 16;
+        int noticeX = guideX - 3 - noticeSize;
         guideInset = guideW + 5;
-        if (prompt == Prompt.NONE) button(guideX, guideY, guideW, 12, guideLabel, Mark.GUIDE,
-                () -> GuideClient.open(null, this));
+        if (prompt == Prompt.NONE) {
+            button(guideX, guideY, guideW, 12, guideLabel, Mark.GUIDE,
+                    () -> GuideClient.open(null, this));
+            var noticeButton = button(noticeX, top, noticeSize, noticeSize, "", Mark.NOTICE,
+                    () -> minecraft.setScreen(new NoticeScreen(this)));
+            noticeButton.setTooltip(Tooltip.create(Component.translatable("gui.bmfstown.notice.title")));
+            guideInset = guideW + 3 + noticeSize + 5;
+        }
         TownView t = town();
         editingSession = BuildingPreviewClient.isSessionActive();
         if (t == null) {
@@ -861,6 +872,16 @@ public class TownHandbookScreen extends Screen implements UiNavigation.LocalClos
             }
             if (mark == Mark.COVER) {
                 HandbookPaper.camera(g, x, y, w, h, hot);
+                return;
+            }
+            if (mark == Mark.NOTICE) {
+                boolean noticeHot = isHoveredOrFocused();
+                g.fill(x, y, x + w, y + h, noticeHot ? 0xffe9d39f : 0xffd6bd86);
+                g.renderOutline(x, y, w, h, noticeHot ? 0xffab7b44 : 0xff8a6a3c);
+                g.blit(NOTICE_MAIL, x, y, 0, 0, 16, 16, 16, 16);
+                if (com.bmf.bmfstown.client.notice.ClientNotices.unreadTotal() > 0) {
+                    g.fill(x + w - 4, y + 1, x + w - 1, y + 4, 0xffb63920);
+                }
                 return;
             }
             if (mark == Mark.GUIDE) {

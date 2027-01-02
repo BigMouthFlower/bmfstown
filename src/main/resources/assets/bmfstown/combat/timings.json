@@ -1,0 +1,10 @@
+{
+  "sword_diagonal": 0.29,
+  "sword_horizontal": 0.32,
+  "sword_heavy": 0.5,
+  "sword_quick": 0.16,
+  "thrust": 0.25,
+  "axe": 0.46,
+  "mace": 0.56,
+  "sword_diagonal/shoulder_sweep": 0.25
+}

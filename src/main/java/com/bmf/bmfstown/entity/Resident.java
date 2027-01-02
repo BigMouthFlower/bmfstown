@@ -4810,17 +4810,73 @@ public class Resident extends PathfinderMob {
     @Nullable
     private DamageContainer fullyBlockedFeedback;
 
+    // Scoped to one actual hurt call, including reentrant damage from other mods.
+    @Nullable
+    private DamageContainer shownVisualBlock;
+    // Identity of this invocation's intact, grounded and fully blocking shield.
+    private DamageContainer bracedBlock;
+    private boolean inVanillaShieldContact;
+    @Nullable private Runnable pendingShieldContact;
+    private boolean hurtShieldBroken;
+    private boolean hurtShieldDisabled;
+
+    /** Only consulted at the two vanilla defender-impulse call sites, never at generic knockback. */
+    public boolean bracedAgainstHurtImpulse(DamageSource source) {
+        return onGround() && bracedBlock != null && !damageContainers.isEmpty() && bracedBlock == damageContainers.peek()
+                && bracedBlock == fullyBlockedFeedback && bracedBlock.getSource() == source
+                && bracedBlock.getNewDamage() <= 0F;
+    }
+
+    public boolean deferBracedShieldContact(LivingEntity attacker, Runnable original) {
+        if (!inVanillaShieldContact || !onGround() || bracedBlock == null || damageContainers.isEmpty()
+                || bracedBlock != damageContainers.peek() || bracedBlock.getSource().getDirectEntity() != attacker
+                || pendingShieldContact != null) return false;
+        pendingShieldContact = original;
+        return true;
+    }
+
+    private void showCombatBlockOnce() {
+        DamageContainer d = damageContainers.isEmpty() ? null : damageContainers.peek();
+        if (d != null && d != shownVisualBlock && d.getBlockedDamage() > 0F
+                && getUseItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+            shownVisualBlock = d;
+            CombatSignals.block(this, d);
+        }
+    }
+
     @Override
     protected void actuallyHurt(DamageSource source, float amount) {
         DamageContainer damage = this.damageContainers.peek();
+        showCombatBlockOnce();
+        boolean blocked = damage.getBlockedDamage() > 0.0F;
+        // Remaining damage after the shield block stage, before armor, effects and absorption.
+        float remainingAfterBlock = damage.getNewDamage();
+        CombatHit.Attack attack = (amount > 0.0F || blocked) ? CombatHit.attack(this, source) : null;
+        CombatHit.Contact contact = attack != null && amount > 0.0F
+                ? CombatHit.contact(attack, this, source) : null;
         // 原版已判定盾挡，且伤害在进入护甲/抗性/伤害吸收之前就已归零。
         // 用结算完的盾挡结果，不重新检验可能已破损或被斧禁用的盾牌。
-        if (damage.getBlockedDamage() > 0.0F && amount <= 0.0F) {
+        if (blocked && amount <= 0.0F) {
             this.fullyBlockedFeedback = damage;
         }
-        float healthBefore=getHealth();
+        float healthBefore = getHealth();
         super.actuallyHurt(source, amount);
-        if(getHealth()<healthBefore) HungerSystem.exhaust(this,source.getFoodExhaustion());
+        float healthLost = healthBefore - getHealth();
+        if (healthLost > 0.0F && bracedBlock == damage) bracedBlock = null;
+        if (healthLost > 0.0F) HungerSystem.exhaust(this, source.getFoodExhaustion());
+        if (attack != null) {
+            float armorReduced = damage.getReduction(DamageContainer.Reduction.ARMOR);
+            CombatHit hit = contact == null ? null : contact.resolve(healthLost, armorReduced);
+            CombatHit.Guard guard = CombatOutcome.guardAfterBlock(blocked, remainingAfterBlock);
+            boolean lethal = healthLost > 0.0F && (isDeadOrDying() || getHealth() <= 0.0F);
+            CombatOutcome outcome = new CombatOutcome(attack.attacker(), attack.target(), attack.action(),
+                    attack.weapon(), attack.type(), guard, healthLost, armorReduced, damage.getBlockedDamage(),
+                    hurtShieldBroken, hurtShieldDisabled, lethal, CombatHit.Special.NONE, hit);
+            CombatOutcome.publish(outcome);
+            if (healthLost > 0.0F || armorReduced > 0.0F || guard != CombatHit.Guard.NONE) {
+                CombatSignals.afterDamage(this, damage, outcome);
+            }
+        }
     }
 
     @Override
@@ -4861,14 +4917,29 @@ public class Resident extends PathfinderMob {
                 || source.is(net.minecraft.world.damagesource.DamageTypes.IN_WALL))) {
             return false;
         }
+        DamageContainer previousVisual = this.shownVisualBlock;
+        this.shownVisualBlock = null;
         DamageContainer previousBlock = this.fullyBlockedFeedback;
         this.fullyBlockedFeedback = null;
+        DamageContainer previousBrace = bracedBlock;
+        boolean previousContact = inVanillaShieldContact;
+        boolean previousShieldBroken = hurtShieldBroken;
+        boolean previousShieldDisabled = hurtShieldDisabled;
+        bracedBlock = null;
+        inVanillaShieldContact = false;
+        hurtShieldBroken = false;
+        hurtShieldDisabled = false;
         boolean result;
         try {
             result = super.hurt(source, amount);
         } finally {
             // 兼顾 NeoForge 伤害监听器中发起嵌套 hurt 的情况。
             this.fullyBlockedFeedback = previousBlock;
+            this.shownVisualBlock = previousVisual;
+            bracedBlock = previousBrace;
+            inVanillaShieldContact = previousContact;
+            hurtShieldBroken = previousShieldBroken;
+            hurtShieldDisabled = previousShieldDisabled;
         }
         if (!this.level().isClientSide && this.isAlive()
                 && this.sleepState == SleepState.SLEEPING) {
@@ -4889,24 +4960,60 @@ public class Resident extends PathfinderMob {
     }
 
     /**
-     * 原版完整格挡回调：先让原版结算 0.5 击退，再交给盾牌知识策略。
+     * 沿用原版格挡和盾牌知识回调；只有站稳并保持完整盾防时略过持盾者自身的冲量。
      * 盾阵战术额外施加击退 I 等效强度。
      */
     @Override
     protected void blockUsingShield(LivingEntity attacker) {
-        super.blockUsingShield(attacker);
-        WarriorShieldCombat.onBlock(this, attacker);
+        showCombatBlockOnce();
+        DamageContainer d = damageContainers.isEmpty() ? null : damageContainers.peek();
+        // Durability is settled before this callback; a broken shield is already absent.
+        if (!level().isClientSide() && onGround() && !isPassenger() && d != null
+                && d.getBlockedDamage() > 0F && d.getNewDamage() <= 0F
+                && getUseItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+            DamageSource source = d.getSource();
+            if (source.getDirectEntity() == attacker && source.getEntity() == attacker
+                    && (source.is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK)
+                    || source.is(net.minecraft.world.damagesource.DamageTypes.MOB_ATTACK_NO_AGGRO)
+                    || source.is(net.minecraft.world.damagesource.DamageTypes.PLAYER_ATTACK))) bracedBlock = d;
+        }
+        // Actual axe disable takes place after the vanilla contact callback. Do not predict it,
+        // repeat canDisableShield(), or cancel it: hold only that single contact call on this stack.
+        Runnable outerContact = pendingShieldContact;
+        pendingShieldContact = null;
+        try {
+            inVanillaShieldContact = true;
+            try {
+                super.blockUsingShield(attacker);
+            } finally {
+                inVanillaShieldContact = false;
+            }
+            boolean disabled = WarriorShieldCombat.onBlock(this, attacker);
+            if (disabled) {
+                hurtShieldDisabled = true;
+                CombatSignals.disabled(this, attacker);
+            }
+            if (bracedBlock == d && !getUseItem().canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
+                bracedBlock = null;
+                if (pendingShieldContact != null) pendingShieldContact.run();
+            }
+        } finally {
+            pendingShieldContact = outerContact;
+        }
     }
 
     @Override
     protected void hurtCurrentlyUsedShield(float amount) {
         ItemStack shield = this.getUseItem();
+        showCombatBlockOnce();
         if (amount < 3.0F || !shield.canPerformAction(ItemAbilities.SHIELD_BLOCK)) {
             return;
         }
         InteractionHand hand = this.getUsedItemHand();
         shield.hurtAndBreak(1 + Mth.floor(amount), this, getSlotForHand(hand));
         if (shield.isEmpty()) {
+            hurtShieldBroken = true;
+            CombatSignals.shieldBroken(this, this.damageContainers.isEmpty() ? null : this.damageContainers.peek());
             if (this.getItemInHand(hand) == shield) {
                 this.setItemInHand(hand, ItemStack.EMPTY);
             }
@@ -4996,7 +5103,19 @@ public class Resident extends PathfinderMob {
      * 只在本次同步近战调用内有效。原版命中布尔值控制耐久与返回值；
      * 仅死亡入口授权的同一次直接近战，才能结算击杀心情。
      */
+    CombatSignals.Plan meleeVisualPlan;
+    CombatSignals.SwordDeck swordDeck;
+
+    @Override
+    protected void blockedByShield(LivingEntity defender) {
+        // Vanilla may return false for a fully blocked hit. Do not turn a real shield contact into a miss.
+        if (activeMelee != null && activeMelee.target == defender) activeMelee.blocked = true;
+        super.blockedByShield(defender);
+    }
+
     private static final class MeleeAttempt {
+        CombatHit.Action action;
+        boolean blocked;
         final net.minecraft.world.entity.Entity target;
         final DamageSource execution;
         boolean hit;
@@ -5009,10 +5128,16 @@ public class Resident extends PathfinderMob {
     }
 
     private MeleeAttempt activeMelee;
+    private CombatHit.Action pendingMeleeAction;
+
+    CombatHit.Action activeStroke(Resident target) {
+        return activeMelee != null && activeMelee.target == target ? activeMelee.action : null;
+    }
 
     private MeleeAttempt strike(net.minecraft.world.entity.Entity target, DamageSource execution) {
         MeleeAttempt previous = activeMelee;
         MeleeAttempt attempt = new MeleeAttempt(target, execution);
+        attempt.action = pendingMeleeAction;
         activeMelee = attempt;
         try {
             attempt.hit = mountGoal.strike(target, () ->
@@ -5060,6 +5185,8 @@ public class Resident extends PathfinderMob {
         if (this.isUsingShield()) {
             this.stopUsingItem();
         }
+        var strikeKind = CombatSignals.beginStrike(this, target);
+        CombatHit.Action action = CombatSignals.action(strikeKind);
         ItemStack weapon = this.getMainHandItem();
         float before = target instanceof net.minecraft.world.entity.LivingEntity living
                 ? living.getHealth() : -1.0F;
@@ -5070,7 +5197,16 @@ public class Resident extends PathfinderMob {
                 && living.getHealth() <= Config.PERK_EXECUTE_HEALTH_THRESHOLD.get().floatValue()
                 && hasPerk(com.bmf.bmfstown.entity.profile.Perks.NODE_LEGENDARY, "execute")
                 && this.getRandom().nextFloat() < Config.PERK_EXECUTE_CHANCE_PERCENT.get() / 100.0F) {
-            MeleeAttempt attack = strike(living, this.damageSources().mobAttack(this));
+            CombatHit.Action previousAction = pendingMeleeAction;
+            pendingMeleeAction = action;
+            MeleeAttempt attack;
+            try {
+                attack = strike(living, this.damageSources().mobAttack(this));
+            } finally {
+                pendingMeleeAction = previousAction;
+            }
+            CombatSignals.attack(this, target, strikeKind, attack.hit || attack.blocked);
+            if (attack.blocked && strikeKind != null) CombatSignals.rebound(this, target);
             this.playSound(com.bmf.bmfstown.ModSounds.EXECUTE_CHOP.get(), 1.2F, 1.0F);
             // 红色粒子迸发：目标胸口一圈染红粒子（用户定义的处决反馈）
             if (this.level() instanceof net.minecraft.server.level.ServerLevel serverLevel) {
@@ -5113,7 +5249,16 @@ public class Resident extends PathfinderMob {
             courageBoosted = true;
         }
         try {
-            MeleeAttempt attack = strike(target, null);
+            CombatHit.Action previousAction = pendingMeleeAction;
+            pendingMeleeAction = action;
+            MeleeAttempt attack;
+            try {
+                attack = strike(target, null);
+            } finally {
+                pendingMeleeAction = previousAction;
+            }
+            CombatSignals.attack(this, target, strikeKind, attack.hit || attack.blocked);
+            if (attack.blocked && strikeKind != null) CombatSignals.rebound(this, target);
             boolean hit = attack.hit;
             if (target instanceof net.minecraft.world.entity.LivingEntity living) {
                 // 观察期 INFO（runClient 的 log4j root=INFO，debug 不落盘看不见；

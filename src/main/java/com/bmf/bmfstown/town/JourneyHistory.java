@@ -80,9 +80,7 @@ final class JourneyHistory {
             s.decided=true;
             int chance=petitionChance(d,l,host,guest,person,visit.route().factionId(),exp);
             s.offered=chance>0 && guest.getRandom().nextInt(10000)<chance;
-            if(s.offered)for(var player:l.getServer().getPlayerList().getPlayers())
-                if(host.isMember(player.getUUID()))player.displayClientMessage(Component.translatable(
-                        "message.bmfstown.visit.residency_request",guest.getName(),host.name()),false);
+            if(s.offered)com.bmf.bmfstown.notice.NoticeSources.residencyRequested(l, host, guest);
         }
         d.setDirty();
     }

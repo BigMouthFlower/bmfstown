@@ -39,16 +39,25 @@ public final class WorkReasons {
             return;
         }
         PERSONAL.put(r, new Observed(reason, r.getIdentity().profession(), Long.MAX_VALUE));
+        if (r.level() instanceof ServerLevel level) {
+            com.bmf.bmfstown.notice.NoticeSources.workBlocked(level, r, reason);
+        }
     }
 
     /** A completed or abandoned errand is not an indefinite blocker. */
     static void recent(Resident r, Component reason) {
         PERSONAL.put(r, new Observed(reason, r.getIdentity().profession(), r.level().getGameTime() + 200));
+        if (r.level() instanceof ServerLevel level) {
+            com.bmf.bmfstown.notice.NoticeSources.workReset(r);
+        }
     }
 
     public static void clear(Resident r) {
         if (r != null) {
             PERSONAL.remove(r);
+            if (r.level() instanceof ServerLevel level) {
+                com.bmf.bmfstown.notice.NoticeSources.workReset(r);
+            }
         }
     }
 
@@ -75,6 +84,9 @@ public final class WorkReasons {
         }
         if (r.isRemoved() || !r.isAlive() || r.getIdentity().profession() != reason.role() || r.level().getGameTime() > reason.until()) {
             PERSONAL.remove(r);
+            if (r.level() instanceof ServerLevel level) {
+                com.bmf.bmfstown.notice.NoticeSources.workReset(r);
+            }
             return Component.empty();
         }
         return reason.text();

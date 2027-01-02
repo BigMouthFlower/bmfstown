@@ -46,6 +46,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             new net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId(5000L);
     private final int entity;
     private BookkeepingDeskScreen desk;
+    private boolean fromNotice;
+    private Screen noticeBack;
     private final FireworkOrderEditor recipeEditor = new FireworkOrderEditor(true);
     private final List<String> products = new ArrayList<>();
     private CompoundTag snapshot;
@@ -210,11 +212,26 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
         ModNetworking.sendToServer(new TownProductionNetwork.Request(entity, "open", openingToken, 0, 0));
     }
 
+    /** 通知里的订单链接：保留通知屏浏览位置，按服务端重验结果直达并选中该订单。 */
+    public static void openFromNotice(java.util.UUID townId, java.util.UUID orderId) {
+        var game = Minecraft.getInstance();
+        if (game.player == null || townId == null || orderId == null) return;
+        if (!game.player.containerMenu.getCarried().isEmpty()) return;
+        if (!(game.screen instanceof NoticeScreen notice)) return;
+        notice.saveRestore();
+        opener = new java.lang.ref.WeakReference<>(notice);
+        openingEntity = TownProductionNetwork.NOTICE_HANDLE;
+        openingToken = java.util.UUID.randomUUID().toString();
+        ModNetworking.sendToServer(new TownProductionNetwork.Request(TownProductionNetwork.NOTICE_HANDLE,
+                "openNotice", openingToken + "|" + townId + "|" + orderId, 0, 0));
+    }
+
     public static void receive(TownProductionNetwork.Snapshot packet) {
         Minecraft game = Minecraft.getInstance();
         if (packet.open() && openingEntity == packet.entity() && !openingToken.isEmpty()
                 && openingToken.equals(packet.data().getString("Product"))
                 && game.screen != null && game.screen == opener.get()) {
+            Screen origin = opener.get();
             opener.clear();
             openingToken = "";
             if(packet.data().getBoolean("Rejected")){
@@ -224,15 +241,22 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
                 return;
             }
             if (game.player == null || !game.player.containerMenu.getCarried().isEmpty()) return;
-            if (game.screen instanceof BookkeepingDeskScreen desk && packet.entity() < 0) {
+            if (packet.entity() == TownProductionNetwork.NOTICE_HANDLE && origin instanceof NoticeScreen notice) {
+                var screen = new TownProductionScreen(packet, null);
+                screen.fromNotice = true;
+                screen.noticeBack = notice.returnTo();
+                game.setScreen(screen);
+                screen.selectSaved(packet.data());
+                screen.rebuild();
+            } else if (game.screen instanceof BookkeepingDeskScreen desk && packet.entity() < 0) {
                 var screen = new TownProductionScreen(packet, null);
                 screen.desk = desk;
                 game.setScreen(screen);
             } else if (game.screen instanceof ResidentScreen source && game.player.containerMenu == source.getMenu()) {
-                var origin = source.returnPoint();
+                var originPoint = source.returnPoint();
                 com.bmf.bmfstown.client.ui.CursorHandoff.run(() -> {
                     game.player.closeContainer();
-                    game.setScreen(new TownProductionScreen(packet, origin));
+                    game.setScreen(new TownProductionScreen(packet, originPoint));
                 });
             }
         } else if (!packet.open() && game.screen instanceof TownProductionScreen screen && screen.entity == packet.entity()) {
@@ -1323,6 +1347,8 @@ public final class TownProductionScreen extends Screen implements ResidentReturn
             desk.backFromService();
         } else if (returnPoint != null) {
             returnPoint.reopen(this);
+        } else if (fromNotice) {
+            minecraft.setScreen(new NoticeScreen(noticeBack));
         } else super.onClose();
     }
 

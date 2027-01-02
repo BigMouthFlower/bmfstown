@@ -50,6 +50,7 @@ public final class PersonalityEventHandler {
         }
         // ---- 过客死在半路（决策 #61）：世界级新闻，全镇可见 ----
         if (victim instanceof Resident dead) {
+            com.bmf.bmfstown.notice.NoticeSources.residentDied(level, dead);
             com.bmf.bmfstown.town.Wanderers.onWandererDied(dead, level);
             // ---- 死者名册（2026-11-28）：<b>必须在这里写，不能延后</b>----
             // 这一刻实体还在，名字/职业/段位/终身统计全读得到；

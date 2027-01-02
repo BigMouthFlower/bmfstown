@@ -177,6 +177,9 @@ public class SpeedTierTests {
             for(int y=2;y<5;y++)h.setBlock(x,y,z,net.minecraft.world.level.block.Blocks.AIR);
         }
         var r=h.spawn(com.bmf.bmfstown.ModEntities.RESIDENT.get(),new net.minecraft.core.BlockPos(2,1,5));
+        // Pin a non-teleporting trait so the test measures ordinary path jumps;
+        // a freshly spawned resident may otherwise roll 末影步 and skip the walk.
+        r.getTraitState().setTraitForCommand(com.bmf.bmfstown.entity.profile.TraitType.WALRUS);
         r.removeAllGoals(g->true);
         var start=h.absolutePos(new net.minecraft.core.BlockPos(2,1,5));
         var end=h.absolutePos(new net.minecraft.core.BlockPos(10,2,5));

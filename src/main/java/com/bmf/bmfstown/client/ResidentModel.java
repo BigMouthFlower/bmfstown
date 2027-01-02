@@ -1,6 +1,8 @@
 package com.bmf.bmfstown.client;
 
 import com.bmf.bmfstown.entity.Resident;
+import com.bmf.bmfstown.client.combat.HumanoidRig;
+import com.bmf.bmfstown.client.combat.CombatVisuals;
 import com.bmf.bmfstown.entity.LifeGestures;
 import net.minecraft.util.Mth;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -43,14 +45,37 @@ import net.minecraft.world.entity.HumanoidArm;
  */
 public class ResidentModel extends HumanoidModel<Resident> {
 
+    private final HumanoidRig combatRig;
     public ResidentModel(ModelPart root) {
         super(root);
+        combatRig = new HumanoidRig(this);
     }
 
     /** Blend only this frame; the incoming vanilla pose remains the owner on cancellation. */
     @Override
     public void setupAnim(Resident entity, float limbSwing, float limbSwingAmount,
                           float ageInTicks, float netHeadYaw, float headPitch) {
+        combatRig.resetBase();
+        setupBase(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+        if (!ResidentPortrait.rendering()) {
+            if (EclipseGaze.posing(entity)) CombatVisuals.cancel(entity);
+            else {
+                CombatVisuals.pose(entity, combatRig);
+                combatRig.connect();
+            }
+            this.hat.copyFrom(this.head);
+        }
+    }
+
+    @Override
+    protected void setupAttackAnimation(Resident entity, float ageInTicks) {
+        // Vanilla swing twists both shoulders before our layer is sampled. Never apply it
+        // a second time on top of this take; noncombat uses still get the normal swing.
+        if (!CombatVisuals.ownsMelee(entity)) super.setupAttackAnimation(entity, ageInTicks);
+    }
+
+    private void setupBase(Resident entity, float limbSwing, float limbSwingAmount,
+                           float ageInTicks, float netHeadYaw, float headPitch) {
         if (ResidentPortrait.rendering()) {
             // Only this draw uses an upright, relaxed version of the resident's actual model.
             // Reset cached model parts rather than mutate entity pose, navigation, or flags.

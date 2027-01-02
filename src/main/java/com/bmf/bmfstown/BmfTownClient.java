@@ -115,6 +115,8 @@ public final class BmfTownClient {
         com.bmf.bmfstown.client.ClientSkinCatalog.clear();
         com.bmf.bmfstown.client.ClientLedgerState.clear();
         com.bmf.bmfstown.client.GuideClient.clear();
+        com.bmf.bmfstown.client.notice.ClientNotices.clear();
+        com.bmf.bmfstown.client.NoticeWaypoint.clear();
     }
 
     /**
@@ -125,5 +127,7 @@ public final class BmfTownClient {
     @SubscribeEvent
     public static void onLoggingIn(final net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingIn event) {
         ModNetworking.sendToServer(ModNetworking.SkinCatalogRequestPayload.INSTANCE);
+        net.neoforged.neoforge.network.PacketDistributor.sendToServer(
+                new com.bmf.bmfstown.notice.NoticePackets.RequestPayload());
     }
 }

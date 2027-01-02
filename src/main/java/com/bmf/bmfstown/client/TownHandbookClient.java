@@ -432,6 +432,7 @@ public final class TownHandbookClient {
         } else if (openScreen != null) {
             openScreen.refresh(); // 手册开着：原地刷新列表
         }
+        com.bmf.bmfstown.client.notice.ClientNotices.onTownsSynced();
 
     }
 
